@@ -248,22 +248,65 @@ groups:
         annotations:
           summary: "{{ $labels.service_name }}: the malware scanner does not answer; uploads are refused"
 
+      # The api answers scanner_unavailable for the malware scanner and for
+      # the content check; the content check's own count is taken off here and
+      # alerted on by WizardContentCheckUnavailable.
       - alert: WizardUploadsScannerUnavailable
         expr: |
-          sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="scanner_unavailable"}[10m])) > 0
+          (
+            sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="scanner_unavailable"}[10m]))
+            - (
+              sum by (service_name, deployment_environment_name) (increase(wizard_uploads_content_checked_total{result="unavailable"}[10m]))
+              or
+              sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="scanner_unavailable"}[10m])) * 0
+            )
+          ) > 0
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} uploads refused in 10 minutes because they could not be checked"
 
       # A file with malware, macros or PDF actions was refused: someone tried
-      # to upload one. The signature name is in the api log.
+      # to upload one. The signature name is in the api log. The content
+      # check's refusals share the code input_unsafe; they are taken off here
+      # and watched by WizardContentRefusalsUnusual.
       - alert: WizardUnsafeUploadRefused
-        expr: sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="input_unsafe"}[15m])) > 0
+        expr: |
+          (
+            sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="input_unsafe"}[15m]))
+            - (
+              sum by (service_name, deployment_environment_name) (increase(wizard_uploads_content_checked_total{result=~"refused|too_large|uncheckable"}[15m]))
+              or
+              sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="input_unsafe"}[15m])) * 0
+            )
+          ) > 0
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} uploads refused as unsafe in 15 minutes"
+
+      # The content check gave no verdict (the service is down, its key or
+      # endpoint is wrong, or it is throttled): uploads of images and
+      # documents are refused until it answers. An outage, not a content matter.
+      - alert: WizardContentCheckUnavailable
+        expr: |
+          sum by (service_name, deployment_environment_name) (increase(wizard_uploads_content_checked_total{result="unavailable"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} uploads refused in 10 minutes because the content check did not answer"
+
+      # More content refusals in an hour than usual: a wrong threshold, a
+      # service change, or one user's files. Lower priority; the refusals and
+      # appeals are listed with `python -m wizard_api.upload_review list`.
+      - alert: WizardContentRefusalsUnusual
+        expr: |
+          sum by (service_name, deployment_environment_name) (increase(wizard_uploads_content_checked_total{result="refused"}[1h]))
+            > on () group_left () gaik:threshold:content_refusals_1h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} uploads refused by the content check in an hour"
 
       - alert: WizardMalwareSignaturesStale
         expr: |

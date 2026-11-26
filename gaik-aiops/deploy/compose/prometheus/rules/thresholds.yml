@@ -43,3 +43,6 @@ groups:
       # Upload malware check
       - record: gaik:threshold:scanner_signatures_age_seconds
         expr: vector(172800)
+      # Upload content check: refusals in an hour above this are unusual
+      - record: gaik:threshold:content_refusals_1h
+        expr: vector(10)
