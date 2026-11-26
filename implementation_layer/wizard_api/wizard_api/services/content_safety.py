@@ -12,22 +12,22 @@ What is checked:
   of an animation or a multi-page TIFF up to ``MAX_FRAMES``; a copy of each
   frame is scaled into the service's limits, the stored file is unchanged
 - the text of a PDF, DOCX, XLSX, TXT, MD, CSV or JSON file by the text analysis,
-  in pieces of at most 10,000 characters: of an office file, every part its
-  ``[Content_Types].xml`` declares as XML; of a JSON file, its keys and string
-  values with their escapes decoded; of a Markdown file, the text with its
-  character references decoded
+  in pieces of at most 10,000 characters: of an office file, every member whose
+  content looks like XML; of a JSON file, every key and string value (a key
+  given twice too) with their escapes decoded; of a Markdown file, the text with
+  its character references decoded
 
 While the check is required, a file is refused rather than stored unchecked
-when its text cannot be read (a damaged document, an office file without a
-readable ``[Content_Types].xml``, no PDF reader), when it has more text than
+when its text cannot be read (a damaged document, an office file without
+``[Content_Types].xml`` or with a member that looks like XML and does not
+parse, no PDF reader), when it has more text than
 ``max_text_chars`` (default 1,000,000 characters, not counting numbers and
 punctuation), when an office file's parts decompress to more than 400 MB, or
 when it has more frames than ``MAX_FRAMES``, as the malware scanner refuses a
 file it cannot check fully. A document that is read and has no text passes.
 
-Not checked here: audio (the service takes no audio; a recording would have to
-be transcribed first) and images inside a PDF or an office file. Those still
-reach a model only through the model provider's own content filter.
+Audio and video are not checked. Some embedded or scanned content is not
+checked; the details are with the maintainers.
 
 Settings:
 
@@ -286,21 +286,23 @@ def images_for_analysis(data: bytes) -> list[bytes]:
 # ---------------------------------------------------------------- documents
 
 
-#: Office files (ZIP packages) read here: every part ``[Content_Types].xml``
-#: declares as XML, wherever it sits, as Word and Excel find their parts
-#: through the package's relationships, not by name. Only the relationship
-#: parts are left out: they hold part names and addresses, no text a person reads.
+#: Office files (ZIP packages) read here: every member whose content looks
+#: like XML, whatever its name or declared type, as Word and Excel find their
+#: parts through the package's relationships, not by name or by
+#: ``[Content_Types].xml``. Relationship parts are read too; they hold no text
+#: a person reads, so they add little. Only members that do not look like XML
+#: (images, embedded binaries) are left out.
 _OFFICE_KINDS = frozenset({"docx", "xlsx"})
 _CONTENT_TYPES_PART = "[Content_Types].xml"
-_RELATIONSHIPS_TYPE = "application/vnd.openxmlformats-package.relationships+xml"
-#: ``[Content_Types].xml`` itself is a short list; one larger than this is not read.
-_MAX_CONTENT_TYPES_BYTES = 1024 * 1024
 #: Elements that end a word: a paragraph, a table cell, a shared string, a row.
 _BREAKS = re.compile(r"}(p|tc|si|c|row|br|tab|cr)$")
 #: The XML all parts of one file may decompress to while they are read. Parts
 #: are read as a stream, so this bounds the time spent, not the memory; a large
 #: spreadsheet of numbers stays well inside it.
 _MAX_READ_BYTES = 400 * 1024 * 1024
+#: How much of a member is looked at to tell whether it is XML.
+_SNIFF_BYTES = 4096
+_BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
 
 
 _HAS_LETTER = re.compile(r"[^\W\d_]")
@@ -426,50 +428,55 @@ def _xml_text(source, out: _Text) -> None:
         raise _UnreadableError("a part is not XML") from exc
 
 
-def _is_xml_type(content_type: str) -> bool:
-    base = content_type.split(";", 1)[0].strip().lower()
-    if base == _RELATIONSHIPS_TYPE:
-        return False
-    return base.endswith("/xml") or base.endswith("+xml")
+def looks_like_xml(head: bytes) -> bool:
+    """Whether a member's first bytes start, after an optional BOM and
+    whitespace, with ``<`` (UTF-8, or UTF-16 with or without a BOM)."""
+    for bom in _BOMS:
+        if head.startswith(bom):
+            head = head[len(bom) :]
+            break
+    return head.replace(b"\x00", b"").lstrip(b" \t\r\n").startswith(b"<")
 
 
-def xml_parts(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
-    """The parts ``[Content_Types].xml`` declares as XML, relationship parts left out.
+class _Prefixed:
+    """A stream whose first bytes were read already to look at them."""
 
-    A part's type is its ``Override``, else the ``Default`` for its extension
-    (both compared without case, as the package format does). Raises
-    ``_UnreadableError`` when the package has no readable ``[Content_Types].xml``."""
-    try:
-        info = archive.getinfo(_CONTENT_TYPES_PART)
-    except KeyError as exc:
-        raise _UnreadableError("no content types") from exc
-    if info.file_size > _MAX_CONTENT_TYPES_BYTES:
-        raise _UnreadableError("the content types are too large")
-    try:
-        root = ElementTree.fromstring(archive.read(info))
-    except ElementTree.ParseError as exc:
-        raise _UnreadableError("the content types are not XML") from exc
-    defaults: dict[str, str] = {}
-    overrides: dict[str, str] = {}
-    for node in root:
-        tag = node.tag.rsplit("}", 1)[-1]
-        content_type = node.get("ContentType", "")
-        if tag == "Default" and node.get("Extension"):
-            defaults[node.get("Extension", "").lower()] = content_type
-        elif tag == "Override" and node.get("PartName"):
-            overrides[node.get("PartName", "").lstrip("/").lower()] = content_type
-    parts = []
+    def __init__(self, head: bytes, stream) -> None:
+        self.head = head
+        self.stream = stream
+
+    def read(self, size: int = 64 * 1024) -> bytes:
+        if self.head:
+            chunk, self.head = self.head, b""
+            return chunk
+        return self.stream.read(size)
+
+
+def _office_text(archive: zipfile.ZipFile, out: _Text) -> None:
+    """The text of every member that looks like XML, each a word apart.
+
+    Raises ``_UnreadableError`` when the package has no ``[Content_Types].xml``
+    or a member that looks like XML does not parse, and ``_TooMuchTextError``
+    once the members read decompress past ``_MAX_READ_BYTES``."""
+    names = {member.filename for member in archive.infolist()}
+    if _CONTENT_TYPES_PART not in names:
+        raise _UnreadableError("no content types")
+    budget = [_MAX_READ_BYTES]
     for member in archive.infolist():
-        name = member.filename
-        if member.is_dir() or name == _CONTENT_TYPES_PART:
+        if member.is_dir():
             continue
-        content_type = overrides.get(name.lower())
-        if content_type is None:
-            extension = name.rsplit(".", 1)[-1].lower() if "." in name.rsplit("/", 1)[-1] else ""
-            content_type = defaults.get(extension, "")
-        if _is_xml_type(content_type):
-            parts.append(member)
-    return parts
+        with archive.open(member) as raw:
+            counted = _Counted(raw, budget)
+            head = counted.read(_SNIFF_BYTES)
+            if not looks_like_xml(head):
+                continue
+            _xml_text(_Prefixed(head, counted), out)
+        out.space()
+
+
+class _Pairs(list):
+    """A JSON object as its key and value pairs, every one kept: ``json.loads``
+    with a plain ``dict`` keeps only the last value of a key given twice."""
 
 
 def _json_strings(value: object, out: _Text) -> None:
@@ -480,9 +487,9 @@ def _json_strings(value: object, out: _Text) -> None:
         if isinstance(item, str):
             out.add(item)
             out.space()
-        elif isinstance(item, dict):
+        elif isinstance(item, _Pairs):
             # Reversed onto the stack, so they are read in the file's order.
-            for key, inner in reversed(list(item.items())):
+            for key, inner in reversed(item):
                 stack.append(inner)
                 stack.append(key)
         elif isinstance(item, list):
@@ -494,7 +501,7 @@ def _plain_text(kind: str, data: bytes, out: _Text) -> None:
     if kind == "json":
         # The values as the reader of the data sees them: escapes decoded.
         try:
-            parsed = json.loads(text)
+            parsed = json.loads(text, object_pairs_hook=_Pairs)
         except (ValueError, RecursionError):
             parsed = None
         else:
@@ -519,11 +526,7 @@ def document_text(kind: str, data: bytes) -> str:
     if kind in _OFFICE_KINDS:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                budget = [_MAX_READ_BYTES]
-                for info in xml_parts(archive):
-                    with archive.open(info) as part:
-                        _xml_text(_Counted(part, budget), out)
-                    out.space()
+                _office_text(archive, out)
         except (zipfile.BadZipFile, OSError, ValueError, KeyError, NotImplementedError) as exc:
             raise _UnreadableError(type(exc).__name__) from exc
         return out.value()
@@ -636,6 +639,16 @@ def _slot() -> asyncio.Semaphore:
     return _slots[loop]
 
 
+#: Answers that say the service, its key or its quota is at fault, not the file.
+_OUTAGE_CODES = frozenset({401, 403, 408, 429})
+
+
+def _is_outage(code: int) -> bool:
+    """Whether an HTTP error answer is an outage (503 to the person) rather
+    than the service turning down this file (not checkable)."""
+    return code in _OUTAGE_CODES or not 400 <= code < 500
+
+
 async def _analyse(path: str, item: object, make_body) -> dict[str, int]:
     loop = asyncio.get_running_loop()
     # The timer starts once a thread is free, so a queue of other uploads'
@@ -648,6 +661,12 @@ async def _analyse(path: str, item: object, make_body) -> dict[str, int]:
                 loop.run_in_executor(_requests, _post, path, body), REQUEST_TIMEOUT_SECONDS * 2 + 10
             )
             return grades(result)
+        except urllib.error.HTTPError as exc:
+            if _is_outage(exc.code):
+                raise ContentCheckUnavailableError("the content check gave no verdict") from exc
+            # The service turned down this request (too large, not a format it
+            # reads): a verdict about the file, not an outage.
+            raise _UnreadableError(f"the service did not take the file ({exc.code})") from exc
         except (TimeoutError, OSError, http.client.HTTPException, ValueError) as exc:
             raise ContentCheckUnavailableError("the content check gave no verdict") from exc
 
@@ -669,8 +688,14 @@ async def _worst(path: str, items: list, make_body) -> dict[str, int]:
     try:
         async with asyncio.TaskGroup() as group:
             tasks = [group.create_task(_analyse(path, i, make_body)) for i in items]
-    except* ContentCheckUnavailableError as failed:
-        raise failed.exceptions[0] from None
+    except BaseExceptionGroup as failed:
+        # A piece the service turned down decides the file; an outage only
+        # when nothing was turned down.
+        for kind in (_UnreadableError, ContentCheckUnavailableError):
+            found = failed.subgroup(kind)
+            if found is not None:
+                raise found.exceptions[0] from None
+        raise
     found = dict.fromkeys(CATEGORIES, 0)
     for graded in (t.result() for t in tasks):
         for category in CATEGORIES:

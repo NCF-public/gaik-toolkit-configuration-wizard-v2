@@ -34,7 +34,8 @@ class FakeService:
         self.texts: list[str] = []
         self.images: list[bytes] = []
         self.keys: list[str] = []
-        #: "ok", "empty" (an answer that grades nothing) or "busy_once" (one 429 first).
+        #: "ok", "empty" (an answer that grades nothing), "busy_once" (one 429
+        #: first) or "status:<code>" (every request answered with that code).
         self.answer = "ok"
         #: The category the severity is given in.
         self.category = "Violence"
@@ -46,6 +47,11 @@ class FakeService:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if outer.answer.startswith("status:"):
+                    self.send_response(int(outer.answer.split(":", 1)[1]))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if outer.answer == "busy_once":
                     outer.answer = "ok"
                     self.send_response(429)
@@ -420,34 +426,88 @@ def test_an_office_part_is_read_wherever_it_sits_and_mixed_content_too(service):
         _check("docx", relocated)
 
 
-def test_office_parts_are_chosen_by_their_declared_type_not_their_name(service):
+def test_every_office_member_that_looks_like_xml_is_read_whatever_its_type(service):
     service.text_severity = 4
     body = b"<doc><p>%s</p></doc>" % MARKER.encode()
-    # A part with its own extension, declared XML by an override.
-    declared = _zip(
+    sheet = (
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b'<sheetData><row><c t="inlineStr"><is><t>%s</t></is></c></row></sheetData>'
+        b"</worksheet>" % MARKER.encode()
+    )
+    # A worksheet that [Content_Types].xml does not declare at all.
+    undeclared = _zip(
         {
-            "[Content_Types].xml": _types(
-                b'<Override PartName="/word/document.bin" '
-                b'ContentType="application/vnd.openxmlformats-officedocument'
-                b'.wordprocessingml.document.main+xml"/>'
-            ),
-            "word/document.bin": body,
+            "[Content_Types].xml": b'<Types xmlns="t"/>',
+            "xl/workbook.xml": b"<workbook/>",
+            "xl/worksheets/sheet1.xml": sheet,
         }
     )
-    # Named like a part that holds no text, still read: its type is XML.
+    # One declared with a type that is not XML.
+    not_xml_type = _zip(
+        {
+            "[Content_Types].xml": _types(
+                b'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="image/png"/>'
+            ),
+            "xl/worksheets/sheet1.xml": sheet,
+        }
+    )
+    # A part with its own extension, a byte order mark and leading whitespace.
+    other_name = _zip(
+        {"[Content_Types].xml": _types(), "word/document.bin": b"\xef\xbb\xbf\n " + body}
+    )
+    # UTF-16, as a package may store a part.
+    utf16 = _zip(
+        {
+            "[Content_Types].xml": _types(),
+            "word/document.xml": f"\ufeff<doc><p>{MARKER}</p></doc>".encode("utf-16-le"),
+        }
+    )
     styles = _zip({"[Content_Types].xml": _types(), "word/styles.xml": body})
-    for data in (declared, styles):
-        with pytest.raises(content_safety.RefusedContentError):
-            _check("docx", data)
-    # A relationship part is not text a person reads, and is not sent.
     rels = _zip({"[Content_Types].xml": _types(), "_rels/.rels": body})
-    _check("docx", rels)
-    assert all(MARKER not in t for t in service.texts[2:])
+    for data, kind in (
+        (undeclared, "xlsx"),
+        (not_xml_type, "xlsx"),
+        (other_name, "docx"),
+        (utf16, "docx"),
+        (styles, "docx"),
+        (rels, "docx"),
+    ):
+        with pytest.raises(content_safety.RefusedContentError) as raised:
+            _check(kind, data)
+        assert str(raised.value) == content_safety.REFUSED_MESSAGE
+
+
+def test_office_members_that_do_not_look_like_xml_are_skipped(service):
+    docx = _zip(
+        {
+            "[Content_Types].xml": _types(),
+            "word/document.xml": b'<w:document xmlns:w="w"><w:p>plain words</w:p></w:document>',
+            "word/media/image1.png": _png(60, 60),
+            "word/embeddings/oleObject1.bin": b"\xd0\xcf\x11\xe0 not text <",
+            "word/empty.xml": b"",
+        }
+    )
+    _check("docx", docx)
+    assert service.texts == ["plain words"]
+
+
+def test_an_office_member_that_looks_like_xml_and_does_not_parse_is_not_checkable(service):
+    docx = _zip(
+        {
+            "[Content_Types].xml": _types(),
+            "word/document.xml": b'<w:document xmlns:w="w"><w:p>plain</w:p></w:document>',
+            "word/media/odd.dat": b"  <not closed",
+        }
+    )
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("docx", docx)
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+    assert service.texts == []
 
 
 def test_an_office_file_without_readable_content_types_is_not_checkable(service):
-    word = b"<w:document><w:p>plain</w:p></w:document>"
-    for types in (None, b"<Types", b"<Types/>" + b" " * (2 * 1024 * 1024)):
+    word = b'<w:document xmlns:w="w"><w:p>plain</w:p></w:document>'
+    for types in (None, b"<Types"):
         entries = {"word/document.xml": word}
         if types is not None:
             entries["[Content_Types].xml"] = types
@@ -509,6 +569,19 @@ def test_json_is_checked_as_its_decoded_keys_and_values(service):
     assert service.texts[-1] == '{"note": "plain words",'
 
 
+def test_json_with_a_key_given_twice_is_checked_for_every_value(service):
+    service.text_severity = 4
+    data = ('{"note": "' + MARKER + '", "note": "plain"}').encode()
+    with pytest.raises(content_safety.RefusedContentError):
+        _check("json", data)
+    nested = ('[{"a": {"b": "' + MARKER + '", "b": "x"}, "a": 1}]').encode()
+    with pytest.raises(content_safety.RefusedContentError):
+        _check("json", nested)
+    twice = b'{"plain": 1, "plain": 2}'
+    _check("json", twice)
+    assert service.texts[-1] == "plain plain"
+
+
 def test_markdown_character_references_are_decoded_before_the_check(service):
     service.text_severity = 4
     referenced = "".join(f"&#{ord(c)};" for c in MARKER)
@@ -554,6 +627,36 @@ def test_a_service_that_does_not_answer_refuses_the_upload_with_its_own_words(mo
     with pytest.raises(content_safety.ContentCheckUnavailableError) as raised:
         _check("txt", b"plain notes\n")
     assert content_safety.unavailable_message(raised.value) == content_safety.UNAVAILABLE_MESSAGE
+
+
+@pytest.mark.parametrize("code", [400, 413, 415, 422])
+def test_a_request_the_service_turns_down_makes_the_file_not_checkable(service, code):
+    service.answer = f"status:{code}"
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("txt", b"plain notes\n")
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+    assert raised.value.category == "uncheckable"
+
+
+@pytest.mark.parametrize("code", [401, 403, 408, 429, 500, 503])
+def test_a_service_key_quota_or_server_error_is_an_outage(service, code):
+    service.answer = f"status:{code}"
+    with pytest.raises(content_safety.ContentCheckUnavailableError):
+        _check("txt", b"plain notes\n")
+
+
+def test_a_turned_down_request_is_counted_as_not_checkable(service, monkeypatch):
+    counted: list[dict] = []
+    monkeypatch.setattr(
+        ops_metrics.uploads_content_checked, "add", lambda _n, labels: counted.append(labels)
+    )
+    service.answer = "status:400"
+    with pytest.raises(content_safety.RefusedContentError):
+        _check("txt", b"plain notes\n")
+    service.answer = "status:503"
+    with pytest.raises(content_safety.ContentCheckUnavailableError):
+        _check("txt", b"plain notes\n")
+    assert counted == [{"result": "uncheckable"}, {"result": "unavailable"}]
 
 
 def test_required_with_no_endpoint_refuses_the_upload(monkeypatch):
