@@ -25,6 +25,9 @@ dependencies = [
     # An uploaded TIFF, or an image the metadata cleaner cannot walk, is saved
     # again without its tags (services/image_metadata.py).
     "pillow>=11.0",
+    # The content check reads an uploaded PDF's text (services/content_safety.py);
+    # the image also has it through gaik's parser extras.
+    "pymupdf>=1.24",
 ]
 
 [project.scripts]

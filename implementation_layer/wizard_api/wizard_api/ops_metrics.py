@@ -77,7 +77,7 @@ uploads_scanned = meter.create_counter(
 uploads_content_checked = meter.create_counter(
     "wizard.uploads.content_checked",
     description="Uploaded files by content check result: allowed, refused, too_large, "
-    "not_checked, unavailable",
+    "uncheckable, no_text, not_checked (audio), unavailable",
 )
 budget_stops = meter.create_counter(
     "wizard.agent.budget_stops",
@@ -182,7 +182,16 @@ _PRIMED = {
     ],
     "uploads_scanned": [{"result": r} for r in ("clean", "refused", "unavailable")],
     "uploads_content_checked": [
-        {"result": r} for r in ("allowed", "refused", "too_large", "not_checked", "unavailable")
+        {"result": r}
+        for r in (
+            "allowed",
+            "refused",
+            "too_large",
+            "uncheckable",
+            "no_text",
+            "not_checked",
+            "unavailable",
+        )
     ],
     "session_deletes": [
         {"reason": r, "outcome": o}

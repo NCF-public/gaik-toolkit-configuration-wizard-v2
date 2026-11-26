@@ -34,6 +34,8 @@ class FakeService:
         self.texts: list[str] = []
         self.images: list[bytes] = []
         self.keys: list[str] = []
+        #: "ok", "empty" (an answer that grades nothing) or "busy_once" (one 429 first).
+        self.answer = "ok"
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -42,6 +44,13 @@ class FakeService:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if outer.answer == "busy_once":
+                    outer.answer = "ok"
+                    self.send_response(429)
+                    self.send_header("Retry-After", "0")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 outer.keys.append(self.headers.get("Ocp-Apim-Subscription-Key", ""))
                 if "/contentsafety/text:analyze" in self.path:
                     outer.texts.append(body["text"])
@@ -59,6 +68,8 @@ class FakeService:
                         for c in content_safety.CATEGORIES
                     ]
                 }
+                if outer.answer == "empty":
+                    answer = {"categoriesAnalysis": []}
                 data = json.dumps(answer).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -230,23 +241,99 @@ def test_an_image_is_sent_and_one_graded_high_is_refused(service):
         _check("png", _png(300, 200))
 
 
-@pytest.mark.parametrize(("size", "limit"), [((4000, 3000), "max"), ((20, 30), "min")])
-def test_an_image_is_scaled_into_the_services_limits(service, size, limit):
+@pytest.mark.parametrize("size", [(4000, 3000), (20, 30)])
+def test_an_image_is_scaled_into_the_services_limits(service, size):
     from PIL import Image
 
     _check("png", _png(*size))
     with Image.open(io.BytesIO(service.images[0])) as sent:
-        if limit == "max":
-            assert max(sent.size) <= content_safety.IMAGE_MAX_SIDE
-        else:
-            assert min(sent.size) >= content_safety.IMAGE_MIN_SIDE
+        assert max(sent.size) <= content_safety.IMAGE_MAX_SIDE
+        assert min(sent.size) >= content_safety.IMAGE_MIN_SIDE
     assert len(service.images[0]) <= content_safety.IMAGE_MAX_BYTES
 
 
-def test_an_image_that_cannot_be_opened_is_refused(service):
-    with pytest.raises(content_safety.RefusedContentError):
+def test_an_image_that_cannot_be_opened_is_refused_as_not_checkable(service):
+    with pytest.raises(content_safety.RefusedContentError) as raised:
         _check("png", b"\x89PNG\r\n\x1a\nnot really")
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
     assert service.images == []
+
+
+def _gif(frames: int) -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    images = [
+        Image.new("RGB", (80, 80), ((i * 37) % 256, (i * 91) % 256, (i * 53) % 256))
+        for i in range(frames)
+    ]
+    images[0].save(out, format="GIF", save_all=True, append_images=images[1:], duration=50)
+    return out.getvalue()
+
+
+def test_every_frame_of_an_animation_is_checked_and_too_many_frames_are_refused(service):
+    _check("gif", _gif(3))
+    assert len(service.images) == 3
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("gif", _gif(content_safety.MAX_FRAMES + 1))
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+    assert len(service.images) == 3
+
+
+def test_a_narrow_image_is_padded_into_the_limits_not_stretched(service):
+    from PIL import Image
+
+    _check("png", _png(20, 4000))
+    with Image.open(io.BytesIO(service.images[0])) as sent:
+        assert min(sent.size) >= content_safety.IMAGE_MIN_SIDE
+        assert max(sent.size) <= content_safety.IMAGE_MAX_SIDE
+
+
+def test_a_document_that_cannot_be_read_is_refused_not_passed(service):
+    broken = _zip({"[Content_Types].xml": b"<Types/>", "word/document.xml": b"<w:document"})
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("docx", broken)
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+    with pytest.raises(content_safety.RefusedContentError):
+        _check("xlsx", b"PK not a zip")
+    assert service.texts == []
+
+
+def test_a_pdf_is_refused_when_no_pdf_reader_is_installed(service, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_pymupdf(name, *args, **kwargs):
+        if name == "pymupdf":
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_pymupdf)
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("pdf", b"%PDF-1.7\n%%EOF\n")
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+
+
+def test_words_split_across_runs_reach_the_service_whole(service):
+    word = (
+        b'<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>zebra</w:t></w:r>'
+        b"<w:r><w:t>crossing</w:t></w:r></w:p><w:p><w:r><w:t>next</w:t></w:r></w:p></w:body></w:document>"
+    )
+    _check("docx", _zip({"[Content_Types].xml": b"<Types/>", "word/document.xml": word}))
+    assert service.texts == [f"{MARKER} next"]
+
+
+def test_an_answer_that_grades_nothing_is_no_verdict(service):
+    service.answer = "empty"
+    with pytest.raises(content_safety.ContentCheckUnavailableError):
+        _check("txt", b"plain notes\n")
+
+
+def test_a_busy_answer_is_asked_again_once(service):
+    service.answer = "busy_once"
+    _check("txt", b"plain notes\n")
+    assert service.texts == ["plain notes"]
 
 
 # ---------------------------------------------------------------- what is not checked, outages
