@@ -16,7 +16,8 @@ What is checked:
 
 While the check is required, a file is refused rather than stored unchecked
 when its text cannot be read (a damaged document, a part too large to read, no
-PDF reader), when it has more text than ``MAX_TEXT_CHARS`` or more frames than
+PDF reader), when it has more text than ``max_text_chars`` (default 1,000,000
+characters, not counting numbers and punctuation) or more frames than
 ``MAX_FRAMES``, as the malware scanner refuses a file it cannot check fully. A
 document that is read and has no text passes.
 
@@ -37,6 +38,8 @@ Settings:
   gauge.
 - ``WIZARD_CONTENT_SAFETY_BLOCK_AT``: the lowest severity refused, 2, 4 or 6
   (default 4: medium and high are refused, as the provider's default filter).
+- ``WIZARD_CONTENT_SAFETY_MAX_CHARS``: the most text checked in one file
+  (default 1,000,000; at least 10,000). Each 10,000 characters is one request.
 
 What is logged and counted is the result and the category with its severity,
 never the file's name or content.
@@ -68,8 +71,9 @@ CATEGORIES = ("Hate", "Sexual", "Violence", "SelfHarm")
 DEFAULT_BLOCK_AT = 4
 #: One text request takes at most this many characters (the service's limit).
 TEXT_PIECE_CHARS = 10_000
-#: More text than this is not checked piece by piece: the file is refused.
-MAX_TEXT_CHARS = 300_000
+#: More text than this (``WIZARD_CONTENT_SAFETY_MAX_CHARS``) is not checked piece
+#: by piece: the file is refused. Numbers and punctuation are not counted.
+MAX_TEXT_CHARS = 1_000_000
 #: The image analysis takes at most 4 MB and 50 to 2,048 pixels a side.
 IMAGE_MAX_BYTES = 4 * 1024 * 1024
 IMAGE_MIN_SIDE = 50
@@ -158,6 +162,15 @@ def enabled() -> bool:
     return mode() == "required"
 
 
+def max_text_chars() -> int:
+    raw = os.getenv("WIZARD_CONTENT_SAFETY_MAX_CHARS", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return MAX_TEXT_CHARS
+    return value if value >= TEXT_PIECE_CHARS else MAX_TEXT_CHARS
+
+
 def block_at() -> int:
     raw = os.getenv("WIZARD_CONTENT_SAFETY_BLOCK_AT", "").strip()
     try:
@@ -221,6 +234,9 @@ def images_for_analysis(data: bytes) -> list[bytes]:
                 raise _UnreadableError("too many frames")
             out = []
             for frame in ImageSequence.Iterator(opened):
+                # Each frame's own size, before its pixels are decoded (a TIFF's pages differ).
+                if frame.width * frame.height > MAX_IMAGE_PIXELS:
+                    raise _UnreadableError("too many pixels")
                 # Shrunk before it is converted, so a large image is never held at full size twice.
                 copy = frame.copy()
                 if max(copy.size) > IMAGE_MAX_SIDE:
@@ -236,57 +252,105 @@ def images_for_analysis(data: bytes) -> list[bytes]:
 # ---------------------------------------------------------------- documents
 
 
-#: The parts of an office file whose text a person or a model reads.
-_TEXT_PARTS = {
-    "docx": re.compile(
-        r"^word/(?!(styles|settings|fontTable|webSettings|numbering|theme/|_rels/|glossary/))[^/]+(/[^/]+)*\.xml$"
-    ),
-    "xlsx": re.compile(
-        r"^xl/(sharedStrings|worksheets/[^/]+|comments[^/]*|charts/[^/]+|drawings/[^/]+)\.xml$"
-    ),
-}
+#: Office files (ZIP packages) read here: every XML part wherever it sits, as
+#: Word and Excel find their parts through the package's relationships, not by
+#: name; only the parts that hold no text a person reads are skipped.
+_OFFICE_KINDS = frozenset({"docx", "xlsx"})
+_SKIPPED_PARTS = re.compile(
+    r"(^\[Content_Types\]\.xml$|(^|/)_rels/|\.rels$|(^|/)(styles|stylesWithEffects|theme\d*|settings"
+    r"|webSettings|fontTable|numbering|calcChain|app|core|custom)\.xml$|(^|/)theme/)",
+    re.IGNORECASE,
+)
 #: Elements that end a word: a paragraph, a table cell, a shared string, a row.
 _BREAKS = re.compile(r"}(p|tc|si|c|row|br|tab|cr)$")
-#: The XML one part may decompress to; a larger part cannot be read here.
+#: The XML one part, and all parts read, may decompress to; larger cannot be read here.
 _MAX_PART_BYTES = 20 * 1024 * 1024
+_MAX_PARTS_BYTES = 100 * 1024 * 1024
+
+
+_HAS_LETTER = re.compile(r"[^\W\d_]")
+
+
+def decode_text(data: bytes) -> str:
+    """A text file's characters: UTF-8 or UTF-16 by BOM, UTF-16 by its zero bytes,
+    else UTF-8, else cp1252 (as the parsers read it)."""
+    for bom, codec in (
+        (b"\xef\xbb\xbf", "utf-8-sig"),
+        (b"\xff\xfe", "utf-16"),
+        (b"\xfe\xff", "utf-16"),
+    ):
+        if data.startswith(bom):
+            return data.decode(codec, errors="replace")
+    head = data[:4096]
+    if head and head.count(0) * 4 >= len(head):
+        even, odd = head[0::2].count(0), head[1::2].count(0)
+        return data.decode("utf-16-be" if even > odd else "utf-16-le", errors="replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
 
 
 class _Text:
-    """Text gathered up to ``MAX_TEXT_CHARS``; one more character raises ``_TooMuchTextError``."""
+    """Text gathered for the check.
+
+    Raises ``_TooMuchTextError`` once the letters pass the limit
+    (``max_text_chars``), and ``value`` raises it when the text kept for the
+    check is longer than the limit."""
 
     def __init__(self) -> None:
         self.parts: list[str] = []
         self.size = 0
+        self.limit = max_text_chars()
 
     def add(self, text: str) -> None:
         if not text:
             return
-        self.size += len(text)
-        if (
-            self.size > MAX_TEXT_CHARS * 2
-        ):  # whitespace is folded later; well past the limit already
+        self.size += sum(1 for c in text if c.isalpha())
+        if self.size > self.limit:
             raise _TooMuchTextError
         self.parts.append(text)
 
+    def space(self) -> None:
+        """A word ends here; nothing is added after whitespace already."""
+        if self.parts and not self.parts[-1][-1:].isspace():
+            self.parts.append(" ")
+
     def value(self) -> str:
-        # Parts join as written; the readers add a space where a word ends.
-        text = " ".join("".join(self.parts).split())
-        if len(text) > MAX_TEXT_CHARS:
+        # Parts join as written; the readers add a space where a word ends. A
+        # token with no letter in it (a number, a date, a price, punctuation)
+        # cannot carry what the check looks for, and a spreadsheet is mostly them.
+        text = " ".join(t for t in "".join(self.parts).split() if _HAS_LETTER.search(t))
+        if len(text) > self.limit:
             raise _TooMuchTextError
         return text
 
 
 def _xml_text(blob: bytes, out: _Text) -> None:
-    """The text of one XML part, runs within a paragraph joined as written."""
+    """The text of one XML part, runs within a paragraph joined as written.
+
+    An element's text and tail are read when it closes (text in mixed content
+    may come after its children's, which does not matter to a classifier); a
+    closed element is then removed from its parent, so the tree never grows."""
+    stack: list[ElementTree.Element] = []
     try:
         for event, node in ElementTree.iterparse(io.BytesIO(blob), events=("start", "end")):
             if event == "start":
+                stack.append(node)
                 continue
-            if node.text and len(node) == 0:
+            stack.pop()
+            # The text is complete once the element has closed; its children were
+            # read (and removed) already, so only the element's own text is left.
+            if node.text:
                 out.add(node.text)
             if _BREAKS.search(node.tag):
-                out.add(" ")
+                out.space()
+            tail = node.tail
             node.clear()
+            if stack:
+                stack[-1].remove(node)
+            if tail:
+                out.add(tail)
     except ElementTree.ParseError as exc:
         raise _UnreadableError("a part is not XML") from exc
 
@@ -298,19 +362,25 @@ def document_text(kind: str, data: bytes) -> str:
     past ``MAX_TEXT_CHARS``."""
     out = _Text()
     if kind in ("txt", "md", "csv", "json"):
-        out.add(data.decode("utf-8", errors="replace"))
+        out.add(decode_text(data))
         return out.value()
-    if kind in _TEXT_PARTS:
-        pattern = _TEXT_PARTS[kind]
+    if kind in _OFFICE_KINDS:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                total = 0
                 for info in archive.infolist():
-                    if not pattern.match(info.filename):
+                    name = info.filename
+                    if (
+                        info.is_dir()
+                        or not name.lower().endswith(".xml")
+                        or _SKIPPED_PARTS.search(name)
+                    ):
                         continue
-                    if info.file_size > _MAX_PART_BYTES:
+                    total += info.file_size
+                    if info.file_size > _MAX_PART_BYTES or total > _MAX_PARTS_BYTES:
                         raise _UnreadableError("a part is too large to read")
                     _xml_text(archive.read(info), out)
-                    out.add(" ")
+                    out.space()
         except (zipfile.BadZipFile, OSError, ValueError, KeyError, NotImplementedError) as exc:
             raise _UnreadableError(type(exc).__name__) from exc
         return out.value()
@@ -323,7 +393,7 @@ def document_text(kind: str, data: bytes) -> str:
             with pymupdf.open(stream=data, filetype="pdf") as pdf:
                 for page in pdf:
                     out.add(page.get_text())
-                    out.add(" ")
+                    out.space()
         except _TooMuchTextError:
             raise
         except Exception as exc:  # noqa: BLE001 - any file PyMuPDF cannot read
@@ -389,22 +459,39 @@ def verdict(result: object) -> tuple[str, int]:
         severity = item.get("severity")
         if not isinstance(severity, int) or isinstance(severity, bool):
             raise ValueError("a severity is not a number")
-        graded[str(item.get("category"))] = severity
+        name = str(item.get("category"))
+        graded[name] = max(severity, graded.get(name, 0))
     if not set(CATEGORIES) <= set(graded):
         raise ValueError("a category is missing")
     category = max(CATEGORIES, key=lambda c: graded[c])
     return category, graded[category]
 
 
-async def _analyse(path: str, body: dict) -> tuple[str, int]:
+_slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+def _slot() -> asyncio.Semaphore:
+    """The requests in flight on this event loop, as many as the pool has threads."""
     loop = asyncio.get_running_loop()
-    try:
-        result = await asyncio.wait_for(
-            loop.run_in_executor(_requests, _post, path, body), REQUEST_TIMEOUT_SECONDS * 2 + 10
-        )
-        return verdict(result)
-    except (TimeoutError, OSError, http.client.HTTPException, ValueError) as exc:
-        raise ContentCheckUnavailableError("the content check gave no verdict") from exc
+    if loop not in _slots:
+        _slots[loop] = asyncio.Semaphore(PARALLEL_REQUESTS)
+    return _slots[loop]
+
+
+async def _analyse(path: str, item: object, make_body) -> tuple[str, int]:
+    loop = asyncio.get_running_loop()
+    # The timer starts once a thread is free, so a queue of other uploads'
+    # requests does not run it down.
+    async with _slot():
+        try:
+            # The body (an image's base64) is built only now, one at a time per slot.
+            body = make_body(item)
+            result = await asyncio.wait_for(
+                loop.run_in_executor(_requests, _post, path, body), REQUEST_TIMEOUT_SECONDS * 2 + 10
+            )
+            return verdict(result)
+        except (TimeoutError, OSError, http.client.HTTPException, ValueError) as exc:
+            raise ContentCheckUnavailableError("the content check gave no verdict") from exc
 
 
 def _text_body(piece: str) -> dict:
@@ -419,9 +506,15 @@ def _image_body(image: bytes) -> dict:
     }
 
 
-async def _worst(path: str, bodies: list[dict]) -> tuple[str, int]:
+async def _worst(path: str, items: list, make_body) -> tuple[str, int]:
+    """The highest grade over all requests; the first failure cancels the rest."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(_analyse(path, i, make_body)) for i in items]
+    except* ContentCheckUnavailableError as failed:
+        raise failed.exceptions[0] from None
     found = ("", 0)
-    for category, severity in await asyncio.gather(*(_analyse(path, b) for b in bodies)):
+    for category, severity in (t.result() for t in tasks):
         if severity > found[1]:
             found = (category, severity)
     return found
@@ -447,13 +540,13 @@ async def check_upload(kind: str, data: bytes) -> None:
     try:
         if kind in IMAGE_KINDS:
             frames = await asyncio.to_thread(images_for_analysis, data)
-            category, severity = await _worst("image:analyze", [_image_body(f) for f in frames])
+            category, severity = await _worst("image:analyze", frames, _image_body)
         else:
             text = await asyncio.to_thread(document_text, kind, data)
             if not text:
                 ops_metrics.uploads_content_checked.add(1, {"result": "no_text"})
                 return
-            category, severity = await _worst("text:analyze", [_text_body(p) for p in pieces(text)])
+            category, severity = await _worst("text:analyze", pieces(text), _text_body)
     except _TooMuchTextError as exc:
         ops_metrics.uploads_content_checked.add(1, {"result": "too_large"})
         raise RefusedContentError(TOO_LARGE_MESSAGE, "too_large", 0) from exc

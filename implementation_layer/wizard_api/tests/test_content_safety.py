@@ -341,6 +341,70 @@ def test_a_busy_answer_is_asked_again_once(service):
     assert service.texts == ["plain notes"]
 
 
+def test_a_utf16_text_file_is_read_as_its_characters(service):
+    service.text_severity = 4
+    for data in (f"notes {MARKER}".encode("utf-16"), f"notes {MARKER}".encode("utf-16-le")):
+        with pytest.raises(content_safety.RefusedContentError):
+            _check("csv", data)
+    assert all("\x00" not in t for t in service.texts)
+
+
+def test_numbers_and_punctuation_are_not_sent_or_counted(service, monkeypatch):
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_MAX_CHARS", "10000")
+    rows = "\n".join(f"{i},{i * 3.5:.2f},2026-11-{i % 28 + 1:02d}" for i in range(20_000))
+    _check("csv", f"id,price,date\n{rows}\n".encode())
+    assert service.texts == ["id,price,date"]
+
+
+def test_the_text_limit_is_a_setting(service, monkeypatch):
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_MAX_CHARS", "10000")
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("txt", ("word " * 3_000).encode())
+    assert str(raised.value) == content_safety.TOO_LARGE_MESSAGE
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_MAX_CHARS", "5")  # below one piece: the default
+    assert content_safety.max_text_chars() == content_safety.MAX_TEXT_CHARS
+
+
+MIXED_XML = f'<w:document xmlns:w="w"><w:t>alpha<w:x/>{MARKER}</w:t></w:document>'.encode()
+
+
+def test_an_office_part_is_read_wherever_it_sits_and_mixed_content_too(service):
+    service.text_severity = 4
+    relocated = _zip(
+        {
+            "[Content_Types].xml": b"<Types/>",
+            "word/document.xml": b'<w:document xmlns:w="w"/>',
+            "custom/main.xml": MIXED_XML,
+            "word/styles.xml": b"<w:styles/>",
+        }
+    )
+    with pytest.raises(content_safety.RefusedContentError):
+        _check("docx", relocated)
+
+
+def test_every_frame_is_held_to_the_pixel_limit(service, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(content_safety, "MAX_IMAGE_PIXELS", 100 * 100)
+    out = io.BytesIO()
+    Image.new("RGB", (60, 60)).save(
+        out, format="TIFF", save_all=True, append_images=[Image.new("RGB", (200, 200))]
+    )
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("tiff", out.getvalue())
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+
+
+def test_a_category_given_twice_counts_at_its_highest():
+    answer = {
+        "categoriesAnalysis": [{"category": c, "severity": 0} for c in content_safety.CATEGORIES]
+    }
+    answer["categoriesAnalysis"].insert(0, {"category": "Hate", "severity": 6})
+    assert content_safety.verdict(answer) == ("Hate", 6)
+    with pytest.raises(ValueError):
+        content_safety.verdict({"categoriesAnalysis": [{"category": "Hate", "severity": True}]})
+
+
 # ---------------------------------------------------------------- what is not checked, outages
 
 
