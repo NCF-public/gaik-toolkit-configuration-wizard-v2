@@ -192,6 +192,11 @@ def test_a_note_is_at_most_1000_characters(client, db_session, service):
     reference = _refuse(client, url)["reference"]
     res = _appeal(client, _sid(url), reference, note="x" * 1001)
     assert res.status_code == 422
+    # A form sends line breaks as CRLF; they count as one character each.
+    ok = _appeal(client, _sid(url), reference, note="ab\r\n" * 333 + "x")
+    assert ok.status_code == 201, ok.text
+    db_session.expire_all()
+    assert len(db_session.get(UploadRefusal, uuid.UUID(reference)).appeal_note) == 1000
 
 
 @requires_postgres

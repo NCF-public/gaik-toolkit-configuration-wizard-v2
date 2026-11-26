@@ -3063,7 +3063,9 @@ async def appeal_upload_refusal(
     session_id: uuid.UUID,
     reference: str,
     file: UploadFile = File(...),
-    note: str = Form(default="", max_length=1000),
+    # Twice the stored limit: a form sends each line break as CRLF, and the
+    # note is measured once they are LF (below).
+    note: str = Form(default="", max_length=2000),
     db: Session = Depends(get_db),
 ) -> dict:
     """Ask a person to review an upload the content check refused.
@@ -3073,11 +3075,18 @@ async def appeal_upload_refusal(
     outside every session folder, for at most 14 days (``upload_refusals``).
     One appeal per refusal, a few a day per user; a 503 ``review_full`` while
     the review folder is near its limit, and the refusal can be sent later."""
+    from wizard_api.models.upload_refusal import MAX_APPEAL_NOTE_CHARS
     from wizard_api.services import malware_scan, poc_service, upload_refusals
 
     row = upload_refusals.find(db, reference, session_id)
     if row is None:
         raise HTTPException(status_code=404, detail="refusal not found")
+    if len(note.replace("\r\n", "\n")) > MAX_APPEAL_NOTE_CHARS:
+        raise api_error(
+            422,
+            "appeal_note_too_long",
+            f"the note is longer than {MAX_APPEAL_NOTE_CHARS} characters",
+        )
     try:
         data = await poc_service.read_upload(file)
         # Turned away before the scan when it would be anyway (taken already,
