@@ -149,7 +149,12 @@ def test_the_refusal_messages_keep_the_words_the_web_app_reads():
     # lib/case-error.ts words a refusal by these phrases (case-error.test.ts).
     assert "terms of use" in content_safety.REFUSED_MESSAGE
     assert "too large" in content_safety.TOO_LARGE_MESSAGE
-    for message in (content_safety.REFUSED_MESSAGE, content_safety.TOO_LARGE_MESSAGE):
+    assert "too complex" in content_safety.UNCHECKABLE_MESSAGE
+    for message in (
+        content_safety.REFUSED_MESSAGE,
+        content_safety.TOO_LARGE_MESSAGE,
+        content_safety.UNCHECKABLE_MESSAGE,
+    ):
         assert not any(c.lower() in message.lower() for c in content_safety.CATEGORIES)
 
 
