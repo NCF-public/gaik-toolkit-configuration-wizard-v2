@@ -1,0 +1,57 @@
+# Upload content check
+
+After the malware check ([SCANNER.md](SCANNER.md)), the api can ask Azure AI
+Content Safety whether an uploaded image or document is allowed under the terms
+of use (`services/content_safety.py`). The service grades four categories (hate,
+sexual content, violence, self-harm) 0, 2, 4 or 6. A file graded at or above the
+block level in any of them is refused with `422 input_unsafe` and never written,
+so it does not reach the agent, the sandbox run or a model. The refusal names no
+category; the api log has the category and severity, never the file's name or
+content.
+
+## What is checked
+
+| Upload | How |
+|---|---|
+| PNG, JPEG, GIF, WebP, TIFF | Image analysis. A copy is scaled into the service's limits (50 to 2,048 pixels a side, at most 4 MB); the stored file is the original. |
+| PDF, DOCX, XLSX, TXT, MD, CSV, JSON | Text analysis of the file's text, in pieces of at most 10,000 characters. A file with more than 300,000 characters of text is refused as too large to check fully. |
+| WAV, MP3, M4A | Not checked: the service takes no audio. |
+
+Images inside a PDF or an office file, and a PDF whose text cannot be read, are
+not checked here either. Those, and audio, still meet the model provider's own
+content filter when they reach a model.
+
+## Settings
+
+| Variable | Value |
+|---|---|
+| `WIZARD_CONTENT_SAFETY_ENDPOINT` | The Content Safety resource, `https://<name>.cognitiveservices.azure.com`. |
+| `WIZARD_CONTENT_SAFETY_KEY` | Its key, from a Secret. |
+| `WIZARD_CONTENT_SAFETY` | `required` or `off`. Unset: `required` when an endpoint is set, `off` otherwise. |
+| `WIZARD_CONTENT_SAFETY_BLOCK_AT` | The lowest severity refused: `2`, `4` (default, medium and high) or `6`. |
+
+## Fails closed
+
+With the check required, an upload is refused with `503 scanner_unavailable`
+and nothing is stored when the service does not answer, times out (20 s a
+request) or returns something that is not a verdict. The
+`wizard_config_content_safety` gauge is 1 while the check is required, and
+`wizard_uploads_content_checked` counts the results (`allowed`, `refused`,
+`too_large`, `not_checked`, `unavailable`).
+
+## Deploy
+
+1. Create a Content Safety resource in an EU region (for example Sweden Central)
+   and note its endpoint and a key.
+2. Put the key in a Secret and point the api at it:
+
+```bash
+oc create secret generic wizard-v2-content-safety -n <project> --from-literal=key=<key>
+oc set env deployment/wizard-v2-s4-api -c wizard-v2-s4-api \
+  WIZARD_CONTENT_SAFETY_ENDPOINT=https://<name>.cognitiveservices.azure.com \
+  --from=secret/wizard-v2-content-safety --prefix=WIZARD_CONTENT_SAFETY_ --keys=key
+```
+
+The second command sets `WIZARD_CONTENT_SAFETY_KEY` from the Secret. Set the
+variables with `oc set env`, not by applying `deployment-api.yaml`. Each upload
+then costs one image request, or one text request per 10,000 characters.

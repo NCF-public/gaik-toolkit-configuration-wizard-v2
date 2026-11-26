@@ -40,8 +40,10 @@ function detailMessage(detail: unknown): string {
   return detail && typeof detail === "object" ? String((detail as { message?: unknown }).message ?? "") : "";
 }
 
-/** The api gives input_unsafe for the malware check and for a document's own content. */
+/** The api gives input_unsafe for the malware check, for a document's own
+ * content (macros, PDF actions) and for the content check (terms of use). */
 function unsafeText(message: string, s: CaseStrings): string {
+  if (message.includes("terms of use")) return s.errors.contentRefused;
   if (message.includes("macros")) return s.errors.macros;
   if (message.includes("encrypted") || message.includes("password")) return s.errors.encrypted;
   if (message.includes("too complex") || message.includes("too large") || message.includes("damaged")) {

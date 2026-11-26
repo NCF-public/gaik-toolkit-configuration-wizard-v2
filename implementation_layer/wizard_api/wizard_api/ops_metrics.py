@@ -74,6 +74,11 @@ uploads_scanned = meter.create_counter(
     "wizard.uploads.scanned",
     description="Uploaded files by malware check result: clean, refused, unavailable",
 )
+uploads_content_checked = meter.create_counter(
+    "wizard.uploads.content_checked",
+    description="Uploaded files by content check result: allowed, refused, too_large, "
+    "not_checked, unavailable",
+)
 budget_stops = meter.create_counter(
     "wizard.agent.budget_stops",
     description="Chat turns the agent ended at its budget, by limit: agent "
@@ -176,6 +181,9 @@ _PRIMED = {
         )
     ],
     "uploads_scanned": [{"result": r} for r in ("clean", "refused", "unavailable")],
+    "uploads_content_checked": [
+        {"result": r} for r in ("allowed", "refused", "too_large", "not_checked", "unavailable")
+    ],
     "session_deletes": [
         {"reason": r, "outcome": o}
         for r in ("owner", "data-subject-request", "owner-left", "retention", "other")
@@ -519,6 +527,12 @@ def _scanner_state() -> dict[str, float]:
 _scanner = _Cached(_scanner_state, seconds=lambda: 60)
 
 
+def _content_safety() -> Iterable[tuple[float | None, dict]]:
+    from wizard_api.services import content_safety
+
+    yield (1.0 if content_safety.enabled() else 0.0), {}
+
+
 def _malware_scan() -> Iterable[tuple[float | None, dict]]:
     from wizard_api.services import malware_scan
 
@@ -583,6 +597,11 @@ _GAUGES = [
         _shared_runner_key,
     ),
     ("wizard.config.malware_scan", "1 while uploads must pass the malware check", _malware_scan),
+    (
+        "wizard.config.content_safety",
+        "1 while uploads must pass the content check",
+        _content_safety,
+    ),
     ("wizard.malware_scanner.up", "1 while the malware scanner answers", _scanner_up),
     (
         "wizard.malware_scanner.signatures_age",

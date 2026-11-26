@@ -2994,7 +2994,7 @@ async def upload_poc_input(
     Only that directory: the package root holds ``run_poc.py``, the file the Job
     executes, and an upload must never be able to become it.
     """
-    from wizard_api.services import input_content, malware_scan, poc_service
+    from wizard_api.services import content_safety, input_content, malware_scan, poc_service
     from wizard_api.services.artifact_sync import read_draft_blueprint
 
     session = session_service.get_session(db, session_id)
@@ -3016,16 +3016,25 @@ async def upload_poc_input(
         # An image is stored without the text its file carries besides the
         # pixels, so neither the agent nor the PoC's model reads that text.
         data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
+        # Then what the file shows or says: a file the terms of use do not
+        # allow, or one that could not be checked, is never written.
+        await content_safety.check_upload(kind, data)
         name = poc_service.save_sample_input(poc, file.filename or "", data)
     # Both name the user's own file and the limit it broke.
     except poc_service.InputTooLargeError as exc:
         raise api_error(413, "input_too_large", str(exc)) from exc
     except input_content.UnsupportedInputError as exc:
         raise api_error(415, "input_type_not_accepted", str(exc)) from exc
-    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
+    except (
+        malware_scan.UnsafeInputError,
+        input_content.UnsafeContentError,
+        content_safety.RefusedContentError,
+    ) as exc:
         raise api_error(422, "input_unsafe", str(exc)) from exc
     except malware_scan.ScannerUnavailableError as exc:
-        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+        raise api_error(
+            503, "scanner_unavailable", content_safety.unavailable_message(exc)
+        ) from exc
     except poc_service.InputRejectedError as exc:
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 

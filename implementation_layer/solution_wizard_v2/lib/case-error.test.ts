@@ -101,6 +101,15 @@ describe("refusals from the malware check and a document's own content", () => {
     ["PDF files that contain JavaScript are not accepted", fi.errors.activeContent],
     ["password-protected or encrypted files are not accepted; upload an unprotected copy", fi.errors.encrypted],
     ["the PDF is too complex to be checked", fi.errors.uncheckable],
+    // content_safety.REFUSED_MESSAGE and TOO_LARGE_MESSAGE (test_content_safety keeps their words).
+    [
+      "the file's content is not accepted under the terms of use, so the upload was not stored",
+      fi.errors.contentRefused,
+    ],
+    [
+      "the file's text is too large to check fully, so the upload was not stored; split it into smaller files",
+      fi.errors.uncheckable,
+    ],
   ])("says %s in the page's language", (message, expected) => {
     expect(caseErrorText(422, refusal("input_unsafe", message), fi, BUSY)).toBe(expected);
   });
