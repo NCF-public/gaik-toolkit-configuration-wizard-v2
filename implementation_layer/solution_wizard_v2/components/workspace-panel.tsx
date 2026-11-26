@@ -119,6 +119,13 @@ import { composeEnv, envLayout, hasEnvValues, layoutVariables, type ExtraVariabl
 import { ENV_EXAMPLE_NAME, pocFileFrom, pocPathOf, type PocFileSaved } from "@/lib/poc-file";
 import { BlueprintModeBar } from "@/components/blueprint-mode-bar";
 import { Icon, type IconName } from "@/components/icons";
+import { UploadAppeals, UploadCheckNote } from "@/components/upload-appeal";
+import {
+  type RefusedUpload,
+  type UploadReviewStrings,
+  UPLOAD_REVIEW_STRINGS,
+  refusalReference,
+} from "@/lib/upload-review";
 
 const BpmnDiagramPanel = dynamic(
   () =>
@@ -826,6 +833,8 @@ export function WorkspacePanel({
   targetOutputSpec = null,
   extractionProposal = null,
   initialTab,
+  contentCheck = false,
+  uploadReview = UPLOAD_REVIEW_STRINGS.fi,
   t,
 }: {
   sessionId: string;
@@ -860,6 +869,9 @@ export function WorkspacePanel({
   extractionProposal?: ExtractionProposal | null;
   /** The tab to open on (?tab=), e.g. "poc" when coming back from the case view. */
   initialTab?: Tab;
+  /** Whether the api checks uploads for harmful content (its /health), and the words for it. */
+  contentCheck?: boolean;
+  uploadReview?: UploadReviewStrings;
   t: Dict;
 }) {
   // Työnkulku is a tab only once the diagram exists, and the PoC opens only
@@ -1087,6 +1099,8 @@ export function WorkspacePanel({
   const [pocInputsRead, setPocInputsRead] = useState(false);
   const [inputBusy, setInputBusy] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
+  // Test files the content check refused, each with the reference a review is asked by.
+  const [refusedInputs, setRefusedInputs] = useState<RefusedUpload[]>([]);
   // What the API removed from an image's file as it stored it (EXIF, XMP, ...).
   const [inputNotice, setInputNotice] = useState<string | null>(null);
   const [runRecorded, setRunRecorded] = useState(hasSuccessfulRun);
@@ -1822,6 +1836,13 @@ export function WorkspacePanel({
           });
           const body = await res.json().catch(() => ({}));
           if (!res.ok) {
+            const reference = refusalReference(body);
+            if (reference) {
+              setRefusedInputs((prev) => [
+                ...prev.filter((r) => r.reference !== reference),
+                { reference, name: file.name, file },
+              ]);
+            }
             const msg = formatPocUploadError(
               res.status,
               body,
@@ -2463,7 +2484,15 @@ export function WorkspacePanel({
       testId="poc-inputs"
       status={
         pocGenerated ? (
-          <span data-testid="poc-input-reminder">{t.pocInputReminder}</span>
+          <span data-testid="poc-input-reminder">
+            {t.pocInputReminder}
+            {contentCheck && (
+              <>
+                {" "}
+                <UploadCheckNote s={uploadReview} />
+              </>
+            )}
+          </span>
         ) : (
           t.pocNeedsPackage
         )
@@ -2636,6 +2665,11 @@ export function WorkspacePanel({
         <p className="border-t border-border px-4 py-2 text-xs text-danger-text" role="alert">
           {inputError}
         </p>
+      )}
+      {refusedInputs.length > 0 && (
+        <div className="border-t border-border px-4 pb-2">
+          <UploadAppeals sessionId={sessionId} refused={refusedInputs} s={uploadReview} />
+        </div>
       )}
       {/* Beside an error too: in a batch one file can be refused while another was cleaned. */}
       {inputNotice && (

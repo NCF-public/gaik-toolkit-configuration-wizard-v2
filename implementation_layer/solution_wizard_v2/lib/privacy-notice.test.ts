@@ -37,6 +37,19 @@ describe("privacy notice", () => {
     }
   });
 
+  it("says how uploads are checked only while the check is on, and never calls a file safe", () => {
+    for (const locale of ["fi", "en"] as const) {
+      expect(text(locale)).not.toContain("Content Safety");
+      const on = JSON.stringify(privacyNotice(locale, {}, { contentCheck: true }));
+      expect(on).toContain("Azure AI Content Safety");
+      expect(on).toContain("14");
+      expect(on.toLowerCase()).not.toMatch(/turvallinen|\bsafe\b/);
+    }
+    const shape = (locale: "fi" | "en") =>
+      privacyNotice(locale, {}, { contentCheck: true }).sections.map((s) => s.heading.length > 0);
+    expect(shape("fi")).toEqual(shape("en"));
+  });
+
   it("has the same sections in both languages", () => {
     const shape = (locale: "fi" | "en") =>
       privacyNotice(locale, {}).sections.map((s) => [Boolean(s.text), s.items?.length ?? 0]);

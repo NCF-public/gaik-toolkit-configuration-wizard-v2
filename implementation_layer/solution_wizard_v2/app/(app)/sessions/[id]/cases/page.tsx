@@ -5,6 +5,8 @@ import { LOCALES, dictionary, getI18n } from "@/lib/i18n";
 import { getSessionForUser } from "@/lib/session-access";
 import { shownSessionTitle } from "@/lib/session-title";
 import { CASE_STRINGS } from "@/lib/case-strings";
+import { UPLOAD_REVIEW_STRINGS } from "@/lib/upload-review";
+import { getContentCheckEnabled } from "@/lib/wizard-api-client";
 import { CaseWorkflow } from "@/components/case-workflow";
 import { SessionBar } from "@/components/session-bar";
 
@@ -16,6 +18,7 @@ export default async function CasesPage({ params }: { params: Promise<{ id: stri
   const session = user ? await getSessionForUser(id, user.email) : undefined;
   if (!session) notFound();
   const s = CASE_STRINGS[locale];
+  const contentCheck = await getContentCheckEnabled();
   // A session never named reads "Untitled session" above the solution's own
   // name; the blueprint's name stands in for it (lib/session-title).
   const title = shownSessionTitle(
@@ -44,6 +47,8 @@ export default async function CasesPage({ params }: { params: Promise<{ id: stri
             strings={s}
             dateLocale={locale === "fi" ? "fi-FI" : "en-GB"}
             busyMessage={t.pocRunBusy}
+            contentCheck={contentCheck}
+            uploadReview={UPLOAD_REVIEW_STRINGS[locale]}
           />
         </div>
       </main>

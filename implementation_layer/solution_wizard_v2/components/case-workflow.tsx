@@ -44,6 +44,8 @@ import { formatSize } from "@/lib/poc-run-output";
 import { FileIcon } from "./file-icon";
 import { GroundingNote, ResultFields } from "./result-value";
 import { Icon, type IconName } from "./icons";
+import { UploadAppeals, UploadCheckNote } from "./upload-appeal";
+import { type RefusedUpload, type UploadReviewStrings, refusalReference } from "@/lib/upload-review";
 
 type Props = {
   sessionId: string;
@@ -51,6 +53,9 @@ type Props = {
   dateLocale: string;
   /** The localized "sandbox is busy" text (lib/i18n pocRunBusy), shown for a 429. */
   busyMessage: string;
+  /** Whether the api checks uploads for harmful content (its /health), and the words for it. */
+  contentCheck?: boolean;
+  uploadReview: UploadReviewStrings;
 };
 
 /** `number` is the api's: a case keeps it when an earlier one is removed. */
@@ -139,7 +144,14 @@ function shortWhen(iso: string, locale: string): string {
     : at.toLocaleDateString(locale, { day: "numeric", month: "numeric" });
 }
 
-export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }: Props) {
+export function CaseWorkflow({
+  sessionId,
+  strings: s,
+  dateLocale,
+  busyMessage,
+  contentCheck = false,
+  uploadReview,
+}: Props) {
   const base = `/api/sessions/${sessionId}/cases`;
   const back = `/sessions/${sessionId}?tab=poc`;
   const router = useRouter();
@@ -697,6 +709,9 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
             act={act}
             problemOf={detailOf}
             changeInChat={changeInChat}
+            sessionId={sessionId}
+            contentCheck={contentCheck}
+            uploadReview={uploadReview}
             initialNote={carryNote?.caseId === current.id ? carryNote : undefined}
             initialUploadProblem={carryProblem?.caseId === current.id ? carryProblem.problem : undefined}
             reload={async () => {
@@ -736,6 +751,9 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
             act={act}
             problemOf={detailOf}
             changeInChat={changeInChat}
+            sessionId={sessionId}
+            contentCheck={contentCheck}
+            uploadReview={uploadReview}
             onFirstInput={createFirstCaseForInput}
             reload={async () => {
               await loadCases();
@@ -780,6 +798,10 @@ type ViewProps = {
   initialNote?: { taskId: string; note: string };
   initialUploadProblem?: string;
   reload: () => Promise<void>;
+  sessionId: string;
+  /** Whether uploads pass the api's content check; a refusal can then be sent for review. */
+  contentCheck: boolean;
+  uploadReview: UploadReviewStrings;
 };
 
 /**
@@ -982,6 +1004,13 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
   // A refused file is said here, under the buttons that added it: the page's
   // own error line is above the list, out of sight of the person at this box.
   const [uploadProblem, setUploadProblem] = useState<string | null>(p.initialUploadProblem ?? null);
+  // Files the content check refused, each with the reference a review is asked by.
+  const [refused, setRefused] = useState<RefusedUpload[]>([]);
+
+  async function noteRefusal(res: Response, name: string, file?: File) {
+    const reference = refusalReference(await res.clone().json().catch(() => null));
+    if (reference) setRefused((prev) => [...prev.filter((r) => r.reference !== reference), { reference, name, file }]);
+  }
 
   async function uploadToCase(targetBase: string, files: File[]): Promise<{ okCount: number; problem: string | null }> {
     let okCount = 0;
@@ -994,6 +1023,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
       if (res.ok) {
         okCount += 1;
       } else {
+        await noteRefusal(res, f.name, f);
         const line = `${f.name}: ${await p.problemOf(res)}`;
         problem = problem ? `${problem}\n${line}` : line;
       }
@@ -1035,6 +1065,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
         body: JSON.stringify({ filename, task: p.task.id }),
       });
       if (res.ok) return { okCount: 1, problem: null };
+      await noteRefusal(res, filename);
       return { okCount: 0, problem: `${filename}: ${await p.problemOf(res)}` };
     };
     try {
@@ -1301,9 +1332,11 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
             {uploadProblem}
           </p>
         )}
+        <UploadAppeals sessionId={p.sessionId} refused={refused} s={p.uploadReview} />
         <p className="mt-2 text-xs text-text-muted" data-testid="case-upload-reminder">
           {acceptedTypes && <span data-testid="case-accepted-types">{s.acceptedTypes}: {acceptedTypes}. </span>}
           {s.uploadReminder}
+          {p.contentCheck && <UploadCheckNote s={p.uploadReview} className="block" />}
           {/* Which files a task takes is the solution's, so another type is a
               change to ask the wizard for: its chat opens with the words begun. */}
           {acceptedTypes && (

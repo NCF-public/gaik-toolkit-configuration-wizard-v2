@@ -6,6 +6,8 @@ import { OpenChatButton } from "@/components/chat-dock";
 import { SessionChatDock } from "@/components/session-chat-dock";
 import { Icon } from "@/components/icons";
 import { WorkspacePanel } from "@/components/workspace-panel";
+import { UPLOAD_REVIEW_STRINGS } from "@/lib/upload-review";
+import { getContentCheckEnabled } from "@/lib/wizard-api-client";
 import { GateTimeline, type TimelineGuide } from "@/components/gate-timeline";
 import { SessionBar } from "@/components/session-bar";
 import { StepsDisclosure } from "@/components/steps-disclosure";
@@ -44,6 +46,8 @@ export default async function SessionPage({
   const session = user ? await getSessionForUser(id, user.email) : undefined;
 
   if (!session) notFound();
+  // Said where test files are added (lib/upload-review); kept for a minute.
+  const contentCheck = await getContentCheckEnabled();
 
   // Gate 1–4 on a gate step, 0 elsewhere.
   const gate = gateNumber(session.step) ?? 0;
@@ -415,6 +419,8 @@ export default async function SessionPage({
                 targetOutputSpec={session.targetOutputSpec ?? null}
                 extractionProposal={session.extractionProposal ?? null}
                 initialTab={parseTabParam(tab)}
+                contentCheck={contentCheck}
+                uploadReview={UPLOAD_REVIEW_STRINGS[locale]}
                 t={t}
               />
             )}

@@ -86,6 +86,52 @@ export async function getApiVersion(): Promise<string | null> {
   }
 }
 
+/** How long the api's content check setting is kept before it is asked again. */
+const CONTENT_CHECK_TTL_MS = 60_000;
+let contentCheckCache: { value: boolean; at: number } | null = null;
+
+/**
+ * Whether wizard_api checks uploaded images and documents for content the
+ * terms of use do not allow (`content_check` in its `/health`). Best-effort and
+ * kept for a minute: false when the api is unset, unreachable or slow, so a page
+ * never waits on it and says nothing it cannot back up.
+ */
+export async function getContentCheckEnabled(): Promise<boolean> {
+  if (contentCheckCache && Date.now() - contentCheckCache.at < CONTENT_CHECK_TTL_MS) {
+    return contentCheckCache.value;
+  }
+  const base = getWizardApiUrl();
+  if (!base) return false;
+  try {
+    const res = await fetch(`${base}/health`, { cache: "no-store", signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { content_check?: unknown };
+    const value = data.content_check === true;
+    contentCheckCache = { value, at: Date.now() };
+    return value;
+  } catch {
+    return false;
+  }
+}
+
+/** For tests: forget the cached setting. */
+export function forgetContentCheckSetting(): void {
+  contentCheckCache = null;
+}
+
+/**
+ * Ask a person to review an upload the content check refused: the note and
+ * the same file, relayed as multipart. Raw Response so the route can relay the
+ * api's refusal (409 already sent, 422 another file, 429 too many today).
+ */
+export async function apiAppealUploadRefusal(id: string, reference: string, form: FormData): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(
+    `${base}/sessions/${encodeURIComponent(id)}/upload-refusals/${encodeURIComponent(reference)}/appeal`,
+    { method: "POST", headers: await outgoingHeaders(), body: form, cache: "no-store" },
+  );
+}
+
 // --- Agent chat (#29 frontend half) -----------------------------------------
 //
 // The live V1 agent runs in wizard_api (#29, backend — owned by wizard_api).

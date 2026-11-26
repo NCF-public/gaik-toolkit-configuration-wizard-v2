@@ -34,6 +34,7 @@ export type AuditEvent =
   | "case.create"
   | "case.delete"
   | "case.input.upload"
+  | "upload.appeal"
   | "case.input.delete"
   | "case.submit"
   | "case.step"

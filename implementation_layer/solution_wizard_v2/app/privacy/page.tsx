@@ -2,10 +2,12 @@ import Link from "next/link";
 import { getI18n } from "@/lib/i18n";
 import { privacyNotice } from "@/lib/privacy-notice";
 import { LocaleSwitcher } from "@/components/locale-switcher";
+import { getContentCheckEnabled } from "@/lib/wizard-api-client";
 
 export default async function PrivacyPage() {
   const { locale } = await getI18n();
-  const notice = privacyNotice(locale);
+  // The paragraph on checking uploads only while the api checks them.
+  const notice = privacyNotice(locale, process.env, { contentCheck: await getContentCheckEnabled() });
 
   return (
     <main id="main-content" className="min-h-screen bg-app p-6">
