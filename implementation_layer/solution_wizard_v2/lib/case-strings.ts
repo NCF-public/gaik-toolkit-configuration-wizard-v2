@@ -45,6 +45,8 @@ const fi = {
     exists: "Samanniminen tiedosto on jo lisätty. Poista se ensin tai nimeä tiedosto uudelleen.",
     unsafe: "Tiedosto hylättiin haittaohjelmatarkistuksessa.",
     contentRefused: "Tiedoston sisältöä ei hyväksytä käyttöehtojen mukaan, joten tiedostoa ei tallennettu.",
+    sampleRefused:
+      "Tätä testitiedostoa ei voitu lisätä tapaukseen, koska se hylättiin automaattisessa tarkistuksessa. Pyydä wizardilta uusi esimerkkitiedosto tai lisää oma tiedostosi.",
     macros: "Makroja sisältäviä tiedostoja ei hyväksytä. Tallenna asiakirja ilman makroja.",
     activeContent: "PDF-tiedostoja, joissa on skriptejä tai toimintoja, ei hyväksytä.",
     encrypted: "Salasanalla suojattuja tai salattuja tiedostoja ei hyväksytä. Lataa suojaamaton kopio.",
@@ -208,6 +210,8 @@ const en: CaseStrings = {
     exists: "A file with this name is already added. Remove it first or rename the file.",
     unsafe: "The file was refused by the malware check.",
     contentRefused: "The file's content is not accepted under the terms of use, so the file was not stored.",
+    sampleRefused:
+      "This test file could not be added to the case: the automatic check refused it. Ask the wizard for a new sample file, or add a file of your own.",
     macros: "Files with macros are not accepted. Save the document without macros.",
     activeContent: "PDF files with scripts or actions are not accepted.",
     encrypted: "Password-protected or encrypted files are not accepted. Upload an unprotected copy.",

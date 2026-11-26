@@ -18,25 +18,22 @@ type Env = Record<string, string | undefined>;
 
 const setting = (env: Env, name: string) => env[name]?.trim() || null;
 
-/** The paragraph on the upload content check, shown while the api has it on. */
+/** The paragraph on the upload content check. Always shown, worded for when
+ * the check is in use: a page that asked the api first could time out and
+ * leave it out. */
 const CONTENT_CHECK: Record<Locale, PrivacySection> = {
   en: {
     heading: "Checking uploaded files",
-    text: "Images and the text of documents you upload are checked automatically for harmful content (hate, sexual content, violence and self-harm) with Azure AI Content Safety, in the Azure region of this deployment. The file's content is sent to the service for classification only and is not kept by the check. When a file is refused, a record of the refusal is kept without the file's content: its type, size, a checksum, the category and the time. If you ask for a person to review a refused file, the file you attach is kept for the reviewer for at most 14 days and removed when they decide.",
+    text: "When the check is in use, images and the text of documents you upload are checked automatically for harmful content (hate, sexual content, violence and self-harm) with Azure AI Content Safety, in the Azure region of this deployment. The file's content is sent to the service for classification only and is not kept by the check. When a file is refused, a record of the refusal is kept without the file's content: your user id, the session and case ids, the file's type, size and checksum, the category and level, the time, and your note if you ask for a review. The record is removed with the session, and after 90 days at most. If you ask for a person to review a refused file, the file you attach is kept for the reviewer for at most 14 days and removed when they decide.",
   },
   fi: {
     heading: "Ladattujen tiedostojen tarkistus",
-    text: "Lataamasi kuvat ja asiakirjojen teksti tarkistetaan automaattisesti haitallisen sisällön (vihapuhe, seksuaalinen sisältö, väkivalta ja itsensä vahingoittaminen) varalta Azure AI Content Safety -palvelulla tämän palvelun Azure-alueella. Tiedoston sisältö lähetetään palveluun vain luokittelua varten, eikä tarkistus säilytä sitä. Kun tiedosto hylätään, hylkäyksestä säilytetään merkintä ilman tiedoston sisältöä: tiedoston tyyppi, koko, tarkistussumma, luokka ja aika. Jos pyydät, että ihminen tarkistaa hylätyn tiedoston, liittämäsi tiedosto säilytetään tarkistajaa varten enintään 14 päivää ja poistetaan, kun päätös on tehty.",
+    text: "Kun tarkistus on käytössä, lataamasi kuvat ja asiakirjojen teksti tarkistetaan automaattisesti haitallisen sisällön (vihapuhe, seksuaalinen sisältö, väkivalta ja itsensä vahingoittaminen) varalta Azure AI Content Safety -palvelulla tämän palvelun Azure-alueella. Tiedoston sisältö lähetetään palveluun vain luokittelua varten, eikä tarkistus säilytä sitä. Kun tiedosto hylätään, hylkäyksestä säilytetään merkintä ilman tiedoston sisältöä: käyttäjätunnuksesi, session ja tapauksen tunnukset, tiedoston tyyppi, koko ja tarkistussumma, luokka ja taso, aika sekä viestisi, jos pyydät tarkistusta. Merkintä poistetaan session mukana ja viimeistään 90 päivän kuluttua. Jos pyydät, että ihminen tarkistaa hylätyn tiedoston, liittämäsi tiedosto säilytetään tarkistajaa varten enintään 14 päivää ja poistetaan, kun päätös on tehty.",
   },
 };
 
-export function privacyNotice(
-  locale: Locale,
-  env: Env = process.env,
-  options: { contentCheck?: boolean } = {},
-): PrivacyNotice {
+export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNotice {
   const notice = noticeText(locale, env);
-  if (!options.contentCheck) return notice;
   // After "AI processing": what happens to a file before the model sees it.
   const at = Math.min(4, notice.sections.length);
   const sections = [...notice.sections.slice(0, at), CONTENT_CHECK[locale], ...notice.sections.slice(at)];

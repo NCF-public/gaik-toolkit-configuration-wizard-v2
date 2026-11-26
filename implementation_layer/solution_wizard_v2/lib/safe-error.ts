@@ -60,6 +60,8 @@ export const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   "appeal_exists",
   "appeal_rate_limited",
   "appeal_file_differs",
+  "review_full",
+  "appeal_note_too_long",
   // a sample input the api cannot make for that input type (audio, video, image)
   "sample_not_supported",
   // cases and their process

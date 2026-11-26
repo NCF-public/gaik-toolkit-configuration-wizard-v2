@@ -76,4 +76,16 @@ describe("asking for a review of a refused upload", () => {
     expect((await appeal(REF, "x".repeat(1001))).status).toBe(400);
     expect(apiAppealUploadRefusal).not.toHaveBeenCalled();
   });
+
+  it("measures the note with its line breaks as the api stores them", async () => {
+    vi.mocked(apiAppealUploadRefusal).mockResolvedValue(
+      Response.json({ reference: REF, appealed: true, kept_days: 14 }, { status: 201 }),
+    );
+    // 1,000 characters once each CRLF is one line break.
+    const note = "ab\r\n".repeat(333) + "x";
+    expect(note.length).toBeGreaterThan(1000);
+    expect((await appeal(REF, note)).status).toBe(201);
+    const [, , form] = vi.mocked(apiAppealUploadRefusal).mock.calls[0];
+    expect(form.get("note")).toBe("ab\n".repeat(333) + "x");
+  });
 });

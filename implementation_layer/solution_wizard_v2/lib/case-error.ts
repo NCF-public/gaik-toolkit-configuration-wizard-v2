@@ -81,7 +81,13 @@ export function caseErrorText(
     return s.errors.tooLarge.replace("{mb}", String(Math.floor(MAX_INPUT_BYTES / (1024 * 1024))));
   }
   if (code === "input_exists") return s.errors.exists;
-  if (code === "input_unsafe") return unsafeText(detailMessage(detail), s);
+  if (code === "input_unsafe") {
+    // A PoC test file a case took that the content check refused (a sample the
+    // wizard made, or one changed since): no review is asked, a new one is made.
+    const fromPoc = (detail as { from_poc?: unknown }).from_poc === true;
+    const text = unsafeText(detailMessage(detail), s);
+    return fromPoc && (text === s.errors.contentRefused || text === s.errors.uncheckable) ? s.errors.sampleRefused : text;
+  }
   if (code === "scanner_unavailable") return s.errors.scanUnavailable;
   if (typeof detail === "string") return detail;
   if (detail && typeof detail === "object" && "message" in detail) {

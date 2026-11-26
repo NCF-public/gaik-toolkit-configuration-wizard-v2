@@ -44,7 +44,8 @@ export const POST = withLogging(
       const entry = form.get("file");
       file = entry instanceof File ? entry : null;
       const given = form.get("note");
-      note = typeof given === "string" ? given : "";
+      // Line breaks as the api stores them, so the length is the one it measures.
+      note = typeof given === "string" ? given.replace(/\r\n?/g, "\n") : "";
     } catch {
       file = null;
     }

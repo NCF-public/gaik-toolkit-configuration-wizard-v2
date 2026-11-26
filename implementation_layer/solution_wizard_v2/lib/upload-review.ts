@@ -31,6 +31,7 @@ const fi = {
     exists: "Tämän tiedoston tarkistusta on jo pyydetty.",
     rateLimited: "Olet lähettänyt tänään jo enimmäismäärän tarkistuspyyntöjä. Yritä uudelleen huomenna.",
     fileDiffers: "Liitä sama tiedosto, joka hylättiin.",
+    reviewFull: "Tarkistukseen ei voi juuri nyt lähettää tiedostoja. Hylkäys on tallessa; lähetä pyyntö myöhemmin uudelleen.",
     tooLarge: "Tiedosto on liian suuri.",
     noFile: "Liitä hylätty tiedosto.",
     failed: "Pyyntöä ei voitu lähettää. Yritä hetken kuluttua uudelleen.",
@@ -58,6 +59,7 @@ const en: UploadReviewStrings = {
     exists: "A review of this file has already been asked for.",
     rateLimited: "You have sent the most review requests allowed today. Please try again tomorrow.",
     fileDiffers: "Attach the same file that was refused.",
+    reviewFull: "Review cannot take files right now. The refusal is kept; send the request again later.",
     tooLarge: "The file is too large.",
     noFile: "Attach the refused file.",
     failed: "The request could not be sent. Please try again in a moment.",
@@ -90,6 +92,7 @@ export function appealErrorText(status: number, body: unknown, s: UploadReviewSt
   if (code === "appeal_exists" || status === 409) return s.errors.exists;
   if (code === "appeal_rate_limited" || status === 429) return s.errors.rateLimited;
   if (code === "appeal_file_differs") return s.errors.fileDiffers;
+  if (code === "review_full") return s.errors.reviewFull;
   if (code === "input_too_large" || status === 413) return s.errors.tooLarge;
   return s.errors.failed;
 }

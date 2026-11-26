@@ -25,6 +25,7 @@ describe("what the review form says when the request is not taken", () => {
     [429, refusal("appeal_rate_limited"), fi.errors.rateLimited],
     [422, refusal("appeal_file_differs"), fi.errors.fileDiffers],
     [413, refusal("input_too_large"), fi.errors.tooLarge],
+    [503, refusal("review_full"), fi.errors.reviewFull],
     [502, {}, fi.errors.failed],
   ])("a %i says it in the page's language", (status, body, expected) => {
     expect(appealErrorText(status, body, fi)).toBe(expected);

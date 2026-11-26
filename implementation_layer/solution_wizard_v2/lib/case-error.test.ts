@@ -115,6 +115,18 @@ describe("refusals from the malware check and a document's own content", () => {
     expect(caseErrorText(422, refusal("input_unsafe", message), fi, BUSY)).toBe(expected);
   });
 
+  it("tells a refused PoC test file to be made again, not reviewed", () => {
+    const fromPoc = (message: string) => ({ detail: { error: "input_unsafe", message, from_poc: true } });
+    expect(caseErrorText(422, fromPoc("the file's content is not accepted under the terms of use"), fi, BUSY)).toBe(
+      fi.errors.sampleRefused,
+    );
+    expect(caseErrorText(422, fromPoc("the file is damaged or too complex to be checked"), en, BUSY)).toBe(
+      en.errors.sampleRefused,
+    );
+    // The malware check keeps its own words.
+    expect(caseErrorText(422, fromPoc("the file was refused by the malware check"), en, BUSY)).toBe(en.errors.unsafe);
+  });
+
   it("says the upload was not stored while files cannot be checked", () => {
     expect(caseErrorText(503, refusal("scanner_unavailable"), en, BUSY)).toBe(en.errors.scanUnavailable);
   });
