@@ -32,6 +32,7 @@ from wizard_api.services import (
     malware_scan,
     poc_service,
     session_service,
+    upload_refusals,
 )
 from wizard_api.services.artifact_sync import (
     DRAFT_BLUEPRINT_FILE,
@@ -433,10 +434,11 @@ async def upload_case_input(
         await malware_scan.check_upload(data)
         # An image is stored without the text its file carries besides the
         # pixels, so neither the agent nor the PoC's model reads that text.
+        uploaded = data
         data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
         # Then what the file shows or says (content_safety): refused or not
-        # checked, nothing is written.
-        await content_safety.check_upload(kind, data)
+        # checked, nothing is written; a refusal is recorded for a review.
+        await upload_refusals.check(db, session, kind, uploaded, data, case_id=case_id)
         # Waits on the session's and the case's file locks and writes the file:
         # off the event loop, so one session's uploads do not stall the worker.
         name = await asyncio.to_thread(
@@ -454,11 +456,9 @@ async def upload_case_input(
         raise api_error(413, "input_too_large", str(exc)) from exc
     except input_content.UnsupportedInputError as exc:
         raise api_error(415, "input_type_not_accepted", str(exc)) from exc
-    except (
-        malware_scan.UnsafeInputError,
-        input_content.UnsafeContentError,
-        content_safety.RefusedContentError,
-    ) as exc:
+    except content_safety.RefusedContentError as exc:
+        raise upload_refusals.refused_answer(exc) from exc
+    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
         raise api_error(422, "input_unsafe", str(exc)) from exc
     except malware_scan.ScannerUnavailableError as exc:
         raise api_error(
@@ -521,8 +521,9 @@ async def reuse_poc_input(
         await malware_scan.check_upload(data)
         # Also a test file stored before images were cleaned, or one the wizard
         # made: the case gets the picture without its file's text.
+        uploaded = data
         data, _ = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
-        await content_safety.check_upload(kind, data)
+        await upload_refusals.check(db, session, kind, uploaded, data, case_id=case_id)
         name = await asyncio.to_thread(
             case_service.save_input,
             session.output_dir,
@@ -537,11 +538,9 @@ async def reuse_poc_input(
         raise api_error(413, "input_too_large", str(exc)) from exc
     except input_content.UnsupportedInputError as exc:
         raise api_error(415, "input_type_not_accepted", str(exc)) from exc
-    except (
-        malware_scan.UnsafeInputError,
-        input_content.UnsafeContentError,
-        content_safety.RefusedContentError,
-    ) as exc:
+    except content_safety.RefusedContentError as exc:
+        raise upload_refusals.refused_answer(exc) from exc
+    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
         raise api_error(422, "input_unsafe", str(exc)) from exc
     except malware_scan.ScannerUnavailableError as exc:
         raise api_error(

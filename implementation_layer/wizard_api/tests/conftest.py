@@ -15,7 +15,14 @@ from wizard_api import config
 from wizard_api.config import get_database_url
 from wizard_api.db import get_db
 from wizard_api.main import app
-from wizard_api.models import Base, BlueprintVersion, UsageTotal, WizardSession
+from wizard_api.models import (
+    Base,
+    BlueprintVersion,
+    UploadAllowance,
+    UploadRefusal,
+    UsageTotal,
+    WizardSession,
+)
 
 requires_postgres = pytest.mark.skipif(not postgres_available(), reason="Postgres not available")
 
@@ -47,6 +54,12 @@ def _usage_caps_off_unless_a_test_sets_them(monkeypatch):
     monkeypatch.delenv("WIZARD_COST_WARN_RATIO", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _review_folder_of_this_test_only(monkeypatch, tmp_path):
+    """Appealed uploads are kept in a folder of the test's own (upload_refusals)."""
+    monkeypatch.setenv("WIZARD_UPLOAD_REVIEW_ROOT", str(tmp_path / "upload-review"))
+
+
 @pytest.fixture
 def db_engine():
     engine = create_engine(get_database_url(), pool_pre_ping=True)
@@ -65,6 +78,8 @@ def db_session(db_engine):
         session.query(BlueprintVersion).delete()
         session.query(WizardSession).delete()
         session.query(UsageTotal).delete()
+        session.query(UploadAllowance).delete()
+        session.query(UploadRefusal).delete()
         session.commit()
         session.close()
 

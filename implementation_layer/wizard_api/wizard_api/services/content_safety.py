@@ -159,6 +159,11 @@ def unavailable_message(exc: ScannerUnavailableError) -> str:
 # ---------------------------------------------------------------- settings
 
 
+def checks_kind(kind: str) -> bool:
+    """Whether files of ``kind`` are sent to the service (audio is not)."""
+    return kind in IMAGE_KINDS or kind in TEXT_KINDS
+
+
 def endpoint() -> str:
     return os.getenv("WIZARD_CONTENT_SAFETY_ENDPOINT", "").strip().rstrip("/")
 

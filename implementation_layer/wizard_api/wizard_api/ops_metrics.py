@@ -77,7 +77,21 @@ uploads_scanned = meter.create_counter(
 uploads_content_checked = meter.create_counter(
     "wizard.uploads.content_checked",
     description="Uploaded files by content check result: allowed, refused, too_large, "
-    "uncheckable, no_text, not_checked (audio), unavailable",
+    "uncheckable, no_text, not_checked (audio), unavailable, allowed_by_review (a reviewer "
+    "allowed this owner's exact file)",
+)
+upload_refusals = meter.create_counter(
+    "wizard.uploads.refusals_recorded",
+    description="Content check refusals recorded for a possible review, by category",
+)
+upload_appeals = meter.create_counter(
+    "wizard.uploads.appeals",
+    description="Requests for a person to review a refused upload, by outcome: "
+    "received or refused (and why)",
+)
+upload_decisions = meter.create_counter(
+    "wizard.uploads.review_decisions",
+    description="Reviewers' decisions on refused uploads, by outcome: allowed or upheld",
 )
 budget_stops = meter.create_counter(
     "wizard.agent.budget_stops",
@@ -191,8 +205,18 @@ _PRIMED = {
             "no_text",
             "not_checked",
             "unavailable",
+            "allowed_by_review",
         )
     ],
+    "upload_refusals": [
+        {"category": c}
+        for c in ("Hate", "Sexual", "Violence", "SelfHarm", "too_large", "uncheckable")
+    ],
+    "upload_appeals": [
+        {"outcome": o}
+        for o in ("received", "rate_limited", "file_differs", "already_appealed", "too_large")
+    ],
+    "upload_decisions": [{"outcome": o} for o in ("allowed", "upheld")],
     "session_deletes": [
         {"reason": r, "outcome": o}
         for r in ("owner", "data-subject-request", "owner-left", "retention", "other")

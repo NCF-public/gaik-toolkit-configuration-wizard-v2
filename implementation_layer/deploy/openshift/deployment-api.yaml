@@ -164,6 +164,11 @@ spec:
               mountPath: /data/sessions
             - name: agent-socket
               mountPath: /run/wizard-agent
+            # Files sent for a person's review after the content check refused
+            # them (services/upload_refusals.py). This container only: the agent
+            # container mounts the whole sessions volume, so they are not on it.
+            - name: upload-review
+              mountPath: /data/upload-review
             # Where the Kubernetes client looks for the in-cluster credentials.
             - name: cluster-token
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
@@ -282,6 +287,11 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
+        # Kept for at most 14 days and removed on a decision; a new pod starts
+        # empty, and a refusal whose file is gone can be sent for review again.
+        - name: upload-review
+          emptyDir:
+            sizeLimit: 2Gi
         # The ServiceAccount token, CA and namespace, for the api container only.
         - name: cluster-token
           projected:

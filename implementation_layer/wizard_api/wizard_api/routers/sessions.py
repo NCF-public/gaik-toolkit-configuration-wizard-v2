@@ -15,6 +15,7 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
+    Form,
     HTTPException,
     Path,
     Query,
@@ -2994,7 +2995,13 @@ async def upload_poc_input(
     Only that directory: the package root holds ``run_poc.py``, the file the Job
     executes, and an upload must never be able to become it.
     """
-    from wizard_api.services import content_safety, input_content, malware_scan, poc_service
+    from wizard_api.services import (
+        content_safety,
+        input_content,
+        malware_scan,
+        poc_service,
+        upload_refusals,
+    )
     from wizard_api.services.artifact_sync import read_draft_blueprint
 
     session = session_service.get_session(db, session_id)
@@ -3015,21 +3022,21 @@ async def upload_poc_input(
         await malware_scan.check_upload(data)
         # An image is stored without the text its file carries besides the
         # pixels, so neither the agent nor the PoC's model reads that text.
+        uploaded = data
         data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
         # Then what the file shows or says: a file the terms of use do not
-        # allow, or one that could not be checked, is never written.
-        await content_safety.check_upload(kind, data)
+        # allow, or one that could not be checked, is never written; its
+        # refusal is recorded, so the person can ask for a review.
+        await upload_refusals.check(db, session, kind, uploaded, data)
         name = poc_service.save_sample_input(poc, file.filename or "", data)
     # Both name the user's own file and the limit it broke.
     except poc_service.InputTooLargeError as exc:
         raise api_error(413, "input_too_large", str(exc)) from exc
     except input_content.UnsupportedInputError as exc:
         raise api_error(415, "input_type_not_accepted", str(exc)) from exc
-    except (
-        malware_scan.UnsafeInputError,
-        input_content.UnsafeContentError,
-        content_safety.RefusedContentError,
-    ) as exc:
+    except content_safety.RefusedContentError as exc:
+        raise upload_refusals.refused_answer(exc) from exc
+    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
         raise api_error(422, "input_unsafe", str(exc)) from exc
     except malware_scan.ScannerUnavailableError as exc:
         raise api_error(
@@ -3044,6 +3051,53 @@ async def upload_poc_input(
         "path": f"sample_input/{name}",
         "uploaded": True,
         "metadata_removed": list(removed),
+    }
+
+
+@router.post("/{session_id}/upload-refusals/{reference}/appeal", status_code=201)
+async def appeal_upload_refusal(
+    session_id: uuid.UUID,
+    reference: str,
+    file: UploadFile = File(...),
+    note: str = Form(default="", max_length=1000),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Ask a person to review an upload the content check refused.
+
+    ``reference`` is the one the refusal answered with, for this session. The
+    file must be the one refused (the same SHA-256); it is kept for the reviewer
+    outside every session folder, for at most 14 days (``upload_refusals``).
+    One appeal per refusal, a few a day per user."""
+    from wizard_api.services import malware_scan, poc_service, upload_refusals
+
+    row = upload_refusals.find(db, reference, session_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="refusal not found")
+    try:
+        data = await poc_service.read_upload(file)
+        # The same bytes were scanned when they were refused; scanned again, as
+        # a reviewer will open the file.
+        await malware_scan.check_upload(data)
+        await asyncio.to_thread(upload_refusals.appeal, db, row, note, data)
+    except poc_service.InputTooLargeError as exc:
+        from wizard_api import ops_metrics
+
+        ops_metrics.upload_appeals.add(1, {"outcome": "too_large"})
+        raise api_error(413, "input_too_large", str(exc)) from exc
+    except malware_scan.UnsafeInputError as exc:
+        raise api_error(422, "input_unsafe", str(exc)) from exc
+    except malware_scan.ScannerUnavailableError as exc:
+        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+    except upload_refusals.AppealError as exc:
+        raise api_error(exc.status, exc.code, str(exc)) from exc
+    except OSError as exc:
+        raise internal_error(
+            503, "review_unavailable", "the file cannot be sent for review right now", exc
+        ) from exc
+    return {
+        "reference": str(row.id),
+        "appealed": True,
+        "kept_days": upload_refusals.QUARANTINE_DAYS,
     }
 
 

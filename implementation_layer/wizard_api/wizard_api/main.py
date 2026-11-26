@@ -32,6 +32,10 @@ async def lifespan(app: FastAPI):
             "sessions. Set WIZARD_API_TOKEN in any deployed environment (#132)."
         )
     telemetry.setup()
+    # Kept copies of appealed uploads past their time, or decided meanwhile.
+    from wizard_api.services import upload_refusals
+
+    await asyncio.to_thread(upload_refusals.purge_at_startup)
     # Reap idle live wizard-agent clients so subprocesses don't accumulate.
     reaper = asyncio.create_task(agent_service.cleanup_idle_sessions())
     try:
@@ -99,5 +103,9 @@ if os.getenv("WIZARD_TEST_HOOKS") == "1":
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "version": APP_VERSION}
+def health() -> dict[str, str | bool]:
+    from wizard_api.services import content_safety
+
+    # Whether uploads pass the content check, so the web app can say so where
+    # files are added. A setting, not a secret: the endpoint is named nowhere.
+    return {"status": "ok", "version": APP_VERSION, "content_check": content_safety.enabled()}
