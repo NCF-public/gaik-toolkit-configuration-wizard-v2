@@ -70,8 +70,15 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
         # that could set them could lift its own cap.
         "usage_cost_usd",
         "usage_warned",
+        # The PoC inputs the content check passed, by name and SHA-256: a case
+        # reuses such a file without checking it again (routers/cases.py).
+        "checked_poc_inputs",
     }
 )
+
+CHECKED_POC_INPUTS_KEY = "checked_poc_inputs"
+#: The most PoC inputs remembered as checked; the oldest go first.
+MAX_CHECKED_POC_INPUTS = 200
 
 #: Session metadata key: the gate whose approval was taken back for a change,
 #: with who did it and why. Kept until that gate is approved again; the page
@@ -409,6 +416,10 @@ def move_owner(db: Session, legacy_user_id: str, owner: str) -> int:
     )
     # The usage caps' spend and session count go with the sessions.
     usage_caps.move_user(db, legacy_user_id, owner)
+    # So do the content check refusals and a reviewer's allowances.
+    from wizard_api.services import upload_refusals
+
+    upload_refusals.move_owner(db, legacy_user_id, owner)
     db.commit()
     return result.rowcount or 0
 
@@ -479,6 +490,29 @@ def record_user_edit(db: Session, session: WizardSession, path: str) -> WizardSe
     db.commit()
     db.refresh(session)
     return session
+
+
+def record_checked_poc_input(db: Session, session: WizardSession, name: str, data: bytes) -> None:
+    """Remember that the PoC input ``name``, stored as ``data``, passed the content check.
+
+    The SHA-256 of the stored bytes, so a file changed or replaced since (by
+    anyone, the agent included) no longer matches and is checked again."""
+    lock_fresh(db, session)
+    checked = dict(checked_poc_inputs(session.session_metadata))
+    checked.pop(name, None)
+    checked[name] = hashlib.sha256(data).hexdigest()
+    kept = dict(list(checked.items())[-MAX_CHECKED_POC_INPUTS:])
+    session.session_metadata = {**session.session_metadata, CHECKED_POC_INPUTS_KEY: kept}
+    db.commit()
+    db.refresh(session)
+
+
+def checked_poc_inputs(metadata: dict | None) -> dict[str, str]:
+    """The PoC inputs the content check passed: name to SHA-256 of the stored file."""
+    found = (metadata or {}).get(CHECKED_POC_INPUTS_KEY)
+    if not isinstance(found, dict):
+        return {}
+    return {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, str)}
 
 
 def pending_user_edits(metadata: dict | None) -> list[str]:

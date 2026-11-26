@@ -11,8 +11,16 @@ SHA-256 must match the record). That file is kept in the review folder
 (``review_root``), outside every session folder, a directory only the api
 reads (0700, files 0600); the agent, the sandbox and the other routes never
 see it. It is removed when a reviewer decides, or after ``QUARANTINE_DAYS``
-days, whichever is first (``purge``: at startup, on every appeal and from the
-operator command).
+days, whichever is first. An appeal is turned away (503) while the review
+folder is near its size limit (``REVIEW_MAX_BYTES``); the record stays, so it
+can be sent again later.
+
+A record goes with its session (``remove_for_session``, from the session's
+removal) or after the session retention (``WIZARD_SESSION_RETENTION_DAYS``,
+90 days by default), with the allowances made from it. ``purge`` does that and
+removes the kept copies that are due and the reviewers' exports older than an
+hour: at startup, every ``PURGE_EVERY_SECONDS`` while the api runs, on every
+appeal and from the operator command.
 
 A reviewer decides with ``python -m wizard_api.upload_review``: ``allow``
 records that this owner may upload this exact file, and the content check is
@@ -22,14 +30,17 @@ check still run); ``uphold`` keeps it refused.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
+import shutil
+import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -47,6 +58,17 @@ logger = logging.getLogger(__name__)
 QUARANTINE_DAYS = 14
 APPEALS_PER_DAY = 5
 REVIEW_ROOT_ENV = "WIZARD_UPLOAD_REVIEW_ROOT"
+#: The most the review folder may hold before an appeal is turned away. Kept
+#: well under the ``upload-review`` emptyDir's ``sizeLimit`` (2Gi in
+#: ``deploy/openshift/deployment-api.yaml``): past that the kubelet evicts the
+#: pod. Change the two together.
+REVIEW_MAX_BYTES = 1536 * 1024 * 1024
+#: The reviewers' copies (``upload_review export``), under the review folder.
+EXPORTS_DIR = "exports"
+#: An export is removed once it is this old.
+EXPORT_KEEP_SECONDS = 3600
+#: How often the running api purges (``purge_periodically``).
+PURGE_EVERY_SECONDS = 3600
 
 
 class AppealError(ValueError):
@@ -69,6 +91,13 @@ class AppealLimitError(AppealError):
 class FileDiffersError(AppealError):
     status = 422
     code = "appeal_file_differs"
+
+
+class ReviewFullError(AppealError):
+    """The review folder is near its limit; the record stays for a later appeal."""
+
+    status = 503
+    code = "review_full"
 
 
 def review_root() -> Path:
@@ -134,26 +163,33 @@ async def check(
     uploaded: bytes,
     data: bytes,
     case_id: str | None = None,
-) -> None:
+    *,
+    appealable: bool = True,
+) -> bool:
     """``content_safety.check_upload`` of ``data``, for the owner of ``session``.
 
     ``uploaded`` is the file as the person sent it (before image metadata is
     removed): its SHA-256 is what an appeal and an allowance are matched by.
-    Skipped for a file a reviewer allowed this owner; a refusal is recorded and
-    its reference set on the error."""
+    Skipped for a file a reviewer allowed this owner. A refusal is recorded and
+    its reference set on the error, unless ``appealable`` is false (a file the
+    wizard made, which its owner never held). Returns whether the file was
+    checked and passed, or allowed by a reviewer; False while the check is off
+    or does not take ``kind``."""
     from wizard_api import ops_metrics
 
     if not content_safety.enabled() or not content_safety.checks_kind(kind):
         await content_safety.check_upload(kind, data)
-        return
+        return False
     sha256 = digest(uploaded)
     if is_allowed(db, session.user_id, sha256):
         ops_metrics.uploads_content_checked.add(1, {"result": "allowed_by_review"})
         logger.info("upload not content-checked: a reviewer allowed this file for its owner")
-        return
+        return True
     try:
         await content_safety.check_upload(kind, data)
     except content_safety.RefusedContentError as exc:
+        if not appealable:
+            raise
         try:
             exc.reference = record(
                 db,
@@ -168,6 +204,7 @@ async def check(
             db.rollback()
             logger.error("a content check refusal could not be recorded", exc_info=True)
         raise
+    return True
 
 
 def find(db: Session, reference: str, session_id: uuid.UUID | None = None):
@@ -179,6 +216,77 @@ def find(db: Session, reference: str, session_id: uuid.UUID | None = None):
     if row is None or (session_id is not None and row.session_id != session_id):
         return None
     return row
+
+
+#: Characters that change how text around them is shown (bidirectional controls).
+_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def clean_note(note: str) -> str:
+    """The note as stored: line breaks as LF, other control characters
+    removed, at most ``MAX_APPEAL_NOTE_CHARS``."""
+    text = note.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    text = "".join(
+        c
+        for c in text
+        if c == "\n" or (unicodedata.category(c) != "Cc" and c not in _BIDI_CONTROLS)
+    )
+    return text.strip()[:MAX_APPEAL_NOTE_CHARS]
+
+
+def _appeals_today(db: Session, owner: str, now: datetime) -> int:
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(UploadRefusal)
+            .where(
+                UploadRefusal.owner_id == owner,
+                UploadRefusal.appealed_at > now - timedelta(days=1),
+            )
+        )
+        or 0
+    )
+
+
+def _refuse_unless_taken(db: Session, row: UploadRefusal, data: bytes, now: datetime) -> None:
+    """Raise the ``AppealError`` an appeal of ``row`` with ``data`` gets, if any."""
+    from wizard_api import ops_metrics
+
+    # Taken once; again only when its kept file was lost before anyone decided
+    # (the review folder of a replaced pod starts empty).
+    lost = row.quarantine_path is not None and quarantined_file(row) is None
+    if row.decision is not None or (row.appealed_at is not None and not lost):
+        ops_metrics.upload_appeals.add(1, {"outcome": "already_appealed"})
+        raise AlreadyAppealedError("this refusal has already been sent for review")
+    if _appeals_today(db, row.owner_id, now) >= APPEALS_PER_DAY:
+        ops_metrics.upload_appeals.add(1, {"outcome": "rate_limited"})
+        raise AppealLimitError(
+            f"at most {APPEALS_PER_DAY} files can be sent for review in a day; try again tomorrow"
+        )
+    if digest(data) != row.sha256:
+        ops_metrics.upload_appeals.add(1, {"outcome": "file_differs"})
+        raise FileDiffersError("attach the same file that was refused")
+
+
+def precheck(db: Session, row: UploadRefusal, data: bytes) -> None:
+    """The appeal's own checks before the file is scanned, so a request that
+    would be turned away costs no scan. ``appeal`` checks again under its locks."""
+    try:
+        _refuse_unless_taken(db, row, data, datetime.now(UTC))
+    finally:
+        db.rollback()
+
+
+def folder_size(root: Path) -> int:
+    """The bytes in the review folder, its exports included."""
+    total = 0
+    for folder, _dirs, files in os.walk(root):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(folder, name)).st_size
+            except OSError:
+                pass
+    return total
 
 
 def appeal(db: Session, row: UploadRefusal, note: str, data: bytes) -> None:
@@ -193,43 +301,36 @@ def appeal(db: Session, row: UploadRefusal, note: str, data: bytes) -> None:
     except Exception:  # noqa: BLE001 - a failed clean-up does not stop the appeal
         db.rollback()
         logger.warning("the review folder could not be cleaned before an appeal", exc_info=True)
-    # Locked, so two appeals of one refusal cannot both be taken.
+    # One owner's appeals one at a time, so two at once cannot both pass the
+    # day's count; held until the commit or rollback below.
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(row.owner_id))))
+    # Locked and read again, so two appeals of one refusal cannot both be taken.
     row = db.execute(
-        select(UploadRefusal).where(UploadRefusal.id == row.id).with_for_update()
+        select(UploadRefusal)
+        .where(UploadRefusal.id == row.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one()
-    # Taken once; again only when its kept file was lost before anyone decided
-    # (the review folder of a replaced pod starts empty).
-    lost = row.quarantine_path is not None and quarantined_file(row) is None
-    if row.decision is not None or (row.appealed_at is not None and not lost):
+    try:
+        _refuse_unless_taken(db, row, data, now)
+    except AppealError:
         db.rollback()
-        ops_metrics.upload_appeals.add(1, {"outcome": "already_appealed"})
-        raise AlreadyAppealedError("this refusal has already been sent for review")
-    recent = db.scalar(
-        select(func.count())
-        .select_from(UploadRefusal)
-        .where(
-            UploadRefusal.owner_id == row.owner_id,
-            UploadRefusal.appealed_at > now - timedelta(days=1),
-        )
-    )
-    if (recent or 0) >= APPEALS_PER_DAY:
-        db.rollback()
-        ops_metrics.upload_appeals.add(1, {"outcome": "rate_limited"})
-        raise AppealLimitError(
-            f"at most {APPEALS_PER_DAY} files can be sent for review in a day; try again tomorrow"
-        )
-    if digest(data) != row.sha256:
-        db.rollback()
-        ops_metrics.upload_appeals.add(1, {"outcome": "file_differs"})
-        raise FileDiffersError("attach the same file that was refused")
+        raise
     root = _ensure_root()
     name = str(row.id)
     (root / name).unlink(missing_ok=True)
+    if folder_size(root) + len(data) > REVIEW_MAX_BYTES:
+        db.rollback()
+        ops_metrics.upload_appeals.add(1, {"outcome": "review_full"})
+        logger.error("the review folder is full: an appeal was turned away")
+        raise ReviewFullError(
+            "review cannot take files right now; send the file for review again later"
+        )
     fd = os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as out:
             out.write(data)
-        row.appeal_note = note.strip()[:MAX_APPEAL_NOTE_CHARS] or None
+        row.appeal_note = clean_note(note) or None
         row.appealed_at = now
         row.quarantine_path = name
         db.commit()
@@ -316,32 +417,126 @@ def stray_files(db: Session, now: datetime | None = None) -> list[Path]:
     return [root / n for n in names if n not in kept]
 
 
-def purge(db: Session, *, now: datetime | None = None, apply: bool = True) -> list[str]:
-    """Remove the kept copies that are due, and files no record keeps.
+def exports_dir() -> Path:
+    return review_root() / EXPORTS_DIR
 
-    Returns the references (and ``stray`` for files without a record) of what
-    was, or without ``apply`` would be, removed."""
+
+def old_exports(now: datetime | None = None) -> list[Path]:
+    """Reviewers' copies older than ``EXPORT_KEEP_SECONDS``."""
+    cutoff = (now or datetime.now(UTC)).timestamp() - EXPORT_KEEP_SECONDS
+    try:
+        entries = list(os.scandir(exports_dir()))
+    except FileNotFoundError:
+        return []
+    return [Path(e.path) for e in entries if e.stat(follow_symlinks=False).st_mtime < cutoff]
+
+
+def _retention_days() -> int:
+    from wizard_api.session_admin import retention_days
+
+    return retention_days()
+
+
+def expired(db: Session, now: datetime | None = None) -> list[UploadRefusal]:
+    """Records older than the session retention."""
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=_retention_days())
+    return list(db.scalars(select(UploadRefusal).where(UploadRefusal.created_at < cutoff)).all())
+
+
+def _delete_records(db: Session, rows: list[UploadRefusal]) -> None:
+    """Remove ``rows``, the allowances made from them and their kept files; no commit."""
+    if not rows:
+        return
+    ids = [row.id for row in rows]
+    for row in rows:
+        _remove_copy(row)
+    db.execute(delete(UploadAllowance).where(UploadAllowance.refusal_id.in_(ids)))
+    db.execute(delete(UploadRefusal).where(UploadRefusal.id.in_(ids)))
+
+
+def remove_for_session(db: Session, session_id: uuid.UUID) -> None:
+    """Remove a session's records, their allowances and kept files; the caller commits."""
+    rows = list(db.scalars(select(UploadRefusal).where(UploadRefusal.session_id == session_id)))
+    _delete_records(db, rows)
+
+
+def move_owner(db: Session, legacy: str, owner: str) -> None:
+    """Move records and allowances from ``legacy`` to ``owner``; the caller commits.
+
+    An allowance ``owner`` holds already for the same file stays, the legacy one goes."""
+    db.execute(
+        update(UploadRefusal)
+        .where(UploadRefusal.owner_id == legacy)
+        .values(owner_id=owner)
+        .execution_options(synchronize_session=False)
+    )
+    held = select(UploadAllowance.sha256).where(UploadAllowance.owner_id == owner)
+    db.execute(
+        delete(UploadAllowance)
+        .where(UploadAllowance.owner_id == legacy, UploadAllowance.sha256.in_(held))
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        update(UploadAllowance)
+        .where(UploadAllowance.owner_id == legacy)
+        .values(owner_id=owner)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def purge(db: Session, *, now: datetime | None = None, apply: bool = True) -> list[str]:
+    """Remove the kept copies that are due, files no record keeps, old
+    exports, and records (with their allowances) past the session retention.
+
+    Returns the references of what was, or without ``apply`` would be, removed:
+    a kept copy by its reference, a record by ``record <reference>``, and
+    ``stray`` and ``export`` for files without a record."""
+    now = now or datetime.now(UTC)
     due = due_for_purge(db, now)
+    old = expired(db, now)
     stray = stray_files(db, now)
+    exports = old_exports(now)
+    cutoff = now - timedelta(days=_retention_days())
     if apply:
         for row in due:
             _remove_copy(row)
+        _delete_records(db, old)
+        # Also an allowance whose record went before records were removed with it.
+        db.execute(delete(UploadAllowance).where(UploadAllowance.created_at < cutoff))
         db.commit()
         for path in stray:
             path.unlink(missing_ok=True)
-    return [str(row.id) for row in due] + ["stray"] * len(stray)
+        for path in exports:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+    return (
+        [str(row.id) for row in due]
+        + [f"record {row.id}" for row in old]
+        + ["stray"] * len(stray)
+        + ["export"] * len(exports)
+    )
 
 
-def purge_at_startup() -> None:
+def run_purge() -> None:
+    """One ``purge`` in a database session of its own; a failure is logged."""
     from wizard_api.db import SessionLocal
 
     try:
         with SessionLocal() as db:
             removed = purge(db)
         if removed:
-            logger.info("review folder: %d kept file(s) removed", len(removed))
+            logger.info("review folder: %d item(s) removed", len(removed))
     except Exception:  # noqa: BLE001 - the next purge tries again
-        logger.warning("the review folder could not be cleaned at startup", exc_info=True)
+        logger.warning("the review folder could not be cleaned", exc_info=True)
+
+
+async def purge_periodically(every: float = PURGE_EVERY_SECONDS) -> None:
+    """``run_purge`` every ``every`` seconds until cancelled (the api's lifespan)."""
+    while True:
+        await asyncio.sleep(every)
+        await asyncio.to_thread(run_purge)
 
 
 def refused_answer(exc: content_safety.RefusedContentError):

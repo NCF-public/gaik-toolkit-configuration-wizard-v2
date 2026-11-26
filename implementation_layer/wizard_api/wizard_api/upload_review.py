@@ -2,7 +2,7 @@
 
     python -m wizard_api.upload_review list [--open]
     python -m wizard_api.upload_review show <reference>
-    python -m wizard_api.upload_review export <reference> --out <folder>
+    python -m wizard_api.upload_review export <reference> [--out <folder>]
     python -m wizard_api.upload_review allow <reference> --by <name>
     python -m wizard_api.upload_review uphold <reference> --by <name>
     python -m wizard_api.upload_review purge [--apply]
@@ -12,9 +12,13 @@ owner asks for a review, their note and a copy of the file are kept for at most
 14 days in the review folder, which only the api container reads.
 
 ``list`` prints one line per refusal (``--open``: appealed and not decided),
-with no file name or content. ``show`` adds the person's note. ``export`` copies
-the kept file into ``--out`` for the reviewer to open, named by its reference
-and type; remove the copy when done.
+with no file name or content; ``kept`` when the kept file is there, ``lost``
+when the record names one the folder no longer has (a replaced pod starts with
+an empty folder; the person can send it again). ``show`` adds the person's
+note. ``export`` copies the kept file for the reviewer to open, named by its
+reference and type: into ``exports/`` in the review folder unless ``--out``
+names another folder. A copy in ``exports/`` is removed after an hour; remove
+one elsewhere when done.
 
 ``allow`` records that this owner may upload this exact file (by SHA-256): the
 content check is skipped for that owner and file only, and the malware scan
@@ -23,8 +27,9 @@ kept copy and record who decided (``--by``, a name or role, at most 64
 characters) and when. A later decision replaces an earlier one.
 
 ``purge`` lists the kept copies that are due (decided, or appealed over 14 days
-ago) and files no record keeps; ``--apply`` removes them. The api also does
-this at startup and on every appeal.
+ago), files no record keeps, exports older than an hour and records past the
+session retention (with their allowances); ``--apply`` removes them. The api
+also does this at startup, every hour and on every appeal.
 
 These commands work on the ``upload_refusals`` and ``upload_allowances``
 tables; an admin role in the sign-in service can later replace them with a page
@@ -46,9 +51,16 @@ from wizard_api.models.upload_refusal import DECISION_ALLOWED, DECISION_UPHELD
 from wizard_api.services import upload_refusals
 
 
+def _kept(row: UploadRefusal) -> str:
+    """``kept`` when the file is there, ``lost`` when the record names one that is not."""
+    if not row.quarantine_path:
+        return "-"
+    return "kept" if upload_refusals.quarantined_file(row) is not None else "lost"
+
+
 def _line(row: UploadRefusal) -> str:
     appealed = row.appealed_at.date().isoformat() if row.appealed_at else "-"
-    kept = "kept" if row.quarantine_path else "-"
+    kept = _kept(row)
     return (
         f"{row.id}  {row.created_at.date().isoformat()}  {row.kind:<5} {row.size:>10} B  "
         f"{row.category}/{row.severity} at {row.threshold}  appealed {appealed}  {kept}  "
@@ -90,17 +102,23 @@ def show(reference: str) -> None:
             print(row.appeal_note)
 
 
-def export(reference: str, out: str) -> None:
+def export(reference: str, out: str | None = None) -> None:
     with SessionLocal() as db:
         row = _find(db, reference)
         source = upload_refusals.quarantined_file(row)
         if source is None:
+            if row.quarantine_path:
+                sys.exit("the kept file is lost (the review folder was emptied); ask for it again")
             sys.exit("no kept file for this refusal (not appealed, decided, or past 14 days)")
-        os.makedirs(out, mode=0o700, exist_ok=True)
-        target = os.path.join(out, f"{row.id}.{row.kind}")
+        folder = out or str(upload_refusals.exports_dir())
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        target = os.path.join(folder, f"{row.id}.{row.kind}")
         shutil.copyfile(source, target)
         os.chmod(target, 0o600)
-    print(f"copied to {target}; remove it when the review is done")
+    if out:
+        print(f"copied to {target}; remove it when the review is done")
+    else:
+        print(f"copied to {target}; it is removed after an hour")
 
 
 def decide(reference: str, decision: str, by: str) -> None:
@@ -118,7 +136,8 @@ def purge(apply: bool) -> None:
     for reference in due:
         print(f"{reference}  {'removed' if apply else 'due'}")
     done = "removed" if apply else "due (nothing removed without --apply)"
-    print(f"{len(due)} kept file(s) {done}")
+    records = sum(1 for r in due if r.startswith("record "))
+    print(f"{len(due) - records} file(s) and {records} record(s) {done}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -128,7 +147,7 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("show").add_argument("reference")
     export_args = commands.add_parser("export")
     export_args.add_argument("reference")
-    export_args.add_argument("--out", required=True)
+    export_args.add_argument("--out", default=None)
     for name in ("allow", "uphold"):
         decide_args = commands.add_parser(name)
         decide_args.add_argument("reference")

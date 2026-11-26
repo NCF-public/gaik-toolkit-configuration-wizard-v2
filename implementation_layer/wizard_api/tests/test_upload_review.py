@@ -280,6 +280,7 @@ def test_list_show_and_export_name_no_file(client, db_session, service, capsys, 
 
     assert reference in listed and "1 refusal(s)" in listed and "notes.txt" not in listed
     assert "a report" in shown and "notes.txt" not in shown
+    assert "kept" in listed and "kept" in shown
     assert (tmp_path / "review" / f"{reference}.txt").read_bytes() == REFUSED
 
 
@@ -302,7 +303,7 @@ def test_a_kept_file_is_purged_after_14_days(client, db_session, service, capsys
     db_session.expire_all()
     assert db_session.get(UploadRefusal, uuid.UUID(reference)).quarantine_path is None
     assert os.listdir(upload_refusals.review_root()) == []
-    assert "2 kept file(s) removed" in out
+    assert "2 file(s) and 0 record(s) removed" in out
 
 
 def test_the_review_folder_is_beside_the_sessions_unless_set(monkeypatch, tmp_path):
@@ -343,3 +344,379 @@ def test_health_says_whether_uploads_are_content_checked(api_client, monkeypatch
     assert api_client.get("/health").json()["content_check"] is False
     monkeypatch.setenv("WIZARD_CONTENT_SAFETY", "required")
     assert api_client.get("/health").json()["content_check"] is True
+
+
+# ---------------------------------------------------------------- review folder, retention
+
+
+def _record(db_session, owner="case-user", session_id=None, created=None, **values):
+    row = UploadRefusal(
+        id=uuid.uuid4(),
+        owner_id=owner,
+        session_id=session_id or uuid.uuid4(),
+        kind="txt",
+        size=1,
+        sha256=values.pop("sha256", uuid.uuid4().hex * 2),
+        category="Violence",
+        severity=6,
+        threshold=4,
+        **values,
+    )
+    if created is not None:
+        row.created_at = created
+    db_session.add(row)
+    db_session.commit()
+    return row
+
+
+def _age(path, **delta) -> None:
+    old = (datetime.now(UTC) - timedelta(**delta)).timestamp()
+    os.utime(path, (old, old))
+
+
+@requires_postgres
+def test_an_appeal_is_turned_away_while_the_review_folder_is_near_its_limit(
+    client, db_session, service, monkeypatch
+):
+    url, _ = _case_upload(client, db_session, ["text"])
+    service.text_severity = 6
+    reference = _refuse(client, url)["reference"]
+    root = upload_refusals._ensure_root()
+    (root / "exports").mkdir()
+    (root / "exports" / "copy.txt").write_bytes(b"x" * 100)
+    monkeypatch.setattr(upload_refusals, "REVIEW_MAX_BYTES", 100 + len(REFUSED) - 1)
+
+    full = _appeal(client, _sid(url), reference)
+
+    assert full.status_code == 503, full.text
+    assert full.json()["detail"]["error"] == "review_full"
+    assert "review cannot take files right now" in full.json()["detail"]["message"]
+    db_session.expire_all()
+    row = db_session.get(UploadRefusal, uuid.UUID(reference))
+    assert row.appealed_at is None and row.quarantine_path is None
+    assert not (root / reference).exists()
+    # The record stays: once there is room, the same refusal is sent.
+    monkeypatch.setattr(upload_refusals, "REVIEW_MAX_BYTES", 100 + len(REFUSED))
+    assert _appeal(client, _sid(url), reference).status_code == 201
+
+
+def test_the_review_limit_is_under_the_volumes_size_limit():
+    from pathlib import Path
+
+    manifest = (
+        Path(__file__).resolve().parents[2] / "deploy" / "openshift" / "deployment-api.yaml"
+    ).read_text()
+    volume = manifest[manifest.index("- name: upload-review\n          emptyDir:") :]
+    limit = volume.split("sizeLimit:", 1)[1].split()[0]
+    assert limit.endswith("Gi")
+    assert upload_refusals.REVIEW_MAX_BYTES <= int(limit[:-2]) * 1024**3 * 0.8
+
+
+@requires_postgres
+def test_an_appeal_that_would_be_turned_away_is_not_scanned(
+    client, db_session, service, monkeypatch
+):
+    from wizard_api.services import malware_scan
+
+    url, _ = _case_upload(client, db_session, ["text"])
+    service.text_severity = 6
+    reference = _refuse(client, url)["reference"]
+    scanned = []
+
+    async def scan(data):
+        scanned.append(data)
+
+    monkeypatch.setattr(malware_scan, "check_upload", scan)
+    differs = _appeal(client, _sid(url), reference, data=b"another file\n")
+    assert differs.status_code == 422 and scanned == []
+    assert _appeal(client, _sid(url), reference).status_code == 201 and len(scanned) == 1
+    again = _appeal(client, _sid(url), reference)
+    assert again.status_code == 409 and len(scanned) == 1
+
+
+@requires_postgres
+def test_the_note_is_stored_without_control_characters(client, db_session, service):
+    url, _ = _case_upload(client, db_session, ["text"])
+    service.text_severity = 6
+    reference = _refuse(client, url)["reference"]
+    note = "first line\r\nsecond\x00 line\x1b[31m\u202eend\tok\rlast"
+
+    assert _appeal(client, _sid(url), reference, note=note).status_code == 201
+
+    db_session.expire_all()
+    stored = db_session.get(UploadRefusal, uuid.UUID(reference)).appeal_note
+    assert stored == "first line\nsecond line[31mend ok\nlast"
+
+
+def test_clean_note_keeps_line_breaks_and_the_limit():
+    assert upload_refusals.clean_note("a\r\n\r\nb") == "a\n\nb"
+    assert len(upload_refusals.clean_note("x" * 2000)) == 1000
+    assert upload_refusals.clean_note("  \x07 ") == ""
+
+
+@requires_postgres
+def test_the_purge_keeps_a_recent_kept_file_and_a_recent_stray_file(client, db_session, service):
+    _, _, reference = _appealed(client, db_session, service)
+    row = db_session.get(UploadRefusal, uuid.UUID(reference))
+    row.appealed_at = datetime.now(UTC) - timedelta(days=13)
+    db_session.commit()
+    root = upload_refusals.review_root()
+    fresh = root / "just-written"
+    fresh.write_bytes(b"x")
+    _age(fresh, minutes=50)
+
+    removed = upload_refusals.purge(db_session)
+
+    assert removed == []
+    db_session.expire_all()
+    assert upload_refusals.quarantined_file(db_session.get(UploadRefusal, row.id)) is not None
+    assert fresh.exists()
+
+
+@requires_postgres
+def test_the_purge_removes_exports_after_an_hour(db_session):
+    folder = upload_refusals.exports_dir()
+    folder.mkdir(parents=True)
+    old, new = folder / "old.txt", folder / "new.txt"
+    old.write_bytes(b"x")
+    new.write_bytes(b"y")
+    _age(old, minutes=61)
+
+    assert upload_refusals.purge(db_session) == ["export"]
+    assert not old.exists() and new.exists()
+
+
+@requires_postgres
+def test_records_past_the_session_retention_go_with_their_allowances(db_session, monkeypatch):
+    monkeypatch.setenv("WIZARD_SESSION_RETENTION_DAYS", "30")
+    now = datetime.now(UTC)
+    old = _record(db_session, created=now - timedelta(days=31), quarantine_path="kept-old")
+    recent = _record(db_session, created=now - timedelta(days=29))
+    db_session.add_all(
+        [
+            UploadAllowance(owner_id="case-user", sha256=old.sha256, refusal_id=old.id),
+            UploadAllowance(owner_id="case-user", sha256=recent.sha256, refusal_id=recent.id),
+        ]
+    )
+    db_session.commit()
+    root = upload_refusals._ensure_root()
+    (root / "kept-old").write_bytes(b"x")
+
+    assert upload_refusals.purge(db_session, apply=False) == [f"record {old.id}"]
+    upload_refusals.purge(db_session)
+
+    db_session.expire_all()
+    assert db_session.get(UploadRefusal, old.id) is None
+    assert db_session.get(UploadRefusal, recent.id) is not None
+    assert [a.refusal_id for a in db_session.query(UploadAllowance).all()] == [recent.id]
+    assert not (root / "kept-old").exists()
+
+
+@requires_postgres
+def test_the_api_purges_every_hour_while_it_runs(monkeypatch):
+    import asyncio
+
+    runs = []
+    monkeypatch.setattr(upload_refusals, "run_purge", lambda: runs.append(1))
+
+    async def run():
+        task = asyncio.create_task(upload_refusals.purge_periodically(every=0.01))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert len(runs) >= 2
+    assert upload_refusals.PURGE_EVERY_SECONDS == 3600
+
+
+def test_the_lifespan_starts_and_stops_the_periodic_purge(monkeypatch):
+    import asyncio
+
+    from fastapi.testclient import TestClient
+    from wizard_api.main import app
+
+    state = {}
+
+    async def periodically():
+        state["started"] = True
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            state["cancelled"] = True
+            raise
+
+    monkeypatch.setattr(upload_refusals, "run_purge", lambda: None)
+    monkeypatch.setattr(upload_refusals, "purge_periodically", periodically)
+    with TestClient(app):
+        pass
+    assert state == {"started": True, "cancelled": True}
+
+
+@requires_postgres
+def test_deleting_a_session_removes_its_records_allowances_and_kept_file(
+    client, db_session, service
+):
+    url, _, reference = _appealed(client, db_session, service)
+    upload_review.main(["allow", reference, "--by", "reviewer"])
+    # Kept again, as before a decision, to see the file go with the session.
+    other = _refuse(client, url, f"more {MARKER}\n".encode(), "more.txt")["reference"]
+    assert _appeal(client, _sid(url), other, data=f"more {MARKER}\n".encode()).status_code == 201
+    elsewhere = _record(db_session)
+    kept = upload_refusals.review_root() / other
+    assert kept.exists()
+
+    assert client.delete(f"/sessions/{_sid(url)}", headers=OWNER).status_code == 204
+
+    db_session.expire_all()
+    assert [r.id for r in db_session.query(UploadRefusal).all()] == [elsewhere.id]
+    assert db_session.query(UploadAllowance).count() == 0
+    assert not kept.exists()
+
+
+@requires_postgres
+def test_moving_an_owner_moves_their_records_and_allowances(client, db_session):
+    from wizard_api.services import session_service
+
+    legacy, owner = "ann@example.test", "owner-1"
+    mine = _record(db_session, owner=legacy, sha256="a" * 64)
+    both = _record(db_session, owner=legacy, sha256="b" * 64)
+    theirs = _record(db_session, owner=owner, sha256="b" * 64)
+    db_session.add_all(
+        [
+            UploadAllowance(owner_id=legacy, sha256="a" * 64, refusal_id=mine.id),
+            UploadAllowance(owner_id=legacy, sha256="b" * 64, refusal_id=both.id),
+            UploadAllowance(owner_id=owner, sha256="b" * 64, refusal_id=theirs.id),
+        ]
+    )
+    db_session.commit()
+
+    session_service.move_owner(db_session, legacy, owner)
+
+    db_session.expire_all()
+    assert {r.owner_id for r in db_session.query(UploadRefusal).all()} == {owner}
+    allowances = {(a.owner_id, a.sha256) for a in db_session.query(UploadAllowance).all()}
+    assert allowances == {(owner, "a" * 64), (owner, "b" * 64)}
+
+
+@requires_postgres
+def test_list_and_show_say_when_a_kept_file_is_lost(client, db_session, service, capsys):
+    _, _, reference = _appealed(client, db_session, service)
+    for path in upload_refusals.review_root().iterdir():
+        path.unlink()
+    capsys.readouterr()
+
+    upload_review.main(["list"])
+    listed = capsys.readouterr().out
+    upload_review.main(["show", reference])
+    shown = capsys.readouterr().out
+    with pytest.raises(SystemExit, match="lost"):
+        upload_review.main(["export", reference])
+
+    assert "lost" in listed and "lost" in shown
+
+
+@requires_postgres
+def test_export_writes_into_the_review_folders_exports_by_default(
+    client, db_session, service, capsys
+):
+    _, _, reference = _appealed(client, db_session, service)
+
+    upload_review.main(["export", reference])
+
+    copy = upload_refusals.exports_dir() / f"{reference}.txt"
+    assert copy.read_bytes() == REFUSED
+    assert stat.S_IMODE(os.stat(copy).st_mode) == 0o600
+    assert "removed after an hour" in capsys.readouterr().out
+    # Not taken for a file no record keeps.
+    assert upload_refusals.stray_files(db_session, datetime.now(UTC) + timedelta(hours=2)) == []
+
+
+# ---------------------------------------------------------------- a case reuses a PoC input
+
+
+def _poc_input_and_case(client, db_session, service, name="notes.txt", data=b"plain notes\n"):
+    url, _ = _case_upload(client, db_session, ["text"])
+    sid = _sid(url)
+    res = client.post(
+        f"/sessions/{sid}/poc/input", files={"file": (name, data, "text/plain")}, headers=OWNER
+    )
+    assert res.status_code == 201, res.text
+    return sid, url.split("/")[4]
+
+
+def _reuse(client, sid, case_id, name="notes.txt"):
+    return client.post(
+        f"/sessions/{sid}/cases/{case_id}/inputs/from-poc", json={"filename": name}, headers=OWNER
+    )
+
+
+@requires_postgres
+def test_a_poc_input_the_person_added_is_not_checked_again_in_a_case(client, db_session, service):
+    sid, case_id = _poc_input_and_case(client, db_session, service)
+    sent = len(service.texts)
+    assert sent == 1
+
+    res = _reuse(client, sid, case_id)
+
+    assert res.status_code == 201, res.text
+    assert len(service.texts) == sent  # not sent to the check again
+
+
+@requires_postgres
+def test_a_poc_input_changed_since_it_was_added_is_checked_again(client, db_session, service):
+    from wizard_api.services import poc_service, session_service
+
+    sid, case_id = _poc_input_and_case(client, db_session, service)
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    path = os.path.join(poc_service.sample_input_dir(os.path.join(out, "poc")), "notes.txt")
+    with open(path, "wb") as fh:
+        fh.write(f"notes {MARKER}\n".encode())
+    service.text_severity = 6
+
+    res = _reuse(client, sid, case_id)
+
+    assert res.status_code == 422, res.text
+    detail = res.json()["detail"]
+    assert detail["error"] == "input_unsafe" and detail["from_poc"] is True
+    assert "reference" not in detail
+    assert db_session.query(UploadRefusal).count() == 0
+
+
+@requires_postgres
+def test_a_sample_the_wizard_made_is_checked_and_refused_without_a_reference(
+    client, db_session, service
+):
+    from wizard_api.services import poc_service, session_service
+
+    url, _ = _case_upload(client, db_session, ["text"])
+    sid, case_id = _sid(url), url.split("/")[4]
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    folder = poc_service.sample_input_dir(os.path.join(out, "poc"))
+    with open(os.path.join(folder, "made.txt"), "wb") as fh:
+        fh.write(f"sample {MARKER}\n".encode())
+    service.text_severity = 6
+
+    res = _reuse(client, sid, case_id, "made.txt")
+
+    assert res.status_code == 422, res.text
+    detail = res.json()["detail"]
+    assert detail["from_poc"] is True and "reference" not in detail
+    assert db_session.query(UploadRefusal).count() == 0
+    # A clean one passes the check.
+    with open(os.path.join(folder, "clean.txt"), "wb") as fh:
+        fh.write(b"plain sample\n")
+    assert _reuse(client, sid, case_id, "clean.txt").status_code == 201
+    assert "plain sample" in service.texts[-1]
+
+
+@requires_postgres
+def test_the_checked_poc_inputs_are_kept_by_the_server_only(client, db_session, service):
+    sid, _ = _poc_input_and_case(client, db_session, service)
+    res = client.patch(
+        f"/sessions/{sid}",
+        json={"metadata": {"checked_poc_inputs": {"x.txt": "0" * 64}}},
+        headers=OWNER,
+    )
+    assert res.status_code == 422 and res.json()["detail"]["error"] == "server_owned_metadata"

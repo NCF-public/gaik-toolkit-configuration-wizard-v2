@@ -521,9 +521,16 @@ async def reuse_poc_input(
         await malware_scan.check_upload(data)
         # Also a test file stored before images were cleaned, or one the wizard
         # made: the case gets the picture without its file's text.
-        uploaded = data
+        stored = data
         data, _ = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
-        await upload_refusals.check(db, session, kind, uploaded, data, case_id=case_id)
+        # A file the person added to the PoC passed the content check (or a
+        # reviewer allowed it) then; while it is that same file it is not
+        # checked again. Any other file, a sample the wizard made among them, is
+        # checked, and a refusal has no review: the person never held the file.
+        if not _checked_poc_input(session, safe_name, stored):
+            await upload_refusals.check(
+                db, session, kind, stored, data, case_id=case_id, appealable=False
+            )
         name = await asyncio.to_thread(
             case_service.save_input,
             session.output_dir,
@@ -539,7 +546,8 @@ async def reuse_poc_input(
     except input_content.UnsupportedInputError as exc:
         raise api_error(415, "input_type_not_accepted", str(exc)) from exc
     except content_safety.RefusedContentError as exc:
-        raise upload_refusals.refused_answer(exc) from exc
+        # No reference: a new sample is made instead of a review asked for.
+        raise api_error(422, "input_unsafe", str(exc), from_poc=True) from exc
     except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
         raise api_error(422, "input_unsafe", str(exc)) from exc
     except malware_scan.ScannerUnavailableError as exc:
@@ -551,6 +559,16 @@ async def reuse_poc_input(
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc
     return {"name": name, "bytes": len(data), "task": payload.task}
+
+
+def _checked_poc_input(session, name: str, stored: bytes) -> bool:
+    """Whether ``name`` is a PoC input the person added (``.uploaded``) and
+    the content check passed as these very bytes."""
+    poc = os.path.join(session.output_dir, "poc")
+    if name not in poc_service.uploaded_sample_inputs(poc):
+        return False
+    recorded = session_service.checked_poc_inputs(session.session_metadata).get(name)
+    return recorded is not None and recorded == upload_refusals.digest(stored)
 
 
 @router.get("/{session_id}/cases/{case_id}/inputs/{filename}")

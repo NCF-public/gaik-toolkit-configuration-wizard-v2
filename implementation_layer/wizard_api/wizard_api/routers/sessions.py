@@ -3027,8 +3027,12 @@ async def upload_poc_input(
         # Then what the file shows or says: a file the terms of use do not
         # allow, or one that could not be checked, is never written; its
         # refusal is recorded, so the person can ask for a review.
-        await upload_refusals.check(db, session, kind, uploaded, data)
+        checked = await upload_refusals.check(db, session, kind, uploaded, data)
         name = poc_service.save_sample_input(poc, file.filename or "", data)
+        if checked:
+            # A case may take this file from the PoC inputs later: it is not
+            # checked again while it is the same file (routers/cases.py).
+            session_service.record_checked_poc_input(db, session, name, data)
     # Both name the user's own file and the limit it broke.
     except poc_service.InputTooLargeError as exc:
         raise api_error(413, "input_too_large", str(exc)) from exc
@@ -3067,7 +3071,8 @@ async def appeal_upload_refusal(
     ``reference`` is the one the refusal answered with, for this session. The
     file must be the one refused (the same SHA-256); it is kept for the reviewer
     outside every session folder, for at most 14 days (``upload_refusals``).
-    One appeal per refusal, a few a day per user."""
+    One appeal per refusal, a few a day per user; a 503 ``review_full`` while
+    the review folder is near its limit, and the refusal can be sent later."""
     from wizard_api.services import malware_scan, poc_service, upload_refusals
 
     row = upload_refusals.find(db, reference, session_id)
@@ -3075,6 +3080,9 @@ async def appeal_upload_refusal(
         raise HTTPException(status_code=404, detail="refusal not found")
     try:
         data = await poc_service.read_upload(file)
+        # Turned away before the scan when it would be anyway (taken already,
+        # the day's limit, another file); checked again under the locks.
+        await asyncio.to_thread(upload_refusals.precheck, db, row, data)
         # The same bytes were scanned when they were refused; scanned again, as
         # a reviewer will open the file.
         await malware_scan.check_upload(data)

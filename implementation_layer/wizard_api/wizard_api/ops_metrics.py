@@ -87,7 +87,7 @@ upload_refusals = meter.create_counter(
 upload_appeals = meter.create_counter(
     "wizard.uploads.appeals",
     description="Requests for a person to review a refused upload, by outcome: "
-    "received or refused (and why)",
+    "received or refused (and why; review_full: the review folder is near its limit)",
 )
 upload_decisions = meter.create_counter(
     "wizard.uploads.review_decisions",
@@ -214,7 +214,14 @@ _PRIMED = {
     ],
     "upload_appeals": [
         {"outcome": o}
-        for o in ("received", "rate_limited", "file_differs", "already_appealed", "too_large")
+        for o in (
+            "received",
+            "rate_limited",
+            "file_differs",
+            "already_appealed",
+            "too_large",
+            "review_full",
+        )
     ],
     "upload_decisions": [{"outcome": o} for o in ("allowed", "upheld")],
     "session_deletes": [

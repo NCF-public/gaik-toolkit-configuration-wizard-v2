@@ -1,7 +1,8 @@
 """Removing a whole session: everything the wizard keeps for it.
 
 The session's row and blueprint versions, its folder (uploads, cases, the PoC
-package, saved runs), its sandbox Jobs and the agent's conversation files.
+package, saved runs), its sandbox Jobs, the agent's conversation files and its
+content check refusal records (with any file kept for a review).
 The row goes last, so a removal that stops halfway can be repeated: until then
 the session is still listed and every step below finds what is left.
 """
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from wizard_api.config import get_session_output_root
 from wizard_api.models import WizardSession
-from wizard_api.services import agent_service, sandbox_runner, usage_caps
+from wizard_api.services import agent_service, sandbox_runner, upload_refusals, usage_caps
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,9 @@ def remove(db: Session, session: WizardSession) -> None:
     _remove_conversations(db, session)
     if folder.exists():
         shutil.rmtree(folder)
+    # Its content check refusals, the allowances made from them and any file
+    # kept for a review go with it.
+    upload_refusals.remove_for_session(db, session.id)
     db.delete(session)
     # Its place under WIZARD_MAX_SESSIONS_PER_USER goes back with it; its spend stays.
     usage_caps.release_session(db, session.user_id)

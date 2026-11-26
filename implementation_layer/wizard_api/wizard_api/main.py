@@ -32,16 +32,19 @@ async def lifespan(app: FastAPI):
             "sessions. Set WIZARD_API_TOKEN in any deployed environment (#132)."
         )
     telemetry.setup()
-    # Kept copies of appealed uploads past their time, or decided meanwhile.
+    # Kept copies of appealed uploads past their time, or decided meanwhile,
+    # and refusal records past the session retention: now and then hourly.
     from wizard_api.services import upload_refusals
 
-    await asyncio.to_thread(upload_refusals.purge_at_startup)
+    await asyncio.to_thread(upload_refusals.run_purge)
+    review_purge = asyncio.create_task(upload_refusals.purge_periodically())
     # Reap idle live wizard-agent clients so subprocesses don't accumulate.
     reaper = asyncio.create_task(agent_service.cleanup_idle_sessions())
     try:
         yield
     finally:
         reaper.cancel()
+        review_purge.cancel()
         telemetry.shutdown()
 
 
