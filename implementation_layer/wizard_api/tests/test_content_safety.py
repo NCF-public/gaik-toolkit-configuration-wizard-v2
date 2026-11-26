@@ -339,13 +339,20 @@ def test_a_narrow_image_is_padded_into_the_limits_not_stretched(service):
 
 
 def test_a_document_that_cannot_be_read_is_refused_not_passed(service):
-    broken = _zip({"[Content_Types].xml": _types(), "word/document.xml": b"<w:document"})
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("xlsx", b"PK not a zip")
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+    assert service.texts == []
+
+
+def test_the_text_of_a_part_that_is_not_well_formed_is_still_checked(service):
+    service.text_severity = 4
+    broken = _zip(
+        {"[Content_Types].xml": _types(), "word/document.xml": f"<w:document>{MARKER}".encode()}
+    )
     with pytest.raises(content_safety.RefusedContentError) as raised:
         _check("docx", broken)
-    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
-    with pytest.raises(content_safety.RefusedContentError):
-        _check("xlsx", b"PK not a zip")
-    assert service.texts == []
+    assert str(raised.value) == content_safety.REFUSED_MESSAGE
 
 
 def test_a_pdf_is_refused_when_no_pdf_reader_is_installed(service, monkeypatch):
@@ -491,18 +498,38 @@ def test_office_members_that_do_not_look_like_xml_are_skipped(service):
     assert service.texts == ["plain words"]
 
 
-def test_an_office_member_that_looks_like_xml_and_does_not_parse_is_not_checkable(service):
-    docx = _zip(
+def test_an_office_member_of_markup_that_is_not_xml_is_read_without_its_tags(service):
+    word = b'<w:document xmlns:w="w"><w:p>plain</w:p></w:document>'
+    ordinary = _zip(
         {
             "[Content_Types].xml": _types(),
-            "word/document.xml": b'<w:document xmlns:w="w"><w:p>plain</w:p></w:document>',
-            "word/media/odd.dat": b"  <not closed",
+            "word/document.xml": word,
+            "word/afchunk.htm": b"<p>Hi<br>there &amp; welcome</p>",
+            "xl/drawings/vmlDrawing1.vml": b"<v:textbox><div>Click<br></div></v:textbox>",
+        }
+    )
+    _check("docx", ordinary)
+    assert any("Hi there welcome Click" in t for t in service.texts)
+    service.text_severity = 4
+    marked = _zip(
+        {
+            "[Content_Types].xml": _types(),
+            "word/document.xml": word,
+            "word/afchunk.htm": f"<p>{MARKER}<br></p>".encode(),
         }
     )
     with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("docx", marked)
+    assert str(raised.value) == content_safety.REFUSED_MESSAGE
+
+
+def test_an_office_member_after_long_leading_whitespace_is_read(service):
+    service.text_severity = 4
+    body = b" " * 20_000 + f"<doc><p>{MARKER}</p></doc>".encode()
+    docx = _zip({"[Content_Types].xml": _types(), "word/document.xml": body})
+    with pytest.raises(content_safety.RefusedContentError) as raised:
         _check("docx", docx)
-    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
-    assert service.texts == []
+    assert str(raised.value) == content_safety.REFUSED_MESSAGE
 
 
 def test_an_office_file_without_readable_content_types_is_not_checkable(service):
@@ -629,7 +656,7 @@ def test_a_service_that_does_not_answer_refuses_the_upload_with_its_own_words(mo
     assert content_safety.unavailable_message(raised.value) == content_safety.UNAVAILABLE_MESSAGE
 
 
-@pytest.mark.parametrize("code", [400, 413, 415, 422])
+@pytest.mark.parametrize("code", [400, 413, 422])
 def test_a_request_the_service_turns_down_makes_the_file_not_checkable(service, code):
     service.answer = f"status:{code}"
     with pytest.raises(content_safety.RefusedContentError) as raised:
@@ -638,7 +665,7 @@ def test_a_request_the_service_turns_down_makes_the_file_not_checkable(service, 
     assert raised.value.category == "uncheckable"
 
 
-@pytest.mark.parametrize("code", [401, 403, 408, 429, 500, 503])
+@pytest.mark.parametrize("code", [401, 403, 404, 405, 408, 415, 429, 500, 503])
 def test_a_service_key_quota_or_server_error_is_an_outage(service, code):
     service.answer = f"status:{code}"
     with pytest.raises(content_safety.ContentCheckUnavailableError):

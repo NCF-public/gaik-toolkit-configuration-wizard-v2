@@ -302,6 +302,8 @@ _BREAKS = re.compile(r"}(p|tc|si|c|row|br|tab|cr)$")
 _MAX_READ_BYTES = 400 * 1024 * 1024
 #: How much of a member is looked at to tell whether it is XML.
 _SNIFF_BYTES = 4096
+#: The most of [Content_Types].xml read to tell that it parses.
+_MAX_TYPES_BYTES = 1024 * 1024
 _BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
 
 
@@ -438,6 +440,36 @@ def looks_like_xml(head: bytes) -> bool:
     return head.replace(b"\x00", b"").lstrip(b" \t\r\n").startswith(b"<")
 
 
+def _xml_start(stream) -> bytes | None:
+    """A member's first bytes when it starts, after an optional BOM and any
+    amount of whitespace, with ``<``; None for one that does not (an image, a
+    binary part) or holds only whitespace."""
+    head = b""
+    while True:
+        chunk = stream.read(_SNIFF_BYTES)
+        if not chunk:
+            return None
+        head += chunk
+        if head.replace(b"\x00", b"").lstrip(b" \t\r\n").lstrip(b"\xef\xbb\xbf\xff\xfe"):
+            return head if looks_like_xml(head) else None
+
+
+def _read_all(stream) -> bytes:
+    chunks = []
+    while chunk := stream.read(64 * 1024):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+_TAG = re.compile(r"<[^>]*>")
+
+
+def _markup_text(data: bytes, out: _Text) -> None:
+    """The text of markup that is not well-formed XML: tags taken out,
+    character references decoded."""
+    out.add(html.unescape(_TAG.sub(" ", decode_text(data))))
+
+
 class _Prefixed:
     """A stream whose first bytes were read already to look at them."""
 
@@ -455,22 +487,37 @@ class _Prefixed:
 def _office_text(archive: zipfile.ZipFile, out: _Text) -> None:
     """The text of every member that looks like XML, each a word apart.
 
-    Raises ``_UnreadableError`` when the package has no ``[Content_Types].xml``
-    or a member that looks like XML does not parse, and ``_TooMuchTextError``
+    A member that looks like XML but does not parse is read as markup, its
+    tags taken out. Raises ``_UnreadableError`` when the package has no
+    ``[Content_Types].xml``, and ``_TooMuchTextError``
     once the members read decompress past ``_MAX_READ_BYTES``."""
     names = {member.filename for member in archive.infolist()}
     if _CONTENT_TYPES_PART not in names:
         raise _UnreadableError("no content types")
+    try:
+        ElementTree.fromstring(archive.read(_CONTENT_TYPES_PART)[: _MAX_TYPES_BYTES + 1])
+    except ElementTree.ParseError as exc:
+        raise _UnreadableError("content types do not parse") from exc
     budget = [_MAX_READ_BYTES]
     for member in archive.infolist():
         if member.is_dir():
             continue
         with archive.open(member) as raw:
             counted = _Counted(raw, budget)
-            head = counted.read(_SNIFF_BYTES)
-            if not looks_like_xml(head):
+            head = _xml_start(counted)
+            if head is None:
                 continue
-            _xml_text(_Prefixed(head, counted), out)
+            try:
+                _xml_text(_Prefixed(head, counted), out)
+            except _UnreadableError:
+                parsed = False
+            else:
+                parsed = True
+        if not parsed:
+            # Markup that is not well-formed XML (an HTML chunk, a legacy
+            # drawing): its text is read with the tags taken out instead.
+            with archive.open(member) as raw:
+                _markup_text(_read_all(_Counted(raw, budget)), out)
         out.space()
 
 
@@ -640,13 +687,16 @@ def _slot() -> asyncio.Semaphore:
 
 
 #: Answers that say the service, its key or its quota is at fault, not the file.
-_OUTAGE_CODES = frozenset({401, 403, 408, 429})
+#: Answers about the request body itself: the file is not checkable. Every
+#: other error answer (a key, quota, wrong address or version, the server) is
+#: an outage, so a misconfigured service is never taken for damaged files.
+_FILE_CODES = frozenset({400, 413, 422})
 
 
 def _is_outage(code: int) -> bool:
     """Whether an HTTP error answer is an outage (503 to the person) rather
     than the service turning down this file (not checkable)."""
-    return code in _OUTAGE_CODES or not 400 <= code < 500
+    return code not in _FILE_CODES
 
 
 async def _analyse(path: str, item: object, make_body) -> dict[str, int]:

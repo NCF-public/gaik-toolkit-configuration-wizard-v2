@@ -15,7 +15,7 @@ severity, never the file's name or content.
 | Upload | How |
 |---|---|
 | PNG, JPEG, GIF, WebP, BMP, TIFF | Image analysis of every frame (an animation, a multi-page TIFF), at most 20 frames. Each frame is sent as a copy within the service's limits (50 to 2,048 pixels a side, at most 4 MB), shrunk or padded, never stretched; the stored file is the original. An image over 64 million pixels or 20 frames is refused as not checkable. |
-| PDF, DOCX, XLSX, TXT, MD, CSV, JSON | Text analysis of the file's text, in pieces of at most 10,000 characters. Of an office file, every member whose content looks like XML, whatever its name or declared type, read as a stream; of a JSON file, every key and string value with their escapes decoded; of a Markdown file, the text with its character references decoded; other text as UTF-8, UTF-16 or cp1252. Tokens with no letter (numbers, dates, prices) are not counted or sent. More than `WIZARD_CONTENT_SAFETY_MAX_CHARS` (default 1,000,000) letters, or office members that unpack to more than 400 MB in all, is refused as too large to check fully. A document whose text cannot be read (damaged, an office file without `[Content_Types].xml` or with a member that looks like XML and does not parse), or one the service turns down, is refused as not checkable. |
+| PDF, DOCX, XLSX, TXT, MD, CSV, JSON | Text analysis of the file's text, in pieces of at most 10,000 characters. Of an office file, every member whose content looks like XML, whatever its name or declared type, read as a stream; of a JSON file, every key and string value with their escapes decoded; of a Markdown file, the text with its character references decoded; other text as UTF-8, UTF-16 or cp1252. Tokens with no letter (numbers, dates, prices) are not counted or sent. More than `WIZARD_CONTENT_SAFETY_MAX_CHARS` (default 1,000,000) letters, or office members that unpack to more than 400 MB in all, is refused as too large to check fully. A document whose text cannot be read (damaged, an office file without a `[Content_Types].xml` that parses; a member that looks like markup but is not well-formed XML is read with its tags taken out), or one the service turns down, is refused as not checkable. |
 
 Audio and video are not checked. Some embedded or scanned content is not
 checked; the details are with the maintainers.
@@ -37,9 +37,10 @@ checked; the details are with the maintainers.
 With the check required, an upload is refused with `503 scanner_unavailable`
 and nothing is stored when the service does not answer (20 s for each read of
 the connection, 50 s for a whole request once it is sent) or answers without
-grading all four categories, or answers `401`, `403`, `408`, `429` or a `5xx`
-(the key, the quota or the service); another `4xx` is the service turning the
-file down, and the file is refused as not checkable, with a reference. At most
+grading all four categories, or answers with any error other than `400`, `413`
+or `422` (the key, the quota, a wrong address or API version, the service);
+those three are the service turning the request body down, and the file is
+refused as not checkable, with a reference. At most
 four requests run at a time in the api; when one of a file's requests fails,
 the others are cancelled. A `429` is asked again once after its `Retry-After`
 (at most 5 s). The `wizard_config_content_safety` gauge is 1 while the check is
