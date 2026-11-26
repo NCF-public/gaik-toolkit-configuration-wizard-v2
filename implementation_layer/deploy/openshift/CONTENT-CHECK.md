@@ -15,11 +15,10 @@ severity, never the file's name or content.
 | Upload | How |
 |---|---|
 | PNG, JPEG, GIF, WebP, BMP, TIFF | Image analysis of every frame (an animation, a multi-page TIFF), at most 20 frames. Each frame is sent as a copy within the service's limits (50 to 2,048 pixels a side, at most 4 MB), shrunk or padded, never stretched; the stored file is the original. An image over 64 million pixels or 20 frames is refused as not checkable. |
-| PDF, DOCX, XLSX, TXT, MD, CSV, JSON | Text analysis of the file's text, in pieces of at most 10,000 characters. Of an office file, every part its `[Content_Types].xml` declares as XML except the relationship parts, read as a stream; of a JSON file, its keys and string values with their escapes decoded; of a Markdown file, the text with its character references decoded; other text as UTF-8, UTF-16 or cp1252. Tokens with no letter (numbers, dates, prices) are left out, so a large spreadsheet of numbers passes. More than `WIZARD_CONTENT_SAFETY_MAX_CHARS` (default 1,000,000) letters, or office parts that unpack to more than 400 MB in all, is refused as too large to check fully. A document whose text cannot be read (damaged, an office file without a readable `[Content_Types].xml`) is refused as not checkable; a document read with no text passes, so a scanned PDF passes with its pages unchecked. |
-| WAV, MP3, M4A | Not checked: the service takes no audio. |
+| PDF, DOCX, XLSX, TXT, MD, CSV, JSON | Text analysis of the file's text, in pieces of at most 10,000 characters. Of an office file, every member whose content looks like XML, whatever its name or declared type, read as a stream; of a JSON file, every key and string value with their escapes decoded; of a Markdown file, the text with its character references decoded; other text as UTF-8, UTF-16 or cp1252. Tokens with no letter (numbers, dates, prices) are not counted or sent. More than `WIZARD_CONTENT_SAFETY_MAX_CHARS` (default 1,000,000) letters, or office members that unpack to more than 400 MB in all, is refused as too large to check fully. A document whose text cannot be read (damaged, an office file without `[Content_Types].xml` or with a member that looks like XML and does not parse), or one the service turns down, is refused as not checkable. |
 
-Images inside a PDF or an office file are not checked here. Those, and audio,
-still meet the model provider's own content filter when they reach a model.
+Audio and video are not checked. Some embedded or scanned content is not
+checked; the details are with the maintainers.
 
 ## Settings
 
@@ -38,12 +37,15 @@ still meet the model provider's own content filter when they reach a model.
 With the check required, an upload is refused with `503 scanner_unavailable`
 and nothing is stored when the service does not answer (20 s for each read of
 the connection, 50 s for a whole request once it is sent) or answers without
-grading all four categories. At most four requests run at a time in the api;
-when one of a file's requests fails, the others are cancelled. A `429` is asked again
-once after its `Retry-After` (at most 5 s). The `wizard_config_content_safety`
-gauge is 1 while the check is required, and `wizard_uploads_content_checked`
-counts the results (`allowed`, `refused`, `too_large`, `uncheckable`, `no_text`,
-`not_checked` for audio, `unavailable`, `allowed_by_review`). The
+grading all four categories, or answers `401`, `403`, `408`, `429` or a `5xx`
+(the key, the quota or the service); another `4xx` is the service turning the
+file down, and the file is refused as not checkable, with a reference. At most
+four requests run at a time in the api; when one of a file's requests fails,
+the others are cancelled. A `429` is asked again once after its `Retry-After`
+(at most 5 s). The `wizard_config_content_safety` gauge is 1 while the check is
+required, and `wizard_uploads_content_checked_total` counts the results
+(`allowed`, `refused`, `too_large`, `uncheckable`, `no_text`, `not_checked` for
+audio, `unavailable`, `allowed_by_review`). The
 `wizard_config_content_safety_block_at` gauge has the level in force for each
 category (label `category`). `WizardContentCheckUnavailable` alerts on an
 outage and `WizardContentRefusalsUnusual` (info) on more refusals in an hour
@@ -104,40 +106,64 @@ The automatic check can be wrong, and the web app says so where files are
 added. Each refusal is recorded in `upload_refusals` without the file: the
 owner id, session and case, the file's type, size and SHA-256, the category,
 severity and the level in force, and the time. Its id is the `reference` in the
-422 answer.
+422 answer. A record goes with its session (a deletion by its owner,
+`session_admin delete` or `purge`), and after the session retention
+(`WIZARD_SESSION_RETENTION_DAYS`, 90 days by default) in any case, with the
+allowances made from it. `session_admin move-owners` moves records and
+allowances with the sessions.
+
+A file the person added to the PoC was checked then; when a case takes it from
+the PoC inputs unchanged, it is not checked again. A sample the wizard made is
+checked when a case takes it, and a refused sample has no reference: the
+person asks the wizard for a new sample instead.
 
 The person can ask a person to review it from the page where the file was
 refused: a note (at most 1,000 characters) and the same file again
 (`POST /sessions/{id}/upload-refusals/{reference}/appeal`, owner-checked as
 every session route). The file must have the recorded SHA-256. One request per
-refusal and five per user a day. The file is kept in the review folder, outside
+refusal and five per user a day; a request turned away for these reasons is
+answered before the file is scanned. The note is stored without control
+characters (line breaks kept). The file is kept in the review folder, outside
 every session folder and in the api container only (0700, files 0600), where
 the agent, the sandbox and the other routes cannot reach it. It is removed when
 a reviewer decides, or 14 days after the request, whichever is first: the api
-removes due files at startup and on every request, and `purge` does on demand.
-A new pod starts with an empty folder; a request whose file was lost that way
-can be sent again.
+removes due files at startup, every hour and on every request, and `purge` does
+on demand. While the folder holds more than 1.5 GiB (the emptyDir's
+`sizeLimit` is 2Gi; `REVIEW_MAX_BYTES` in `services/upload_refusals.py` is
+kept under it), a request is answered `503 review_full` and the record stays,
+so it can be sent later. A new pod starts with an empty folder; a request whose
+file was lost that way can be sent again, and `list` and `show` mark it `lost`.
 
 A reviewer decides in the api pod:
 
 ```bash
 oc exec -n <project> deployment/wizard-v2-s4-api -c wizard-v2-s4-api -- \
   python -m wizard_api.upload_review list --open
-python -m wizard_api.upload_review show <reference>
-python -m wizard_api.upload_review export <reference> --out /tmp/review
-python -m wizard_api.upload_review allow <reference> --by <name or role>
-python -m wizard_api.upload_review uphold <reference> --by <name or role>
-python -m wizard_api.upload_review purge [--apply]
+oc exec -n <project> deployment/wizard-v2-s4-api -c wizard-v2-s4-api -- \
+  python -m wizard_api.upload_review show <reference>
+oc exec -n <project> deployment/wizard-v2-s4-api -c wizard-v2-s4-api -- \
+  python -m wizard_api.upload_review export <reference>
+oc exec -n <project> deployment/wizard-v2-s4-api -c wizard-v2-s4-api -- \
+  python -m wizard_api.upload_review allow <reference> --by <name or role>
+oc exec -n <project> deployment/wizard-v2-s4-api -c wizard-v2-s4-api -- \
+  python -m wizard_api.upload_review uphold <reference> --by <name or role>
+oc exec -n <project> deployment/wizard-v2-s4-api -c wizard-v2-s4-api -- \
+  python -m wizard_api.upload_review purge [--apply]
 ```
+
+`export` copies the kept file into `exports/` in the review folder
+(`/data/upload-review/exports/<reference>.<type>`), which the api removes after
+an hour; `--out <folder>` writes elsewhere, and that copy is the reviewer's to
+remove.
 
 `allow` records in `upload_allowances` that this owner may upload this exact
 file: the content check is skipped for that owner and SHA-256 only, and the
 malware scan and every other check still run. `uphold` keeps it refused. Both
-remove the kept file and record who decided and when. Remove an exported copy
-once the review is done. The person is not told of the decision by the
-service; tell them through the deployment's usual channel. Refusals, requests
-and decisions are counted (`wizard_uploads_refusals_recorded`,
-`wizard_uploads_appeals`, `wizard_uploads_review_decisions`).
+remove the kept file and record who decided and when. The person is not told
+of the decision by the service; tell them through the deployment's usual
+channel. Refusals, requests and decisions are counted
+(`wizard_uploads_refusals_recorded_total`, `wizard_uploads_appeals_total`,
+`wizard_uploads_review_decisions_total`).
 
 The sign-in service's admin role can later replace these commands with a page
 on the same two tables.
