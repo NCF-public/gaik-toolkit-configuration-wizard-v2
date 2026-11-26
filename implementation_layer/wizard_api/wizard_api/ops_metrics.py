@@ -542,6 +542,15 @@ def _content_safety() -> Iterable[tuple[float | None, dict]]:
     yield (1.0 if content_safety.enabled() else 0.0), {}
 
 
+def _content_safety_block_at() -> Iterable[tuple[float | None, dict]]:
+    from wizard_api.services import content_safety
+
+    if not content_safety.enabled():
+        return
+    for category, level in content_safety.thresholds().items():
+        yield float(level), {"category": category}
+
+
 def _malware_scan() -> Iterable[tuple[float | None, dict]]:
     from wizard_api.services import malware_scan
 
@@ -610,6 +619,11 @@ _GAUGES = [
         "wizard.config.content_safety",
         "1 while uploads must pass the content check",
         _content_safety,
+    ),
+    (
+        "wizard.config.content_safety_block_at",
+        "The lowest severity the content check refuses, by category (absent while it is off)",
+        _content_safety_block_at,
     ),
     ("wizard.malware_scanner.up", "1 while the malware scanner answers", _scanner_up),
     (

@@ -36,6 +36,8 @@ class FakeService:
         self.keys: list[str] = []
         #: "ok", "empty" (an answer that grades nothing) or "busy_once" (one 429 first).
         self.answer = "ok"
+        #: The category the severity is given in.
+        self.category = "Violence"
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -64,7 +66,7 @@ class FakeService:
                     return
                 answer = {
                     "categoriesAnalysis": [
-                        {"category": c, "severity": severity if c == "Violence" else 0}
+                        {"category": c, "severity": severity if c == outer.category else 0}
                         for c in content_safety.CATEGORIES
                     ]
                 }
@@ -92,6 +94,8 @@ def service(monkeypatch):
     monkeypatch.setenv("WIZARD_CONTENT_SAFETY_KEY", "test-key")
     monkeypatch.delenv("WIZARD_CONTENT_SAFETY", raising=False)
     monkeypatch.delenv("WIZARD_CONTENT_SAFETY_BLOCK_AT", raising=False)
+    for category in content_safety.CATEGORIES:
+        monkeypatch.delenv(f"WIZARD_CONTENT_SAFETY_BLOCK_AT_{category.upper()}", raising=False)
     yield fake
     fake.close()
 
@@ -116,6 +120,21 @@ def _check(kind: str, data: bytes) -> None:
     asyncio.run(content_safety.check_upload(kind, data))
 
 
+#: What Word and Excel write: XML parts by extension, relationships by their own type.
+TYPES = (
+    b'<?xml version="1.0"?>'
+    b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    b'<Default Extension="rels" '
+    b'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    b'<Default Extension="xml" ContentType="application/xml"/>'
+    b"%s</Types>"
+)
+
+
+def _types(overrides: bytes = b"") -> bytes:
+    return TYPES % overrides
+
+
 # ---------------------------------------------------------------- settings
 
 
@@ -137,6 +156,25 @@ def test_the_check_is_required_when_an_endpoint_is_named_and_off_otherwise(monke
 def test_the_block_level_is_one_of_the_scale_and_medium_by_default(monkeypatch, raw, level):
     monkeypatch.setenv("WIZARD_CONTENT_SAFETY_BLOCK_AT", raw)
     assert content_safety.block_at() == level
+
+
+def test_a_category_level_overrides_the_common_one(monkeypatch):
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_BLOCK_AT", "2")
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_BLOCK_AT_VIOLENCE", "6")
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_BLOCK_AT_HATE", "five")
+    assert content_safety.thresholds() == {"Hate": 2, "Sexual": 2, "Violence": 6, "SelfHarm": 2}
+    monkeypatch.delenv("WIZARD_CONTENT_SAFETY_BLOCK_AT")
+    assert content_safety.block_at("Hate") == 4
+
+
+def test_each_category_is_refused_at_its_own_level(service, monkeypatch):
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_BLOCK_AT_VIOLENCE", "6")
+    service.text_severity = 4
+    _check("txt", f"incident report {MARKER}\n".encode())
+    service.category = "Hate"
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("txt", f"incident report {MARKER}\n".encode())
+    assert (raised.value.category, raised.value.severity, raised.value.threshold) == ("Hate", 4, 4)
 
 
 def test_the_check_off_contacts_nothing(monkeypatch):
@@ -206,10 +244,10 @@ def test_the_text_of_a_docx_and_an_xlsx_is_read_and_checked(service):
     word = (
         b'<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>%s</w:t></w:r></w:p></w:body></w:document>'
     )
-    docx = _zip({"[Content_Types].xml": b"<Types/>", "word/document.xml": word % MARKER.encode()})
+    docx = _zip({"[Content_Types].xml": _types(), "word/document.xml": word % MARKER.encode()})
     xlsx = _zip(
         {
-            "[Content_Types].xml": b"<Types/>",
+            "[Content_Types].xml": _types(),
             "xl/sharedStrings.xml": b"<sst><si><t>%s</t></si></sst>" % MARKER.encode(),
         }
     )
@@ -231,7 +269,7 @@ def test_the_text_of_a_pdf_is_read_and_checked(service):
 
 def test_a_document_with_no_readable_text_is_not_sent(service):
     _check("txt", b"   \n")
-    _check("docx", _zip({"[Content_Types].xml": b"<Types/>"}))
+    _check("docx", _zip({"[Content_Types].xml": _types()}))
     assert service.texts == []
 
 
@@ -295,7 +333,7 @@ def test_a_narrow_image_is_padded_into_the_limits_not_stretched(service):
 
 
 def test_a_document_that_cannot_be_read_is_refused_not_passed(service):
-    broken = _zip({"[Content_Types].xml": b"<Types/>", "word/document.xml": b"<w:document"})
+    broken = _zip({"[Content_Types].xml": _types(), "word/document.xml": b"<w:document"})
     with pytest.raises(content_safety.RefusedContentError) as raised:
         _check("docx", broken)
     assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
@@ -325,7 +363,7 @@ def test_words_split_across_runs_reach_the_service_whole(service):
         b'<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>zebra</w:t></w:r>'
         b"<w:r><w:t>crossing</w:t></w:r></w:p><w:p><w:r><w:t>next</w:t></w:r></w:p></w:body></w:document>"
     )
-    _check("docx", _zip({"[Content_Types].xml": b"<Types/>", "word/document.xml": word}))
+    _check("docx", _zip({"[Content_Types].xml": _types(), "word/document.xml": word}))
     assert service.texts == [f"{MARKER} next"]
 
 
@@ -372,7 +410,7 @@ def test_an_office_part_is_read_wherever_it_sits_and_mixed_content_too(service):
     service.text_severity = 4
     relocated = _zip(
         {
-            "[Content_Types].xml": b"<Types/>",
+            "[Content_Types].xml": _types(),
             "word/document.xml": b'<w:document xmlns:w="w"/>',
             "custom/main.xml": MIXED_XML,
             "word/styles.xml": b"<w:styles/>",
@@ -380,6 +418,103 @@ def test_an_office_part_is_read_wherever_it_sits_and_mixed_content_too(service):
     )
     with pytest.raises(content_safety.RefusedContentError):
         _check("docx", relocated)
+
+
+def test_office_parts_are_chosen_by_their_declared_type_not_their_name(service):
+    service.text_severity = 4
+    body = b"<doc><p>%s</p></doc>" % MARKER.encode()
+    # A part with its own extension, declared XML by an override.
+    declared = _zip(
+        {
+            "[Content_Types].xml": _types(
+                b'<Override PartName="/word/document.bin" '
+                b'ContentType="application/vnd.openxmlformats-officedocument'
+                b'.wordprocessingml.document.main+xml"/>'
+            ),
+            "word/document.bin": body,
+        }
+    )
+    # Named like a part that holds no text, still read: its type is XML.
+    styles = _zip({"[Content_Types].xml": _types(), "word/styles.xml": body})
+    for data in (declared, styles):
+        with pytest.raises(content_safety.RefusedContentError):
+            _check("docx", data)
+    # A relationship part is not text a person reads, and is not sent.
+    rels = _zip({"[Content_Types].xml": _types(), "_rels/.rels": body})
+    _check("docx", rels)
+    assert all(MARKER not in t for t in service.texts[2:])
+
+
+def test_an_office_file_without_readable_content_types_is_not_checkable(service):
+    word = b"<w:document><w:p>plain</w:p></w:document>"
+    for types in (None, b"<Types", b"<Types/>" + b" " * (2 * 1024 * 1024)):
+        entries = {"word/document.xml": word}
+        if types is not None:
+            entries["[Content_Types].xml"] = types
+        with pytest.raises(content_safety.RefusedContentError) as raised:
+            _check("docx", _zip(entries))
+        assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+
+
+def _numeric_sheet(rows: int) -> bytes:
+    head = (
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+    )
+    body = b"".join(
+        b'<row r="%d"><c r="A%d"><v>%d</v></c><c r="B%d"><v>%d.25</v></c>'
+        b'<c r="C%d"><v>%d</v></c></row>' % (i, i, i, i, i * 3, i, 20260000 + i)
+        for i in range(1, rows + 1)
+    )
+    return head + body + b"</sheetData></worksheet>"
+
+
+def test_a_large_spreadsheet_of_numbers_is_read_and_passes(service):
+    sheet = _numeric_sheet(120_000)
+    assert len(sheet) > 8 * 1024 * 1024
+    xlsx = _zip(
+        {
+            "[Content_Types].xml": _types(),
+            "xl/workbook.xml": b"<workbook><sheets><sheet name='Data'/></sheets></workbook>",
+            "xl/sharedStrings.xml": b"<sst><si><t>Quantity</t></si></sst>",
+            "xl/worksheets/sheet1.xml": sheet,
+        }
+    )
+    _check("xlsx", xlsx)
+    assert service.texts == ["Quantity"]
+
+
+def test_an_office_file_that_decompresses_past_the_read_limit_is_refused(service, monkeypatch):
+    monkeypatch.setattr(content_safety, "_MAX_READ_BYTES", 1024 * 1024)
+    xlsx = _zip(
+        {"[Content_Types].xml": _types(), "xl/worksheets/sheet1.xml": _numeric_sheet(40_000)}
+    )
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("xlsx", xlsx)
+    assert str(raised.value) == content_safety.TOO_LARGE_MESSAGE
+    assert service.texts == []
+
+
+def test_json_is_checked_as_its_decoded_keys_and_values(service):
+    service.text_severity = 4
+    escaped = "".join(f"\\u{ord(c):04x}" for c in MARKER)
+    data = json.dumps({"note": "x"}).replace('"x"', f'"{escaped}"').encode()
+    assert MARKER.encode() not in data
+    with pytest.raises(content_safety.RefusedContentError):
+        _check("json", data)
+    key = ('{"' + escaped + '": 1}').encode()
+    with pytest.raises(content_safety.RefusedContentError):
+        _check("json", key)
+    # Not JSON after all: the text as written is checked.
+    _check("json", b'{"note": "plain words", ')
+    assert service.texts[-1] == '{"note": "plain words",'
+
+
+def test_markdown_character_references_are_decoded_before_the_check(service):
+    service.text_severity = 4
+    referenced = "".join(f"&#{ord(c)};" for c in MARKER)
+    with pytest.raises(content_safety.RefusedContentError):
+        _check("md", f"# Notes\n\n{referenced}\n".encode())
+    assert MARKER in service.texts[-1]
 
 
 def test_every_frame_is_held_to_the_pixel_limit(service, monkeypatch):
@@ -483,3 +618,13 @@ def test_a_poc_sample_input_gets_the_same_check(client, db_session, service):
 
     assert res.status_code == 422 and res.json()["detail"]["error"] == "input_unsafe"
     assert "notes.txt" not in os.listdir(folder)
+
+
+def test_the_levels_in_force_are_reported_by_category(monkeypatch):
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY", "required")
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_BLOCK_AT", "4")
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_BLOCK_AT_VIOLENCE", "6")
+    levels = {labels["category"]: value for value, labels in ops_metrics._content_safety_block_at()}
+    assert levels == {"Hate": 4.0, "Sexual": 4.0, "Violence": 6.0, "SelfHarm": 4.0}
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY", "off")
+    assert list(ops_metrics._content_safety_block_at()) == []
