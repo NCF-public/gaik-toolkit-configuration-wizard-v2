@@ -48,7 +48,12 @@ export default async function RootLayout({
         <a href="#main-content" className="skip-link">
           {t.skipToContent}
         </a>
-        <MaintenanceNotice bannerText={bannerText} closeLabel={t.maintenanceBannerClose} />
+        <MaintenanceNotice
+          bannerText={bannerText}
+          closeLabel={t.maintenanceBannerClose}
+          startedText={t.maintenanceStarted}
+          reloadLabel={t.maintenanceReload}
+        />
         {children}
       </body>
     </html>

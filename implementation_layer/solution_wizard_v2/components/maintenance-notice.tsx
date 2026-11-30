@@ -2,10 +2,13 @@
 
 // Maintenance mode in an open page (lib/maintenance): the banner about a
 // planned break, which the reader can close for this tab, and the watch that
-// reloads the page into the maintenance page once the break begins.
+// reloads the page into the maintenance page once the break begins. A page
+// that stays open in the break (/privacy) is not watched; a page with text
+// the user has not sent asks first, so the text can be copied.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { watchForMaintenance } from "@/lib/maintenance-watch";
+import { hasUnsentText, watchForMaintenance } from "@/lib/maintenance-watch";
+import { isPublicPage } from "@/lib/public-pages";
 
 const DISMISS_KEY = "gaik.maintenanceBannerClosed";
 
@@ -28,15 +31,38 @@ function readClosed(): string | null {
 // Nothing else writes the key in this tab; closing it is tracked in state.
 const subscribe = () => () => {};
 
-export function MaintenanceNotice({ bannerText, closeLabel }: { bannerText: string | null; closeLabel: string }) {
+/** The free-text fields of the page whose text a reload would lose. */
+function textFields(): Iterable<HTMLTextAreaElement> {
+  return document.querySelectorAll("textarea");
+}
+
+export function MaintenanceNotice({
+  bannerText,
+  closeLabel,
+  startedText,
+  reloadLabel,
+}: {
+  bannerText: string | null;
+  closeLabel: string;
+  startedText: string;
+  reloadLabel: string;
+}) {
   // Closed for this text only: a changed notice shows again.
   const closedText = useSyncExternalStore(subscribe, readClosed, () => null);
   const [closedNow, setClosedNow] = useState(false);
+  // The break began while the page held unsent text: reload on the user's word.
+  const [started, setStarted] = useState(false);
 
   const bannerRef = useRef<HTMLDivElement>(null);
-  const shown = !!bannerText && !closedNow && closedText !== bannerText;
+  const shown = started || (!!bannerText && !closedNow && closedText !== bannerText);
 
-  useEffect(() => watchForMaintenance(window, () => window.location.reload()), []);
+  useEffect(() => {
+    if (isPublicPage(window.location.pathname)) return;
+    return watchForMaintenance(window, () => {
+      if (hasUnsentText(textFields())) setStarted(true);
+      else window.location.reload();
+    });
+  }, []);
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -55,7 +81,27 @@ export function MaintenanceNotice({ bannerText, closeLabel }: { bannerText: stri
     };
   }, [shown]);
 
-  if (!shown || !bannerText) return null;
+  if (!shown) return null;
+  if (started) {
+    return (
+      <div ref={bannerRef} className="fixed inset-x-0 top-0 z-30 border-b border-warning-border bg-warning-bg">
+        <div
+          role="alert"
+          className="mx-auto flex max-w-3xl items-start gap-3 py-2 pl-12 pr-4 text-sm text-warning-text lg:px-4"
+        >
+          <p className="whitespace-pre-line">{startedText}</p>
+          <button
+            type="button"
+            className="shrink-0 rounded px-1 font-medium underline-offset-2 hover:underline"
+            onClick={() => window.location.reload()}
+          >
+            {reloadLabel}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (!bannerText) return null;
   return (
     // Under the mobile sidebar button (z-32) and the open sidebar (z-40); on a
     // narrow screen the text starts right of that button.

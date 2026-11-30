@@ -8,7 +8,7 @@ import {
   plannedBannerText,
   retryAfterSeconds,
 } from "./maintenance";
-import { isMaintenanceResponse, watchForMaintenance } from "./maintenance-watch";
+import { hasUnsentText, isApiCall, isMaintenanceResponse, watchForMaintenance } from "./maintenance-watch";
 
 const NOW = new Date("2026-11-26T14:00:00Z");
 const settingsOf = (env: Record<string, string>) => maintenanceSettings(env as NodeJS.ProcessEnv);
@@ -129,6 +129,37 @@ describe("watching for the break in an open page", () => {
     expect((await host.fetch("/api/b")).status).toBe(503);
     await host.fetch("/api/c");
     expect(onMaintenance).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call back for a refused page prefetch, so an open page does not reload in a loop", async () => {
+    const host = {
+      fetch: vi.fn(async () => refusal()) as unknown as typeof fetch,
+      location: { origin: "https://wizard.example" },
+    };
+    const onMaintenance = vi.fn();
+    watchForMaintenance(host, onMaintenance);
+    await host.fetch("/?_rsc=abc12");
+    await host.fetch(new Request("https://wizard.example/sessions/s1?_rsc=x"));
+    await host.fetch("https://elsewhere.example/api/x");
+    expect(onMaintenance).not.toHaveBeenCalled();
+    await host.fetch(new URL("https://wizard.example/api/sessions/s1"));
+    expect(onMaintenance).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the app's API calls from other requests", () => {
+    const origin = "https://wizard.example";
+    expect(isApiCall("/api/sessions", origin)).toBe(true);
+    expect(isApiCall("https://wizard.example/api/x?y=1", origin)).toBe(true);
+    expect(isApiCall("/?_rsc=1", origin)).toBe(false);
+    expect(isApiCall("/apiary", origin)).toBe(false);
+    expect(isApiCall("https://other.example/api/x", origin)).toBe(false);
+  });
+
+  it("holds the reload while a field has text the user has not sent", () => {
+    expect(hasUnsentText([])).toBe(false);
+    expect(hasUnsentText([{ value: "  \n" }])).toBe(false);
+    expect(hasUnsentText([{ value: "draft", disabled: true }, { value: "x", readOnly: true }])).toBe(false);
+    expect(hasUnsentText([{ value: "" }, { value: "my message" }])).toBe(true);
   });
 
   it("leaves an ordinary 503 alone", async () => {
