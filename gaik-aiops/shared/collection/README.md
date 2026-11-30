@@ -74,6 +74,8 @@ Postgres, MLflow and Prometheus (`tests/test_one_pseudonym.py`).
 
 ## Not yet covered
 
-- MLflow has no sign-in in front of it; it listens on localhost only (OIDC in front is WP4 work)
+- MLflow has no sign-in of its own. In the local compose stack it listens on localhost only; on
+  Rahti it sits behind the sign-in in `deploy/k8s/stack/overlays/rahti` (oauth2-proxy at Keycloak,
+  deleting closed). Another deployment needs a sign-in of its own in front of it
 - Body content is stored as sent; per-class body rules are an open point in the envelope draft
 - Scheduled purge (a cron job or Kubernetes CronJob calling `collection.purge_expired()`)
