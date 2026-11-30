@@ -1,0 +1,36 @@
+# A starting point for another Kubernetes cluster (not OpenShift): copy this directory, replace every
+# value marked CHANGE, and create the Secrets first (README.md). Nothing here is environment-specific
+# beyond those values.
+#
+# Render (the load restrictor is needed because the configuration lives in deploy/compose):
+#   kubectl kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/stack/overlays/example
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# CHANGE: the namespace the stack runs in.
+namespace: gaik-aiops
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - ingress.yaml
+  - networkpolicy-ingress.yaml
+
+# CHANGE: where your registry holds the three images this repository builds (README.md, "Images").
+# Pin by digest in production: replace newTag with digest: sha256:...
+images:
+  - {name: gaik-aiops/collection-sink, newName: registry.example.org/gaik-aiops/collection-sink, newTag: "CHANGE"}
+  - {name: gaik-aiops/mlflow, newName: registry.example.org/gaik-aiops/mlflow, newTag: "CHANGE"}
+  - {name: gaik-aiops/session-scores, newName: registry.example.org/gaik-aiops/session-scores, newTag: "CHANGE"}
+
+# No secretGenerator: the Secrets aiops-db, aiops-pseudonym and aiops-grafana are created in the
+# cluster before the first apply (README.md, "Secrets"), so no password is ever written into git.
+
+patches:
+  # A plain Kubernetes cluster assigns no UID; the containers expect an arbitrary non-root UID in
+  # group 0, as on OpenShift. Change the UID if your cluster's policy requires another range.
+  - path: ../local/arbitrary-uid.yaml
+    target: {kind: Deployment}
+  - path: ../local/arbitrary-uid.yaml
+    target: {kind: StatefulSet}
+  - path: patch-grafana-public-url.yaml

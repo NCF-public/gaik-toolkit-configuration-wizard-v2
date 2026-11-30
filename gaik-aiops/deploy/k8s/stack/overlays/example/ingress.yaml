@@ -1,0 +1,19 @@
+# Grafana is the only public endpoint. MLflow has no sign-in of its own and is not exposed here; to
+# expose it, put a sign-in in front of it first, as overlays/rahti does (mlflow-signin.yaml).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: grafana
+spec:
+  ingressClassName: CHANGE          # your ingress controller's class, for example nginx
+  tls:
+    - hosts: [grafana.example.org]  # CHANGE, and in patch-grafana-public-url.yaml
+      secretName: CHANGE            # the TLS certificate Secret, or remove tls if the controller terminates it
+  rules:
+    - host: grafana.example.org     # CHANGE
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: grafana, port: {number: 3000}}

@@ -11,6 +11,7 @@ same configuration.
 | `base/` | Workloads, Services, PVCs and NetworkPolicies, environment-neutral (no namespace, no secrets) |
 | `overlays/local/` | Local k3s: namespace, locally built images, local-only secrets, an OpenShift-like UID |
 | `overlays/rahti/` | Rahti: its own project, images built on Rahti, Routes for Grafana and MLflow (behind basic auth), secrets created on Rahti ([README](overlays/rahti/README.md)) |
+| `overlays/example/` | A starting point for another Kubernetes cluster: placeholders marked `CHANGE`, Secrets created in the cluster, Grafana behind an Ingress ([README](overlays/example/README.md)) |
 | `test.sh` | Deploys to k3s, checks the network policies, runs the stack tests through port-forwards |
 
 ## Run locally (k3s)
@@ -35,6 +36,23 @@ kubectl kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/stack/overla
 The load restrictor is needed because the configuration files live outside the kustomization root.
 Always pass `--context` explicitly; never apply with whatever context happens to be current.
 
+## Deploying to another cluster
+
+The base holds nothing environment-specific: no namespace, no Secrets, no public endpoints, no
+registry. An environment is an overlay that adds those. To run the stack somewhere new, copy
+`overlays/example/`, replace every value marked `CHANGE`, create the three Secrets in the cluster and
+apply. Its README lists what the cluster must provide.
+
+| What an overlay sets | `local` | `rahti` | `example` |
+|---|---|---|---|
+| Namespace | created | the project, created once by hand | created, or by the platform team |
+| Images built here | built in the k3s VM | built on the cluster (BuildConfigs) | your registry |
+| Secrets | generated, local-only values | `create-secrets.sh`, never in git | created with `kubectl`, never in git |
+| UID | patched to an OpenShift-like UID | assigned by OpenShift | patched, as local |
+| Public endpoints | none (port-forwards) | Routes for Grafana and the MLflow sign-in | an Ingress for Grafana |
+| Sign-in | Grafana admin only | Keycloak for Grafana and MLflow | Grafana admin; OIDC recommended |
+| Producers outside the cluster | none | token-checked OTLP Route | not included |
+
 ## Built for OpenShift
 
 - **Arbitrary UID:** every container runs under any UID in group 0. The local overlay sets UID
@@ -50,7 +68,6 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 
 ## Not yet covered
 
-- The collector's OTLP Route for producers in other projects (M2; designed in `overlays/rahti/README.md`)
 - OpenBao on Kubernetes; the pseudonymisation key comes from a Secret here
 - A purge CronJob for `collection.purge_expired()`
 - MLflow runs two workers within a 2 GiB limit; size it against real use before the hackathon

@@ -1,0 +1,6 @@
+# CHANGE: the same name as `namespace` in kustomization.yaml. Remove this file if the namespace is
+# created by the platform team.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gaik-aiops
