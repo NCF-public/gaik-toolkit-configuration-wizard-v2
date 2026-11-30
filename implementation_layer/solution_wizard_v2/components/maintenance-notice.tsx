@@ -2,12 +2,13 @@
 
 // Maintenance mode in an open page (lib/maintenance): the banner about a
 // planned break, which the reader can close for this tab, and the watch that
-// reloads the page into the maintenance page once the break begins. A page
-// that stays open in the break (/privacy) is not watched; a page with text
-// the user has not sent asks first, so the text can be copied.
+// offers a reload once the break begins. Never reload automatically: a chat
+// may have cleared its field while a Send is in flight, or hold a draft in
+// a collapsed panel. A public page (/privacy) is not watched.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { hasUnsentText, watchForMaintenance } from "@/lib/maintenance-watch";
+import { usePathname } from "next/navigation";
+import { watchForMaintenance } from "@/lib/maintenance-watch";
 import { isPublicPage } from "@/lib/public-pages";
 
 const DISMISS_KEY = "gaik.maintenanceBannerClosed";
@@ -31,11 +32,6 @@ function readClosed(): string | null {
 // Nothing else writes the key in this tab; closing it is tracked in state.
 const subscribe = () => () => {};
 
-/** The free-text fields of the page whose text a reload would lose. */
-function textFields(): Iterable<HTMLTextAreaElement> {
-  return document.querySelectorAll("textarea");
-}
-
 export function MaintenanceNotice({
   bannerText,
   closeLabel,
@@ -47,22 +43,20 @@ export function MaintenanceNotice({
   startedText: string;
   reloadLabel: string;
 }) {
+  const publicPage = isPublicPage(usePathname());
   // Closed for this text only: a changed notice shows again.
   const closedText = useSyncExternalStore(subscribe, readClosed, () => null);
   const [closedNow, setClosedNow] = useState(false);
-  // The break began while the page held unsent text: reload on the user's word.
+  // Keep the page and its drafts until the user chooses to reload.
   const [started, setStarted] = useState(false);
 
   const bannerRef = useRef<HTMLDivElement>(null);
   const shown = started || (!!bannerText && !closedNow && closedText !== bannerText);
 
   useEffect(() => {
-    if (isPublicPage(window.location.pathname)) return;
-    return watchForMaintenance(window, () => {
-      if (hasUnsentText(textFields())) setStarted(true);
-      else window.location.reload();
-    });
-  }, []);
+    if (publicPage) return;
+    return watchForMaintenance(window, () => setStarted(true));
+  }, [publicPage]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;

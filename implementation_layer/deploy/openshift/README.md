@@ -283,7 +283,7 @@ pod, about half a minute.
 
 | Var | Value |
 |-----|-------|
-| `WIZARD_MAINTENANCE` | `planned`: nothing is refused, every page shows a banner about the coming break. `on`: every page answers with the maintenance page (Finnish first, English below) and every API call with `503`, `Retry-After` and `x-wizard-maintenance: on`; an open page reloads into the maintenance page on its next call. Unset or anything else: off |
+| `WIZARD_MAINTENANCE` | `planned`: nothing is refused, every page shows a banner about the coming break. `on`: every page answers with the maintenance page (Finnish first, English below) and every API call with `503`, `Retry-After` and `x-wizard-maintenance: on`; an open page shows a notice with a reload button on its next API refusal, keeping unsent text in place. Unset or anything else: off |
 | `WIZARD_MAINTENANCE_START` | optional, ISO 8601 (`2026-12-04T16:00:00Z`): when a planned break begins, for the banner |
 | `WIZARD_MAINTENANCE_UNTIL` | optional, ISO 8601: when the break is expected to end, for the page, the banner and `Retry-After` (5 minutes without it) |
 | `WIZARD_MAINTENANCE_MESSAGE` | optional: one line of your own on the page and the banner, plain text, at most 500 characters |

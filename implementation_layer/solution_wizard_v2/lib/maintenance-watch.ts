@@ -1,6 +1,6 @@
 // The browser's side of maintenance mode (lib/maintenance): once the mode is
 // on, an open page's next API call gets 503 with this header, and the page
-// reloads into the maintenance page instead of showing an error. Kept apart
+// offers a reload into the maintenance page. Kept apart
 // from lib/maintenance so the client bundle does not pull in next/server.
 
 /** Header on every refusal the maintenance gate sends. */
@@ -29,22 +29,6 @@ export function isApiCall(input: Parameters<typeof fetch>[0], origin: string): b
   } catch {
     return false;
   }
-}
-
-/** The parts of a form field that tell whether it holds text the user typed. */
-type FieldLike = { value: string; disabled?: boolean; readOnly?: boolean };
-
-/**
- * True when one of the fields holds text not yet sent: a reload would lose it
- * (the chat keeps its message in React state only). The page then asks before
- * it reloads instead of reloading at once.
- */
-export function hasUnsentText(fields: Iterable<FieldLike>): boolean {
-  for (const field of fields) {
-    if (field.disabled || field.readOnly) continue;
-    if (field.value.trim()) return true;
-  }
-  return false;
 }
 
 const WATCHED = Symbol.for("gaik.wizard.maintenanceWatch");

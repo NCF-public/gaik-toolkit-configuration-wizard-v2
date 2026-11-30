@@ -8,7 +8,7 @@ import {
   plannedBannerText,
   retryAfterSeconds,
 } from "./maintenance";
-import { hasUnsentText, isApiCall, isMaintenanceResponse, watchForMaintenance } from "./maintenance-watch";
+import { isApiCall, isMaintenanceResponse, watchForMaintenance } from "./maintenance-watch";
 
 const NOW = new Date("2026-11-26T14:00:00Z");
 const settingsOf = (env: Record<string, string>) => maintenanceSettings(env as NodeJS.ProcessEnv);
@@ -153,13 +153,6 @@ describe("watching for the break in an open page", () => {
     expect(isApiCall("/?_rsc=1", origin)).toBe(false);
     expect(isApiCall("/apiary", origin)).toBe(false);
     expect(isApiCall("https://other.example/api/x", origin)).toBe(false);
-  });
-
-  it("holds the reload while a field has text the user has not sent", () => {
-    expect(hasUnsentText([])).toBe(false);
-    expect(hasUnsentText([{ value: "  \n" }])).toBe(false);
-    expect(hasUnsentText([{ value: "draft", disabled: true }, { value: "x", readOnly: true }])).toBe(false);
-    expect(hasUnsentText([{ value: "" }, { value: "my message" }])).toBe(true);
   });
 
   it("leaves an ordinary 503 alone", async () => {
