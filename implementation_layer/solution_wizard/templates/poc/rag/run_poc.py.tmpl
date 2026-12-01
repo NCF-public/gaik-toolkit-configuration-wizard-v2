@@ -37,6 +37,8 @@ QUESTION_SUFFIXES = (".txt", ".md")
 #: More lines than this is a document, not a list of questions: every line would
 #: be one model call.
 MAX_QUESTIONS = 20
+#: A cited passage longer than this is cut where the result shows it.
+MAX_PASSAGE = 4000
 #: What the scaffolder writes in place of a sample PDF when it cannot make one:
 #: a note to the reader, not questions.
 PLACEHOLDER_SAMPLE = "synthetic_sample.txt"
@@ -102,6 +104,9 @@ def find_questions(sample_dir: Path) -> tuple:
 def answer_citations(result) -> list:
     """The passages the answer cites, as {"document", "page", "quote"}; [] when it cites none.
 
+    "quote" is the whole retrieved passage: the passage is what the answer cites, and a
+    part picked here could leave out the sentence the answer rests on.
+
     Read with care: a gaik release without citations, or with a value of another
     shape, gives [] and the answer is still written.
     """
@@ -117,9 +122,37 @@ def answer_citations(result) -> list:
             {
                 "document": name if isinstance(name, str) else "",
                 "page": page if isinstance(page, (int, str)) and not isinstance(page, bool) else None,
-                "quote": " ".join(text.split())[:300] if isinstance(text, str) else "",
+                "quote": passage(text) if isinstance(text, str) else "",
             }
         )
+    return shown
+
+
+def passage(text: str) -> str:
+    """``text`` on one line; one too long to show ends in "…", so a cut is visible."""
+    line = " ".join(text.split())
+    return line if len(line) <= MAX_PASSAGE else line[: MAX_PASSAGE - 1].rstrip() + "…"
+
+
+def for_pdf(results: list) -> list:
+    """The questions and answers for the PDF report, each with the names of its sources.
+
+    The passages stay in the JSON: a table of them does not fit the report's columns,
+    and an answer that cites nothing (a correct refusal) is not a value left empty.
+    """
+    shown = []
+    for item in results:
+        entry = {"query": item["query"], "answer": item["answer"]}
+        sources = []
+        for citation in item["citations"]:
+            name = citation["document"]
+            if citation["page"] not in (None, ""):
+                name = f"{name}, page {citation['page']}" if name else f"page {citation['page']}"
+            if name and name not in sources:
+                sources.append(name)
+        if sources:
+            entry["sources"] = sources
+        shown.append(entry)
     return shown
 
 
@@ -240,16 +273,12 @@ def main() -> None:
         else:
             print(f"\nAnswer: {len(str(answer))} characters (run with --verbose to print it)")
         output_path = output_dir / "query_result.json"
+        answered = {"query": args.query, "answer": answer, "citations": answer_citations(result)}
         output_path.write_text(
-            json.dumps(
-                {"query": args.query, "answer": answer, "citations": answer_citations(result)},
-                indent=2,
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
+            json.dumps(answered, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         print(f"\nResult saved to: {output_path}")
-        _pdf_source = {"query": args.query, "answer": answer}
+        _pdf_source = for_pdf([answered])[0]
     else:
         # Interactive mode, or the questions of a run without a terminal.
         session_results = []
@@ -293,7 +322,7 @@ def main() -> None:
                 encoding="utf-8",
             )
             print(f"\nSession saved to: {output_path}")
-            _pdf_source = session_results
+            _pdf_source = for_pdf(session_results)
 
 ${pdf_report_section}
 

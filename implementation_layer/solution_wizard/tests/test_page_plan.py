@@ -105,6 +105,30 @@ def test_components_decide_when_the_deliverable_does_not(components, pattern, vi
     assert page_plan(_blueprint(components), pattern).view == view
 
 
+@pytest.mark.parametrize("output_types", [["answer", "summary"], ["PDF report"], ["summary"]])
+def test_the_rag_entrypoint_gets_the_question_view_whatever_output_types_names(output_types):
+    # The fixed entrypoint writes answers and no report.md: the report view showed nothing.
+    plan = page_plan(_blueprint(["RAGWorkflow"], output_types=output_types), "rag")
+    assert plan.view == "access"
+
+
+def test_answers_that_also_come_as_a_summary_are_answers_unless_a_report_is_written():
+    outputs = ["answer", "summary"]
+    answering = _blueprint(["Retriever", "AnswerGenerator"], output_types=outputs)
+    assert page_plan(answering, "_generic").view == "access"
+    reporting = _blueprint(["Retriever", "AnswerGenerator", "ReportWriter"], output_types=outputs)
+    assert page_plan(reporting, "_generic").view == "synthesis"
+
+
+@pytest.mark.parametrize("lookup", ["TabularAgent", "Retriever", "PostgresAgent"])
+def test_an_extraction_that_looks_something_up_stays_an_extraction(lookup):
+    plan = page_plan(_blueprint(["Extractor", lookup], output_types=["json"]), "_generic")
+    assert plan.view == "extraction"
+    # One that answers questions with what it looked up is shown as questions and answers.
+    asked = _blueprint(["Extractor", lookup], output_types=["answer"])
+    assert page_plan(asked, "_generic").view == "access"
+
+
 @pytest.mark.parametrize("output_type", ["PDF report", "incident summary"])
 def test_an_extraction_with_a_report_output_stays_an_extraction(output_type):
     # Review finding 4: the report view shows only report.md, which an extraction lacks.

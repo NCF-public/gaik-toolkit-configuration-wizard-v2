@@ -213,6 +213,11 @@ def test_an_access_view_always_asks_a_question_in_place_of_a_text_input(tmp_path
     assert data["asks_question"] is True
     assert data["question_label"] == "Kirjoita kysymyksesi"
     assert all(item["kind"] != "text" for item in data["inputs"])
+    # The text files the solution reads are added as files; no label offers a text field.
+    assert {".txt", ".md", ".pdf"} <= {e for item in data["inputs"] for e in item["extensions"]}
+    assert not any(
+        "typed" in item["label"] or "kirjoitettu" in item["label"] for item in data["inputs"]
+    )
 
 
 def test_a_bad_page_setting_stops_generation_with_its_name(tmp_path):
@@ -560,6 +565,22 @@ def test_a_text_only_solution_takes_a_text_file_as_well_as_typed_text(tmp_path):
             "code": "text_too_long",
             "message": "The text is too long. Send it as a file instead.",
         }
+    finally:
+        served.close()
+
+
+def test_a_typed_question_keeps_its_name_beside_a_file_called_the_same(tmp_path):
+    bp = _hybrid_blueprint()
+    bp.technical_spec["input_types"] = ["pdf", "text"]
+    served = Page(_scaffold(tmp_path, _with_page(bp, view="access")))
+    try:
+        status, answer = served.run(
+            files=[("doc.pdf", b"%PDF"), ("question.txt", b"Notes, not a question.")],
+            question="Who approves leave?",
+        )
+        assert status == 200, answer
+        assert answer["result"]["question"] == "Who approves leave?"
+        assert "question-1.txt" in answer["result"]["seen"]
     finally:
         served.close()
 

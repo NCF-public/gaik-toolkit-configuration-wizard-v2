@@ -25,6 +25,7 @@ if view == "extraction":
         "invoice_number": "LCS-7781",
         "due_date": None,
         "reference": "77810",
+        "line_items": [{"sku": "A-1", "quantity": 2}],
     }
     sources = [
         {
@@ -48,11 +49,13 @@ if view == "extraction":
     write("invoice_result.json", record)
     write("invoice_source_trace.json", {"sources": sources})
 elif view == "synthesis":
+    (out / "a_sample_report.md").write_text("# Sample\n\nNot this run's.\n", encoding="utf-8")
     (out / "report.md").write_text(
         "# Summary\n\nThe two policies agree."
         '<img src=x onerror="window.__poc_xss=1">\n\n'
         "Unresolved: the leave policy says 25 days, the handbook 20 days.\n\n"
         "Approval goes through the manager. (missing: approval route)\n\n"
+        "- Notice: two weeks. Unresolved: the handbook says one month.\n\n"
         "## Details\n\nMore text.\n",
         encoding="utf-8",
     )
@@ -67,12 +70,15 @@ elif view == "access-plain":
 elif view == "access":
     question_file = sample / "question.txt"
     question = question_file.read_text(encoding="utf-8").strip() if question_file.exists() else ""
-    write(
-        "query_result.json",
-        {
-            "query": question,
-            "answer": "Answer to: " + question,
-            "citations": [{"document": "doc.pdf", "page": 2, "quote": "quoted text"}],
-        },
-    )
+    if question.startswith("Unreadable"):
+        write("query_result.json", {"rows": 3})
+    else:
+        write(
+            "query_result.json",
+            {
+                "query": question,
+                "answer": "Answer to: " + question,
+                "citations": [{"document": "doc.pdf", "page": 2, "quote": "quoted text"}],
+            },
+        )
 print("Wrote the result")

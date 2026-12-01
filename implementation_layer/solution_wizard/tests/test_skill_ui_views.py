@@ -48,6 +48,21 @@ def test_a_value_besides_the_files_comes_from_the_text_field():
     assert "`text` in `technical_spec.input_types`" in paragraph
 
 
+def test_a_wired_package_is_not_generated_again_for_its_page():
+    paragraph = _page_paragraph()
+    # The scaffolder writes its templates over the wired entrypoint.
+    assert "edit `ui/solution.json` to match" in paragraph
+    assert "Do not generate the package again for it" in paragraph
+    assert "generate the package again so" not in paragraph
+
+
+def test_the_text_field_is_promised_only_where_the_page_has_it():
+    paragraph = _page_paragraph()
+    assert (
+        "Only a pipeline you wire yourself gets the field, and not in the access view" in paragraph
+    )
+
+
 def test_a_bigger_ui_is_refused_and_recorded():
     paragraph = _page_paragraph()
     assert "technical_spec.ui.out_of_scope" in paragraph

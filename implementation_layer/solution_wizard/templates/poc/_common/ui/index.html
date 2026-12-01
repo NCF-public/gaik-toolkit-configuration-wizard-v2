@@ -342,6 +342,7 @@
   @media (min-width: 900px) {
     .layout.with-preview { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
     .layout.with-preview .frow, .layout.with-preview dl.fields.traced .frow { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .layout.with-preview dl.fields.traced dd.value.wide { grid-column: auto; }
     .layout.with-preview dd.source { padding-left: 12px; border-left: 1px solid var(--line); }
   }
   #preview {
@@ -359,7 +360,7 @@
   ul.sources .where, .citations .where { color: var(--muted); font-size: 0.8125rem; margin-left: 8px; }
   .citations { margin-top: 10px; color: var(--muted); font-size: 0.8125rem; }
   .citations li { margin-top: 4px; overflow-wrap: anywhere; }
-  .citations q { color: var(--fg); }
+  .citations q { display: block; max-height: 12em; overflow-y: auto; color: var(--fg); }
 
   @media (max-width: 720px) {
     .wrap { padding: 0 16px 32px; }
@@ -628,6 +629,8 @@
   var conversation = [];
   var asked = "";
   var VIEWS = ["extraction", "synthesis", "access"];
+  // app.py leaves the example files of these types out of a run that brings a question.
+  var QUESTION_SUFFIXES = [".txt", ".md"];
   var RUN_INPUT = /^\/api\/runs\/[0-9a-f]{16}\/inputs\/[^/]+$/;
   var RUN_FILE = /^\/api\/runs\/[0-9a-f]{16}\/files\//;
   var calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -711,7 +714,10 @@
     var names = Array.isArray(solution.sample_files) ? solution.sample_files : [];
     var endings = accepted();
     if (!solution.asks_question || !endings) { return names; }
-    return names.filter(function (name) { return endings.indexOf(suffixOf(String(name))) !== -1; });
+    return names.filter(function (name) {
+      var suffix = suffixOf(String(name));
+      return endings.indexOf(suffix) !== -1 && QUESTION_SUFFIXES.indexOf(suffix) === -1;
+    });
   }
 
   function runLabel() {
@@ -1089,12 +1095,20 @@
   function renderReport(body, answer, outputs) {
     var report = el("div", "report");
     body.appendChild(report);
-    var named = function (ending) {
-      return outputs.filter(function (o) {
-        return typeof o.name === "string" && o.name.slice(-ending.length) === ending && RUN_FILE.test(String(o.url));
-      })[0];
+    // The file of that name; else the only one whose name ends in it (a sample report
+    // beside the run's own report is not the result).
+    var named = function (name) {
+      var ending = outputs.filter(function (o) {
+        return typeof o.name === "string" && o.name.slice(-name.length) === name && RUN_FILE.test(String(o.url));
+      });
+      var exact = ending.filter(function (o) { return o.name === name; })[0] ||
+        ending.filter(function (o) { return o.name.split("/").pop() === name; })[0];
+      return exact || (ending.length === 1 ? ending[0] : undefined);
     };
     var reportFile = named("report.md");
+    var sourcesFile = named("sources.json");
+    // The run's only JSON file is its result, and here that can be the list of sources.
+    var isSources = Boolean(sourcesFile) && Array.isArray(answer.result);
     if (reportFile) {
       fetch(String(reportFile.url)).then(function (r) { return r.text(); })
         .then(function (text) { reportInto(report, text); })
@@ -1102,9 +1116,8 @@
     } else if (isObject(answer.result) && typeof answer.result.report === "string") {
       reportInto(report, answer.result.report);
     } else if (answer.ok) {
-      report.appendChild(el("p", "muted", t.noResult));
+      plainResult(report, isSources ? null : answer.result);
     }
-    var sourcesFile = named("sources.json");
     if (sourcesFile) {
       var block = el("div", "block");
       block.appendChild(el("h3", null, t.sources));
@@ -1144,7 +1157,7 @@
         var text = paragraph.join("\n");
         // What gaik's report writer marks for a person to settle: a conflict between
         // sources it could not resolve, and a required item no source covers.
-        var flag = /(^|\n)\s*Unresolved:/.test(text) ? "flag conflict"
+        var flag = /\bUnresolved:/.test(text) ? "flag conflict"
           : /\(missing:[^)]*\)/.test(text) ? "flag gap" : null;
         parent.appendChild(el("p", flag, text));
       }
@@ -1173,8 +1186,9 @@
 
   // The access view: every question asked while the page runs, with its answer.
   function renderConversation(body, result, ok) {
+    var answers = [];
     if (ok) {
-      var answers = isAnswer(result) ? [result] : (Array.isArray(result) ? result.filter(isAnswer) : []);
+      answers = isAnswer(result) ? [result] : (Array.isArray(result) ? result.filter(isAnswer) : []);
       if (!answers.length && isObject(result) && typeof result.answer === "string") {
         // A pipeline the agent wired may leave out the question, and name its
         // citations "sources": the question is the one just asked.
@@ -1187,7 +1201,24 @@
       conversation = conversation.concat(answers).slice(-50);
     }
     conversation.forEach(function (item) { body.appendChild(answerNode(item)); });
-    if (!conversation.length && ok) { body.appendChild(el("p", "muted", t.noResult)); }
+    if (ok && !answers.length) {
+      // No answer to read in this run's result: its question with the result as it is,
+      // so an earlier answer is not taken for this one's.
+      var block = el("div", "qa");
+      if (asked) { block.appendChild(el("h3", null, asked)); }
+      plainResult(block, result);
+      body.appendChild(block);
+    }
+  }
+
+  // A result the view has no form for: its values, or a line that there is nothing to show.
+  function plainResult(parent, result) {
+    var empty = result === null || result === undefined || (Array.isArray(result) && !result.length);
+    if (empty) {
+      parent.appendChild(el("p", "muted", t.noResult));
+    } else {
+      renderResult(parent, result, traceIndex(null));
+    }
   }
 
   function isAnswer(item) {
@@ -1223,7 +1254,11 @@
       var list = el("ul", "plain citations");
       citations.forEach(function (citation) {
         var li = el("li");
-        if (citation.quote) { li.appendChild(el("q", null, String(citation.quote).slice(0, 600))); }
+        if (citation.quote) {
+          var quoted = el("q", null, String(citation.quote).slice(0, 4000));
+          if (String(citation.quote).length > 400) { quoted.tabIndex = 0; } // it scrolls, also from the keyboard
+          li.appendChild(quoted);
+        }
         var where = whereText(citation);
         if (where) { li.appendChild(el("span", "where", where)); }
         list.appendChild(li);

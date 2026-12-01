@@ -973,13 +973,20 @@ The page is the same fixed code in every package that has one:
    front-end code: no other page, server or screen. The page starts `run_poc.py` as it is,
    with the user's files in `sample_input/` (and a typed question as a text file there), so
    the entrypoint keeps reading its inputs from `sample_input/` and writing its results to
-   `output/`. If you change what the solution takes in or the steps it runs, generate the
-   package again so `ui/solution.json` matches. A value the run needs besides the files (a
-   client account, a period, a reference) comes from the page's text field, which the page
-   writes as `sample_input/input.txt`: put `text` in `technical_spec.input_types` so the
-   field is there, read the value from that file (one `name: value` a line), and keep a
-   command-line argument for the same value. The page has no other fields; say in
-   `settings.intro` what to type there.
+   `output/`. If you change what the solution takes in, the steps it runs or
+   `technical_spec.ui` once the package is wired, update the blueprint and edit
+   `ui/solution.json` to match (`inputs`, `steps`, `page`, `settings`). Do not generate the
+   package again for it: that writes the templates over your `run_poc.py`, `README.md` and
+   `config.yaml`. A page the user asks for only then does need it: read those three first
+   and write them back afterwards, with the README's section on the page added.
+   A value the run needs besides the files (a client account, a period, a reference) comes
+   from the page's text field, which the page writes as `sample_input/input.txt`: put `text`
+   in `technical_spec.input_types` so the field is there, read the value from that file (one
+   `name: value` a line), and keep a command-line argument for the same value. Only a
+   pipeline you wire yourself gets the field, and not in the access view, whose text field
+   is the question: in the fixed audio, document and RAG packages and in that view, take the
+   value as a command-line argument with a default in `config.yaml`. The page has no other
+   fields; say in `settings.intro` what to type, or that the value is set elsewhere.
 2. The page shows the result in one of three views, chosen from what the solution delivers
    first and its components second: extraction (the record beside the original, with each
    value's source when the solution traces sources), synthesis (a report with its sources and

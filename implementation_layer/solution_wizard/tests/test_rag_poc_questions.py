@@ -40,7 +40,8 @@ _STUBS = {
     # Says in the answer how many documents were indexed, so a test can tell that
     # a question file was not taken for a document.
     # STUB_CITATIONS: "list" gives the result gaik's citations, "string" a value of the
-    # wrong kind; unset, the result has no citations at all (an older gaik).
+    # wrong kind, "long" six long passages, "none" an empty list (a refusal); unset, the
+    # result has no citations at all (an older gaik).
     "gaik/software_modules/RAG_workflow.py": (
         "import os\n"
         "\n"
@@ -56,6 +57,19 @@ _STUBS = {
         "    document = _Chunk()\n"
         "\n"
         "\n"
+        "class _LongChunk:\n"
+        "    page_content = 'Filler sentence. ' * 150 + 'Leave is 25 days.'\n"
+        "\n"
+        "\n"
+        "class _LongCitation:\n"
+        "    reference = 1\n"
+        "    document_name = 'guide.pdf'\n"
+        "    document = _LongChunk()\n"
+        "\n"
+        "    def __init__(self, page):\n"
+        "        self.page_number = page\n"
+        "\n"
+        "\n"
         "class _Result:\n"
         "    def __init__(self, answer):\n"
         "        self.answer = answer\n"
@@ -63,6 +77,10 @@ _STUBS = {
         "        kind = os.environ.get('STUB_CITATIONS')\n"
         "        if kind == 'list':\n"
         "            self.citations = [_Citation()]\n"
+        "        elif kind == 'long':\n"
+        "            self.citations = [_LongCitation(page) for page in range(1, 7)]\n"
+        "        elif kind == 'none':\n"
+        "            self.citations = []\n"
         "        elif kind == 'string':\n"
         "            self.citations = 'guide.pdf p. 2'\n"
         "\n"
@@ -83,7 +101,11 @@ _STUBS = {
 @pytest.fixture
 def poc(tmp_path):
     """A scaffolded RAG package with one document, and a stub gaik to run it on."""
-    scaffold_poc(Blueprint.from_file(EXAMPLES / "rag_workflow_blueprint.json"), tmp_path)
+    return _scaffolded(tmp_path, Blueprint.from_file(EXAMPLES / "rag_workflow_blueprint.json"))
+
+
+def _scaffolded(tmp_path: Path, blueprint: Blueprint) -> Path:
+    scaffold_poc(blueprint, tmp_path)
     stubs = tmp_path / "stubs"
     for name, source in _STUBS.items():
         path = stubs / name
@@ -264,6 +286,48 @@ def test_rag_answers_carry_citations(poc, monkeypatch):
     assert result["citations"] == [
         {"document": "guide.pdf", "page": 2, "quote": "Enrol through the student portal."}
     ]
+
+
+def test_a_citation_carries_the_whole_passage_the_answer_rests_on(poc, monkeypatch):
+    # The first 300 characters left out the sentence at the passage's end.
+    monkeypatch.setenv("STUB_CITATIONS", "long")
+
+    done = _run(poc, "--query", "How many days of leave?")
+
+    assert done.returncode == 0, done.stderr
+    result = json.loads((poc / "output" / "query_result.json").read_text(encoding="utf-8"))
+    quotes = [citation["quote"] for citation in result["citations"]]
+    assert len(quotes) == 6
+    assert all(quote.endswith("Leave is 25 days.") for quote in quotes)
+
+
+@pytest.mark.parametrize("args", [[], ["--query", "How many days of leave?"]])
+@pytest.mark.parametrize(
+    ("kind", "sources"), [("long", [f"guide.pdf, page {n}" for n in range(1, 7)]), ("none", None)]
+)
+def test_the_pdf_report_lists_the_sources_by_name(tmp_path, monkeypatch, args, kind, sources):
+    """The passages stay out of the PDF: six of them did not fit a page and no report was
+    written, and an answer that cites nothing was listed as a value left empty."""
+    pytest.importorskip("reportlab")
+    pypdf = pytest.importorskip("pypdf")
+    blueprint = Blueprint.from_file(EXAMPLES / "rag_workflow_blueprint.json")
+    blueprint.technical_spec["output_types"] = ["answer", "pdf"]
+    poc = _scaffolded(tmp_path, blueprint)
+    (poc / "sample_input" / "q.txt").write_text("How many days of leave?\n", encoding="utf-8")
+    monkeypatch.setenv("STUB_CITATIONS", kind)
+
+    done = _run(poc, *args)
+
+    assert done.returncode == 0, done.stderr
+    assert "PDF report generation failed" not in done.stdout
+    pages = pypdf.PdfReader(poc / "output" / "result_report.pdf").pages
+    text = " ".join(" ".join(page.extract_text() for page in pages).split())
+    assert "How many days of leave?" in text
+    assert "Not found in the source" not in text
+    for name in sources or []:
+        assert name in text
+    if sources is None:
+        assert "Sources" not in text
 
 
 @pytest.mark.parametrize("kind", [None, "string"])

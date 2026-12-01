@@ -103,6 +103,16 @@ test.describe("PoC page: extraction", () => {
     await expect(row).toContainText("p. 1");
   });
 
+  test("a list field keeps its label beside the original", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(served.url);
+    await runWith(page, [INVOICE]);
+
+    await expect(page.locator("#preview")).toBeVisible();
+    const label = page.locator(".frow dt", { hasText: "Line items" });
+    expect((await label.boundingBox())?.width ?? 0).toBeGreaterThan(60);
+  });
+
   test("hidden fields stay hidden and labels apply", async ({ page }) => {
     await page.goto(served.url);
     await runWith(page, [INVOICE]);
@@ -171,12 +181,24 @@ test.describe("PoC page: synthesis", () => {
     await runWith(page, [INVOICE]);
 
     const report = page.locator(".report");
-    await expect(report.locator(".flag.conflict")).toContainText(
+    await expect(report.locator(".flag.conflict").nth(0)).toContainText(
       "Unresolved: the leave policy says 25 days, the handbook 20 days.",
+    );
+    // Also where the mark is inside a line of a list.
+    await expect(report.locator(".flag.conflict").nth(1)).toContainText(
+      "Unresolved: the handbook says one month.",
     );
     await expect(report.locator(".flag.gap")).toContainText("(missing: approval route)");
     // A plain line is not flagged.
-    await expect(report.locator(".flag")).toHaveCount(2);
+    await expect(report.locator(".flag")).toHaveCount(3);
+  });
+
+  test("a sample report beside the run's own report is not the result", async ({ page }) => {
+    await page.goto(served.url);
+    await runWith(page, [INVOICE]);
+
+    await expect(page.locator(".report").getByRole("heading", { name: "Summary" })).toBeVisible();
+    await expect(page.locator(".report")).not.toContainText("Not this run's.");
   });
 });
 
@@ -207,6 +229,35 @@ test.describe("PoC page: access", () => {
     await expect(page.locator(".qa").nth(1)).toContainText("Answer to: Who approves leave?");
     await expect(page.locator(".qa").nth(1)).toContainText("doc.pdf, p. 2");
     await noSideScroll(page);
+  });
+});
+
+test.describe("PoC page: access, an answer the page cannot read", () => {
+  let served: Served;
+  test.beforeEach(async () => {
+    served = await startPackage("access", "access.json");
+  });
+  test.afterEach(async () => stopPackage(served));
+
+  test("its question is shown with the result, not the earlier answer alone", async ({ page }) => {
+    await page.goto(served.url);
+    await page.setInputFiles("#files", [INVOICE]);
+    await page.locator("#question").fill("How many days of leave?");
+    await page.locator("#run").click();
+    await expect(page.locator(".qa")).toHaveCount(1);
+
+    await page.locator("#question").fill("Unreadable: how many rows?");
+    await page.locator("#run").click();
+    await expect(page.locator(".qa")).toHaveCount(2);
+    await expect(page.locator(".qa").nth(1)).toContainText("Unreadable: how many rows?");
+    await expect(page.locator(".qa").nth(1)).toContainText("3");
+    await expect(page.locator(".qa").nth(1)).not.toContainText("Answer to:");
+
+    // It is not kept as an answer: the next one stands beside the readable ones.
+    await page.locator("#question").fill("Who approves leave?");
+    await page.locator("#run").click();
+    await expect(page.locator(".qa").nth(1)).toContainText("Answer to: Who approves leave?");
+    await expect(page.locator(".qa")).toHaveCount(2);
   });
 });
 

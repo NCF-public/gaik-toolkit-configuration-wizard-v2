@@ -41,9 +41,10 @@ EXTRACTION_COMPONENTS = frozenset(
         "FormUnderstander",
     }
 )
-ACCESS_COMPONENTS = frozenset(
-    {"RAGWorkflow", "AnswerGenerator", "Retriever", "PostgresAgent", "TabularAgent"}
-)
+#: Components that write an answer to a question.
+ANSWERING_COMPONENTS = frozenset({"RAGWorkflow", "AnswerGenerator"})
+#: ... and those that only look something up, which an extraction may do as well.
+ACCESS_COMPONENTS = ANSWERING_COMPONENTS | {"Retriever", "PostgresAgent", "TabularAgent"}
 
 _MAX_TITLE = 200
 _MAX_INTRO = 1000
@@ -146,23 +147,36 @@ def _deliverable_view(blueprint: Blueprint) -> View | None:
     components = _components(blueprint)
     # An extraction that also renders its record as a PDF report is still an extraction:
     # the report view would show only report.md, which it does not write.
-    extracts = bool(components & EXTRACTION_COMPONENTS) and not components & SYNTHESIS_COMPONENTS
+    synthesises = bool(components & SYNTHESIS_COMPONENTS)
+    extracts = bool(components & EXTRACTION_COMPONENTS) and not synthesises
+    answers = any(_ANSWER_OUTPUT.search(name) for name in names)
+    # Answers that also come as a summary or a report are still answers when nothing in
+    # the workflow writes a report.
+    if answers and components & ACCESS_COMPONENTS and not synthesises:
+        return "access"
     if not extracts and any(_REPORT_OUTPUT.search(name) for name in names):
         return "synthesis"
-    if any(_ANSWER_OUTPUT.search(name) for name in names):
-        return "access"
-    return None
+    return "access" if answers else None
 
 
-def _component_view(blueprint: Blueprint, pattern: str) -> View:
+def _component_view(blueprint: Blueprint) -> View:
     components = _components(blueprint)
-    if pattern == "rag":
-        return "access"
     if components & SYNTHESIS_COMPONENTS:
         return "synthesis"
+    if components & EXTRACTION_COMPONENTS and not components & ANSWERING_COMPONENTS:
+        # A lookup beside an extraction (a price table, a register) serves the record.
+        return "extraction"
     if components & ACCESS_COMPONENTS:
         return "access"
     return "extraction"
+
+
+def _auto_view(blueprint: Blueprint, pattern: str) -> View:
+    if pattern == "rag":
+        # The fixed RAG entrypoint writes questions and answers, whatever else
+        # output_types names (a summary, the answers as a PDF report).
+        return "access"
+    return _deliverable_view(blueprint) or _component_view(blueprint)
 
 
 def _flag(raw: Any, auto: bool, name: str) -> bool:
@@ -182,12 +196,11 @@ def page_plan(blueprint: Blueprint, pattern: str) -> PagePlan:
         raise PagePlanError("technical_spec.ui must be an object")
     if ui.get("include") is not True:
         # No page: its settings, stale or not, have nothing to apply to.
-        view = _deliverable_view(blueprint) or _component_view(blueprint, pattern)
-        return PagePlan(include=False, view=view, evidence=False)
+        return PagePlan(include=False, view=_auto_view(blueprint, pattern), evidence=False)
 
     view = ui.get("view", "auto")
     if view in (None, "auto"):
-        view = _deliverable_view(blueprint) or _component_view(blueprint, pattern)
+        view = _auto_view(blueprint, pattern)
     elif view not in VIEWS:
         raise PagePlanError(
             f"technical_spec.ui.view {view!r} is not a page view; use one of {', '.join(VIEWS)}"
