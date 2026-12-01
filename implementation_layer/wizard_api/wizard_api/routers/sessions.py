@@ -1444,6 +1444,23 @@ def _bpmn_snapshot_for_agent(
 agent_service.set_bpmn_snapshotter(_bpmn_snapshot_for_agent)
 
 
+def _complete_bpmn_review(db: Session, session, turn_key: str) -> None:
+    """Mark the review this turn did as done, now that the turn's reply is whole.
+
+    Until then a snapshot was only handed out: a turn that is stopped or hits a
+    limit leaves the review open to be done once more (``bpmn_review.completed``).
+    """
+    from wizard_api.services import bpmn_review
+
+    session_service.lock_fresh(db, session)
+    metadata = dict(session.session_metadata or {})
+    stored = metadata.get(bpmn_review.STATE_KEY)
+    state = bpmn_review.completed(stored, turn_key)
+    if state != stored:
+        session.session_metadata = {**metadata, bpmn_review.STATE_KEY: state}
+    db.commit()
+
+
 def _reopened_gate_note(session, lang: str = "en") -> str | None:
     """The line telling the agent that a gate it had passed is pending again, and why.
 
@@ -1802,6 +1819,7 @@ async def chat(
         replied = False
         # The frame that says the user stopped this reply, once it has come.
         stopped: dict | None = None
+        whole = False  # the reply came to its end: not stopped, no error, no limit
         async for frame in agent_service.stream_turn_for(agent, agent_message, parts):
             if (
                 agent.get("resumed") == "sdk"
@@ -1847,13 +1865,22 @@ async def chat(
                     agent["stop_requested"] = True
                 async for retry_frame in agent_service.stream_turn_for(agent, agent_message, parts):
                     stopped = stopped or agent_service.frame_stopped(retry_frame)
+                    whole = whole or agent_service.frame_done(retry_frame)
                     yield retry_frame
                 break
             if '"delta"' in frame:
                 replied = True
             stopped = stopped or agent_service.frame_stopped(frame)
+            whole = whole or agent_service.frame_done(frame)
             yield frame
         agent["resume_verified"] = True
+        if whole:
+            # Best-effort: a review not marked as done is done once more at most.
+            try:
+                await asyncio.to_thread(_complete_bpmn_review, turn_db, turn_session, turn.id)
+            except Exception:  # noqa: BLE001
+                logger.warning("a diagram review could not be marked as done", exc_info=True)
+                await asyncio.to_thread(turn_db.rollback)
         sdk_id = agent.get("sdk_session_id")
         if sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
             # Remembered so the next process can resume this CLI session. A

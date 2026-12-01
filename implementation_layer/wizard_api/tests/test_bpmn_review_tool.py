@@ -217,6 +217,7 @@ def test_a_later_turn_whose_change_the_agent_already_undid_gets_a_new_cycle(clie
     first call, and the workflow was again the one the last cycle had reviewed."""
     sid = _session(client, db_session)["id"]
     reviewed = _parts(_snapshot(sid, bpmn_review.REVIEW, "t1")[0])["digest"]
+    _turn_ended(db_session, sid, "t1")
 
     refused_text, refused = sessions_router._bpmn_snapshot_for_agent(
         sid, bpmn_review.REVIEW, "t2", reviewed
@@ -228,6 +229,53 @@ def test_a_later_turn_whose_change_the_agent_already_undid_gets_a_new_cycle(clie
     )
     assert not refused, text
     assert _parts(text)["cycle"] == 2
+
+
+def _turn_ended(db_session, sid: str, turn: str) -> None:
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    sessions_router._complete_bpmn_review(db_session, session, turn)
+
+
+@requires_postgres
+@requires_solution_wizard
+def test_a_review_cut_short_is_done_once_more_and_a_whole_one_is_not(client, db_session):
+    sid = _session(client, db_session)["id"]
+    assert not _snapshot(sid, bpmn_review.REVIEW, "t1")[1]
+
+    # t1 was stopped: the review it was handed is not called done.
+    text, refused = _snapshot(sid, bpmn_review.REVIEW, "t2")
+    assert not refused, text
+    assert _parts(text)["cycle"] == 1
+    _turn_ended(db_session, sid, "t2")
+
+    text, refused = _snapshot(sid, bpmn_review.REVIEW, "t3")
+    assert refused and "already checked it" in text
+
+
+@requires_postgres
+def test_a_turn_without_a_review_leaves_the_session_as_it_is(client, db_session):
+    sid = client.post("/sessions", json={"user_id": "review", "title": "None"}).json()["id"]
+    before = client.get(f"/sessions/{sid}").json()["metadata"]
+
+    _turn_ended(db_session, sid, "t1")
+
+    assert client.get(f"/sessions/{sid}").json()["metadata"] == before
+
+
+@pytest.mark.parametrize(
+    ("frame", "done"),
+    [
+        (agent_service.sse({"done": True}), True),
+        (agent_service.sse({"done": True, "limit": "budget"}), False),
+        (agent_service.sse(agent_service.TURN_LIMIT_FRAME), False),
+        (agent_service.sse(agent_service.stopped_frame(None)), False),
+        (agent_service.sse({"error": True, "message": "x"}), False),
+        (agent_service.sse({"delta": "done"}), False),
+        ("", False),
+    ],
+)
+def test_only_a_whole_reply_ends_the_review_it_did(frame, done):
+    assert agent_service.frame_done(frame) is done
 
 
 def test_the_tool_is_allowed_and_guarded_like_the_other_wizard_tools():

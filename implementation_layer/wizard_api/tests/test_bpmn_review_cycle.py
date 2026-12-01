@@ -31,6 +31,47 @@ def test_a_first_review_opens_cycle_one():
     assert state["review_digest"] == "d1"
 
 
+def test_a_review_counts_as_done_only_when_its_turn_came_to_its_end():
+    state = _allowed(None, REVIEW, "t1", "d1")
+    done = bpmn_review.completed(state, "t1")
+    assert "already checked it" in _refused(done, REVIEW, "t2", "d1")
+    # Another turn's end says nothing of this review, nor does one outside a chat turn.
+    assert bpmn_review.completed(state, "t2") == state
+    assert bpmn_review.completed(state, "") == state
+    assert bpmn_review.completed({"stage": "nonsense"}, "t1") == {"stage": "nonsense"}
+
+
+@pytest.mark.parametrize("stage", [REVIEW, VERIFY])
+def test_a_review_that_was_cut_short_is_done_once_more_and_then_not_called_done(stage):
+    # Stop or a turn limit: the turn's end never came.
+    state = _allowed(None, REVIEW, "t1", "d1")
+    if stage == VERIFY:
+        state = _allowed(state, VERIFY, "t1", "d1")
+    assert "cut short" in _refused(state, VERIFY, "t2", "d1")
+
+    again = _allowed(state, REVIEW, "t2", "d1")
+    assert again["cycle"] == 1
+    assert again["stage"] == "reviewed"
+
+    # Cut short again: no third round, and nothing says that it was checked.
+    refusal = _refused(again, REVIEW, "t3", "d1")
+    assert "already checked" not in refusal
+    assert "did not finish" in refusal
+
+    # The second try came to its end: the workflow is reviewed, as any other.
+    done = bpmn_review.completed(again, "t2")
+    assert "already checked it" in _refused(done, REVIEW, "t3", "d1")
+    # A change the user asks for opens a new cycle with its own retry.
+    changed = _allowed(again, REVIEW, "t3", "d2")
+    assert changed["cycle"] == 2
+    assert _allowed(changed, REVIEW, "t4", "d2")["cycle"] == 2
+
+
+def test_a_review_from_before_turns_were_marked_counts_as_done():
+    stored = {"cycle": 1, "stage": "reviewed", "turn": "t1", "review_digest": "d1"}
+    assert "already checked it" in _refused(stored, REVIEW, "t2", "d1")
+
+
 def test_review_then_one_verification_then_stop():
     state = _allowed(None, REVIEW, "t1", "d1")
     state = _allowed(state, VERIFY, "t1", "d2")
@@ -74,7 +115,7 @@ def test_a_later_turn_with_a_changed_workflow_opens_a_new_cycle():
 
 def test_a_later_turn_without_a_change_opens_no_new_cycle():
     state = _allowed(None, REVIEW, "t1", "d1")
-    state = _allowed(state, VERIFY, "t1", "d2")
+    state = bpmn_review.completed(_allowed(state, VERIFY, "t1", "d2"), "t1")
     assert "same as in the last automatic review" in _refused(state, REVIEW, "t2", "d2")
 
 
@@ -87,7 +128,7 @@ def test_a_change_corrected_before_the_first_call_still_opens_a_new_cycle():
 
 
 def test_an_unchanged_workflow_at_the_start_and_now_opens_no_new_cycle():
-    state = _allowed(None, REVIEW, "t1", "d1")
+    state = bpmn_review.completed(_allowed(None, REVIEW, "t1", "d1"), "t1")
     refusal = _refused(state, REVIEW, "t2", "d1", "d1")
     assert "same as in the last automatic review" in refusal
 

@@ -601,6 +601,15 @@ def frame_stopped(frame: str) -> dict | None:
     return data if isinstance(data, dict) and data.get("stopped") else None
 
 
+def frame_done(frame: str) -> bool:
+    """True for the frame that ends a whole reply: not a stopped one, an error or a limit."""
+    try:
+        data = json.loads(frame[len("data: ") :])
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(data, dict) and bool(data.get("done")) and not data.get("limit")
+
+
 def stopped_reply_line(tool: str | None = None) -> str:
     """What the agent is told with the next message after the user stopped a reply.
 

@@ -513,6 +513,32 @@ def test_stopping_a_reply_stores_what_was_written_and_frees_the_session(client, 
 
 
 @requires_postgres
+def test_only_a_whole_reply_marks_the_diagram_review_it_did_as_done(client, monkeypatch):
+    """A stopped turn was handed a snapshot; whether it reviewed it nobody knows."""
+    from wizard_api.routers import sessions as sessions_router
+
+    marked: list[str] = []
+    monkeypatch.setattr(
+        sessions_router,
+        "_complete_bpmn_review",
+        lambda db, session, turn_key: marked.append(turn_key),
+    )
+    sid = client.post("/sessions", json={"user_id": "t", "title": "T"}).json()["id"]
+
+    _live_agent(monkeypatch, FakeClient(_writing))
+    _, stop = _send_and_stop(client, sid, "Kysymys", frames_before_stop=2)
+    assert stop.status_code == 202
+    assert marked == []
+
+    whole = FakeClient(lambda n: [_delta("Valmis."), _assistant("Valmis."), _result()])
+    _live_agent(monkeypatch, whole)
+    assert {"done": True} in _frames(
+        client.post(f"/sessions/{sid}/chat", json={"message": "Jatka", "locale": "fi"}).text
+    )
+    assert len(marked) == 1 and marked[0]
+
+
+@requires_postgres
 def test_a_stop_during_a_tool_call_is_told_to_the_agent_with_the_next_message(client, monkeypatch):
     def script(n: int) -> list:
         if n == 1:

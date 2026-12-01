@@ -13,6 +13,12 @@ of the same review returns the same snapshot without a new round, and neither a
 retry nor a change to the files resets the count. A new cycle needs a later user
 turn (the user asked for a change) and a workflow that changed since the last
 snapshot. Nothing here approves a gate or changes the blueprint.
+
+Handing out a snapshot is not yet a review: the turn may be stopped or hit a limit
+before the agent has said what it found. The cycle counts as done when its turn came
+to its end (:func:`completed`). One that did not can be done once more on the same
+workflow, with the user's next message; after that the agent is told that the
+workflow was not reviewed, not that it was.
 """
 
 from __future__ import annotations
@@ -30,6 +36,8 @@ STATE_KEY = "bpmn_review"
 
 _REVIEWED = "reviewed"
 _VERIFIED = "verified"
+#: How many times a review that was cut short is done again on the same workflow.
+MAX_RETRIES = 1
 
 
 def source_digest(blueprint: Any) -> str:
@@ -73,13 +81,32 @@ def next_state(
     same_turn = current.get("turn", "") == turn_key
     if not same_turn and turn_key:
         # A later user turn: the last cycle is over, whatever stage it reached.
+        last = _last_digest(current)
+        unchanged = digest == last and turn_digest in ("", last)
+        # A state from before turns were marked as completed counts as done.
+        cut_short = current.get("completed") is False
+        retries = _retries(current)
+        again = unchanged and cut_short and retries < MAX_RETRIES
         if purpose == VERIFY:
             return state, (
                 "The last review belongs to an earlier message, so there is nothing to "
-                'verify now. Call it with purpose "review" if the workflow changed.'
+                'verify now. Call it with purpose "review" '
+                + (
+                    "to do it again: it was cut short before it was finished."
+                    if again
+                    else "if the workflow changed."
+                )
             )
-        last = _last_digest(current)
-        if digest == last and turn_digest in ("", last):
+        if again:
+            return _opened(current["cycle"], turn_key, digest, retries + 1), None
+        if unchanged and cut_short:
+            return state, (
+                "The automatic review of this workflow was cut short each time it was "
+                "started, and no new review round is open. Do not say that the workflow was "
+                "reviewed: tell the user that the automatic review did not finish, and leave "
+                "the decision to the user at Gate 2."
+            )
+        if unchanged:
             return state, (
                 f"The workflow is the same as in the last automatic review (cycle "
                 f"{current['cycle']}), which already checked it, so no new review round is "
@@ -107,8 +134,31 @@ def next_state(
     return {**current, "stage": _VERIFIED, "verified_digest": digest}, None
 
 
-def _opened(cycle: int, turn_key: str, digest: str) -> dict[str, Any]:
-    return {"cycle": cycle, "stage": _REVIEWED, "turn": turn_key, "review_digest": digest}
+def _retries(state: dict[str, Any]) -> int:
+    value = state.get("retries", 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) else MAX_RETRIES
+
+
+def _opened(cycle: int, turn_key: str, digest: str, retries: int = 0) -> dict[str, Any]:
+    state = {
+        "cycle": cycle,
+        "stage": _REVIEWED,
+        "turn": turn_key,
+        "review_digest": digest,
+        "completed": False,
+    }
+    if retries:
+        state["retries"] = retries
+    return state
+
+
+def completed(state: Any, turn_key: str) -> Any:
+    """``state`` once turn ``turn_key`` has come to its end: its review is done.
+    A cycle of another turn, and a state that is not one, come back unchanged."""
+    current = _valid(state)
+    if current is None or not turn_key or current.get("turn") != turn_key:
+        return state
+    return {**current, "completed": True}
 
 
 _REVIEW_HEADER = (
