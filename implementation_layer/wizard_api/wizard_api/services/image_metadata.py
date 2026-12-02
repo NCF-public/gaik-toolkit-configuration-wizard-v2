@@ -1,8 +1,9 @@
 """Remove the text an image file carries besides its pixels.
 
-The same code as gaik.software_components.image_metadata (in the gaik release
-after 0.12.0). The API keeps its own copy, so its uploads are cleaned whatever
-gaik version the image installs.
+Based on gaik.software_components.image_metadata (in the gaik release after
+0.12.0), with limits on the parts a file may have and on the memory a picture
+saved again may take. The API keeps its own copy, so its uploads are cleaned
+whatever gaik version the image installs.
 
 An image file can hold text no one sees in the picture: EXIF fields (a
 description, a comment, the camera's GPS position), XMP and IPTC packets, PNG
@@ -56,6 +57,14 @@ __all__ = ["UnreadableImageError", "strip_image_metadata"]
 _MAX_IMAGE_PIXELS = 89_478_485
 _MAX_DECODED_PIXELS = 4 * _MAX_IMAGE_PIXELS
 _MAX_FRAMES = 1000
+#: Memory one decoded picture or page may take when it is saved again: an A4
+#: page scanned at 600 dpi in colour fits. Pillow keeps a pixel in one to four
+#: bytes (``_decoded_bytes``); saving holds at most two copies of the picture.
+_MAX_RESAVE_BYTES = 160 * 1024 * 1024
+#: Parts (JPEG segments and markers, PNG chunks, RIFF chunks) one file may have.
+#: An image has tens, an animation thousands; a file with more is refused
+#: rather than walked, and not saved again either.
+_MAX_PARTS = 65_536
 
 # The names reported as removed.
 EXIF, XMP, IPTC, COMMENT, PNG_TEXT = "EXIF", "XMP", "IPTC", "comment", "PNG text"
@@ -64,6 +73,22 @@ OTHER, TRAILING, TIFF_TAGS = "other metadata", "data after the image", "TIFF tag
 
 class UnreadableImageError(ValueError):
     """An image file that could not be cleaned (``strict=True``)."""
+
+
+class _TooManyPartsError(ValueError):
+    """A file with more parts than ``_MAX_PARTS``: not walked and not saved again."""
+
+
+class _Parts:
+    """Counts the parts a walk reads; raises past ``_MAX_PARTS``."""
+
+    def __init__(self) -> None:
+        self.left = _MAX_PARTS
+
+    def take(self) -> None:
+        self.left -= 1
+        if self.left < 0:
+            raise _TooManyPartsError
 
 
 # --- JPEG -----------------------------------------------------------------
@@ -129,11 +154,17 @@ def _scan_end(data: bytes, i: int) -> int | None:
 
 
 def _jpeg(data: bytes) -> tuple[bytes, list[str]] | None:
-    out = [_SOI]
-    removed: list[str] = []
+    # The kept parts are copied into one buffer: a part costs its bytes, not
+    # an object of its own.
+    out = bytearray(_SOI)
+    removed: dict[str, None] = {}  # in the order found
     orientation: int | None = None
+    # Where the orientation goes: after SOI, or after a JFIF APP0 right behind it.
+    exif_at = len(out)
+    parts = _Parts()
     n, i = len(data), 2
     while True:
+        parts.take()
         if i >= n or data[i] != 0xFF:
             return None
         while i < n and data[i] == 0xFF:  # fill bytes
@@ -142,12 +173,12 @@ def _jpeg(data: bytes) -> tuple[bytes, list[str]] | None:
             return None
         marker, i = data[i], i + 1
         if marker == _EOI:
-            out.append(b"\xff\xd9")
+            out += b"\xff\xd9"
             if i < n:
-                removed.append(TRAILING)
+                removed.setdefault(TRAILING)
             break
         if marker in _RST or marker == 0x01:
-            out.append(bytes([0xFF, marker]))
+            out += bytes([0xFF, marker])
             continue
         if i + 2 > n:
             return None
@@ -155,41 +186,45 @@ def _jpeg(data: bytes) -> tuple[bytes, list[str]] | None:
         end = i + length
         if length < 2 or end > n:
             return None
-        segment, payload, i = b"\xff" + data[i - 1 : end], data[i + 2 : end], end
+        segment, payload, i = memoryview(data)[i - 2 : end], data[i + 2 : end], end
         if marker == _SOS:
             scan_end = _scan_end(data, i)
             if scan_end is None:
                 return None
-            out += [segment, data[i:scan_end]]
+            out += segment
+            out += memoryview(data)[i:scan_end]
             i = scan_end
         elif marker == _APP0 and payload.startswith(b"JFIF\x00") and len(payload) >= 14:
             # The JFIF header alone: version, density; no thumbnail, nothing after.
-            out.append(_segment(_APP0, payload[:12] + b"\x00\x00"))
+            first = len(out) == len(_SOI)
+            out += _segment(_APP0, payload[:12] + b"\x00\x00")
+            if first:
+                exif_at = len(out)
             if len(payload) > 14:
-                removed.append(OTHER)
+                removed.setdefault(OTHER)
         elif marker == _APP14 and payload.startswith(b"Adobe") and len(payload) >= 12:
             # Version, flags and colour transform: 12 bytes; nothing after.
-            out.append(_segment(_APP14, payload[:12]))
+            out += _segment(_APP14, payload[:12])
             if len(payload) > 12:
-                removed.append(OTHER)
+                removed.setdefault(OTHER)
         elif marker in _JPEG_KEEP or (marker == _APP2 and payload.startswith(_ICC)):
-            out.append(segment)
+            out += segment
         elif marker == _APP1 and payload.startswith(_EXIF_HEADER):
             orientation = orientation or _tiff_orientation(payload)
-            removed.append(EXIF)
+            removed.setdefault(EXIF)
         elif marker == _APP1:
-            removed.append(XMP)
+            removed.setdefault(XMP)
         elif marker == _APP13:
-            removed.append(IPTC)
+            removed.setdefault(IPTC)
         elif marker == _COM:
-            removed.append(COMMENT)
+            removed.setdefault(COMMENT)
         else:
-            removed.append(OTHER)
+            removed.setdefault(OTHER)
     if orientation and orientation != 1:
         # After SOI and a JFIF APP0, where readers look for it.
-        at = 2 if len(out) > 1 and out[1][1:2] == bytes([_APP0]) else 1
-        out.insert(at, _segment(_APP1, _EXIF_HEADER + _orientation_exif(orientation)))
-    return b"".join(out), removed
+        exif = _segment(_APP1, _EXIF_HEADER + _orientation_exif(orientation))
+        out[exif_at:exif_at] = exif
+    return bytes(out), list(removed)
 
 
 # --- PNG ------------------------------------------------------------------
@@ -216,12 +251,15 @@ def _png_chunk(kind: bytes, payload: bytes) -> bytes:
 
 
 def _png(data: bytes) -> tuple[bytes, list[str]] | None:
-    out = [_PNG]
-    removed: list[str] = []
+    out = bytearray(_PNG)
+    removed: dict[str, None] = {}  # in the order found
     orientation: int | None = None
     first_idat: int | None = None
+    parts = _Parts()
+    view = memoryview(data)
     i = len(_PNG)
     while True:
+        parts.take()
         if i + 12 > len(data):
             return None
         length, kind = struct.unpack_from(">I4s", data, i)
@@ -233,27 +271,28 @@ def _png(data: bytes) -> tuple[bytes, list[str]] | None:
             name_end = data.find(b"\x00", i + 8, i + 8 + min(length, 80))
             if name_end < 0:
                 return None
-            out.append(_png_chunk(kind, b"ICC profile" + data[name_end : end - 4]))
+            out += _png_chunk(kind, b"ICC profile" + data[name_end : end - 4])
         elif kind == b"IDAT" and first_idat is None:
             first_idat = len(out)
-            out.append(data[i:end])
+            out += view[i:end]
         elif kind in _PNG_KEEP and (_PNG_KEEP[kind] is None or length <= _PNG_KEEP[kind]):
-            out.append(data[i:end])
+            out += view[i:end]
         elif kind[:1].isupper():
             return None  # a critical chunk not known here: not walked, saved again
         else:
             if kind == b"eXIf":
                 orientation = orientation or _tiff_orientation(data[i + 8 : end - 4])
-            removed.append(_PNG_NAMES.get(kind, OTHER))
+            removed.setdefault(_PNG_NAMES.get(kind, OTHER))
         i = end
         if kind == b"IEND":
             if i < len(data):
-                removed.append(TRAILING)
+                removed.setdefault(TRAILING)
             break
     if orientation and orientation != 1 and first_idat is not None:
         # The orientation alone, before the image data, where readers look for it.
-        out.insert(first_idat, _png_chunk(b"eXIf", _orientation_exif(orientation)))
-    return b"".join(out), removed
+        exif = _png_chunk(b"eXIf", _orientation_exif(orientation))
+        out[first_idat:first_idat] = exif
+    return bytes(out), list(removed)
 
 
 # --- WebP -----------------------------------------------------------------
@@ -268,8 +307,10 @@ _VP8X_SIZE = 10
 def _riff_chunks(data: bytes, start: int, end: int) -> list[tuple[bytes, bytes]] | None:
     """The (fourcc, payload) chunks between ``start`` and ``end``."""
     chunks = []
+    parts = _Parts()
     i = start
     while i < end:
+        parts.take()
         if i + 8 > end:
             return None
         kind, size = struct.unpack_from("<4sI", data, i)
@@ -546,6 +587,13 @@ _TIFF_COMPRESSIONS = frozenset(
 )
 
 
+def _decoded_bytes(image) -> int:
+    """The bytes Pillow holds for ``image``'s pixels once decoded."""
+    mode = image.mode
+    per_pixel = 1 if mode in ("1", "L", "P") else 2 if mode.startswith("I;16") else 4
+    return image.size[0] * image.size[1] * per_pixel
+
+
 def _resave(data: bytes, tiff: bool) -> tuple[bytes, list[str]] | None:
     """The image saved again by Pillow without its tags, or None."""
     try:
@@ -559,7 +607,12 @@ def _resave(data: bytes, tiff: bool) -> tuple[bytes, list[str]] | None:
                 frames += 1
                 size = frame.size[0] * frame.size[1]
                 pixels += size
-                if frames > _MAX_FRAMES or size > _MAX_IMAGE_PIXELS or pixels > _MAX_DECODED_PIXELS:
+                if (
+                    frames > _MAX_FRAMES
+                    or size > _MAX_IMAGE_PIXELS
+                    or pixels > _MAX_DECODED_PIXELS
+                    or _decoded_bytes(frame) > _MAX_RESAVE_BYTES
+                ):
                     logger.info("An image too large to clean is sent as it is")
                     return None
             image.seek(0)
@@ -576,15 +629,14 @@ def _resave(data: bytes, tiff: bool) -> tuple[bytes, list[str]] | None:
                             if frame.info.get(key):
                                 options[key] = frame.info[key]
                         # Turned upright here, so the page needs no orientation tag.
-                        page = ImageOps.exif_transpose(frame).copy()
+                        # A new image without the file's tags: the page and this.
+                        page = ImageOps.exif_transpose(frame)
                         page.info = {}  # Pillow writes some info entries back
                         page.save(writer, format="TIFF", **options)
                         writer.newFrame()
                 return out.getvalue(), [TIFF_TAGS]
             if frames > 1:
                 return None  # an animation the walk could not follow: not re-encoded here
-            upright = ImageOps.exif_transpose(image).copy()
-            upright.info = {}  # Pillow writes a JPEG's comment back from it
             options = {
                 key: image.info[key]
                 for key in ("icc_profile", "transparency")
@@ -592,7 +644,13 @@ def _resave(data: bytes, tiff: bool) -> tuple[bytes, list[str]] | None:
             }
             if image.format == "JPEG":
                 options["quality"] = 95
-            upright.save(out, format=image.format, **options)
+            image_format = image.format
+            # A new image without the file's tags, upright; the decoded file is
+            # let go before saving, so two copies of the pixels at most.
+            upright = ImageOps.exif_transpose(image)
+            image.close()
+            upright.info = {}  # Pillow writes a JPEG's comment back from it
+            upright.save(out, format=image_format, **options)
             return out.getvalue(), [OTHER]
     except Exception:  # noqa: BLE001 - not readable here: the caller decides
         return None
@@ -608,28 +666,35 @@ def strip_image_metadata(data: bytes, *, strict: bool = False) -> tuple[bytes, t
     removed. One of those that cannot be cleaned comes back unchanged too, or,
     with ``strict``, raises ``UnreadableImageError``.
     """
-    if data.startswith(_SOI):
-        result = _jpeg(data)
-    elif data.startswith(_PNG):
-        result = _png(data)
-    elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        result = _webp(data)
-    elif data.startswith((b"GIF87a", b"GIF89a")):
-        result = _gif(data)
-    elif data.startswith(b"BM"):
-        # BMP: a V5 header can embed a profile, and bytes can sit between the
-        # headers and the pixels or after them. Saved again, it holds pixels only.
-        result = _resave(data, tiff=False)
-    elif data.startswith((b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")):
-        result = _resave(data, tiff=True)
-        if result is None:
-            if strict:
-                raise UnreadableImageError(
-                    "the TIFF image could not be read to remove its metadata"
-                )
-            logger.warning("A TIFF image is sent with its metadata: it could not be cleaned")
+    try:
+        if data.startswith(_SOI):
+            result = _jpeg(data)
+        elif data.startswith(_PNG):
+            result = _png(data)
+        elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+            result = _webp(data)
+        elif data.startswith((b"GIF87a", b"GIF89a")):
+            result = _gif(data)
+        elif data.startswith(b"BM"):
+            # BMP: a V5 header can embed a profile, and bytes can sit between the
+            # headers and the pixels or after them. Saved again, it holds pixels only.
+            result = _resave(data, tiff=False)
+        elif data.startswith((b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")):
+            result = _resave(data, tiff=True)
+            if result is None:
+                if strict:
+                    raise UnreadableImageError(
+                        "the TIFF image could not be read to remove its metadata"
+                    )
+                logger.warning("A TIFF image is sent with its metadata: it could not be cleaned")
+                return data, ()
+        else:
             return data, ()
-    else:
+    except _TooManyPartsError:
+        # Not saved again either: Pillow would read the same parts.
+        if strict:
+            raise UnreadableImageError("the image has too many parts to be cleaned") from None
+        logger.warning("An image is sent with its metadata: it has too many parts to clean")
         return data, ()
     if result is None and not data.startswith(b"GIF"):
         # A GIF is rebuilt by Pillow or not at all (see the GIF part above).

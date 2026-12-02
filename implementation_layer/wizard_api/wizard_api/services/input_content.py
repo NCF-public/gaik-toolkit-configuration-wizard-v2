@@ -378,6 +378,13 @@ async def check_in_pool(filename: str, data: bytes, allowed: frozenset[str] = AL
     return await loop.run_in_executor(_checks, check, filename, data, allowed)
 
 
+async def without_image_metadata_in_pool(kind: str, data: bytes) -> tuple[bytes, tuple[str, ...]]:
+    """``without_image_metadata`` in the same threads: cleaning an image decodes
+    it, so no more of them run at a time than checks."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_checks, without_image_metadata, kind, data)
+
+
 def without_image_metadata(kind: str, data: bytes) -> tuple[bytes, tuple[str, ...]]:
     """An image of ``kind`` without the text its file carries besides the pixels
     (EXIF with the GPS position, XMP, IPTC, PNG text, comments), and what was

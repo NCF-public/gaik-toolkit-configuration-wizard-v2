@@ -62,6 +62,7 @@ ends in bounded time on any file and any machine.
 from __future__ import annotations
 
 import base64
+import binascii
 import bisect
 import re
 import time
@@ -92,6 +93,8 @@ _MAX_TRIAL_BYTES = 16 * 1024 * 1024
 #: Streams the check decodes in one file (each way of reading one counts).
 #: A stream costs time however few bytes it reads.
 MAX_DECODED_STREAMS = 100_000
+#: Objects one object stream may list. Writers put a few hundred in one.
+MAX_STREAM_OBJECTS = 100_000
 
 
 class ActiveContentError(ValueError):
@@ -137,7 +140,6 @@ _FINDINGS: tuple[tuple[re.Pattern[bytes], str], ...] = (
     (re.compile(rb"/Subtype" + _WS + rb"/RichMedia" + _END), "embedded rich media"),
 )
 
-_HEX_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _STREAM = re.compile(rb"(?<!end)stream(?:\r\n|\n|\r)")
 _ENDSTREAM = re.compile(rb"endstream")
 # Object headers are found without comments between their tokens, which keeps
@@ -207,11 +209,29 @@ _IMAGE_CODECS = frozenset(
 )
 
 
+_HEX_DIGITS = frozenset(b"0123456789ABCDEFabcdef")
+
+
 def _unescape(buf: bytes, work: _Budget) -> bytes:
+    """``buf`` with each ``#xx`` escape decoded, into one buffer: an escape
+    costs its byte, not an object of its own."""
     if b"#" not in buf:
         return buf
     work.take(buf.count(b"#"))
-    return _HEX_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), buf)
+    view = memoryview(buf)
+    out = bytearray()
+    i = 0
+    while (j := buf.find(b"#", i)) >= 0:
+        out += view[i:j]
+        if j + 2 < len(buf) and buf[j + 1] in _HEX_DIGITS and buf[j + 2] in _HEX_DIGITS:
+            out.append(int(buf[j + 1 : j + 3], 16))
+            i = j + 3
+        else:
+            out.append(0x23)
+            i = j + 1
+    out += view[i:]
+    view.release()
+    return bytes(out)
 
 
 class _Budget:
@@ -396,10 +416,16 @@ def _headers(data: bytes, work: _Budget) -> tuple[array[int], array[int]]:
         if e < len(ends) and ends[e] == word.end():
             continue
         if line_starts is None or percents is None:
-            # Only a file with text such as "obj" outside a header needs these.
+            # Only a file with text such as "obj" outside a header needs these;
+            # each position kept is a step, so the arrays stay within the budget.
             line_starts = array("q", [0])
-            line_starts.extend(m.end() for m in _EOL.finditer(data))
-            percents = array("q", (m.start() for m in _PERCENT.finditer(data)))
+            for m in _EOL.finditer(data):
+                work.take(1)
+                line_starts.append(m.end())
+            percents = array("q")
+            for m in _PERCENT.finditer(data):
+                work.take(1)
+                percents.append(m.start())
         if _comment_could_precede(data, word.start(), line_starts, percents):
             raise TooComplexError(NOT_CHECKABLE)
     return starts, ends
@@ -419,7 +445,7 @@ def _take(raw: _Budget | None, n: int) -> None:
 
 def _flate(
     data: bytes, start: int, budgets: _Budgets, parms: dict[bytes, int], raw: _Budget | None
-) -> bytes:
+) -> bytearray:
     src = memoryview(data)
     decomp = zlib.decompressobj()
     out = bytearray()
@@ -450,7 +476,7 @@ def _flate(
         pass
     consumed = pos - start - len(decomp.unconsumed_tail) - len(decomp.unused_data)
     _take(raw, max(consumed, 0))
-    return bytes(out)
+    return out
 
 
 def _drain(decomp: zlib._Decompress, chunk: bytes, budget: _Budget, out: bytearray | None) -> None:
@@ -508,14 +534,20 @@ def _until(data: bytes, start: int, marker: bytes, raw: _Budget | None) -> bytes
     return data[start:end]
 
 
+#: Bytes a filter's data may hold besides its digits, deleted in one pass
+#: (``bytes.translate``) rather than piece by piece.
+_NOT_HEX = bytes(set(range(256)) - set(b"0123456789ABCDEFabcdef"))
+_A85_WHITE = b"\x00\t\n\x0c\r "
+
+
 def _ascii_hex(
     data: bytes, start: int, budgets: _Budgets, parms: dict[bytes, int], raw: _Budget | None
 ) -> bytes:
-    digits = re.sub(rb"[^0-9A-Fa-f]", b"", _until(data, start, b">", raw))
+    digits = _until(data, start, b">", raw).translate(None, _NOT_HEX)
+    budgets.decoded.take((len(digits) + 1) // 2)
     if len(digits) % 2:
         digits += b"0"
-    budgets.decoded.take(len(digits) // 2)
-    return bytes.fromhex(digits.decode("ascii"))
+    return binascii.a2b_hex(digits)
 
 
 _A85_PREFIX = re.compile(_WS + rb"(?:<~)?")
@@ -532,7 +564,7 @@ def _ascii85(
         # Not ended by "~>": what a viewer reads past the data, or makes of a
         # byte that cannot be in it, is not known here.
         raise _UndecodableError(NOT_CHECKABLE)
-    body = re.sub(rb"[\x00\t\n\x0c\r ]", b"", data[begin:end])
+    body = data[begin:end].translate(None, _A85_WHITE)
     if (len(body) - body.count(b"z")) % 5 == 1:  # a "z" stands for a whole group
         body = body[:-1]  # a lone last character holds no byte
     budgets.decoded.take(len(body) * 4 + body.count(b"z") * 4)
@@ -545,7 +577,7 @@ def _ascii85(
 
 def _run_length(
     data: bytes, start: int, budgets: _Budgets, parms: dict[bytes, int], raw: _Budget | None
-) -> bytes:
+) -> bytearray:
     out = bytearray()
     i = counted = start
     while i < len(data):
@@ -568,12 +600,12 @@ def _run_length(
     i = min(i, len(data))
     budgets.work.take(i - counted)
     _take(raw, i - counted)
-    return bytes(out)
+    return out
 
 
 def _lzw(
     data: bytes, start: int, budgets: _Budgets, parms: dict[bytes, int], raw: _Budget | None
-) -> bytes:
+) -> bytearray:
     early = 0 if parms.get(b"EarlyChange") == 0 else 1
     src = memoryview(data)
     out = bytearray()
@@ -596,7 +628,7 @@ def _lzw(
                     # the end of data, or a code no table holds: a viewer stops
                     budgets.work.take(k + 1)
                     _take(raw, k + 1)
-                    return bytes(out)
+                    return out
                 if code < len(table):
                     entry = table[code]
                     if prev and len(table) < 4096:
@@ -611,7 +643,7 @@ def _lzw(
                     width += 1
         budgets.work.take(len(chunk))  # a whole chunk read, counted after it
         _take(raw, len(chunk))
-    return bytes(out)
+    return out
 
 
 _DECODERS = {
@@ -630,7 +662,7 @@ _DECODERS = {
 _PREDICTED = frozenset({b"FlateDecode", b"Fl", b"LZWDecode", b"LZW"})
 
 
-def _png_unpredict(data: bytes, parms: dict[bytes, int], budgets: _Budgets) -> bytes:
+def _png_unpredict(data: bytes, parms: dict[bytes, int], budgets: _Budgets) -> bytearray:
     colors = parms.get(b"Colors", 1) or 1
     bpc = parms.get(b"BitsPerComponent", 8) or 8
     columns = parms.get(b"Columns", 1) or 1
@@ -668,7 +700,7 @@ def _png_unpredict(data: bytes, parms: dict[bytes, int], budgets: _Budgets) -> b
             raise TooComplexError(NOT_CHECKABLE)
         out += row
         prev = row
-    return bytes(out)
+    return out
 
 
 # ------------------------------------------------------------------ streams
@@ -761,8 +793,10 @@ def _decode(
     parms: list[dict[bytes, int]],
     budgets: _Budgets,
     reread: _Budget,
-) -> bytes:
-    """The stream at ``start`` through its filters; the first reads the file."""
+) -> bytes | bytearray:
+    """The stream at ``start`` through its filters; the first reads the file.
+
+    A filter's output is returned without a copy, so a stream is held once."""
     out, at, raw = data, start, reread
     for name, own in zip(filters, parms):
         decoder = _DECODERS.get(name)
@@ -788,12 +822,28 @@ def _object_offsets(decoded: bytes, stream_dict: bytes, work: _Budget) -> list[i
     start = _num(first.group(1))
     if start > len(decoded):
         raise TooComplexError(NOT_CHECKABLE)
-    numbers = decoded[:start].split()
-    work.take(len(numbers))
-    if len(numbers) % 2 or not all(n.isdigit() for n in numbers):
+    # Read a number at a time, each counted before it is kept, so a long list
+    # is refused before it is held.
+    numbers = 0
+    found: set[int] = set()
+    for m in _OFFSET_TOKEN.finditer(decoded, 0, start):
+        work.take(1)
+        numbers += 1
+        if numbers > 2 * MAX_STREAM_OBJECTS:
+            raise TooComplexError("the PDF is too complex to be checked")
+        token = m.group()
+        if not token.isdigit():
+            raise TooComplexError(NOT_CHECKABLE)
+        if numbers % 2 == 0:
+            found.add(start + _num(token))
+    if numbers % 2:
         raise TooComplexError(NOT_CHECKABLE)
-    offsets = sorted({start + _num(n) for n in numbers[1::2]})
+    offsets = sorted(found)
     return [o for o in offsets if o < len(decoded)] or [start]
+
+
+#: A token of an object stream's list, split where ``bytes.split`` splits.
+_OFFSET_TOKEN = re.compile(rb"[^ \t\n\r\x0b\x0c]++")
 
 
 def _single_dict(stripped: bytes) -> bool:
@@ -915,7 +965,10 @@ def check(data: bytes) -> None:
         raise ActiveContentError(ENCRYPTED_OBJECTS)
     del stripped, plain, open_text
     reread = _Budget(REREAD_FACTOR * len(data) + 1024 * 1024)
-    stream_ends = array("q", (m.start() for m in _ENDSTREAM.finditer(data)))
+    stream_ends = array("q")
+    for m in _ENDSTREAM.finditer(data):
+        work.take(1)
+        stream_ends.append(m.start())
     for match in _STREAM.finditer(data):
         work.take(1)
         seen: set[bytes] = set()

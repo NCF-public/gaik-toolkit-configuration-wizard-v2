@@ -258,6 +258,87 @@ def test_many_small_strings_are_checked_in_memory_in_step_with_the_file():
     assert peak < 8 * len(data)
 
 
+def _peak(data: bytes) -> int:
+    """The most memory ``check`` holds on ``data``, whether it passes or refuses it."""
+    tracemalloc.start()
+    try:
+        try:
+            check(data)
+        except (ActiveContentError, TooComplexError):
+            pass
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return peak
+
+
+def test_hex_data_is_decoded_in_memory_in_step_with_the_file():
+    # Each digit pair apart: deleting the spaces must not cost an object a pair.
+    data = _pdf(objects=_stream(4, b"/Filter /ASCIIHexDecode", b"4 1 " * 500_000 + b">"))
+    assert _peak(data) < 4 * len(data)
+
+
+def test_ascii85_data_is_decoded_in_memory_in_step_with_the_file():
+    body = b" ".join([b"!!!!!"] * 300_000) + b"~>"
+    data = _pdf(objects=_stream(4, b"/Filter /ASCII85Decode", body))
+    assert _peak(data) < 4 * len(data)
+
+
+def test_name_escapes_are_read_in_memory_in_step_with_the_file():
+    data = _pdf(catalog_extra=b"/#41" * 500_000 + b" ")
+    assert _peak(data) < 4 * len(data)
+
+
+def test_a_decoded_stream_is_held_once():
+    body = b"q " * (4 * 1024 * 1024)
+    data = _pdf(objects=_stream(4, b"/Filter /FlateDecode", zlib.compress(body, 9)))
+    # The stream's 8 MB, and not a second copy of it.
+    assert _peak(data) < 1.5 * len(body)
+
+
+def test_an_object_stream_listing_more_objects_than_a_writer_puts_in_one_is_refused():
+    count = pdf_content.MAX_STREAM_OBJECTS + 1
+    offsets = b" ".join(b"%d %d" % (10 + n, n) for n in range(count)) + b" "
+    body = offsets + b"null " * count
+    data = _stream(
+        9, b"/Type /ObjStm /N 1 /First %d /Filter /FlateDecode" % len(offsets), zlib.compress(body)
+    )
+    with pytest.raises(TooComplexError, match="too complex"):
+        check(_pdf(objects=data))
+
+
+def test_an_object_stream_list_is_counted_before_it_is_held():
+    # Two million numbers: refused by the step budget long before they are kept.
+    first = 4 * 1024 * 1024
+    body = b"0 " * (first // 2)
+    data = _pdf(
+        objects=_stream(
+            9, b"/Type /ObjStm /N 1 /First %d /Filter /FlateDecode" % first, zlib.compress(body, 9)
+        )
+    )
+    with pytest.raises(TooComplexError, match="too complex"):
+        check(data)
+    assert _peak(data) < 2 * first
+
+
+def test_the_positions_a_header_search_keeps_count_as_steps(monkeypatch):
+    # "obj" outside a header makes the check note every line and "%": each a step.
+    monkeypatch.setattr(pdf_content, "MAX_WORK", 10_000)
+    with pytest.raises(TooComplexError, match="too complex"):
+        check(_pdf(objects=b"x obj\n" + b"\n" * 20_000))
+    with pytest.raises(TooComplexError, match="too complex"):
+        check(_pdf(objects=b"x obj\n" + b"%\n" * 20_000))
+
+
+def test_name_escapes_read_as_before():
+    import re
+
+    work = pdf_content._Work()
+    for text in (b"/#41#4", b"#", b"a#4g#41", b"#41#", b"/Java#53cript", b"##41", b"x#4", b"#4"):
+        before = re.sub(rb"#([0-9A-Fa-f]{2})", lambda m: bytes([int(m.group(1), 16)]), text)
+        assert pdf_content._unescape(text, work) == before, text
+
+
 # ---------------------------------------------------------------- filters
 
 

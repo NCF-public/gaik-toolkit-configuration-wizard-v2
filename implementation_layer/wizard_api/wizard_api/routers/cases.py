@@ -431,7 +431,7 @@ async def upload_case_input(
         await malware_scan.check_upload(data)
         # An image is stored without the text its file carries besides the
         # pixels, so neither the agent nor the PoC's model reads that text.
-        data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
+        data, removed = await input_content.without_image_metadata_in_pool(kind, data)
         # Waits on the session's and the case's file locks and writes the file:
         # off the event loop, so one session's uploads do not stall the worker.
         name = await asyncio.to_thread(
@@ -506,11 +506,11 @@ async def reuse_poc_input(
             raise input_content.UnsupportedInputError(
                 "the session's input contract has no file types for this step"
             )
-        kind = await asyncio.to_thread(input_content.check, safe_name, data, allowed)
+        kind = await input_content.check_in_pool(safe_name, data, allowed)
         await malware_scan.check_upload(data)
         # Also a test file stored before images were cleaned, or one the wizard
         # made: the case gets the picture without its file's text.
-        data, _ = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
+        data, _ = await input_content.without_image_metadata_in_pool(kind, data)
         name = await asyncio.to_thread(
             case_service.save_input,
             session.output_dir,
