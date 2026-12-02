@@ -318,3 +318,16 @@ def test_skill_says_a_finished_entrypoint_has_no_todo_markers():
 
     assert "A finished `run_poc.py` has no TODO/FIXME markers" in text
     assert "put follow-up ideas" in text and "in `README.md`" in text
+
+
+def test_skill_asks_before_the_schema_goes_to_azure_instead_of_the_named_provider():
+    """#424: the Azure retry sends the field requirements to Azure; a provider the
+    user named may have been chosen for where the text is processed."""
+    text = SKILL.read_text(encoding="utf-8")
+
+    assert "Ask the user first, once, in the language you reply in" in text
+    assert "never retry without that yes" in text
+    assert "On a yes, run it once more with the same files, `--provider azure`" in text
+    assert "on a no, tell the user the schema could not be generated here and stop" in text
+    # The governance flags still rule the retry out before anyone is asked.
+    assert "Do not offer the retry when the provider is already `azure`" in text
