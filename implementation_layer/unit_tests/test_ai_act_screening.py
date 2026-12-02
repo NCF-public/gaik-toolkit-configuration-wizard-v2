@@ -289,7 +289,7 @@ BUGS = {
         "does not equal",
     ),
     "string fragment": (
-        _set(["findings", 0, "evidence", 0], bp("/models/extraction_model", "5.4")),
+        _set(["findings", 0, "evidence", 0], bp("/models/extraction_model", EXAMPLE_MODEL[1:])),
         "does not equal",
     ),
     "list fragment": (
@@ -297,7 +297,7 @@ BUGS = {
         "not an element",
     ),
     "object pointer": (
-        _set(["findings", 0, "evidence", 0], bp("/models", "gpt-5.4")),
+        _set(["findings", 0, "evidence", 0], bp("/models", EXAMPLE_MODEL)),
         "is an object",
     ),
     "dropped negation": (
