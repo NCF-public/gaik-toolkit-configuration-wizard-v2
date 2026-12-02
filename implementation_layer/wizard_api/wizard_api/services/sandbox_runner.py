@@ -19,6 +19,7 @@ import hashlib
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from collections.abc import Iterator
@@ -239,16 +240,16 @@ def sandbox_namespace() -> str | None:
 CREATE_TIMEOUT_S = 30
 
 
-def new_run_id(session_id: str, now: datetime | None = None) -> str:
-    """A DNS-1123-safe run id, matching submit-sandbox-job.sh.
+def new_run_id(now: datetime | None = None) -> str:
+    """A DNS-1123-safe run id, matching submit-sandbox-job.sh: the start time and
+    eight random hex digits.
 
-    Job names are DNS-1123 labels, so the session id contributes only its
-    lowercase alphanumerics and only its last eight characters — enough to tell
-    two sessions apart in `oc get jobs` without making the name illegal.
+    Nothing of the session id is in it: a run id leaves the pod on spans and in
+    log lines, where the session id may only appear pseudonymised. The Job's
+    labels tie it to its session.
     """
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%d%H%M%S")
-    tail = re.sub(r"[^a-z0-9]", "", session_id.lower())[-8:]
-    return f"{stamp}-{tail}" if tail else stamp
+    return f"{stamp}-{secrets.token_hex(4)}"
 
 
 def user_label(user_id: str) -> str:
@@ -604,7 +605,7 @@ class SandboxRunner:
         """
         self._require_config()
         self._load_clients()
-        rid = run_id or new_run_id(session_id)
+        rid = run_id or new_run_id()
         if kind == CHECK_KIND and not rid.endswith("-chk"):
             rid = f"{rid}-chk"
         manifest = render_job_manifest(

@@ -1334,10 +1334,12 @@ def test_a_sandbox_check_is_recorded_when_it_starts_and_when_it_settles(
 
     (start,) = spans("wizard.sandbox.start")
     assert start.attributes["gaik.sandbox.kind"] == "check"
-    assert start.attributes["gaik.sandbox.run_id"] == "run-9-chk"
+    # A digest, the same on both spans: the run's own id stays in the pod.
+    assert start.attributes["gaik.sandbox.run_id"] == telemetry.run_ref("run-9-chk")
     assert start.attributes["gaik.config.blueprint_version"] == 1
     (result,) = spans("wizard.sandbox.result")
-    assert result.attributes["gaik.sandbox.run_id"] == "run-9-chk"
+    assert result.attributes["gaik.sandbox.run_id"] == telemetry.run_ref("run-9-chk")
+    assert "run-9-chk" not in _all_values(start) + _all_values(result)
     assert result.attributes["gaik.sandbox.phase"] == "failed"
     assert result.attributes["gaik.sandbox.exit_code"] == 1
     assert not result.status.is_ok
@@ -1588,3 +1590,27 @@ def test_text_goes_on_no_span_when_there_is_no_request(spans):
 
     (other,) = spans("wizard.sandbox.start")
     assert "mlflow.spanInputs" not in other.attributes
+
+
+def test_an_exported_log_line_names_no_sandbox_run_id():
+    """A run id leaves the pod in no log line: one started before its tail was
+    random ends in part of its session's id."""
+    import logging as _logging
+
+    for run_id in ("20261202141811-44b47ee1", "20261202141811-44b47ee1-chk", "20261202141811-9f3c"):
+        record = _logging.LogRecord(
+            "wizard_api.errors", _logging.INFO, __file__, 1, "run %s ended failed", (run_id,), None
+        )
+        text = telemetry.exportable_record(record).getMessage()
+        assert run_id not in text
+        assert text == "run <run> ended failed"
+
+
+def test_a_run_is_named_on_spans_by_a_digest_of_its_id():
+    assert telemetry.run_ref("20261202141811-44b47ee1") == telemetry.run_ref(
+        "20261202141811-44b47ee1"
+    )
+    assert telemetry.run_ref("20261202141811-44b47ee1") != telemetry.run_ref(
+        "20261202141811-44b47ee2"
+    )
+    assert "44b47ee1" not in telemetry.run_ref("20261202141811-44b47ee1")

@@ -3161,7 +3161,7 @@ async def stream_poc_run(
                 span.set_attributes(
                     {
                         "gaik.session.id": str(session_id),
-                        "gaik.sandbox.run_id": run_id,
+                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
                         "gaik.sandbox.kind": kind or "run",
                         "gaik.sandbox.phase": status.phase,
                     }

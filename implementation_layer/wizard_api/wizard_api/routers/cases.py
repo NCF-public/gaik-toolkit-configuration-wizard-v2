@@ -644,7 +644,7 @@ def submit_case(
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc
     runner = sandbox_runner.SandboxRunner()
-    run_id = sandbox_runner.new_run_id(str(session_id))
+    run_id = sandbox_runner.new_run_id()
     try:
         run_id = runner.create_run(
             str(session_id), run_id=run_id, case_id=case_id, user_id=session.user_id

@@ -445,7 +445,8 @@ nothing is sent:
   Each of these, and each request that passes the session ownership check, names the
   session's active blueprint version as `gaik.config.blueprint_version`: a turn the
   version it ended with, a request that makes a version the one it made. A sandbox
-  result has it on its start span, matched by `gaik.sandbox.run_id`. The stack makes the
+  result has it on its start span, matched by `gaik.sandbox.run_id` (a digest of the
+  run's id, not the id itself). The stack makes the
   request span's version an MLflow trace tag, so the trace search can filter one
   version: ``tags.`gaik.config.blueprint_version` = '2'``. The number is the session's
   active version row, not an identity of the content: an undo makes a new number with an
