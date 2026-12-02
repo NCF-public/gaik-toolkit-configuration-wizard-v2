@@ -23,6 +23,8 @@ SKILL_DIR = REPO_ROOT / "implementation_layer/solution_wizard/ai_act_screening"
 EXAMPLE = (
     REPO_ROOT / "implementation_layer/solution_wizard/examples/incident_reporting_blueprint.json"
 )
+#: The example's model, quoted exactly by a finding below, so the quote follows the example.
+EXAMPLE_MODEL = json.loads(EXAMPLE.read_text("utf-8"))["models"]["extraction_model"]
 
 _spec = importlib.util.spec_from_file_location(
     "check_screening", SKILL_DIR / "scripts/check_screening.py"
@@ -90,7 +92,7 @@ def valid_screening() -> dict:
         },
         "findings": [
             finding(
-                "F1", "yes", [bp("/models/extraction_model", "gpt-5.4")], ["Art. 3(1)"], "high"
+                "F1", "yes", [bp("/models/extraction_model", EXAMPLE_MODEL)], ["Art. 3(1)"], "high"
             ),
             finding(
                 "F2",
@@ -287,7 +289,7 @@ BUGS = {
         "does not equal",
     ),
     "string fragment": (
-        _set(["findings", 0, "evidence", 0], bp("/models/extraction_model", "5.4")),
+        _set(["findings", 0, "evidence", 0], bp("/models/extraction_model", EXAMPLE_MODEL[1:])),
         "does not equal",
     ),
     "list fragment": (
@@ -295,7 +297,7 @@ BUGS = {
         "not an element",
     ),
     "object pointer": (
-        _set(["findings", 0, "evidence", 0], bp("/models", "gpt-5.4")),
+        _set(["findings", 0, "evidence", 0], bp("/models", EXAMPLE_MODEL)),
         "is an object",
     ),
     "dropped negation": (
