@@ -1,4 +1,10 @@
-"""Declared lookup data reaches the page's run beside its primary document/audio."""
+"""Lookup files on the package's test page.
+
+A wired pattern's fixed run reads only its primary document or recording, so its
+page offers no lookup file, declared or not (#409). A package that marks an
+input "reference" in ui/solution.json gets one beside its primary input, and
+the page's server handles it as the tests below the first ones check.
+"""
 
 import json
 import sys
@@ -28,26 +34,43 @@ def blueprint(example, declaration="input_types", kind="csv"):
     return bp
 
 
+def _with_lookup(tmp_path, example):
+    """A wired package whose page marks a table as a lookup beside its primary input."""
+    poc = _scaffold(tmp_path, blueprint(example))
+    path = poc / "ui/solution.json"
+    described = json.loads(path.read_text(encoding="utf-8"))
+    described["inputs"].append(
+        {
+            "kind": "table",
+            "label": "A table file",
+            "extensions": [".csv"],
+            "multiple": True,
+            "reference": True,
+        }
+    )
+    path.write_text(json.dumps(described), encoding="utf-8")
+    return poc
+
+
 @pytest.mark.parametrize("example,primary", PATTERNS)
 @pytest.mark.parametrize("declaration", ["input_types", "artifact"])
 @pytest.mark.parametrize("kind,extension", [("csv", ".csv"), ("xlsx", ".xlsx"), ("json", ".json")])
-def test_pattern_page_includes_declared_lookup_data(
+def test_a_wired_page_offers_no_lookup_file_its_run_never_reads(
     tmp_path, example, primary, declaration, kind, extension
 ):
     poc = _scaffold(tmp_path, blueprint(example, declaration, kind))
     described = json.loads((poc / "ui/solution.json").read_text(encoding="utf-8"))
-    references = [i for i in described["inputs"] if extension in i["extensions"]]
-    assert len(references) == 1
-    assert references[0]["multiple"] is True
+    assert len(described["inputs"]) == 1
+    assert extension not in described["inputs"][0]["extensions"]
     assert primary.rsplit(".", 1)[-1] in {
         ext.lstrip(".") for ext in described["inputs"][0]["extensions"]
     }
-    assert all(i["extensions"] for i in described["inputs"])
+    assert not any(i.get("reference") for i in described["inputs"])
 
 
 @pytest.mark.parametrize("example,primary", PATTERNS)
-def test_uploaded_csv_reaches_the_run_beside_its_primary_input(tmp_path, example, primary):
-    served = Page(_scaffold(tmp_path, blueprint(example)))
+def test_a_marked_lookup_reaches_the_run_beside_its_primary_input(tmp_path, example, primary):
+    served = Page(_with_lookup(tmp_path, example))
     (served.poc / "run_poc.py").write_text(
         "import csv, json\n"
         "from pathlib import Path\n"
@@ -73,8 +96,10 @@ def test_uploaded_csv_reaches_the_run_beside_its_primary_input(tmp_path, example
 
 
 @pytest.mark.parametrize("example,primary", PATTERNS)
-def test_undeclared_lookup_data_remains_refused(tmp_path, example, primary):
-    served = Page(_scaffold(tmp_path, Blueprint.from_file(EXAMPLES / example)))
+@pytest.mark.parametrize("declared", [False, True])
+def test_a_lookup_file_the_page_does_not_offer_is_refused(tmp_path, example, primary, declared):
+    bp = blueprint(example) if declared else Blueprint.from_file(EXAMPLES / example)
+    served = Page(_scaffold(tmp_path, bp))
     try:
         status, answer = served.run(files=[(primary, b"primary"), ("clients.csv", b"id,name\n")])
         assert status == 400 and answer["error"]["code"] == "bad_extension"
@@ -97,7 +122,7 @@ def test_generated_lookup_shaped_outputs_and_unknown_types_do_not_widen_uploads(
 
 @pytest.mark.parametrize("example,primary", PATTERNS)
 def test_a_lookup_file_alone_is_refused(tmp_path, example, primary):
-    served = Page(_scaffold(tmp_path, blueprint(example)))
+    served = Page(_with_lookup(tmp_path, example))
     try:
         status, refused = served.run(
             files=[("clients.csv", b"id,name\n")], question="Find client C17"
@@ -108,7 +133,7 @@ def test_a_lookup_file_alone_is_refused(tmp_path, example, primary):
 
 
 def test_an_example_lookup_is_no_document_to_ask_of(tmp_path):
-    poc = _scaffold(tmp_path, blueprint("rag_workflow_blueprint.json"))
+    poc = _with_lookup(tmp_path, "rag_workflow_blueprint.json")
     (poc / "sample_input").mkdir(exist_ok=True)
     for path in (poc / "sample_input").iterdir():
         path.unlink()
@@ -123,7 +148,7 @@ def test_an_example_lookup_is_no_document_to_ask_of(tmp_path):
 
 @pytest.mark.parametrize("example,primary", PATTERNS[:2])
 def test_a_second_main_file_is_refused_where_the_run_reads_one(tmp_path, example, primary):
-    served = Page(_scaffold(tmp_path, blueprint(example)))
+    served = Page(_with_lookup(tmp_path, example))
     try:
         second = f"b_{primary}"
         status, refused = served.run(
@@ -171,7 +196,7 @@ def test_an_input_of_any_file_that_takes_one_refuses_a_second(tmp_path):
 
 
 def test_a_search_still_takes_several_documents(tmp_path):
-    served = Page(_scaffold(tmp_path, blueprint("rag_workflow_blueprint.json")))
+    served = Page(_with_lookup(tmp_path, "rag_workflow_blueprint.json"))
     try:
         status, answer = served.run(
             files=[("a.pdf", b"%PDF"), ("b.pdf", b"%PDF"), ("clients.csv", b"id\n")],
@@ -184,7 +209,7 @@ def test_a_search_still_takes_several_documents(tmp_path):
 
 
 def test_the_original_is_shown_also_with_a_lookup_beside_it(tmp_path):
-    served = Page(_scaffold(tmp_path, blueprint("document_extraction_blueprint.json")))
+    served = Page(_with_lookup(tmp_path, "document_extraction_blueprint.json"))
     try:
         status, answer = served.run(files=[("invoice.pdf", b"%PDF"), ("clients.csv", b"id,name\n")])
         assert status == 200, answer
@@ -229,7 +254,7 @@ def test_a_generic_package_of_tables_only_still_says_so(tmp_path):
     described = json.loads(
         (_scaffold(tmp_path, bp) / "ui/solution.json").read_text(encoding="utf-8")
     )
-    assert [i["extensions"] for i in described["inputs"]] == [[".csv", ".xlsx"]]
+    assert [i["extensions"] for i in described["inputs"]] == [[".csv"]]
 
 
 def test_typed_text_goes_with_a_lookup_file(tmp_path):
