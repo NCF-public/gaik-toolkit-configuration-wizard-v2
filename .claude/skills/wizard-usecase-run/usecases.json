@@ -64,7 +64,7 @@
     },
     {
       "id": "rtti-road-works",
-      "title": "Tilapäiset liikennejärjestelyt liikennetiedoksi",
+      "title": "Liikennejärjestelyt dataksi",
       "locale": "fi",
       "description": "Kaupungin pitää EU:n liikennetietoasetuksen (RTTI) mukaan toimittaa katujen tilapäiset liikennejärjestelyt koneluettavana tietona kansalliseen liikennetiedon yhteyspisteeseen. Nyt järjestelyt ovat vain päätöksissä, jotka tulevat PDF-tiedostoina, noin 40 kuukaudessa. Jokaisesta päätöksestä pitää poimia päätöksen numero ja päiväys, kohde (katu ja osoiteväli tai liittymä), työn laji, voimassaolon alku ja loppu, työajat, liikenteelle aiheutuvat rajoitukset (kaistasulku, nopeusrajoitus ja sen pituus, kiertotie, pysäytykset, jalankulun ja pyöräilyn järjestelyt), arvioitu viive ja päätöksen tekijä. Työn laji ja rajoitukset luokitellaan samoihin luokkiin, joita Digitrafficin tietyöilmoitukset käyttävät. Tieto, jota päätöksessä ei ole, pitää merkitä puuttuvaksi ja tarkistettavaksi, ei arvata. Tulos tarvitaan JSON-tiedostona, jonka liikenneinsinööri tarkistaa ennen kuin se viedään yhteyspisteeseen.",
       "expect": { "component": "extract|structured|parser" },
