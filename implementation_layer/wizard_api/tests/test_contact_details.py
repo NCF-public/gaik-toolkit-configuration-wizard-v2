@@ -318,6 +318,11 @@ def test_what_the_filter_is_known_to_take_for_a_phone_number(text, cleaned):
         "131052-308t",
         "010203a9013",
         "241201f933h",
+        "120360u907w",
+        "090949v9157",
+        "231133w9883",
+        "010170x960f",
+        "050595y920e",
     ],
 )
 def test_a_personal_identity_code_is_removed(code):
