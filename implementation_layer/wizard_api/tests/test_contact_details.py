@@ -350,6 +350,7 @@ def test_a_personal_identity_code_is_removed(code):
         ("131052-308T/010203A9013", f"{ID}/{ID}"),
         # next to what else is removed, each with its own marker
         ("Matti\n131052-308T\n040 123 4567\nmatti@example.fi", f"Matti\n{ID}\n{P}\n{E}"),
+        ("131052-308T@example.fi", E),  # in an address it goes with the address, domain and all
         ("040 123 4567 040123-9200", f"{P} {ID}"),
         ("040123-9200 040 123 4567", f"{ID} {P}"),
         # next to what is kept
@@ -422,6 +423,10 @@ def test_long_runs_of_letters_or_digits_do_not_slow_it_down():
     assert remove_contact_details("+" * 200_000) == "+" * 200_000
     assert remove_contact_details("10" * 100_000) == "10" * 100_000
     assert remove_contact_details("x-0" + "1" * 200_000) == "x-0" + "1" * 200_000
+    codes = "131052-308T " * 20_000
+    assert remove_contact_details(codes) == f"{ID} " * 20_000
+    assert remove_contact_details("131052-308X " * 20_000) == "131052-308X " * 20_000
+    assert remove_contact_details("131052-" * 30_000) == "131052-" * 30_000
     amount = "1" + " 000" * 50_000
     assert remove_contact_details(amount) == amount
     assert remove_contact_details(amount + " 5") == amount + " 5"
