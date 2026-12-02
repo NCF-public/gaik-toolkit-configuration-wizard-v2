@@ -258,6 +258,9 @@ def test_a_number_that_is_not_a_phone_number_is_kept(text):
         "matti at example dot fi",
         "131052-308X",  # an identity code with a mistyped character
         "131052 - 308T",  # and one written with spaces
+        "131052308T",  # or without its sign
+        "hetu131052-308T",  # or with a letter or a digit right before or after it
+        "131052-308Tn",
     ],
 )
 def test_what_the_filter_is_known_to_miss_stays(text):
@@ -271,6 +274,7 @@ def test_what_the_filter_is_known_to_miss_stays(text):
     [
         ("0045001234", P),  # an order number with leading zeros
         ("040123-9201", P),  # a mistyped identity code that starts with 0 and ends in a digit
+        ("040123\u20139201", P),  # also with an en dash as its sign
         ("viite 00123 45678", f"viite {P}"),
         ("09 12345 12 kpl", f"{P} kpl"),  # a short number takes the number after it along
         ("1 050 000 12 kpl", f"1 {P} kpl"),  # an amount's group that starts like a number
