@@ -3257,7 +3257,7 @@ async def upload_poc_input(
         # An image is stored without the text its file carries besides the
         # pixels, so neither the agent nor the PoC's model reads that text.
         # Before the limits below, so they count the bytes that are stored.
-        data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
+        data, removed = await input_content.without_image_metadata_in_pool(kind, data)
         # Within the limits a case's input has, and counted with the cases'. Off the
         # event loop: it waits for the session's input lock and writes the file.
         name = await asyncio.to_thread(

@@ -5,13 +5,17 @@ The fixtures are built here byte by byte; no Pillow, no real photos.
 
 from __future__ import annotations
 
+import io
 import os
 import struct
+import threading
+import tracemalloc
 import zlib
 
 import pytest
 from helpers import requires_postgres
 from test_input_content import _case_upload, _poc_session
+from wizard_api.services import image_metadata, input_content
 from wizard_api.services.image_metadata import strip_image_metadata
 from wizard_api.services.input_content import without_image_metadata
 
@@ -154,13 +158,41 @@ def test_only_image_kinds_are_cleaned():
     assert HIDDEN_TEXT not in without_image_metadata("jpeg", jpeg)[0]
 
 
+@pytest.fixture()
+def check_threads(monkeypatch):
+    """The threads the content check and the image cleaning ran in."""
+    seen: list[str] = []
+
+    def recorded(real):
+        def run(*args, **kwargs):
+            seen.append(threading.current_thread().name)
+            return real(*args, **kwargs)
+
+        return run
+
+    monkeypatch.setattr(input_content, "check", recorded(input_content.check))
+    monkeypatch.setattr(
+        input_content, "without_image_metadata", recorded(input_content.without_image_metadata)
+    )
+    return seen
+
+
+def _only_check_threads(seen: list[str]) -> bool:
+    # Cleaning decodes the image: it runs in the checks' own two threads, never
+    # in the shared pool, so no more images are decoded at a time than that.
+    return len(seen) == 2 and all(name.startswith("input-check") for name in seen)
+
+
 @requires_postgres
-def test_a_poc_image_is_stored_without_its_text_and_the_user_is_told(client, db_session):
+def test_a_poc_image_is_stored_without_its_text_and_the_user_is_told(
+    client, db_session, check_threads
+):
     url, folder = _poc_session(client, db_session, ["image"])
 
     res = client.post(url, files={"file": ("receipt.png", _png_with_text(), "image/png")})
 
     assert res.status_code == 201, res.text
+    assert _only_check_threads(check_threads), check_threads
     assert res.json()["metadata_removed"] == ["PNG text", "other metadata"]
     stored = open(os.path.join(folder, "receipt.png"), "rb").read()
     assert HIDDEN_TEXT not in stored
@@ -168,12 +200,13 @@ def test_a_poc_image_is_stored_without_its_text_and_the_user_is_told(client, db_
 
 
 @requires_postgres
-def test_a_case_image_is_stored_without_its_text(client, db_session):
+def test_a_case_image_is_stored_without_its_text(client, db_session, check_threads):
     url, folder = _case_upload(client, db_session, ["image"])
 
     res = client.post(url, files={"file": ("photo.jpg", _jpeg_with_text(), "image/jpeg")})
 
     assert res.status_code == 201, res.text
+    assert _only_check_threads(check_threads), check_threads
     assert res.json()["metadata_removed"] == ["EXIF", "XMP", "comment"]
     assert HIDDEN_TEXT not in (folder / "photo.jpg").read_bytes()
 
@@ -215,7 +248,7 @@ def test_a_damaged_poc_image_is_refused_with_422(client, db_session):
 
 
 @requires_postgres
-def test_a_poc_test_file_taken_into_a_case_is_cleaned(client, db_session):
+def test_a_poc_test_file_taken_into_a_case_is_cleaned(client, db_session, check_threads):
     url, folder = _poc_session(client, db_session, ["image"])
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "old.png"), "wb") as fh:
@@ -228,7 +261,86 @@ def test_a_poc_test_file_taken_into_a_case_is_cleaned(client, db_session):
     )
 
     assert res.status_code == 201, res.text
+    assert _only_check_threads(check_threads), check_threads
     out = os.path.dirname(os.path.dirname(folder.rstrip("/")))
     from wizard_api.services import case_service
 
     assert HIDDEN_TEXT not in (case_service.inputs_dir(out, case["id"]) / "old.png").read_bytes()
+
+
+# --- memory -----------------------------------------------------------------
+
+#: One past the parts an image may have (``image_metadata._MAX_PARTS``).
+TOO_MANY_PARTS = 65_536 + 1
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"\xff\xd8" + b"\xff\xd0" * TOO_MANY_PARTS, id="jpeg"),
+        pytest.param(
+            b"\x89PNG\r\n\x1a\n"
+            + _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + _chunk(b"tEXt", b"") * TOO_MANY_PARTS,
+            id="png",
+        ),
+        pytest.param(
+            b"RIFF"
+            + struct.pack("<I", 4 + 8 * TOO_MANY_PARTS)
+            + b"WEBP"
+            + b"JUNK\x00\x00\x00\x00" * TOO_MANY_PARTS,
+            id="webp",
+        ),
+    ],
+)
+def test_a_file_with_more_parts_than_an_image_has_is_refused_not_saved_again(monkeypatch, data):
+    def saved_again(*args, **kwargs):
+        raise AssertionError("saved again")
+
+    monkeypatch.setattr(image_metadata, "_resave", saved_again)
+    with pytest.raises(image_metadata.UnreadableImageError, match="too many parts"):
+        strip_image_metadata(data, strict=True)
+    assert strip_image_metadata(data) == (data, ())
+
+
+def test_a_jpeg_is_cleaned_in_memory_in_step_with_the_file():
+    # Many small parts the picture keeps, within the limit: each costs its
+    # bytes in the output, not an object of its own.
+    data = b"\xff\xd8" + b"\xff\xd0" * 60_000 + b"\xff\xd9"
+    tracemalloc.start()
+    try:
+        cleaned, _ = strip_image_metadata(data, strict=True)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert cleaned == data
+    assert peak < 4 * len(data)
+
+
+def test_an_image_saved_again_is_refused_past_the_memory_its_pixels_take(monkeypatch):
+    image_module = pytest.importorskip("PIL.Image")
+    out = io.BytesIO()
+    image_module.new("RGB", (64, 32), (5, 6, 7)).save(out, format="BMP")
+    data = out.getvalue()
+    decoded = 64 * 32 * 4  # Pillow holds an RGB pixel in four bytes
+
+    monkeypatch.setattr(image_metadata, "_MAX_RESAVE_BYTES", decoded)
+    assert strip_image_metadata(data, strict=True)[1] == ("other metadata",)
+    monkeypatch.setattr(image_metadata, "_MAX_RESAVE_BYTES", decoded - 1)
+    with pytest.raises(image_metadata.UnreadableImageError):
+        strip_image_metadata(data, strict=True)
+
+
+def test_an_upright_photo_saved_again_keeps_its_pixels_turned():
+    image_module = pytest.importorskip("PIL.Image")
+    picture = image_module.new("RGB", (40, 20), (5, 6, 7))
+    exif = image_module.Exif()
+    exif[0x0112] = 6  # turned: read upright as 20 x 40
+    out = io.BytesIO()
+    picture.save(out, format="TIFF", exif=exif)
+
+    cleaned, _ = strip_image_metadata(out.getvalue(), strict=True)
+
+    with image_module.open(io.BytesIO(cleaned)) as image:
+        assert image.size == (20, 40)
+        assert image.getexif().get(0x0112) is None
