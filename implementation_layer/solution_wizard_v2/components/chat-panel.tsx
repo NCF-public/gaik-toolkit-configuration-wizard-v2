@@ -1062,6 +1062,13 @@ export function ChatPanel({
           );
           continue;
         }
+        if (evt.error && evt.code === "provider_refused" && errorLabels) {
+          // Not a failure to retry: the same message would be declined again.
+          // Nothing of it was kept, so the reply is the note alone.
+          const note = `⚠︎ ${errorLabels.providerRefused}`;
+          setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: note } : m)));
+          continue;
+        }
         if (evt.error && evt.code === "agent_busy" && errorLabels) {
           // The agent had to be restarted mid-turn and the user's own
           // agents were all busy: the same message as a 429 agent_busy.

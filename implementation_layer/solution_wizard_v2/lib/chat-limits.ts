@@ -7,14 +7,16 @@ export const MAX_CHAT_MESSAGE_CHARS = 20_000;
 // What the chat says when a message cannot be answered, instead of the
 // generic stream failure: too long (413), no free agent slot (503), the user's
 // own agents all busy (429 agent_busy), too many messages a minute (429
-// rate_limited), or the agent stopped at its per-message step limit (an error
-// frame with limit).
+// rate_limited), the agent stopped at its per-message step limit (an error
+// frame with limit), or the model provider declined the message (an error frame
+// with code provider_refused).
 export type ChatErrorLabels = {
   tooLong: string;
   capacity: string;
   agentBusy: string;
   rateLimited: string;
   turnLimit: string;
+  providerRefused: string;
   usageSession: string;
   usageUser: string;
   usageDeployment: string;
