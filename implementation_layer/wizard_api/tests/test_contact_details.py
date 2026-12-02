@@ -317,6 +317,32 @@ def test_a_personal_identity_code_is_removed(code):
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "cleaned"),
+    [
+        ("hetu:131052-308T", f"hetu:{ID}"),
+        ("(131052-308T)", f"({ID})"),
+        (
+            "Tunnukselle 131052-308T:lle ei löytynyt tietoja.",
+            f"Tunnukselle {ID}:lle ei löytynyt tietoja.",
+        ),
+        ("hetu-131052-308T", f"hetu-{ID}"),
+        ("131052-308T, 010203A9013", f"{ID}, {ID}"),
+        ("131052-308T/010203A9013", f"{ID}/{ID}"),
+        # next to what else is removed, each with its own marker
+        ("Matti\n131052-308T\n040 123 4567\nmatti@example.fi", f"Matti\n{ID}\n{P}\n{E}"),
+        ("040 123 4567 040123-9200", f"{P} {ID}"),
+        ("040123-9200 040 123 4567", f"{ID} {P}"),
+        # next to what is kept
+        ("syntynyt 13.10.1952, hetu 131052-308T", f"syntynyt 13.10.1952, hetu {ID}"),
+        ("Tilaus 4500012345, hetu 010203A9013, 100 kpl", f"Tilaus 4500012345, hetu {ID}, 100 kpl"),
+    ],
+)
+def test_a_personal_identity_code_is_removed_where_it_stands(text, cleaned):
+    assert remove_contact_details(text) == cleaned
+    assert remove_contact_details(cleaned) == cleaned
+
+
 # -- the text as a whole ------------------------------------------------------
 
 
