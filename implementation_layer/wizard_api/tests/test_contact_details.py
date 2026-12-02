@@ -361,14 +361,15 @@ def test_a_personal_identity_code_is_removed_where_it_stands(text, cleaned):
     "text",
     [
         "tilaus 311299-9995",  # the shape of a code, the last character does not fit
-        "321299-999E",  # no 32nd day
+        # in the rest the last character fits the digits: something else is wrong
+        "321299-9993",  # no 32nd day
         "001299-999E",
-        "011399-999E",  # no 13th month
-        "010099-999E",
+        "011399-999W",  # no 13th month
+        "010099-999D",
         "131052G308T",  # G is no century's sign
         "131052_308T",
-        "131052-30T",  # a digit short
-        "131052-3088T",  # a digit long
+        "131052-30B",  # a digit short
+        "131052-3088A",  # a digit long
         "x131052-308T",  # inside a word
         "131052-308T1",
         "131052-308Tx",
