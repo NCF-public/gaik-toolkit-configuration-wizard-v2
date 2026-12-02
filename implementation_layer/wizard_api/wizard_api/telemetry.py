@@ -176,6 +176,35 @@ def session_in_path(path: str) -> tuple[str, str] | None:
     return session_id, path[: match.start(1)] + SESSION_ID_IN_PATH + path[match.end(1) :]
 
 
+UNMATCHED_PATH = "{unmatched}"
+
+
+def route_template(scope: Any) -> str:
+    """The template of the route a request's path matches, never the path itself.
+
+    The route the router chose; for a request answered before routing, the app's
+    route that matches it; for a path no route matches, a fixed placeholder after
+    the session's part, as the path's own segments can be a file's name."""
+    route = getattr(scope.get("route"), "path_format", None)
+    if route:
+        return str(route)
+    from starlette.routing import Match
+
+    for candidate in getattr(scope.get("app"), "routes", None) or ():
+        try:
+            match, _ = candidate.matches(scope)
+        except Exception:  # noqa: BLE001 - a route that cannot say is not this one
+            continue
+        if match == Match.FULL and getattr(candidate, "path_format", None):
+            return str(candidate.path_format)
+    found = session_in_path(str(scope.get("path") or ""))
+    if found:
+        _, without_id = found
+        head = without_id[: without_id.index(SESSION_ID_IN_PATH) + len(SESSION_ID_IN_PATH)]
+        return f"{head}/{UNMATCHED_PATH}"
+    return f"/{UNMATCHED_PATH}"
+
+
 def query_names_only(query_string: bytes | str) -> str:
     """A query string with its values taken out: ``path=&user_id=``.
 
@@ -196,9 +225,11 @@ class SessionPathMiddleware:
     anywhere else. Paths and queries also carry file names (``/poc/input/{filename}``,
     ``?path=``), which the privacy notice does not promise to send.
 
-    So ``url.path`` becomes the matched route's template (``http.route``), and a
-    path that matched no route keeps its shape with ``{session_id}`` where the
-    id was. ``url.query`` keeps its parameter names only. The recording guard is
+    So ``url.path`` becomes the matched route's template (``http.route``), also
+    for a request another middleware answered before it was routed. A path that
+    matches no route becomes ``/sessions/{session_id}/{unmatched}`` when it names
+    a session and ``/{unmatched}`` otherwise: its own segments can be a file's
+    name. ``url.query`` keeps its parameter names only. The recording guard is
     told which session the request names, so it still keeps a session that is
     not stored in the pod (``Recording.name_in_path``).
 
@@ -226,9 +257,8 @@ class SessionPathMiddleware:
             # ends the span when the response's last body is sent: set the path
             # when the response starts.
             def name_route() -> None:
-                route = getattr(scope.get("route"), "path_format", None)
-                if route and span.is_recording():
-                    span.set_attribute("url.path", str(route))
+                if span.is_recording():
+                    span.set_attribute("url.path", route_template(scope))
 
             async def send_with_route(message: Any) -> None:
                 if message.get("type") == "http.response.start":

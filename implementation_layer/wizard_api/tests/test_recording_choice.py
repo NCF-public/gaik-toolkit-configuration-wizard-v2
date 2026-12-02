@@ -782,11 +782,57 @@ def test_a_stored_sessions_request_spans_carry_no_file_name_or_query_value(expor
     assert read["url.path"] == "/sessions/{session_id}/poc/file"
     assert read["url.query"] == "path="
     assert spans["GET /sessions"]["url.query"] == "user_id="
-    for text in ("Lastname", sid, owner):
-        assert [n for n in _mentions(exported(), text) if "no/such" not in n] == []
-    # A path that matched no route keeps its shape, without the session id.
-    (unmatched,) = [a for a in spans.values() if "/no/such/" in a["url.path"]]
-    assert unmatched["url.path"] == "/sessions/{session_id}/no/such/Firstname_route"
+    for text in ("Lastname", "Firstname", sid, owner):
+        assert _mentions(exported(), text) == []
+    # A path that matched no route keeps none of its own segments (#425).
+    unmatched = [a for a in spans.values() if a.get("http.response.status_code") == 404]
+    assert [a["url.path"] for a in unmatched] == ["/sessions/{session_id}/{unmatched}"]
+
+
+def test_an_unmatched_path_and_a_refused_request_carry_no_name_from_the_path(exported):
+    import uuid
+
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
+    from fastapi.testclient import TestClient
+
+    app = FastAPI(telemetry={"auto_configure": False})
+
+    @app.delete("/sessions/{session_id}/poc/input/{filename}")
+    def remove_input(session_id: str, filename: str) -> dict:
+        return {}
+
+    @app.middleware("http")
+    async def refuse_some(request: Request, call_next):
+        if request.headers.get("x-refuse"):
+            return JSONResponse({"detail": "no"}, status_code=401)
+        return await call_next(request)
+
+    app.add_middleware(telemetry.SessionPathMiddleware)
+    sid = str(uuid.uuid4())
+    telemetry.recording.allow(sid)
+    try:
+        with TestClient(app) as client:
+            client.delete(
+                f"/sessions/{sid}/poc/input/Firstname_payslip.pdf", headers={"x-refuse": "1"}
+            )
+            client.get("/elsewhere/Firstname_notes.pdf")
+    finally:
+        telemetry.recording.forget(sid)
+
+    paths = sorted(
+        s.attributes["url.path"] for s in exported() if "url.path" in (s.attributes or {})
+    )
+    assert paths == ["/sessions/{session_id}/poc/input/{filename}", "/{unmatched}"]
+    assert _mentions(exported(), "Firstname") == []
+
+
+def test_route_template_names_no_segment_of_an_unmatched_path():
+    sid = "12345678-1234-4234-8234-123456789abc"
+    assert telemetry.route_template({"path": f"/sessions/{sid}/a/b.pdf"}) == (
+        "/sessions/{session_id}/{unmatched}"
+    )
+    assert telemetry.route_template({"path": "/a/b.pdf"}) == "/{unmatched}"
 
 
 def test_query_names_only_drops_every_value():
