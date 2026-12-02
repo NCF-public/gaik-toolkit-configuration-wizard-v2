@@ -1676,9 +1676,11 @@ _INPUT_KINDS = {
     "image": ("document", _DOCUMENT_SUFFIXES),
     "document_collection": ("document", [".pdf"]),
     "text": ("text", [".txt", ".md"]),
-    "csv": ("table", [".csv", ".xlsx"]),
-    "xlsx": ("table", [".csv", ".xlsx"]),
-    "excel": ("table", [".csv", ".xlsx"]),
+    # As the wizard API reads the same words (input_content._CONTRACT_WORDS), so
+    # the test page takes no file the PoC tab refuses, and the other way round.
+    "csv": ("table", [".csv"]),
+    "xlsx": ("table", [".xlsx"]),
+    "excel": ("table", [".xlsx"]),
     "spreadsheet": ("table", [".csv", ".xlsx"]),
     "tabular": ("table", [".csv", ".xlsx"]),
     "json": ("data", [".json"]),
@@ -1735,7 +1737,8 @@ def _spec_list(spec: Any, key: str) -> list:
 
 
 def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[dict[str, Any]]:
-    """The primary inputs and any declared tabular/JSON lookup files for the run."""
+    """A wired pattern's primary input, or a generic package's declared inputs
+    (with its tabular/JSON lookup files)."""
     labels = _INPUT_LABELS[ui_language]
 
     def entry(kind: str, suffixes: list[str], multiple: bool, label: str | None = None) -> dict:
@@ -1753,7 +1756,12 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
         found["document"] = entry("document", _DOCUMENT_SUFFIXES, False)
     elif pattern == "rag":
         found["document"] = entry("document", [".pdf"], True, "documents")
-    has_primary = bool(found)
+    if found:
+        # A wired pattern's fixed run_poc.py reads its primary input and nothing
+        # else, so the page offers no lookup file beside it: one would be taken
+        # and have no effect on the result (#409). A package that marks an input
+        # "reference" in ui/solution.json still gets one beside its primary.
+        return list(found.values())
     reference_kinds = {"table", "data"}
     input_types = list(_spec_list(blueprint.technical_spec, "input_types"))
     # A lookup may be declared as an upload artifact rather than an input type.
@@ -1762,22 +1770,15 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
     lookups = [t for t in uploads if _INPUT_KINDS.get(t.lower(), ("",))[0] in reference_kinds]
     # A generic package that declares no input type takes any file: a lookup beside its
     # other uploads must not narrow that to lookup files.
-    if has_primary or input_types or len(lookups) == len(uploads):
+    if input_types or len(lookups) == len(uploads):
         input_types.extend(lookups)
     for input_type in input_types:
         kind, suffixes = _INPUT_KINDS.get(str(input_type).lower(), ("file", []))
-        # Keep the wired pattern's primary types and typed-text behavior intact.
-        # In particular, an unknown type must not open it up to arbitrary files.
-        if has_primary and kind not in reference_kinds:
-            continue
         if kind in found:
             merged = found[kind]["extensions"]
             merged.extend(s for s in suffixes if s not in merged)
         else:
             found[kind] = entry(kind, suffixes, True)
-            if has_primary:
-                # A lookup beside the file the entrypoint works on, never in its place.
-                found[kind]["reference"] = True
     return list(found.values()) or [entry("file", [], True)]
 
 
