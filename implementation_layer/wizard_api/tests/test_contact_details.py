@@ -270,6 +270,7 @@ def test_what_the_filter_is_known_to_miss_stays(text):
     ("text", "cleaned"),
     [
         ("0045001234", P),  # an order number with leading zeros
+        ("040123-9201", P),  # a mistyped identity code that starts with 0 and ends in a digit
         ("viite 00123 45678", f"viite {P}"),
         ("09 12345 12 kpl", f"{P} kpl"),  # a short number takes the number after it along
         ("1 050 000 12 kpl", f"1 {P} kpl"),  # an amount's group that starts like a number
