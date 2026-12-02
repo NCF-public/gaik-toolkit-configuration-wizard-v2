@@ -3,11 +3,13 @@
 import pytest
 from wizard_api.services.contact_details import (
     EMAIL_REMOVED,
+    IDENTITY_CODE_REMOVED,
     PHONE_REMOVED,
     remove_contact_details,
 )
 
 E = EMAIL_REMOVED
+ID = IDENTITY_CODE_REMOVED
 P = PHONE_REMOVED
 
 # -- e-mail addresses ---------------------------------------------------------
@@ -274,6 +276,45 @@ def test_what_the_filter_is_known_to_miss_stays(text):
 def test_what_the_filter_is_known_to_take_for_a_phone_number(text, cleaned):
     # Also stated in the docstring.
     assert remove_contact_details(text) == cleaned
+
+
+# -- Finnish personal identity codes ------------------------------------------
+
+# The codes here have an individual number from 900 on, which no person is given, but
+# for the example the authority itself publishes (131052-308T).
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "131052-308T",
+        "311299-999E",
+        "010190-900P",
+        "040123-9200",  # starts with 0 and ends in a digit: no phone number
+        # every sign of a century: + for the 1800s, U-Y for the 1900s, A-F for the 2000s
+        "150800+912J",
+        "120360U907W",
+        "090949V9157",
+        "231133W9883",
+        "010170X960F",
+        "050595Y920E",
+        "010203A9013",
+        "290200B950Y",
+        "070707C941A",
+        "121212D902L",
+        "300620E977V",
+        "241201F933H",
+        # letters as some type them
+        "131052-308t",
+        "010203a9013",
+        "241201f933h",
+    ],
+)
+def test_a_personal_identity_code_is_removed(code):
+    assert remove_contact_details(code) == ID
+    assert remove_contact_details(f"Henkilötunnus {code}, jos sitä tarvitaan.") == (
+        f"Henkilötunnus {ID}, jos sitä tarvitaan."
+    )
 
 
 # -- the text as a whole ------------------------------------------------------
