@@ -4,7 +4,8 @@
 # in temporary files) or put on a command line (printf is a shell builtin).
 #
 # An existing Secret is never replaced. Postgres takes its passwords when it first starts, and a new
-# pseudonym key would give every user a new pseudonym. To rotate one, see README.md.
+# pseudonym key would give every user a new pseudonym. To rotate one, see deploy/k8s/stack/README.md
+# ("Changing Secrets").
 #
 #   oc project gaik-aiops
 #   deploy/k8s/stack/overlays/rahti/create-secrets.sh
@@ -41,21 +42,21 @@ printf '  key: "%s"\n' "$(openssl rand -hex 32)" | create aiops-pseudonym
 printf '  admin-password: "%s"\n' "$(rand)" | create aiops-grafana
 
 # The bearer token for the OTLP way in from other projects (otlp-ingress.yaml). The producer's own
-# project gets the same value in a Secret of its own (README.md, "The wizard's way in").
+# project gets the same value in a Secret of its own (the maintainers' Rahti deployment guide).
 printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-ingress
 
 # The wizard API's own token, for its own way in (port 4321): what arrives with it is the wizard API's,
-# whatever name the data carries, so no other producer gets this value (README.md, "The wizard API's
-# own way in").
+# whatever name the data carries, so no other producer gets this value. The order of the switch-over
+# is in deploy/k8s/stack/README.md ("The wizard API's own way in").
 printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-wizard-api
 
 # Sign-in for people goes through the GAIK Keycloak: its deploy.sh add-client makes the Secrets
-# aiops-grafana-signin and aiops-mlflow-signin here (README.md, Signing in).
+# aiops-grafana-signin and aiops-mlflow-signin here (the maintainers' Rahti deployment guide).
 for s in aiops-grafana-signin aiops-mlflow-signin; do
-  oc get secret "$s" -n "$NAMESPACE" >/dev/null 2>&1 || echo "missing $s: register the client in Keycloak (README.md)"
+  oc get secret "$s" -n "$NAMESPACE" >/dev/null 2>&1 || echo "missing $s: register the client in Keycloak (the Rahti deployment guide)"
 done
 
 echo
 echo "Grafana's local admin, for grafana-setup's API calls; read it in your own terminal:"
 echo "  oc extract secret/aiops-grafana --keys=admin-password --to=-          # Grafana user: admin"
-echo "The sign-in page has no form for it; README.md (Signing in) says how to get in when Keycloak is down."
+echo "The sign-in page has no form for it; the Rahti deployment guide says how to get in when Keycloak is down."
