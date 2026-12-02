@@ -1,4 +1,6 @@
-"""Take phone numbers and e-mail addresses out of text a user typed, before it is stored or logged.
+"""Take phone numbers, e-mail addresses and personal identity codes out of text a user typed.
+
+Before the text is stored or logged.
 
 A comment a user writes about a result is kept where more people read it than
 the session itself. What leads straight to a person is replaced by a marker
@@ -9,6 +11,13 @@ with ``0``, written as one run or in groups: ``0401234567``, ``040 123 4567``,
 ``(09) 123 4567``, ``+358 40 123 4567``, ``+358 (0)40 123 4567``,
 ``(+358) 40 123 4567``, ``00358 40 123 4567``. That is how a number is written in Finland and how a
 foreign number is written from Finland.
+
+A personal identity code is the Finnish one: day, month and year of birth, the
+century's sign (``+``, ``-``, ``A``-``F`` or ``U``-``Y``), an individual number and a
+check character, as in ``131052-308T`` or ``010203A9013``, with letters in either
+case. It is removed only when the check character fits the digits, which keeps
+other numbers of that shape; one such number in 31 fits by chance and is removed
+too.
 
 Every other number is kept, because a comment about a result is full of them:
 order numbers, amounts, ranges, counts, references. So are the numbers that
@@ -23,13 +32,16 @@ This is a filter for what people type by habit, not a guarantee. It misses
 - a phone number with a letter right after it (``0401234567e``), and a landline
   number glued to a word with a hyphen or a slash (``puh/091234567``; a mobile
   number written so is removed);
-- an address written around it ("matti at example dot fi").
+- an address written around it ("matti at example dot fi");
+- an identity code with a mistyped character (``131052-308X``), one written with
+  spaces (``131052 - 308T``), and another country's identity number.
 
 A number with two or more digits written right after a phone number of fewer
 than nine digits, a space apart, is removed with it. A number that starts with
 ``0`` and is none of the kept kinds is taken for a phone number
 (``0045001234``), and so is the rest of an amount whose middle group starts
-with ``0`` when another number follows it (``1 050 000 12``).
+with ``0`` when another number follows it (``1 050 000 12``). So is a mistyped
+identity code that starts with ``0`` and ends in a digit (``040123-9201``).
 """
 
 from __future__ import annotations
@@ -106,11 +118,12 @@ _MOBILE = re.compile(r"0(?:4\d|50)\d{6,8}")
 
 
 def remove_contact_details(text: str) -> str:
-    """``text`` with each phone number and e-mail address replaced by a marker.
+    """``text`` with each phone number, e-mail address and identity code replaced by a marker.
 
-    ``PHONE_REMOVED`` and ``EMAIL_REMOVED`` are the markers. Nothing else is
-    changed, and running it again changes nothing more. The module's docstring
-    says what counts as a phone number, what is kept and what is missed.
+    ``PHONE_REMOVED``, ``EMAIL_REMOVED`` and ``IDENTITY_CODE_REMOVED`` are the
+    markers. Nothing else is changed, and running it again changes nothing more.
+    The module's docstring says what counts as a phone number and as an identity
+    code, what is kept and what is missed.
     """
     text = _EMAIL.sub(EMAIL_REMOVED, text)
     # Before the phone numbers: a code that starts with 0 and ends in a digit reads as one.

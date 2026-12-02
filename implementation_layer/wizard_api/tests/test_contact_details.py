@@ -1,4 +1,4 @@
-"""A user's comment loses the phone numbers and e-mail addresses in it, and nothing else."""
+"""A user's comment loses its phone numbers, e-mail addresses and identity codes, nothing else."""
 
 import pytest
 from wizard_api.services.contact_details import (
