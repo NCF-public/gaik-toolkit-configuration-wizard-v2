@@ -594,11 +594,13 @@ other span, and lets them through from `wizard-v2-api` on the chat turn and the 
 request. It does not take the service name as proof of who sends: the text passes only
 when the API sends to the collector's way in for the wizard API alone, with that way
 in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
-port 4321; the maintainers' Rahti deployment guide for the AIOps stack, "The wizard API's
-own way in"). Sent to the way in every producer shares, the API's numbers and traces
-arrive as before and the text is dropped. Only the api container gets that token, and
-the API takes the OTLP header variables out of its environment once its exporters have
-read them, so the agent does not inherit the token where it runs in the api container.
+port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
+the order of the switch-over). Sent to the way in every producer shares, the API's numbers
+and traces arrive as before and the text is dropped. Only the api container gets that
+token, and the API takes the OTLP header variables out of its environment once its
+exporters have read them, so the agent's processes do not get them as variables. Whether
+that keeps the token from everything the agent can run in the same container is not
+settled; the agent's own pod, planned after the hackathon, does.
 The collector also knows those spans by two names the API must keep sending:
 the service name `wizard-v2-api` and the request span's name
 `POST /sessions/{session_id}/chat`. An `OTEL_SERVICE_NAME` set to something else drops
