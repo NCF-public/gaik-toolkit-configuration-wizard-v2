@@ -12,6 +12,16 @@ export const FIRST_RECORDING_NOTICE = 1;
 /** The wording in lib/i18n.ts (`recordingChoice`) now. Raise it with the wording. */
 export const RECORDING_NOTICE_VERSION = 2;
 
+/**
+ * The wording to ask with, from the `aiops_notice_offered` wizard_api gives: the
+ * wording that says message text is stored only where the API stores it
+ * (WIZARD_AIOPS_RECORD_TEXT). Anything else, a wording this app does not know
+ * or an API older than the field included, is the first wording.
+ */
+export function offeredNotice(value: unknown): number {
+  return value === RECORDING_NOTICE_VERSION ? RECORDING_NOTICE_VERSION : FIRST_RECORDING_NOTICE;
+}
+
 /** Whether the wording of that version says the text of messages and replies is stored. */
 export function noticeNamesText(version: number): boolean {
   return NAMES_TEXT[version] ?? false;

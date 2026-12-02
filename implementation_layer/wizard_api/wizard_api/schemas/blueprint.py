@@ -103,6 +103,9 @@ class SessionDetailResponse(BaseModel):
     #: The version of the recording notice the answer was given to: 1 said message
     #: text is not stored, 2 says it is. Text is stored only for a version that says so.
     aiops_notice_version: int = 1
+    #: The recording notice to ask with in this deployment
+    #: (``session_state.notice_offered``): 2 only where message text is stored.
+    aiops_notice_offered: int = 1
     versions: list[BlueprintVersionSummary]
     blueprint: BlueprintContent
     business_context: BusinessContext | None = None

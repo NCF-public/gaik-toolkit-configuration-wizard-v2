@@ -792,3 +792,30 @@ def test_a_stored_sessions_request_spans_carry_no_file_name_or_query_value(expor
 def test_query_names_only_drops_every_value():
     assert telemetry.query_names_only(b"path=a%2Fb.pdf&user_id=o_1&flag") == "path=&user_id=&flag="
     assert telemetry.query_names_only("") == ""
+
+
+# --- the notice this deployment asks with (#426) -------------------------------
+
+
+def test_the_notice_naming_the_text_is_offered_only_where_text_is_stored(monkeypatch):
+    from wizard_api.session_state import NOTICE_WITH_TEXT, NOTICE_WITHOUT_TEXT, notice_offered
+
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    assert notice_offered() == NOTICE_WITHOUT_TEXT
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "0")
+    assert notice_offered() == NOTICE_WITHOUT_TEXT
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    assert notice_offered() == NOTICE_WITH_TEXT
+
+
+@requires_postgres
+@pytest.mark.parametrize("switch,offered", [(None, 1), ("1", 2)])
+def test_the_session_says_which_notice_to_ask_with(client, monkeypatch, switch, offered):
+    if switch is None:
+        monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    else:
+        monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", switch)
+    created = client.post("/sessions", json={"user_id": "notice", "title": "N"}).json()
+
+    assert created["aiops_notice_offered"] == offered
+    assert client.get(f"/sessions/{created['id']}").json()["aiops_notice_offered"] == offered

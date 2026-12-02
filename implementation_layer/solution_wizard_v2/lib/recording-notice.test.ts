@@ -5,6 +5,7 @@ import {
   UNKNOWN_NOTICE,
   noticeNamesText,
   noticeVersion,
+  offeredNotice,
   standingNoticeSays,
 } from "./recording-notice";
 
@@ -62,4 +63,19 @@ describe("noticeNamesText", () => {
   it("the wording on the page is one whose meaning is listed", () => {
     expect(noticeNamesText(RECORDING_NOTICE_VERSION)).toBe(true);
   });
+});
+
+describe("offeredNotice", () => {
+  it("asks with the wording that names the text only where the API offers it", () => {
+    expect(offeredNotice(RECORDING_NOTICE_VERSION)).toBe(RECORDING_NOTICE_VERSION);
+    expect(noticeNamesText(offeredNotice(RECORDING_NOTICE_VERSION))).toBe(true);
+  });
+
+  it.each([1, undefined, null, "2", 3, 1.5])(
+    "asks with the first wording for %s, which says the text is not stored",
+    (value) => {
+      expect(offeredNotice(value)).toBe(FIRST_RECORDING_NOTICE);
+      expect(noticeNamesText(offeredNotice(value))).toBe(false);
+    },
+  );
 });

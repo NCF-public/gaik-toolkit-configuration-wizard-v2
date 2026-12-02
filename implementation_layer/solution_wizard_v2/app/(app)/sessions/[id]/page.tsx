@@ -29,7 +29,7 @@ import { decisionGateStep, specificationGathered, workspaceStep } from "@/lib/ga
 import { GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE } from "@/lib/step-redirect";
 import { parseTabParam } from "@/lib/workspace-tab-follow";
 import { chatLeads } from "@/lib/session-start";
-import { RECORDING_NOTICE_VERSION } from "@/lib/recording-notice";
+import { FIRST_RECORDING_NOTICE, RECORDING_NOTICE_VERSION } from "@/lib/recording-notice";
 
 export default async function SessionPage({
   params,
@@ -484,7 +484,15 @@ export default async function SessionPage({
             session.recording === "not_asked"
               ? {
                   ...t.recordingChoice,
-                  noticeVersion: RECORDING_NOTICE_VERSION,
+                  // The wording that says message text is stored only where
+                  // wizard_api stores it; elsewhere the first one (#426).
+                  ...(session.recordingNoticeOffered === RECORDING_NOTICE_VERSION
+                    ? {}
+                    : {
+                        title: t.recordingChoice.titleWithoutText,
+                        body: t.recordingChoice.bodyWithoutText,
+                      }),
+                  noticeVersion: session.recordingNoticeOffered ?? FIRST_RECORDING_NOTICE,
                   noticeLink: t.privacyLink,
                 }
               : undefined
