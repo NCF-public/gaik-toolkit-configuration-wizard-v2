@@ -1114,6 +1114,8 @@ export type Dict = {
     agentBusy: string;
     rateLimited: string;
     turnLimit: string;
+    /** The model provider's safeguard declined the message (an error frame with code provider_refused). */
+    providerRefused: string;
     /** A usage cap is reached (402 usage_cap): this session's, the account's or the month's. */
     usageSession: string;
     usageUser: string;
@@ -2190,6 +2192,8 @@ const fi: Dict = {
     rateLimited: "Lähetät viestejä nopeammin kuin wizard sallii. Odota hetki ja lähetä uudelleen.",
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
+    providerRefused:
+      "Mallipalvelu ei vastannut tähän viestiin käyttöehtojensa perusteella. Viestiä ei tallennettu: kirjoita se toisin tai jatka ratkaisusi parissa.",
     usageSession:
       "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa.",
     usageUser: "Tunnuksesi käyttöraja on täynnä. Pyydä uusi tunnus ylläpitäjältä.",
@@ -3291,6 +3295,8 @@ const en: Dict = {
     rateLimited: "You are sending messages faster than the wizard allows. Wait a moment and resend.",
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
+    providerRefused:
+      "The model provider declined to answer this message under its usage rules. The message was not kept: write it another way, or go on with your solution.",
     usageSession:
       "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session.",
     usageUser: "Your account has reached its usage limit. Ask the administrator for a new account.",

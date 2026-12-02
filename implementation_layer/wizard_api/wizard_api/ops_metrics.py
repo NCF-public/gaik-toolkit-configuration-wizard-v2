@@ -183,7 +183,15 @@ _PRIMED = {
     ],
     "turns": [{"outcome": o} for o in ("completed", "failed", "aborted")],
     "agent_errors": [
-        {"kind": k} for k in ("rate_limited", "overloaded", "server_error", "timeout", "other")
+        {"kind": k}
+        for k in (
+            "rate_limited",
+            "overloaded",
+            "server_error",
+            "timeout",
+            "provider_refused",
+            "other",
+        )
     ],
     "sandbox_runs": [
         {"kind": k, "phase": p}

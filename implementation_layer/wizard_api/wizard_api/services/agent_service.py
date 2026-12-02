@@ -746,6 +746,7 @@ async def _stream_turn(
     # ends without one is charged an estimate (telemetry.traced_turn).
     session["query_unfinished"] = True
     tool: str | None = None  # the kind of tool call that is running, if one is
+    refused = False  # the provider declined a model call of this turn
 
     def stopped() -> list[str]:
         """The frames that end a stopped turn; the text on screen is kept."""
@@ -782,6 +783,11 @@ async def _stream_turn(
                 continue
 
             if isinstance(message, AssistantMessage):
+                if getattr(message, "stop_reason", None) == "refusal":
+                    # The provider's safeguard declined the request. Its words
+                    # (the CLI's error text) are not the wizard's reply.
+                    refused = True
+                    continue
                 if StreamEvent is None:
                     # Without partials the full TextBlocks are the only text.
                     for block in message.content:
@@ -829,6 +835,11 @@ async def _stream_turn(
                         tool = "work"
                     for frame in stopped():
                         yield frame
+                    break
+                if refused or getattr(message, "stop_reason", None) == "refusal":
+                    for frame in _provider_refused(session, shown or "".join(current)):
+                        yield frame
+                    out_parts[:] = []
                     break
                 if message.is_error:
                     subtype = getattr(message, "subtype", None)
@@ -916,6 +927,44 @@ def _budget_stop(session: dict, reply: str, out_parts: list[str]):
     yield sse({"delta": f"\n\n{notice}" if reply else notice})
     out_parts[:] = [f"{reply}\n\n{notice}" if reply else notice]
     yield sse({"done": True, "limit": "budget"})
+
+
+#: Sent when the model provider's safeguard declined a model call of the turn
+#: (``stop_reason`` "refusal"). Not a failure to retry: the same message would be
+#: declined again. The web app shows its own words for ``code``.
+PROVIDER_REFUSED_FRAME = {
+    "error": True,
+    "code": "provider_refused",
+    "message": "The model provider declined to answer this message under its usage rules. "
+    "The message was not kept: write it another way, or go on with your solution.",
+}
+
+
+def _provider_refused(session: dict, reply: str):
+    """The frames that end a turn the provider declined.
+
+    The CLI keeps the declined exchange in its own conversation, so every later
+    message to the same agent was declined too. The agent is ended after this
+    turn (stream_turn_for) and the router forgets its conversation id: the next
+    message starts the agent again from the stored transcript, which does not
+    hold the declined message, since nothing of this turn is stored.
+    """
+    from wizard_api import ops_metrics
+
+    ops_metrics.agent_errors.add(1, {"kind": "provider_refused"})
+    logger.warning("the model provider declined a model call of the turn; the agent is ended")
+    session["provider_refused"] = True
+    if reply.strip():
+        yield sse({"narration_end": True})  # what streamed before it is not kept
+    yield sse(PROVIDER_REFUSED_FRAME)
+
+
+def frame_is_provider_refusal(frame: str) -> bool:
+    """True for the frame ``_provider_refused`` sends."""
+    try:
+        return json.loads(frame[len("data: ") :]).get("code") == "provider_refused"
+    except (ValueError, AttributeError):
+        return False
 
 
 async def _drain_silent(client):
@@ -1874,7 +1923,13 @@ async def stream_turn_for(
         finally:
             # An agent at its cost limit would stop again at once: the next
             # message resumes it, and the CLI counts its budget from there.
-            if session.get("broken") or session.get("budget_spent"):
+            # A declined exchange stays in the CLI's conversation: the next
+            # message starts it again without it.
+            if (
+                session.get("broken")
+                or session.get("budget_spent")
+                or session.get("provider_refused")
+            ):
                 await _discard_session(session)
 
 
