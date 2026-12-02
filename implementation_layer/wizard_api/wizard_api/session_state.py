@@ -27,6 +27,19 @@ NOTICE_LATEST = NOTICE_WITH_TEXT
 _NOTICE_NAMES_TEXT = {NOTICE_WITHOUT_TEXT: False, NOTICE_WITH_TEXT: True}
 
 
+def notice_offered() -> int:
+    """The recording notice this deployment asks with: the one that says message
+    text is stored only where the API stores it (``WIZARD_AIOPS_RECORD_TEXT``).
+
+    Elsewhere the first notice, which says it is not: a user is not told text
+    is stored where it is not, and an answer given to the first notice does not
+    let text be stored if the switch is turned on later.
+    """
+    from wizard_api import config
+
+    return NOTICE_WITH_TEXT if config.trace_text_enabled() else NOTICE_WITHOUT_TEXT
+
+
 def text_may_be_stored(aiops_recording: str, notice_version: int) -> bool:
     """Whether the user allowed storing and the notice they answered named the text.
 

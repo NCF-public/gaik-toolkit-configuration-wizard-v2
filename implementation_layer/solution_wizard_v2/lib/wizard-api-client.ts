@@ -258,6 +258,8 @@ export type ApiSessionDetail = {
   active_version: number;
   /** "stored", "not_stored" or "not_asked"; missing from an API older than the question. */
   aiops_recording?: string;
+  /** The recording wording this deployment asks with; missing from an older API. */
+  aiops_notice_offered?: number;
   versions: ApiBlueprintVersion[];
   blueprint: {
     name: string;

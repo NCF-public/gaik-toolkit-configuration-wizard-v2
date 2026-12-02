@@ -28,6 +28,7 @@ from wizard_api.session_state import (
     check_gates_for_step_change,
     default_gate_statuses,
     merge_gate_statuses,
+    notice_offered,
 )
 from wizard_api.storage import ensure_output_dir
 
@@ -512,6 +513,7 @@ def session_detail(
         messages=messages,
         pending_turn=_pending_turn(session),
         agent_live=agent_service.is_live(str(session.id)),
+        aiops_notice_offered=notice_offered(),
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
