@@ -997,6 +997,11 @@ export type Dict = {
   saved: string;
   gateWaiting: string;
   skipToContent: string;
+  /** Closes the banner about a planned maintenance break (lib/maintenance). */
+  maintenanceBannerClose: string;
+  /** The break began while a field held unsent text: the page waits for the user's reload. */
+  maintenanceStarted: string;
+  maintenanceReload: string;
   sessionNameLabel: string;
   chatInputLabel: string;
   hideChat: string;
@@ -2022,6 +2027,9 @@ const fi: Dict = {
   saved: "Tallennettu",
   gateWaiting: "Gate odottaa hyväksyntää",
   skipToContent: "Siirry pääsisältöön",
+  maintenanceBannerClose: "Sulje",
+  maintenanceStarted: "Huoltokatko alkoi. Kopioi lähettämätön tekstisi talteen ennen kuin lataat sivun uudelleen.",
+  maintenanceReload: "Lataa uudelleen",
   sessionNameLabel: "Session nimi",
   chatInputLabel: "Viesti wizardille",
   hideChat: "Piilota keskustelu",
@@ -3121,6 +3129,9 @@ const en: Dict = {
   saved: "Saved",
   gateWaiting: "Gate awaiting approval",
   skipToContent: "Skip to main content",
+  maintenanceBannerClose: "Close",
+  maintenanceStarted: "The maintenance break has begun. Copy any text you have not sent before you reload the page.",
+  maintenanceReload: "Reload",
   sessionNameLabel: "Session name",
   chatInputLabel: "Message to the wizard",
   hideChat: "Hide chat",
