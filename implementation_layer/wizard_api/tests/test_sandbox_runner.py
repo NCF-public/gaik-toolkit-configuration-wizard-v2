@@ -6,6 +6,7 @@ manifest describes, that output arrives during the run rather than at the end,
 and that a run cut off at the deadline is not reported as a plain failure.
 """
 
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -39,18 +40,22 @@ SESSION = "0b5b7b2b-a9ce-4896-b224-8d73614a9bb7"
 
 
 def test_the_run_id_is_a_legal_job_name_component():
-    rid = new_run_id(SESSION, now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
+    rid = new_run_id(now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
 
-    assert rid == "20260929083000-614a9bb7"
+    assert re.fullmatch(r"20260929083000-[0-9a-f]{8}", rid)
     assert job_name(rid).startswith(JOB_NAME_PREFIX)
     # DNS-1123 label: lowercase alphanumerics and dashes only.
     assert all(c.islower() or c.isdigit() or c == "-" for c in job_name(rid))
 
 
-def test_a_session_id_with_nothing_usable_still_yields_a_name():
-    rid = new_run_id("///", now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
+def test_the_run_id_carries_nothing_of_the_session_id():
+    """A run id leaves the pod on spans and in log lines; the session id may not."""
+    at = datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC)
+    ids = {new_run_id(now=at) for _ in range(20)}
 
-    assert rid == "20260929083000"
+    assert len(ids) == 20
+    tail = re.sub(r"[^a-z0-9]", "", SESSION.lower())[-8:]
+    assert not any(rid.endswith(tail) for rid in ids)
 
 
 # ---------------------------------------------------------------------------

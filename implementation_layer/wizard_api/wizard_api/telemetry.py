@@ -18,6 +18,7 @@ The ``gaik.*`` attribute names are a draft until the WP5 event schema v1.
 import asyncio
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -416,19 +417,34 @@ _UUID = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+#: A sandbox run id: its start time and a tail (``sandbox_runner.new_run_id``).
+#: Runs started before the tail was random end in the last characters of their
+#: session's id, and they stay in the sessions that have them.
+_RUN_ID = re.compile(r"\b\d{14}-[a-z0-9]{1,8}(?:-chk)?\b")
+
+
+def run_ref(run_id: str) -> str:
+    """What a span says of a sandbox run: a digest of its id.
+
+    The same run gives the same value on every span, so a run's start and its
+    result still match up, and no run id leaves the pod, also not one of a run
+    whose id still carries part of its session's id.
+    """
+    return "run-" + hashlib.sha256(run_id.encode()).hexdigest()[:16]
 
 
 def exportable_record(record: logging.LogRecord) -> logging.LogRecord:
     """A copy of ``record`` fit to leave the pod.
 
     The collector pseudonymises session ids in attributes, not inside a message,
-    so ids (session, run, case: all UUIDs) and any e-mail address in the text are
-    replaced. The record keeps its trace id, which leads to the pseudonymised
-    session. A traceback stays in the pod's own log: it can hold paths and
-    values; the exported record names only the exception type.
+    so ids (session and case UUIDs, and sandbox run ids) and any e-mail address in
+    the text are replaced. The record keeps its trace id, which leads to the
+    pseudonymised session. A traceback stays in the pod's own log: it can hold
+    paths and values; the exported record names only the exception type.
     """
     copy = logging.makeLogRecord(record.__dict__)
-    text = _ADDRESS.sub("<address>", _UUID.sub("<id>", record.getMessage()))
+    text = _UUID.sub("<id>", record.getMessage())
+    text = _ADDRESS.sub("<address>", _RUN_ID.sub("<run>", text))
     if record.exc_info and record.exc_info[0] is not None:
         text = f"{text} ({record.exc_info[0].__name__})"
     copy.msg, copy.args = text, None
@@ -782,7 +798,7 @@ def sandbox_start_span(kind: str):
                     record_failure(span, exc)
                     raise
                 if isinstance(started, dict) and started.get("run_id"):
-                    span.set_attribute("gaik.sandbox.run_id", started["run_id"])
+                    span.set_attribute("gaik.sandbox.run_id", run_ref(started["run_id"]))
                 return started
 
         return traced
