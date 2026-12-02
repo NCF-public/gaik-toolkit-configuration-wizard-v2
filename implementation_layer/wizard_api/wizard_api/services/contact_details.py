@@ -70,9 +70,12 @@ _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?![\d_])")
 
 # A Finnish personal identity code: day, month, year, the century's sign, an individual
 # number and a check character (131052-308T, 010203A9013), letters in either case. The
-# signs are + for the 1800s, - and U-Y for the 1900s, A-F for the 2000s.
+# signs are + for the 1800s, - and U-Y for the 1900s, A-F for the 2000s. What a phone or
+# a word processor makes of the hyphen counts as one: a hyphen of its own, one that does
+# not break the line, an en dash, a minus sign.
+_SIGN = r"[-+A-FU-Ya-fu-y\u2010\u2011\u2013\u2212]"
 _IDENTITY_CODE = re.compile(
-    r"(?<!\w)(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(\d{2})[-+A-FU-Ya-fu-y](\d{3})([0-9A-Ya-y])(?!\w)"
+    rf"(?<!\w)(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(\d{{2}}){_SIGN}(\d{{3}})([0-9A-Ya-y])(?!\w)"
 )
 # The check character is the nine digits' remainder by 31, looked up here.
 _CHECK_CHARACTERS = "0123456789ABCDEFHJKLMNPRSTUVWXY"
