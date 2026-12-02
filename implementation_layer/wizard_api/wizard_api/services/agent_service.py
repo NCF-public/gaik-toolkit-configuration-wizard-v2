@@ -173,6 +173,11 @@ def _agent_env() -> dict[str, str]:
     either: ``telemetry.setup`` takes them out once the exporters are built.
     """
     env = dict(os.environ)
+    # The CLI reads "@<path>" in a prompt as a file to put into the model request
+    # itself, which no tool call (and so no PreToolUse hook) sees. Set after the
+    # copy, not with setdefault, so the environment cannot turn it back on;
+    # ``verbatim_prompts`` in the options does the same per message.
+    env["CLAUDE_CODE_DISABLE_FILE_MENTIONS"] = "1"
     env.setdefault("API_TIMEOUT_MS", "600000")
     env.setdefault("DISABLE_TELEMETRY", "1")
     state_dir = agent_state_dir()
@@ -1146,6 +1151,10 @@ def _build_options(
         # this session's directory and the wizard's own scripts (agent_tool_guard).
         hooks={"PreToolUse": [HookMatcher(hooks=[guard.hook])]},
         setting_sources=[],
+        # Every message reaches the model as written: no "@<path>" file mentions
+        # (the CLI would read the file outside any tool call) and no "/command"
+        # dispatch. The user's text, and anything pasted into it, is only text.
+        verbatim_prompts=True,
         include_partial_messages=True,
         max_turns=config.agent_max_turns(),
         resume=resume,
