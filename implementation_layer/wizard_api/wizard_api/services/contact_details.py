@@ -40,6 +40,8 @@ import re
 PHONE_REMOVED = "[phone number removed]"
 #: What an e-mail address is replaced by.
 EMAIL_REMOVED = "[email address removed]"
+#: What a Finnish personal identity code is replaced by.
+IDENTITY_CODE_REMOVED = "[personal identity code removed]"
 
 #: The fewest digits a phone number has: shorter numbers are counts, codes and years.
 _FEWEST_DIGITS = 7
@@ -53,6 +55,15 @@ _WHOLE_INTERNATIONAL = 11
 # length. A longer local part loses its last 64 characters with the address.
 # The last part of the domain is letters: next@15.0.3 is a package, not an address.
 _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?![\d_])")
+
+# A Finnish personal identity code: day, month, year, the century's sign, an individual
+# number and a check character (131052-308T, 010203A9013), letters in either case. The
+# signs are + for the 1800s, - and U-Y for the 1900s, A-F for the 2000s.
+_IDENTITY_CODE = re.compile(
+    r"(?<!\w)(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(\d{2})[-+A-FU-Ya-fu-y](\d{3})([0-9A-Ya-y])(?!\w)"
+)
+# The check character is the nine digits' remainder by 31, looked up here.
+_CHECK_CHARACTERS = "0123456789ABCDEFHJKLMNPRSTUVWXY"
 
 _SPACE = r"[ \u00a0\u2009\u202f]"
 
@@ -102,6 +113,8 @@ def remove_contact_details(text: str) -> str:
     says what counts as a phone number, what is kept and what is missed.
     """
     text = _EMAIL.sub(EMAIL_REMOVED, text)
+    # Before the phone numbers: a code that starts with 0 and ends in a digit reads as one.
+    text = _IDENTITY_CODE.sub(_identity_code_marker, text)
     cleaned: list[str] = []
     done = 0  # how far the text has been copied or replaced
     removed_to = -1  # where the phone number removed last ended
@@ -125,6 +138,13 @@ def remove_contact_details(text: str) -> str:
         done = end
     cleaned.append(text[done:])
     return "".join(cleaned)
+
+
+def _identity_code_marker(found: re.Match[str]) -> str:
+    """The marker for a code whose check character is right; anything else as it was typed."""
+    day, month, year, number, check = found.groups()
+    right = _CHECK_CHARACTERS[int(day + month + year + number) % 31]
+    return IDENTITY_CODE_REMOVED if check.upper() == right else found.group()
 
 
 def _standing_before(text: str, start: int, *, after_marker: bool) -> str:
