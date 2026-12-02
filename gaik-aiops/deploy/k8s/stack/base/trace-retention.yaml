@@ -1,0 +1,48 @@
+# Deletes MLflow traces older than TRACE_RETENTION_DAYS (90, as the wizard's own session clean-up)
+# from the wizard API's experiment, every night (trace_retention.py). A trace can hold the text of
+# chat messages and replies, and once the wizard has removed a session its traces can no longer be
+# found by the session's id; so they are kept no longer than the session. Runs the MLflow image's
+# Python with the script from a ConfigMap, talks to MLflow alone, and holds no secret.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: trace-retention
+  labels: {app.kubernetes.io/name: trace-retention}
+spec:
+  schedule: "30 2 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: trace-retention}
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: trace-retention
+              image: gaik-aiops/mlflow
+              command: [python3, /retention/trace_retention.py]
+              env:
+                - {name: MLFLOW_URL, value: "http://mlflow:5000"}
+                - {name: TRACE_RETENTION_DAYS, value: "90"}
+                - {name: TRACE_RETENTION_EXPERIMENTS, value: wizard-v2-api}
+              volumeMounts:
+                - {name: script, mountPath: /retention, readOnly: true}
+              resources:
+                requests: {cpu: 20m, memory: 64Mi}
+                limits: {cpu: 200m, memory: 128Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+          volumes:
+            - name: script
+              configMap: {name: trace-retention}

@@ -13,6 +13,17 @@ same configuration.
 | `overlays/rahti/` | Rahti: its own project, images built on Rahti, Routes for Grafana and MLflow (behind basic auth), secrets created on Rahti |
 | `test.sh` | Deploys to k3s, checks the network policies, runs the stack tests through port-forwards |
 
+## How long traces are kept
+
+The CronJob `trace-retention` (`base/trace-retention.yaml`) deletes every night the traces in MLflow's
+`wizard-v2-api` experiment that started more than `TRACE_RETENTION_DAYS` ago, 90 by default. That is the
+wizard's own clean-up of a session 90 days after its last change: a trace can hold the text of chat
+messages and replies, and once the wizard has removed a session its traces can no longer be found by the
+session's id. The job runs `base/trace_retention.py` with the MLflow image's Python and needs no secret.
+To see what it would delete, run the script with `--dry-run` against a port-forward to MLflow. Set the
+days and the experiments (`TRACE_RETENTION_EXPERIMENTS`, comma-separated) on the CronJob to change them;
+a session the user removes in the wizard keeps its traces in MLflow until this job deletes them.
+
 ## Run locally (k3s)
 
 The local k3s profile is described in `deploy/k8s/README.md`. Stop the compose stack first, because the
