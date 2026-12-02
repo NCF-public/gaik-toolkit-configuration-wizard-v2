@@ -74,8 +74,10 @@ _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?![\d_])")
 # a word processor makes of the hyphen counts as one: a hyphen of its own, one that does
 # not break the line, an en dash, a minus sign.
 _SIGN = r"[-+A-FU-Ya-fu-y\u2010\u2011\u2013\u2212]"
+# Not inside a word or a number. An underscore next to it is no part of a word here:
+# a code stands so in a file's name (131052-308T_liite.pdf).
 _IDENTITY_CODE = re.compile(
-    rf"(?<!\w)(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(\d{{2}}){_SIGN}(\d{{3}})([0-9A-Ya-y])(?!\w)"
+    rf"(?<![^\W_])(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(\d{{2}}){_SIGN}(\d{{3}})([0-9A-Ya-y])(?![^\W_])"
 )
 # The check character is the nine digits' remainder by 31, looked up here.
 _CHECK_CHARACTERS = "0123456789ABCDEFHJKLMNPRSTUVWXY"

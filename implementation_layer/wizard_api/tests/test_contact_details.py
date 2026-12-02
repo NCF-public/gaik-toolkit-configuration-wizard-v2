@@ -337,6 +337,10 @@ def test_a_personal_identity_code_is_removed(code):
             f"Tunnukselle {ID}:lle ei löytynyt tietoja.",
         ),
         ("hetu-131052-308T", f"hetu-{ID}"),
+        # with an underscore next to it, as in a file's name
+        ("131052-308T_liite.pdf", f"{ID}_liite.pdf"),
+        ("hetu_131052-308T", f"hetu_{ID}"),
+        ("liite_131052-308T_2026.pdf", f"liite_{ID}_2026.pdf"),
         ("131052-308T, 010203A9013", f"{ID}, {ID}"),
         ("131052-308T/010203A9013", f"{ID}/{ID}"),
         # next to what else is removed, each with its own marker
