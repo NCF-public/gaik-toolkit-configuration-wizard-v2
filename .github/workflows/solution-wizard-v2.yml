@@ -13,6 +13,8 @@ on:
       - "implementation_layer/unit_tests/test_sandbox_network_policy.py"
       - "implementation_layer/unit_tests/test_deploy_image_pins.py"
       - "implementation_layer/unit_tests/test_deploy_signin.py"
+      # test_deploy_signin.py checks the AIOps stack's sign-in here too.
+      - "gaik-aiops/deploy/k8s/stack/overlays/rahti/**"
       - ".github/workflows/solution-wizard-v2.yml"
       - ".github/security/**"
       - ".github/scripts/**"
@@ -31,6 +33,8 @@ on:
       - "implementation_layer/unit_tests/test_sandbox_network_policy.py"
       - "implementation_layer/unit_tests/test_deploy_image_pins.py"
       - "implementation_layer/unit_tests/test_deploy_signin.py"
+      # test_deploy_signin.py checks the AIOps stack's sign-in here too.
+      - "gaik-aiops/deploy/k8s/stack/overlays/rahti/**"
       - ".github/workflows/solution-wizard-v2.yml"
       - ".github/security/**"
       - ".github/scripts/**"
