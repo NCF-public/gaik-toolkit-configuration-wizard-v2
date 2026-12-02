@@ -12,6 +12,7 @@ resources:
   - sink.yaml
   - mlflow.yaml
   - session-scores.yaml
+  - trace-retention.yaml
   - otel-collector.yaml
   - prometheus.yaml
   - grafana.yaml
@@ -24,6 +25,8 @@ configMapGenerator:
     files: [../../../../shared/collection/sql/001_schema.sql]
   - name: otel-collector
     files: [../../../compose/otel-collector.yaml]
+  - name: trace-retention
+    files: [trace_retention.py]
   - name: mlflow-experiments
     literals: ["MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,example-producer"]
   - name: prometheus
