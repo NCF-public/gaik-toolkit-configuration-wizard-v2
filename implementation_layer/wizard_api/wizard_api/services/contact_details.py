@@ -15,9 +15,10 @@ foreign number is written from Finland.
 A personal identity code is the Finnish one: day, month and year of birth, the
 century's sign (``+``, ``-``, ``A``-``F`` or ``U``-``Y``), an individual number and a
 check character, as in ``131052-308T`` or ``010203A9013``, with letters in either
-case. It is removed only when the check character fits the digits, which keeps
-other numbers of that shape; one such number in 31 fits by chance and is removed
-too.
+case. A dash that a phone or a word processor makes of the hyphen counts as the
+hyphen. A code is removed only when the check character fits the digits, which
+keeps other numbers of that shape; one such number in 31 fits by chance and is
+removed too.
 
 Every other number is kept, because a comment about a result is full of them:
 order numbers, amounts, ranges, counts, references. So are the numbers that
@@ -34,14 +35,17 @@ This is a filter for what people type by habit, not a guarantee. It misses
   number written so is removed);
 - an address written around it ("matti at example dot fi");
 - an identity code with a mistyped character (``131052-308X``), one written with
-  spaces (``131052 - 308T``), and another country's identity number.
+  spaces (``131052 - 308T``) or without its sign (``131052308T``), one with a
+  letter or a digit right before or after it (``hetu131052-308T``), and another
+  country's identity number.
 
 A number with two or more digits written right after a phone number of fewer
 than nine digits, a space apart, is removed with it. A number that starts with
 ``0`` and is none of the kept kinds is taken for a phone number
 (``0045001234``), and so is the rest of an amount whose middle group starts
 with ``0`` when another number follows it (``1 050 000 12``). So is a mistyped
-identity code that starts with ``0`` and ends in a digit (``040123-9201``).
+identity code that starts with ``0``, has a hyphen or an en dash as its sign and
+ends in a digit (``040123-9201``); with another sign it is kept.
 """
 
 from __future__ import annotations
