@@ -256,6 +256,8 @@ def test_a_number_that_is_not_a_phone_number_is_kept(text):
         "0401234567e",  # runs on into a word: reads as a code
         "puh/091234567",  # a landline number where an identifier's number stands
         "matti at example dot fi",
+        "131052-308X",  # an identity code with a mistyped character
+        "131052 - 308T",  # and one written with spaces
     ],
 )
 def test_what_the_filter_is_known_to_miss_stays(text):
