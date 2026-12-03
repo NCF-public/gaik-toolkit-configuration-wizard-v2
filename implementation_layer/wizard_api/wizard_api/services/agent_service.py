@@ -1146,6 +1146,9 @@ def _build_options(
         # this session's directory and the wizard's own scripts (agent_tool_guard).
         hooks={"PreToolUse": [HookMatcher(hooks=[guard.hook])]},
         setting_sources=[],
+        # The wizard's own MCP server only, never one from a settings or .mcp.json
+        # file the CLI would otherwise look for.
+        strict_mcp_config=True,
         include_partial_messages=True,
         max_turns=config.agent_max_turns(),
         resume=resume,

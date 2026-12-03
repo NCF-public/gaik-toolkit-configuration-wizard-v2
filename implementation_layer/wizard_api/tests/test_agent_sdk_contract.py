@@ -26,6 +26,8 @@ import inspect
 import json
 import tomllib
 import typing
+import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 
@@ -40,6 +42,7 @@ from claude_agent_sdk import (
     Transport,
 )
 from claude_agent_sdk import types as sdk_types
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 from wizard_api.services import agent_service, agent_tool_guard
 
 PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
@@ -140,6 +143,25 @@ def test_the_options_register_the_guard_for_every_tool_call(dirs) -> None:
     [callback] = matcher.hooks
     assert isinstance(callback.__self__, agent_tool_guard.ToolGuard)
     assert callback.__self__.output == Path(session).resolve()
+
+
+def test_the_cli_starts_no_mcp_server_but_the_wizards_own(dirs) -> None:
+    """Without --strict-mcp-config the CLI also starts the servers a settings or
+    .mcp.json file it finds names, beside the wizard's own."""
+    wizard, session, _ = dirs
+    options = agent_service._build_options(
+        wizard,
+        session,
+        session_id=str(uuid.uuid4()),
+        guard=agent_tool_guard.ToolGuard(wizard, session),
+    )
+
+    assert options.strict_mcp_config is True
+    # As the SDK passes the options to the CLI it starts.
+    command = SubprocessCLITransport("", replace(options, cli_path="claude"))._build_command()
+    assert "--strict-mcp-config" in command
+    servers = json.loads(command[command.index("--mcp-config") + 1])["mcpServers"]
+    assert set(servers) == {"wizard"}
 
 
 # --- the guard through the SDK's own control protocol ------------------------

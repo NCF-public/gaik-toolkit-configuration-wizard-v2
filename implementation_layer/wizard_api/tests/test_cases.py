@@ -2322,6 +2322,31 @@ def test_a_manifest_cannot_reach_outside_sample_input(tmp_path):
     assert case_service.package_documents(sample) == (set(), {})
 
 
+def test_a_manifest_names_no_file_the_package_does_not_carry(tmp_path):
+    """A case run's package holds only what the package itself carries."""
+    _write_files(
+        tmp_path,
+        {
+            "m.json": {
+                "documents": [
+                    {"file": "a.pdf"},
+                    {"file": ".cache/b.pdf"},
+                    {"file": "node_modules/c.pdf"},
+                    {"file": ".env"},
+                ]
+            },
+            "a.pdf": b"%PDF a",
+            ".cache/b.pdf": b"%PDF b",
+            "node_modules/c.pdf": b"%PDF c",
+            ".env": b"KEY=value",
+        },
+    )
+
+    kept, _ = case_service.package_documents(tmp_path)
+
+    assert kept == {"m.json", "a.pdf"}
+
+
 def test_a_case_input_takes_its_slot_and_cannot_overwrite_a_document(tmp_path):
     sample, inputs = tmp_path / "sample_input", tmp_path / "inputs"
     _rag_sample_input(sample)

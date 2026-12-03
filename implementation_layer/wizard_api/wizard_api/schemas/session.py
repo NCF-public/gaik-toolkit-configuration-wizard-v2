@@ -36,6 +36,10 @@ class SessionCreate(BaseModel):
             raise ValueError("user_id must not be blank")
         if ".." in value or "/" in value or "\\" in value:
             raise ValueError("user_id must not contain path segments")
+        # The session folder is named after it, beside the output root's own
+        # hidden folders (the agent's state in .claude-agent).
+        if value.startswith("."):
+            raise ValueError("user_id must not start with a dot")
         return value
 
 

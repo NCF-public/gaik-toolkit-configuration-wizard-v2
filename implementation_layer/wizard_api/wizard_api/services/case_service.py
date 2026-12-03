@@ -1081,13 +1081,17 @@ def package_documents(sample_dir: str | os.PathLike) -> tuple[set[str], dict[str
     which is not kept is a slot: a case input of that file name takes its place
     (the case's ``query_set.json`` at ``poc_input/query_set.json``).
 
+    Only a file the package itself carries counts (``poc_service.package_files``):
+    none in a hidden, package or environment folder, nor an environment file
+    with keys.
+
     Returns the kept files and the slots by file name, both relative to
     ``sample_dir``.
     """
     root = Path(sample_dir)
     if not root.is_dir():
         return set(), {}
-    files = set(poc_service.regular_files(root))
+    files = set(poc_service.package_files(root))
     by_name: dict[str, list[str]] = {}
     for rel in sorted(files):
         by_name.setdefault(os.path.basename(rel), []).append(rel)
