@@ -218,9 +218,9 @@ export function BpmnDiagramPanel({
   }, [showData]);
 
   const busy = useRef(false);
-  // The edits on their way, each until its diagram has been read again. A refused
-  // edit lets the next one start while its own diagram is read: counted, the first
-  // to end does not end the other's.
+  // The edits on their way, each until its diagram has been read again, and the
+  // server's diagrams being read back (`revert`). A refused edit lets the next one
+  // start while its own diagram is read: counted, the first to end does not end the other's.
   const [editsOnTheirWay, setEditsOnTheirWay] = useState(0);
   const working = editsOnTheirWay > 0;
   const editStarted = () => setEditsOnTheirWay((n) => n + 1);
@@ -394,6 +394,8 @@ export function BpmnDiagramPanel({
     if (busy.current) return;
     // Until the server's diagram is back, a kept rename would be matched against the old one.
     reverting.current = true;
+    // Busy while it is read, also when no edit was sent (a name cleared in place).
+    editStarted();
     try {
       // A drag made before it is kept, and the diagram read back has it.
       await flushLayout();
@@ -403,6 +405,7 @@ export function BpmnDiagramPanel({
       setImportKey((k) => k + 1);
     } finally {
       reverting.current = false;
+      editEnded();
     }
     latest.current?.flushPending();
   }
