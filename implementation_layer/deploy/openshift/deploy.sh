@@ -86,7 +86,7 @@ MANIFESTS=(rbac.yaml networkpolicy-sandbox.yaml postgres.yaml pvc-sessions.yaml 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 
 print_usage() {
-    echo "Usage: PROJECT=<project> [INSTANCE=<name>] ./deploy.sh [secrets|manifests|api|web|poc-runner|scanner|retention|all|pin [tag]|signin|signin-off|verify|render <file>]"
+    echo "Usage: PROJECT=<project> [INSTANCE=<name>] ./deploy.sh [secrets|manifests|api|web|poc-runner|scanner|retention|backup-key <file>|backup|backups|all|pin [tag]|signin|signin-off|verify|render <file>]"
     echo ""
     echo "  secrets    Apply secrets.yaml (untracked) for this instance"
     echo "  manifests  Apply db + PVCs + services + route + deployments"
@@ -95,7 +95,10 @@ print_usage() {
     echo "  poc-runner Build and push $POC_RUNNER_IMAGE and point the api at it (restarts the api)"
     echo "  scanner    Build and push $SCANNER_DEPLOYMENT, apply and roll it out (upload malware check)"
     echo "  retention  Show a dry run, then on yes apply the nightly removal of sessions past the api's retention period"
-    echo "  all        manifests, then poc-runner, api and web (retention is installed on its own)"
+    echo "  backup-key <file>  Set the OpenPGP public key the database backups are encrypted for ($NAME-backup-key)"
+    echo "  backup     Install the nightly encrypted database backup ($NAME-db-backup) and take one now"
+    echo "  backups    The latest backup run and the dumps kept"
+    echo "  all        manifests, then poc-runner, api and web (retention and backup are installed on their own)"
     echo "  pin [tag]  Pin every image of this stack by digest to what runs now (or api and web to <tag>)"
     echo "  signin     Put the Keycloak sign-in proxy in front of $WEB_DEPLOYMENT (signin-proxy.yaml)"
     echo "  signin-off Point the Route straight at $WEB_DEPLOYMENT again, back to its own sign-in"
@@ -546,6 +549,61 @@ deploy_retention() {
     echo -e "${GREEN}$NAME-session-retention installed.${NC}"
 }
 
+# --- Database backups ---------------------------------------------------------
+# Like retention, its own manifest only: `manifests` and `all` leave it out, and
+# applying it touches no deployment. README.md, "Database backups".
+BACKUP_KEY_SECRET="$NAME-backup-key"
+BACKUP_JOB="$NAME-db-backup"
+
+backup_key() {  # <public key file>: the OpenPGP public key the dumps are encrypted for
+    # Only the public key goes to the project. Replacing it changes the key for
+    # the next dumps; the earlier ones still need the earlier private key.
+    local file="${1:-}"
+    [ -n "$file" ] || { echo -e "${RED}Give the public key file: ./deploy.sh backup-key <file>${NC}"; exit 1; }
+    [ -f "$file" ] || { echo -e "${RED}No file $file${NC}"; exit 1; }
+    if grep -q 'PRIVATE KEY' "$file"; then
+        echo -e "${RED}$file holds a private key; give the public key only.${NC}"; exit 1
+    fi
+    command -v gpg >/dev/null || { echo -e "${RED}gpg is needed to check the key${NC}"; exit 1; }
+    local home; home="$(mktemp -d)"
+    if ! GNUPGHOME="$home" gpg --batch --with-colons --show-keys "$file" 2>/dev/null \
+        | awk -F: '$1=="pub" && $12 ~ /E/ {ok=1} END {exit !ok}'; then
+        rm -rf "$home"; echo -e "${RED}$file has no usable encryption key${NC}"; exit 1
+    fi
+    echo "Backups of $NAME will be encrypted for:"
+    GNUPGHOME="$home" gpg --batch --show-keys --with-fingerprint "$file" 2>/dev/null | sed 's/^/  /'
+    rm -rf "$home"
+    oc create secret generic "$BACKUP_KEY_SECRET" -n "$PROJECT" \
+        --from-file=public-key.asc="$file" --dry-run=client -o yaml | oc apply -n "$PROJECT" -f - >/dev/null
+    echo -e "${GREEN}Secret $BACKUP_KEY_SECRET set; the next backup uses this key.${NC}"
+}
+
+deploy_backup() {  # install the nightly backup and take one now
+    if ! oc get secret "$BACKUP_KEY_SECRET" -n "$PROJECT" >/dev/null 2>&1; then
+        echo -e "${RED}No Secret $BACKUP_KEY_SECRET: run ./deploy.sh backup-key <public key file> first.${NC}"
+        exit 1
+    fi
+    apply_manifest db-backup.yaml
+    local job; job="$BACKUP_JOB-manual-$(date +%Y%m%d%H%M%S)"
+    oc create job -n "$PROJECT" "$job" --from="cronjob/$BACKUP_JOB"
+    if oc wait -n "$PROJECT" "job/$job" --for=condition=complete --timeout=900s; then
+        oc logs -n "$PROJECT" "job/$job"
+        echo -e "${GREEN}Backup taken; nightly at 02:20 Helsinki time.${NC}"
+    else
+        oc logs -n "$PROJECT" "job/$job" || true
+        echo -e "${RED}Backup failed.${NC}"; exit 1
+    fi
+}
+
+show_backups() {  # the latest backup run: its log lists the dumps kept
+    local job
+    job="$(oc get jobs -n "$PROJECT" --sort-by=.metadata.creationTimestamp -o name \
+        | grep "/$BACKUP_JOB-" | tail -1 || true)"
+    [ -n "$job" ] || { echo "No backup of $NAME has run yet."; exit 1; }
+    oc get -n "$PROJECT" "$job"
+    oc logs -n "$PROJECT" "$job"
+}
+
 deploy_web() {
     ensure_registry_login
     ensure_buildx_builder
@@ -671,6 +729,9 @@ case "$1" in
     poc-runner) check_docker; require_pushed_commit; deploy_poc_runner ;;
     scanner)    check_docker; require_pushed_commit; deploy_scanner ;;
     retention)  deploy_retention ;;
+    backup-key) [ $# -eq 2 ] || { print_usage; exit 1; }; backup_key "$2" ;;
+    backup)     deploy_backup ;;
+    backups)    show_backups ;;
     all)        check_docker; require_pushed_commit; deploy_scanner; deploy_manifests; deploy_poc_runner nopin; deploy_api; deploy_web ;;
     pin)        [ $# -le 2 ] || { print_usage; exit 1; }; pin_stack "${2:-}" ;;
     signin)     deploy_signin ;;
