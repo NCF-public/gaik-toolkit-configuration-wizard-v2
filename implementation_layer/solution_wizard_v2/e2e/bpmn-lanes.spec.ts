@@ -227,16 +227,16 @@ test.describe("BPMN lanes", () => {
     await addLane.click();
     await expect.poll(() => held.length).toBe(1);
     await expect(canvas).toHaveAttribute("aria-busy", "true");
-    // A second edit made while the first one's diagram is read: that diagram coming
-    // back does not end the busy state of the second.
+    // A second edit made while the first one's diagram is read, and its diagram comes
+    // back first: the first edit is still on its way, so the canvas stays busy.
     await addLane.click();
     await expect.poll(() => held.length).toBe(2);
-    held[0]();
-    await expect(laneShape).toContainText("Luettu1", { timeout: 15_000 });
-    await expect(canvas).toHaveAttribute("aria-busy", "true");
     held[1]();
+    await expect(laneShape).toContainText("Luettu2", { timeout: 15_000 });
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
+    // The first edit's diagram, read before it, is older: it is not put back over it.
+    held[0]();
     await expect(canvas).toHaveAttribute("aria-busy", "false", { timeout: 15_000 });
-    // Not busy before the diagram read last is on the canvas.
     expect(await laneShape.textContent()).toContain("Luettu2");
     // Once it is back, a lane's pad opens and stays.
     await clickLane(page, lane.id);
