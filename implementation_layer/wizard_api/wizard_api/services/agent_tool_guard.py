@@ -346,11 +346,15 @@ def _inside(path: str, roots: list[Path], cwd: Path) -> bool:
     return any(real == root or root in real.parents for root in roots)
 
 
-#: Folders Python and Node load installed packages from, in any letter case.
-PACKAGE_FOLDERS = frozenset({"site-packages", "dist-packages", "node_modules"})
+#: Folders Python and Node load installed packages from, and the folder that
+#: makes its parent a conda environment.
+_RESERVED_FOLDERS = frozenset({"site-packages", "dist-packages", "node_modules", "conda-meta"})
+#: A ``.git`` file points git to the folder it loads settings and hooks from;
+#: a ``pyvenv.cfg`` makes its folder a Python environment.
+_RESERVED_FILES = frozenset({".git", "pyvenv.cfg"})
 
 
-def is_environment(folder: Path) -> bool:
+def _is_environment(folder: Path) -> bool:
     """A Python environment (a venv or a conda environment)."""
     return (folder / "pyvenv.cfg").is_file() or (folder / "conda-meta").is_dir()
 
@@ -362,6 +366,10 @@ def reserved_part(path: Path, root: Path, *, is_folder: bool) -> str | None:
     ``.git``, which points git to the folder it loads its settings and hooks
     from. Hidden files such as ``.env.example`` are none of these.
 
+    Nor what makes a folder an environment (``pyvenv.cfg``, ``conda-meta``):
+    a script writes in fixed folders below the one it is given, which are
+    then judged by their names alone.
+
     ``path`` is inside ``root``, and only the part below ``root`` is judged: the
     folders above it are the server's to choose. With ``is_folder`` the last
     name of ``path`` is a folder too.
@@ -370,9 +378,9 @@ def reserved_part(path: Path, root: Path, *, is_folder: bool) -> str | None:
     folder = root
     for part in parts if is_folder else parts[:-1]:
         folder = folder / part
-        if part.startswith(".") or part.casefold() in PACKAGE_FOLDERS or is_environment(folder):
+        if part.startswith(".") or part.casefold() in _RESERVED_FOLDERS or _is_environment(folder):
             return part
-    if not is_folder and parts and parts[-1].casefold() == ".git":
+    if not is_folder and parts and parts[-1].casefold() in _RESERVED_FILES:
         return parts[-1]
     return None
 
@@ -382,7 +390,8 @@ def _reserved_reason(part: str) -> str:
         f"Nothing is written in {part}: programs load settings, hooks or code from hidden "
         "folders (.git, .vscode, .claude, .venv), package folders (site-packages, "
         "node_modules), Python environments and a .git file, and the wizard writes none of "
-        "them. Write in the session's own folders, such as poc/ and docs/."
+        "them, nor the pyvenv.cfg or conda-meta that makes a folder an environment. Write "
+        "in the session's own folders, such as poc/ and docs/."
     )
 
 

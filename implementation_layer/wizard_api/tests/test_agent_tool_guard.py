@@ -382,6 +382,15 @@ def test_nothing_is_written_in_a_python_environment(guard) -> None:
         assert reason and "Nothing is written in" in reason, path
 
 
+@pytest.mark.parametrize("where", ["docs/pyvenv.cfg", "PyVenv.CFG", "docs/conda-meta/history"])
+def test_no_folder_is_made_a_python_environment(guard, where) -> None:
+    """A script writes in fixed folders below the one it is given (docs/ under
+    generate_docs.py's --output-dir): none of them may become an environment."""
+    reason = guard.check("Write", {"file_path": str(guard.session / where)})
+
+    assert reason and "Nothing is written in" in reason
+
+
 @pytest.mark.parametrize(
     "where", ["poc/.env.example", "poc/.gitignore", "poc/run_poc.py", "use_case.blueprint.json"]
 )

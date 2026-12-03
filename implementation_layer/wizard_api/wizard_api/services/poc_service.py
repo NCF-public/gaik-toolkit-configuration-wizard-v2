@@ -105,12 +105,12 @@ def package_files(poc_dir: str | os.PathLike) -> list[str]:
     sent to the sandbox. A package's settings without their values belong in
     ``.env.example``.
 
-    Nor what the package digest leaves out as no part of the package
-    (``_in_version``: compiled Python, ``__pycache__`` and hidden folders), nor
-    a folder that programs load settings, hooks or code from, or a ``.git``
-    file (``agent_tool_guard.reserved_part``), which the wizard never writes.
-    Handed out, a file added there after a test run or Gate 3 would reach
-    whoever takes the package without changing the digest they were approved by.
+    Nor compiled Python, ``__pycache__`` or a hidden folder, which the package
+    digest leaves out (``_in_version``): handed out, a file added there after a
+    test run or Gate 3 would reach whoever takes the package unseen. Nor a
+    package folder, a Python environment or a ``.git`` file
+    (``agent_tool_guard.reserved_part``), which the agent may not write and the
+    wizard never does.
     """
     return [
         relative

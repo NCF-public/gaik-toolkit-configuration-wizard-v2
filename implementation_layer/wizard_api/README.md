@@ -147,12 +147,14 @@ applies the same rule before it sends the text, `lib/env-file.ts`).
 Environment files that would hold keys (`.env` in any spelling but `.env.example`) are
 left out of the package's listing and of both zips (`poc_service.package_files`), and
 so never reach the sandbox either. So are compiled Python, `__pycache__` and hidden
-folders, which the package digest leaves out, and a package folder (`node_modules`,
-`site-packages`), a Python environment or a `.git` file, which the agent may not write
-(`agent_tool_guard.reserved_part`): a file put there after a test run or Gate 3 would
-otherwise be handed over without the digest changing. The session export leaves out
-those folders and `.git` files too, and carries every other file held. Each save is recorded in the session's metadata
-(`user_edits`, server-owned) and the agent is told once, with the next chat message.
+folders, which the package digest leaves out: a file put there after a test run or
+Gate 3 would otherwise be handed over unseen. So are a package folder (`node_modules`,
+`site-packages`), a Python environment or what makes one (`pyvenv.cfg`, `conda-meta`)
+and a `.git` file, which the agent may not write (`agent_tool_guard.reserved_part`). A
+case run's package documents (`case_service.package_documents`) follow the same rule.
+The session export leaves out those folders and `.git` files too, and carries every
+other file held. Each save is recorded in the session's metadata (`user_edits`,
+server-owned) and the agent is told once, with the next chat message.
 
 `GET /sessions/{id}/poc/deployable` hands the package over only when the run recorded as
 successful tested it as it is now: the digest kept with that run against the package's
