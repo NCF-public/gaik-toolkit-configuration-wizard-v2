@@ -994,6 +994,7 @@ export function BpmnDiagramPanel({
           ref={modelerRef}
           xml={shownXml}
           importKey={importKey}
+          busy={working}
           readOnly={readOnly}
           ariaLabel={t.wsTabFlow}
           loadErrorLabel={t.wsBpmnError}
