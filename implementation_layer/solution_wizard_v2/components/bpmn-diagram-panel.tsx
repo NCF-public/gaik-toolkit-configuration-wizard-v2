@@ -361,8 +361,8 @@ export function BpmnDiagramPanel({
   function showPageDiagram(next: string) {
     // Drags not sent yet go now: the page's diagram replaces the canvas.
     void flushLayout();
-    // Newer than any read of the server's diagram still on its way.
-    tickets.current.shown = takeTicket();
+    // No ticket: the page fetched it itself, and may have started before a read
+    // of the server's diagram still on its way. That read is shown after it.
     waitingXml.current = null;
     propXml.current = next;
     setShownXml(next);
