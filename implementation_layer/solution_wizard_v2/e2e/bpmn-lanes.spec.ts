@@ -122,6 +122,27 @@ async function clickLane(page: Page, laneId: string) {
   await page.mouse.click(box.x + 12, box.y + box.height / 2);
 }
 
+/**
+ * Holds each diagram the canvas reads again (after a refused edit, or a change no
+ * edit describes) until it is released, and names `lane` in it by its turn: the
+ * name on the canvas says which diagram was imported. That import replaces the
+ * canvas, its selection and its pad.
+ */
+async function holdReadBacks(page: Page, lane: { id: string; name: string }) {
+  const held: (() => void)[] = [];
+  await page.route(/\/api\/sessions\/ses_laskut\/bpmn(\?|$)/, async (route) => {
+    const turn = held.length + 1;
+    await new Promise<void>((resolve) => held.push(resolve));
+    const response = await route.fetch();
+    const body = (await response.text()).replace(
+      `<bpmn:lane id="${lane.id}" name="${lane.name}"`,
+      `<bpmn:lane id="${lane.id}" name="Luettu${turn}"`,
+    );
+    await route.fulfill({ response, body });
+  });
+  return held;
+}
+
 test.describe("BPMN lanes", () => {
   test.use({ viewport: { width: 1600, height: 1100 } });
   test.beforeEach(async ({ request }) => {
@@ -174,12 +195,11 @@ test.describe("BPMN lanes", () => {
     await expect(page.getByTestId("bpmn-status")).toContainText("Kaistaa ei poistettu: siinä on vaiheita.");
 
     // Renamed in place: rename_lane with the lane's participant. (Picked again: a click on
-    // the lane still selected opens no pad.)
+    // the lane still selected opens no pad.) The canvas is busy until the server's diagram,
+    // read again after the refusal, is on it: that import drops a lane's selection and pad.
     await expect(page.locator(".bpmn-editable")).toHaveAttribute("aria-busy", "false");
     await clickLane(page, lanes[0].id);
     await clickLane(page, lane.id);
-    // The pad of this lane, settled: the refusal above redraws the diagram, and a pad
-    // opened during that redraw is replaced under the click (a flake in CI).
     await expect(page.locator(`.bpmn-editable .djs-shape[data-element-id="${lane.id}"]`)).toHaveClass(/selected/);
     await expect(pad.locator(".entry")).toHaveCount(2);
     await expect(page.locator(".bpmn-editable")).toHaveAttribute("aria-busy", "false");
@@ -188,11 +208,63 @@ test.describe("BPMN lanes", () => {
     await expect(editor).toBeVisible();
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("Tarkastajat");
-    await page.mouse.click(5, 5);
+    // Enter commits the name; a click outside the canvas does not end the edit.
+    await page.keyboard.press("Enter");
     await expect.poll(() => operations(sent).length).toBe(3);
     expect(operations(sent)[2]).toEqual([
       { op: "rename_lane", lane_id: lane.id.replace(/^Lane_/, ""), name: "Tarkastajat" },
     ]);
+  });
+
+  test("after a refused edit the canvas is busy until the server's diagram is back on it", async ({ page }) => {
+    test.setTimeout(90_000);
+    const { lanes } = await openEditable(page, refused("lane_in_use"));
+    const canvas = page.locator(".bpmn-editable");
+    const lane = lanes[1];
+    const laneShape = page.locator(`.bpmn-editable .djs-shape[data-element-id="${lane.id}"]`);
+    const held = await holdReadBacks(page, lane);
+    const addLane = page.locator('.bpmn-editable .djs-palette .entry[data-action="gaik-add-lane"]');
+    await addLane.click();
+    await expect.poll(() => held.length).toBe(1);
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
+    // A second edit made while the first one's diagram is read, and its diagram comes
+    // back first: the first edit is still on its way, so the canvas stays busy.
+    await addLane.click();
+    await expect.poll(() => held.length).toBe(2);
+    held[1]();
+    await expect(laneShape).toContainText("Luettu2", { timeout: 15_000 });
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
+    // The first edit's diagram, read before it, is older: it is not put back over it.
+    held[0]();
+    await expect(canvas).toHaveAttribute("aria-busy", "false", { timeout: 15_000 });
+    expect(await laneShape.textContent()).toContain("Luettu2");
+    // Once it is back, a lane's pad opens and stays.
+    await clickLane(page, lane.id);
+    await expect(page.locator(".djs-context-pad .entry")).toHaveCount(2);
+  });
+
+  test("a lane name cleared in place sends nothing, and the canvas is busy until the server's diagram is back", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const { sent, lanes } = await openEditable(page, refused("lane_in_use"));
+    const canvas = page.locator(".bpmn-editable");
+    const lane = lanes[1];
+    const laneShape = page.locator(`.bpmn-editable .djs-shape[data-element-id="${lane.id}"]`);
+    const held = await holdReadBacks(page, lane);
+    await clickLane(page, lane.id);
+    await page.locator('.djs-context-pad .entry[data-action="gaik-lane-rename"]').click();
+    await expect(page.locator(".djs-direct-editing-parent")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Enter");
+    // No operation describes it: the server's diagram is read back instead.
+    await expect.poll(() => held.length).toBe(1);
+    expect(operations(sent)).toEqual([]);
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
+    held[0]();
+    await expect(canvas).toHaveAttribute("aria-busy", "false", { timeout: 15_000 });
+    expect(await laneShape.textContent()).toContain("Luettu1");
   });
 
   test("a step dragged into another lane sends set_step_lane, and once it is made its kept place goes in both drawings", async ({

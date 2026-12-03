@@ -218,7 +218,18 @@ export function BpmnDiagramPanel({
   }, [showData]);
 
   const busy = useRef(false);
-  const [working, setWorking] = useState(false);
+  // The edits on their way, each until its diagram has been read again, and the
+  // server's diagrams being read back (`revert`). A refused edit lets the next one
+  // start while its own diagram is read: counted, the first to end does not end the other's.
+  const [editsOnTheirWay, setEditsOnTheirWay] = useState(0);
+  const working = editsOnTheirWay > 0;
+  const editStarted = () => setEditsOnTheirWay((n) => n + 1);
+  const editEnded = () => setEditsOnTheirWay((n) => Math.max(0, n - 1));
+  // Each read of the server's diagram takes a ticket when it starts, and the
+  // diagram on the canvas keeps the ticket of its read: a read-back that comes
+  // after a later read is on the canvas is older than it.
+  const tickets = useRef({ taken: 0, shown: 0 });
+  const takeTicket = () => ++tickets.current.taken;
   // The branch dialog: open for a new decision after a step, or for a decision to edit.
   const [decisionDialog, setDecisionDialog] = useState<BpmnDecisionRequest | null>(null);
   const [decisionError, setDecisionError] = useState<string | null>(null);
@@ -333,7 +344,9 @@ export function BpmnDiagramPanel({
     return { xml: diagram, ...read };
   }
 
-  function showDiagram(next: ServerDiagram) {
+  /** `ticket` is the one its read took when it started (`takeTicket`). */
+  function showDiagram(next: ServerDiagram, ticket: number) {
+    tickets.current.shown = ticket;
     waitingXml.current = null;
     propXml.current = next.xml;
     mappingSeq.current += 1;
@@ -348,6 +361,8 @@ export function BpmnDiagramPanel({
   function showPageDiagram(next: string) {
     // Drags not sent yet go now: the page's diagram replaces the canvas.
     void flushLayout();
+    // No ticket: the page fetched it itself, and may have started before a read
+    // of the server's diagram still on its way. That read is shown after it.
     waitingXml.current = null;
     propXml.current = next;
     setShownXml(next);
@@ -388,15 +403,22 @@ export function BpmnDiagramPanel({
     if (busy.current) return;
     // Until the server's diagram is back, a kept rename would be matched against the old one.
     reverting.current = true;
+    // Busy while it is read, also when no edit was sent (a name cleared in place).
+    editStarted();
+    const ticket = takeTicket();
     try {
       // A drag made before it is kept, and the diagram read back has it.
       await flushLayout();
-      showDiagram(await readServerDiagram());
+      const next = await readServerDiagram();
+      // A diagram read after this one is on the canvas already (an edit made
+      // meanwhile): this one is older and is dropped.
+      if (ticket > tickets.current.shown) showDiagram(next, ticket);
     } catch {
       // The diagram the canvas stood on, drawn again.
-      setImportKey((k) => k + 1);
+      if (ticket > tickets.current.shown) setImportKey((k) => k + 1);
     } finally {
       reverting.current = false;
+      editEnded();
     }
     latest.current?.flushPending();
   }
@@ -452,7 +474,7 @@ export function BpmnDiagramPanel({
     if (busy.current || typing.current) return false;
     const base = canvasVersion.current;
     busy.current = true;
-    setWorking(true);
+    editStarted();
     setStatus({ kind: "saving" });
     setChangedElsewhere(false);
     modelerRef.current?.refreshOps();
@@ -469,13 +491,15 @@ export function BpmnDiagramPanel({
       setNeedsAttention("needsAttention" in result ? result.needsAttention : []);
       if (afterMade) await afterMade();
       let next: ServerDiagram | null = null;
+      // No other read starts while this edit holds `busy`: this one is the newest.
+      const ticket = takeTicket();
       try {
         next = await readServerDiagram();
       } catch {
         next = null;
       }
       busy.current = false;
-      if (next) showDiagram(next);
+      if (next) showDiagram(next, ticket);
       onSynced({ blueprint: result.blueprint, xml: next?.xml ?? null, version: result.version, via: result.via });
       // Made, but its diagram did not come: the way to read it again.
       const warnings = "warnings" in result ? result.warnings : [];
@@ -515,7 +539,7 @@ export function BpmnDiagramPanel({
       return false;
     } finally {
       busy.current = false;
-      setWorking(false);
+      editEnded();
       modelerRef.current?.refreshOps();
       flushPending();
     }
@@ -611,15 +635,16 @@ export function BpmnDiagramPanel({
   async function resetAllLayout(): Promise<void> {
     if (busy.current || typing.current || !opsContext()) return;
     busy.current = true;
-    setWorking(true);
+    editStarted();
     setStatus({ kind: "saving" });
     modelerRef.current?.refreshOps();
     try {
       await flushLayout();
       await resetStoredLayout(sessionId);
+      const ticket = takeTicket();
       const next = await readServerDiagram();
       busy.current = false;
-      showDiagram(next);
+      showDiagram(next, ticket);
       setStatus({ kind: "layout_reset" });
     } catch {
       busy.current = false;
@@ -627,7 +652,7 @@ export function BpmnDiagramPanel({
       await revert();
     } finally {
       busy.current = false;
-      setWorking(false);
+      editEnded();
       modelerRef.current?.refreshOps();
       flushPending();
     }
@@ -994,6 +1019,7 @@ export function BpmnDiagramPanel({
           ref={modelerRef}
           xml={shownXml}
           importKey={importKey}
+          busy={working}
           readOnly={readOnly}
           ariaLabel={t.wsTabFlow}
           loadErrorLabel={t.wsBpmnError}
