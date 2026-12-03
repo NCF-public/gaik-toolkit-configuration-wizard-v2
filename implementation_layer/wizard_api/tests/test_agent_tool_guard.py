@@ -344,3 +344,137 @@ def test_a_continued_line_is_read_only_where_it_separates_words(guard, continued
     )
     assert guard.check("Bash", {"command": command})
     assert agent_tool_guard.call_kind("Bash", {"command": command})[1] is None
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        ".git/hooks/pre-commit",
+        "poc/.git/config",
+        "poc/.vscode/tasks.json",
+        "poc/.claude/settings.json",
+        "poc/.venv/bin/activate",
+        "poc/node_modules/pkg/index.js",
+        "poc/lib/Site-Packages/x.pth",
+        "poc/dist-packages/x.pth",
+        "poc/.git",
+        "poc/.GIT",
+    ],
+)
+@pytest.mark.parametrize("tool", ["Write", "Edit"])
+def test_nothing_is_written_where_programs_load_settings_hooks_or_code(guard, tool, where):
+    """Hidden and package folders and a .git file: the wizard writes none of them."""
+    reason = guard.check(tool, {"file_path": str(guard.session / where)})
+
+    assert reason and "Nothing is written in" in reason
+
+
+def test_nothing_is_written_in_a_python_environment(guard) -> None:
+    """Made without a dot, it loads code from its own folders all the same."""
+    venv = guard.session / "poc" / "venv"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    conda = guard.session / "poc" / "env"
+    (conda / "conda-meta").mkdir(parents=True)
+
+    for path in (venv / "bin" / "activate", conda / "lib" / "x.pth"):
+        reason = guard.check("Write", {"file_path": str(path)})
+        assert reason and "Nothing is written in" in reason, path
+
+
+@pytest.mark.parametrize(
+    "where", ["poc/.env.example", "poc/.gitignore", "poc/run_poc.py", "use_case.blueprint.json"]
+)
+def test_hidden_files_and_ordinary_folders_are_written(guard, where) -> None:
+    assert guard.check("Write", {"file_path": str(guard.session / where)}) is None
+
+
+def test_a_hidden_folder_above_the_session_does_not_count(tmp_path) -> None:
+    """Only what is below the session directory is judged: its place is the server's."""
+    session = tmp_path / ".sessions" / "alice" / "s1"
+    session.mkdir(parents=True)
+    g = agent_tool_guard.ToolGuard(tmp_path / "wizard", session)
+
+    assert g.check("Write", {"file_path": str(session / "poc" / "run_poc.py")}) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python scripts/scaffold_poc.py --blueprint {s}/use_case.blueprint.json "
+        "--output-dir {s}/.vscode",
+        "python scripts/generate_schema.py --requirements {s}/r.md --output-dir {s}/node_modules",
+        "python scripts/generate_docs.py --blueprint {s}/use_case.blueprint.json "
+        "--output-dir {s}/poc/.claude",
+        "python scripts/validate_blueprint.py --blueprint {s}/.git/use_case.blueprint.json",
+    ],
+)
+def test_a_script_path_in_such_a_folder_is_refused(guard, command) -> None:
+    (guard.cwd / "scripts" / "generate_docs.py").write_text("")
+    _blueprint(guard.session / "use_case.blueprint.json")
+
+    reason = guard.check("Bash", {"command": command.format(s=guard.session)})
+
+    assert reason and "Nothing is written in" in reason
+
+
+def test_a_script_writes_into_no_python_environment(guard) -> None:
+    venv = guard.session / "venv"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    command = f"python scripts/generate_schema.py --requirements {guard.session}/r.md --output-dir "
+
+    assert "Nothing is written in venv" in guard.check("Bash", {"command": command + str(venv)})
+    assert guard.check("Bash", {"command": command + str(guard.session / "poc")}) is None
+
+
+def test_a_hidden_file_a_script_reads_is_judged_as_a_file(guard) -> None:
+    bp = _blueprint(guard.session / ".blueprint.json")
+
+    assert (
+        guard.check("Bash", {"command": f"python scripts/validate_blueprint.py --blueprint {bp}"})
+        is None
+    )
+
+
+def test_scaffolding_into_a_hidden_folder_the_blueprint_names_is_refused(guard) -> None:
+    bp = guard.session / "use_case.blueprint.json"
+    data = json.loads(_blueprint(bp).read_text())
+    data["package"] = {"output_dir": str(guard.session / ".vscode")}
+    bp.write_text(json.dumps(data))
+
+    reason = guard.check("Bash", {"command": f"python scripts/scaffold_poc.py --blueprint {bp}"})
+
+    assert reason and "Nothing is written in .vscode" in reason
+
+
+@pytest.mark.parametrize("script", ["scripts/generate_schema.py", "scripts/scaffold_poc.py"])
+def test_a_script_may_list_its_options(guard, script) -> None:
+    """argparse prints them and exits, so not even generate_schema.py calls a model."""
+    command = f"python {script} --help"
+
+    decision = guard.decide("Bash", {"command": command})
+
+    assert decision.code == "ok" and decision.reason is None
+    assert decision.kind == "command"
+    assert guard.turn_calls == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python scripts/generate_schema.py --help --output-dir {s}",
+        "python scripts/generate_schema.py --output-dir {s} --help",
+        "python scripts/generate_schema.py --help --help",
+        "python scripts/generate_schema.py --help=x",
+        "python scripts/promote_template.py --help",
+        "python {s}/generate_schema.py --help",
+    ],
+)
+def test_help_is_allowed_only_alone_and_for_a_wizard_script(guard, command) -> None:
+    command = command.format(s=guard.session)
+
+    assert guard.check("Bash", {"command": command})
+    if "--output-dir" in command:
+        # Refused, it uses up nothing; it would have been a model call.
+        assert agent_tool_guard.call_kind("Bash", {"command": command})[0] == "model_script"

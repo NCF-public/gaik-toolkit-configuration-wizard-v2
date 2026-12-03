@@ -146,7 +146,12 @@ applies the same rule before it sends the text, `lib/env-file.ts`).
 
 Environment files that would hold keys (`.env` in any spelling but `.env.example`) are
 left out of the package's listing and of both zips (`poc_service.package_files`), and
-so never reach the sandbox either. The session export still carries every file held. Each save is recorded in the session's metadata
+so never reach the sandbox either. So are compiled Python, `__pycache__` and hidden
+folders, which the package digest leaves out, and a package folder (`node_modules`,
+`site-packages`), a Python environment or a `.git` file, which the agent may not write
+(`agent_tool_guard.reserved_part`): a file put there after a test run or Gate 3 would
+otherwise be handed over without the digest changing. The session export leaves out
+those folders and `.git` files too, and carries every other file held. Each save is recorded in the session's metadata
 (`user_edits`, server-owned) and the agent is told once, with the next chat message.
 
 `GET /sessions/{id}/poc/deployable` hands the package over only when the run recorded as
@@ -311,7 +316,8 @@ logged and `wizard.agent.tool_calls` counts it with reason `turn_limit` or
 `user_limit`. One run of `generate_schema.py` is one metered call: the model
 calls inside it (two for a flat schema, one more for each kind of repeated
 record in a nested one, each tried at most four times) are bounded by gaik's own
-code, which has no setting for them.
+code, which has no setting for them. A script run with `--help` alone only prints its
+options, so it is allowed and not counted.
 
 **Cost limit.** `WIZARD_AGENT_MAX_BUDGET_USD` is the agent SDK's `max_budget_usd`.
 Its CLI counts the cost for the whole agent process, across messages, from its
@@ -672,6 +678,8 @@ any model API key. It checks that:
 - the installed SDK is the pinned version;
 - the options `agent_service._build_options` builds register the guard for
   every tool call (`PreToolUse`, no matcher) under `bypassPermissions`;
+- the CLI the SDK starts gets `--strict-mcp-config`, with the wizard's own MCP
+  server as its only one;
 - the SDK's hook types (`HookEvent`, `PreToolUseHookInput`,
   `PreToolUseHookSpecificOutput`, `HookCallback`, `SDKHookCallbackRequest`)
   still have the fields the guard reads and answers with;
@@ -760,4 +768,4 @@ python -m wizard_api.session_admin prune-runs --keep 1 --apply
 
 The session, its package and its latest result stay; a pruned run's log and files do not, so the agent can no longer read them. Run it by hand when the volume fills; nothing schedules it.
 
-`export` writes one zip per session, the same one the session list's Export link gives: `session.json` with the conversation, gates and blueprint versions, and `files/` with the session folder. The agent's own working files, `.env` files and caches are left out. Take the zips off the pod and delete them there when the request is answered.
+`export` writes one zip per session, the same one the session list's Export link gives: `session.json` with the conversation, gates and blueprint versions, and `files/` with the session folder. The agent's own working files, `.env` files, caches, hidden, package and Python environment folders and `.git` files are left out. Take the zips off the pod and delete them there when the request is answered.

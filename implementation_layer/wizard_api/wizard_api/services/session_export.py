@@ -1,8 +1,9 @@
 """A copy of what the wizard holds for a session, for the person it belongs to.
 
 ``session.json`` has the conversation, gates and every blueprint version;
-``files/`` has the session folder as it is. The agent's own working files stay
-out: the conversation the person had is in ``session.json``.
+``files/`` has the session folder as it is, but for what the wizard never
+writes (``_exported``). The agent's own working files stay out: the
+conversation the person had is in ``session.json``.
 """
 
 from __future__ import annotations
@@ -11,10 +12,11 @@ import json
 import os
 import zipfile
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, BinaryIO
 
 from wizard_api.models import WizardSession
-from wizard_api.services import ai_marking, poc_service
+from wizard_api.services import agent_tool_guard, ai_marking, poc_service
 
 #: Bookkeeping of the service, not information about the person.
 _INTERNAL_METADATA = frozenset({"agent_sdk_session_id", "agent_sdk_session_ids", "agent_seen_run"})
@@ -55,8 +57,17 @@ def session_record(session: WizardSession, now: datetime | None = None) -> dict[
     }
 
 
-def _exported(relative: str) -> bool:
-    return not _LEFT_OUT.intersection(relative.split(os.sep))
+def _exported(root: str, relative: str) -> bool:
+    """Whether a file of the session goes into the copy: not ``.env`` or
+    ``__pycache__``, and nothing in a folder programs load settings, hooks or code
+    from, nor a ``.git`` file (``agent_tool_guard.reserved_part``). The wizard
+    writes none of those, and the package downloads leave them out too
+    (``poc_service.package_files``)."""
+    if _LEFT_OUT.intersection(relative.split(os.sep)):
+        return False
+    return (
+        agent_tool_guard.reserved_part(Path(root) / relative, Path(root), is_folder=False) is None
+    )
 
 
 def write_archive(session: WizardSession, target: BinaryIO) -> None:
@@ -70,6 +81,6 @@ def write_archive(session: WizardSession, target: BinaryIO) -> None:
         if not os.path.isdir(session.output_dir):
             return
         for relative in poc_service.regular_files(session.output_dir):
-            if _exported(relative):
+            if _exported(session.output_dir, relative):
                 source = os.path.join(session.output_dir, relative)
                 archive.write(source, os.path.join("files", relative))
