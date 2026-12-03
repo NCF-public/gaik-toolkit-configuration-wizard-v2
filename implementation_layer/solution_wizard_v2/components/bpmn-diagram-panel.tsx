@@ -218,7 +218,13 @@ export function BpmnDiagramPanel({
   }, [showData]);
 
   const busy = useRef(false);
-  const [working, setWorking] = useState(false);
+  // The edits on their way, each until its diagram has been read again. A refused
+  // edit lets the next one start while its own diagram is read: counted, the first
+  // to end does not end the other's.
+  const [editsOnTheirWay, setEditsOnTheirWay] = useState(0);
+  const working = editsOnTheirWay > 0;
+  const editStarted = () => setEditsOnTheirWay((n) => n + 1);
+  const editEnded = () => setEditsOnTheirWay((n) => Math.max(0, n - 1));
   // The branch dialog: open for a new decision after a step, or for a decision to edit.
   const [decisionDialog, setDecisionDialog] = useState<BpmnDecisionRequest | null>(null);
   const [decisionError, setDecisionError] = useState<string | null>(null);
@@ -452,7 +458,7 @@ export function BpmnDiagramPanel({
     if (busy.current || typing.current) return false;
     const base = canvasVersion.current;
     busy.current = true;
-    setWorking(true);
+    editStarted();
     setStatus({ kind: "saving" });
     setChangedElsewhere(false);
     modelerRef.current?.refreshOps();
@@ -515,7 +521,7 @@ export function BpmnDiagramPanel({
       return false;
     } finally {
       busy.current = false;
-      setWorking(false);
+      editEnded();
       modelerRef.current?.refreshOps();
       flushPending();
     }
@@ -611,7 +617,7 @@ export function BpmnDiagramPanel({
   async function resetAllLayout(): Promise<void> {
     if (busy.current || typing.current || !opsContext()) return;
     busy.current = true;
-    setWorking(true);
+    editStarted();
     setStatus({ kind: "saving" });
     modelerRef.current?.refreshOps();
     try {
@@ -627,7 +633,7 @@ export function BpmnDiagramPanel({
       await revert();
     } finally {
       busy.current = false;
-      setWorking(false);
+      editEnded();
       modelerRef.current?.refreshOps();
       flushPending();
     }
