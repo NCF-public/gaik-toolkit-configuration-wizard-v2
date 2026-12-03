@@ -179,6 +179,22 @@ export function recordsLayout(shown: Extract<ShownValue, { kind: "records" }>): 
 export type GroundingFlag = { field: string; value: ShownValue; reason: string };
 
 /**
+ * Whether the grounding check gave no verdict: the judge's answer could not be
+ * read (gaik's `judge_error`, or a panel's `judge_errors`), so a failed check
+ * with no values named is a check not done, not values found invented.
+ */
+export function groundingNotRead(validation: unknown): boolean {
+  if (!isObject(validation) || validation.passed) return false;
+  const one = validation.judge_error;
+  const many = validation.judge_errors;
+  return (
+    (typeof one === "string" && one.trim() !== "") ||
+    (Array.isArray(many) && many.length > 0) ||
+    (isObject(many) && Object.keys(many).length > 0)
+  );
+}
+
+/**
  * The values a failed grounding check is about. The generated solution's
  * check writes `hallucination_flags` (field, value, reason) beside `passed`;
  * a check that only says `passed` names none, and the list is empty.
