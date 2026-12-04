@@ -103,6 +103,35 @@ def test_the_proxy_admits_only_approved_users_and_forwards_their_token(
     assert set(secrets.values()) == {f"{name}-signin"}
 
 
+def _csrf_args(args: list[str]) -> dict[str, str]:
+    return dict(a[2:].split("=", 1) for a in args if a.startswith("--cookie-csrf"))
+
+
+def test_a_sign_in_page_left_open_or_a_second_tab_does_not_fail_the_first_try(
+    instance: str, name: str
+) -> None:
+    """With one shared CSRF cookie kept 15 minutes, the first try failed now and then."""
+    stack = one(render("signin-proxy.yaml", instance), "Deployment", f"{name}-signin")
+    mlflow = one(aiops_docs("mlflow-signin.yaml"), "Deployment", "mlflow-signin")
+    for deployment in (stack, mlflow):
+        args = _csrf_args(deployment["spec"]["template"]["spec"]["containers"][0]["args"])
+        assert args["cookie-csrf-per-request"] == "true"
+        # A limit keeps many started sign-ins from growing the request headers.
+        assert 1 <= int(args["cookie-csrf-per-request-limit"]) <= 20
+        # Longer than Keycloak's login form (30 minutes by default) plus a second factor.
+        assert args["cookie-csrf-expire"].endswith("m")
+        assert int(args["cookie-csrf-expire"][:-1]) >= 45
+
+
+def test_grafanas_sign_in_state_outlasts_a_sign_in_page_left_open() -> None:
+    """Grafana keeps its sign-in state 10 minutes by default; the first try failed after that."""
+    patch = aiops_docs("patch-grafana-oidc.yaml")[0]
+    env = {
+        e["name"]: e.get("value") for e in patch["spec"]["template"]["spec"]["containers"][0]["env"]
+    }
+    assert int(env["GF_AUTH_OAUTH_STATE_COOKIE_MAX_AGE"]) >= 45 * 60
+
+
 def test_the_proxy_waits_as_long_as_the_route_for_a_streamed_reply(
     instance: str, name: str
 ) -> None:

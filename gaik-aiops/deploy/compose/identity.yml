@@ -21,6 +21,7 @@ services:
       GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: ${GRAFANA_OIDC_SECRET:-grafana-local-only}
       GF_AUTH_GENERIC_OAUTH_SCOPES: openid profile email
       GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+      GF_AUTH_OAUTH_STATE_COOKIE_MAX_AGE: "3600"
       # The browser talks to localhost:8180; Grafana itself reaches Keycloak on the compose network.
       GF_AUTH_GENERIC_OAUTH_AUTH_URL: http://localhost:8180/realms/gaik/protocol/openid-connect/auth
       GF_AUTH_GENERIC_OAUTH_TOKEN_URL: http://keycloak:8180/realms/gaik/protocol/openid-connect/token
