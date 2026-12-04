@@ -1722,3 +1722,33 @@ def test_a_request_that_changes_no_gate_keeps_its_routes_name(client, spans):
     assert renamed.status_code == 200
     root = _request_root(spans, "PATCH /sessions/{session_id}")
     assert root.attributes["gaik.step"] == "Session details saved"
+
+
+@requires_postgres
+def test_a_chat_turn_without_its_text_says_the_text_is_not_stored(client, monkeypatch, spans):
+    _fake_reply(monkeypatch)
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+
+    _chat(client, "step-user", "Salainen liiketoimintaongelma", aiops_recording="stored")
+
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert root.attributes["gaik.step"] == "Chat message, text not stored"
+    assert "mlflow.spanInputs" not in root.attributes
+
+
+@requires_postgres
+def test_a_chat_turn_with_its_text_keeps_the_text_and_the_plain_name(client, monkeypatch, spans):
+    _fake_reply(monkeypatch)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+
+    _chat(
+        client,
+        "step-user",
+        "Salainen liiketoimintaongelma",
+        aiops_recording="stored",
+        aiops_notice_version=2,
+    )
+
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert root.attributes["gaik.step"] == "Chat message"
+    assert "Salainen" in root.attributes["mlflow.spanInputs"]
