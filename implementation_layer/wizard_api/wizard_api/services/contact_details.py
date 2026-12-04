@@ -33,7 +33,8 @@ This is a filter for what people type by habit, not a guarantee. It misses
   (``555 123 4567``, ``358401234567``);
 - a phone number with a letter right after it (``0401234567e``), and a landline
   number glued to a word with a hyphen or a slash (``puh/091234567``; a mobile
-  number written so is removed);
+  number written so is removed, and so is a landline number glued to a phone
+  number that was removed);
 - an address written around it ("matti at example dot fi");
 - an identity code with a mistyped character (``131052-308X``), one written with
   spaces (``131052 - 308T``) or without its sign (``131052308T``), one with a
@@ -156,7 +157,7 @@ def remove_contact_details(text: str) -> str:
             end = found.end()
         else:
             end = start
-            before = _standing_before(text, start, after_marker=start == removed_to)
+            before = _standing_before(text, start, removed_to)
             if before != "word":
                 end = _phone_number_end(text, start)
                 if before == "glue" and not _is_mobile_number(text[start:end]):
@@ -198,20 +199,29 @@ def _check_character_fits(code: re.Match[str]) -> bool:
     return code["check"].upper() == right
 
 
-def _standing_before(text: str, start: int, *, after_marker: bool) -> str:
+def _standing_before(text: str, start: int, removed_to: int) -> str:
     """What stands right before a number that starts at ``start``.
+
+    ``removed_to`` is where the phone number removed last ended. What stood there is
+    a marker now and no word, so a second run reads the text as this one does.
 
     ``"word"``: the number is inside a word or a number, or is an identifier's own
     (#0045001234), and is no phone number. ``"glue"``: it is glued to a word with a
     hyphen or a slash, where an identifier's number stands (PO-0045001234,
     .../orders/0045001234). ``""``: nothing that says anything.
     """
-    before = "" if start == 0 or after_marker else text[start - 1]
+    before = "" if start in (0, removed_to) else text[start - 1]
     if text[start] == "+":
         return "word" if before == "+" else ""
     if before.isalnum() or before in ("_", "+", "#"):
         return "word"
-    if before in ("-", "_", "/") and start >= 2 and _is_word(text[start - 2]):
+    glued_to_marker = start - 1 == removed_to
+    if (
+        before in ("-", "_", "/")
+        and start >= 2
+        and _is_word(text[start - 2])
+        and not glued_to_marker
+    ):
         return "glue"
     return ""
 
