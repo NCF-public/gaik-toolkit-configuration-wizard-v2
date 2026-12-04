@@ -40,7 +40,7 @@ Before setting up, please install:
 1. **Claude Desktop** — Download from [claude.ai/download](https://claude.ai/download)
 2. **Python 3.11+** — Download from [python.org](https://www.python.org/downloads/)
    - During installation, check **"Add Python to PATH"**
-3. **Node.js** — Download from [nodejs.org](https://nodejs.org/)
+3. **Node.js 24 or later** — Download from [nodejs.org](https://nodejs.org/)
 4. **OpenAI API Key** (for audio transcription) — Get from [platform.openai.com/api-keys](https://platform.openai.com/api-keys)
 
 ---
@@ -79,8 +79,8 @@ The script will create a configuration file. You need to copy it to Claude Deskt
 **Step 4: Install the Skill**
 
 1. Open Claude Desktop
-2. Open **Customize** → **Skills**
-3. Click **Add** → **Upload skill**
+2. Open **Plugins** in the sidebar (formerly **Customize** → **Skills**)
+3. Choose **Upload a skill**
 4. Select the `report-writing.zip` file (created by the setup script)
 
 ✅ **Setup complete!** You're ready to use the skill.
@@ -96,7 +96,7 @@ If you prefer to set things up yourself:
 Open Command Prompt and run:
 ```
 python -m venv transcription-MCP\.venv
-transcription-MCP\.venv\Scripts\python.exe -m pip install mcp==1.30.0 "gaik[transcriber]==0.12.0" python-dotenv==1.2.4
+transcription-MCP\.venv\Scripts\python.exe -m pip install mcp==1.30.0 "gaik[transcriber]==0.13.0" python-dotenv==1.2.4
 ```
 
 **Step 2: Configure API Key**
@@ -148,7 +148,7 @@ The folder must not be a whole drive, your whole user folder or a folder that ho
 **Step 4: Install the Skill**
 
 1. Zip `SKILL.md`, `EVALUATION.md` and the `reference` folder
-2. Open Claude Desktop → Customize → Skills → Add → Upload skill
+2. Open Claude Desktop → **Plugins** → **Upload a skill** (formerly **Customize** → **Skills**)
 3. Upload the zip file
 
 **Step 5: Restart Claude Desktop**
@@ -318,7 +318,7 @@ The skill automatically detects what sections to include based on your content:
 
 ### Claude doesn't recognize the skill
 
-- Go to Customize → Skills and verify the skill is listed
+- Open **Plugins**, filter the list to skills and check that the skill is listed
 - Try removing and re-adding the skill
 - Restart Claude Desktop
 
@@ -399,7 +399,7 @@ report-writing/
 
 ### Dependencies
 
-- **Python packages:** `mcp==1.30.0`, `gaik[transcriber]==0.12.0`, `python-dotenv==1.2.4`
-- **Node.js packages:** `@modelcontextprotocol/server-filesystem@2026.8.31`, installed with
+- **Python packages:** `mcp==1.30.0`, `gaik[transcriber]==0.13.0`, `python-dotenv==1.2.4`
+- **Node.js packages:** `@modelcontextprotocol/server-filesystem@2.4.1` (needs Node.js 24 or later), installed with
   `npm ci` from `filesystem-MCP/package-lock.json` (pinned versions and integrity hashes)
 - **External APIs:** OpenAI Whisper API (for audio transcription)

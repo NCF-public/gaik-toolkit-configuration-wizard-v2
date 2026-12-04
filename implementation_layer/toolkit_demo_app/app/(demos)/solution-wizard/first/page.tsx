@@ -26,6 +26,9 @@ import { PageTransition } from "@/components/demo/page-transition";
 import { WizardFileBrowser } from "@/components/demo/wizard-file-browser";
 import { WizardHelpDialog } from "@/components/demo/wizard-help-dialog";
 import { WizardStartScreen } from "@/components/demo/wizard-start-screen";
+import { useRunAccess } from "@/components/run-access";
+import { UploadReminder } from "@/components/upload-reminder";
+import { runBlockedLabel } from "@/lib/run-refusal";
 import { deriveWizardStage, WizardProgress } from "@/components/demo/wizard-progress";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,7 +42,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { apiFetch } from "@/lib/api-client";
+import { apiFetch, RateLimitError } from "@/lib/api-client";
 import { processSSEStream, type SSEEvent } from "@/lib/sse";
 import type { FileUIPart } from "ai";
 import {
@@ -101,8 +104,9 @@ function friendlyActivity(name: string, summary: string): string {
   return "Working…";
 }
 
-const MAX_ATTACHMENTS = 5;
+const MAX_ATTACHMENTS = 8;
 const MAX_ATTACHMENT_MB = 10;
+const MAX_MESSAGE_CHARS = 20_000;
 
 /** The decoded size of a base64 data URL, in bytes. */
 function dataUrlBytes(url: string): number {
@@ -187,6 +191,12 @@ export default function SolutionWizardPage() {
   // Surfaced on the start screen with a retry, so a failed bootstrap does not
   // leave the user staring at a skeleton that never resolves.
   const [startError, setStartError] = useState<string | null>(null);
+  // A visitor who cannot run demos sees the start screen without a session:
+  // the access notice above already says why, so no start request and no error.
+  const { blocked: runBlocked, loggedIn, reason } = useRunAccess();
+  const blockedLabel = runBlocked
+    ? runBlockedLabel(reason ?? (loggedIn ? "approval" : "sign-in"))
+    : null;
 
   const sessionRef = useRef<string | null>(null);
   const streamRef = useRef("");
@@ -331,10 +341,10 @@ export default function SolutionWizardPage() {
 
   // Start a session on mount (guard against React strict-mode double-invoke).
   useEffect(() => {
-    if (startedRef.current) return;
+    if (startedRef.current || runBlocked) return;
     startedRef.current = true;
     void startSession();
-  }, [startSession]);
+  }, [startSession, runBlocked]);
 
   // End the session when leaving the page.
   useEffect(() => {
@@ -409,8 +419,13 @@ export default function SolutionWizardPage() {
         }
         await consumeTurn(res, gen);
       } catch (err) {
-        if (genRef.current === gen)
-          toast.error(err instanceof Error ? err.message : "Message failed");
+        if (genRef.current !== gen) return;
+        if (err instanceof RateLimitError) {
+          // apiFetch said why. Refused before the wizard, as above.
+          setMessages((prev) => prev.filter((m) => m.id !== messageId));
+          return;
+        }
+        toast.error(err instanceof Error ? err.message : "Message failed");
       } finally {
         if (genRef.current === gen) setBusy(false);
       }
@@ -456,37 +471,50 @@ export default function SolutionWizardPage() {
   const stage = deriveWizardStage(files);
 
   // One composer instance, rendered either centered on the start screen or
-  // pinned under the conversation.
+  // pinned under the conversation. It takes attachments, so the upload
+  // reminder sits under it, outside the form.
   const composer = (
-    <PromptInput
-      accept=".txt,.md,.docx,.pdf,.csv,.xlsx,.jpg,.jpeg,.png,.webp,.tiff,.gif,.mp3,.mp4,.wav,.m4a,.ogg,.webm,.flac"
-      multiple
-      onSubmit={({ text, files: attached }) => {
-        if (text || attached.length > 0) void sendMessage(text, attached);
-      }}
-    >
-      <AttachedFileChips />
-      <PromptInputBody>
-        <PromptInputTextarea
-          className="min-h-11"
-          placeholder={
-            !sessionId
-              ? "Connecting to the wizard…"
-              : hasConversation
-                ? "Reply to the wizard…"
-                : "Describe your use case…"
-          }
-          disabled={!sessionId || busy}
-        />
-      </PromptInputBody>
-      <PromptInputFooter>
-        <AttachButton disabled={!sessionId || busy} />
-        <PromptInputSubmit
-          status={busy ? "streaming" : "ready"}
-          disabled={!sessionId || busy}
-        />
-      </PromptInputFooter>
-    </PromptInput>
+    <>
+      <PromptInput
+        accept=".txt,.md,.docx,.pdf,.csv,.xlsx,.jpg,.jpeg,.png,.webp,.tiff,.gif,.mp3,.mp4,.wav,.m4a,.ogg,.webm,.flac"
+        multiple
+        onError={({ code }) =>
+          toast.error(
+            code === "accept"
+              ? "This file type is not accepted."
+              : "The file could not be attached.",
+          )
+        }
+        onSubmit={({ text, files: attached }) => {
+          if (text || attached.length > 0) void sendMessage(text, attached);
+        }}
+      >
+        <AttachedFileChips />
+        <PromptInputBody>
+          <PromptInputTextarea
+            className="min-h-11"
+            maxLength={MAX_MESSAGE_CHARS}
+            placeholder={
+              blockedLabel ??
+              (!sessionId
+                ? "Connecting to the wizard…"
+                : hasConversation
+                  ? "Reply to the wizard…"
+                  : "Describe your use case…")
+            }
+            disabled={!sessionId || busy}
+          />
+        </PromptInputBody>
+        <PromptInputFooter>
+          <AttachButton disabled={!sessionId || busy} />
+          <PromptInputSubmit
+            status={busy ? "streaming" : "ready"}
+            disabled={!sessionId || busy}
+          />
+        </PromptInputFooter>
+      </PromptInput>
+      <UploadReminder className="px-1" />
+    </>
   );
 
   return (
@@ -562,7 +590,7 @@ export default function SolutionWizardPage() {
             startedRef.current = false;
             void startSession().then(() => { startedRef.current = true; });
           }}
-          disabled={busy}
+          disabled={busy || runBlocked}
         >
           <RotateCcw className="mr-1 h-4 w-4" />
           Restart
@@ -584,7 +612,7 @@ export default function SolutionWizardPage() {
           {!hasConversation ? (
             <div className="flex min-h-0 flex-1 rounded-xl border bg-white">
               <WizardStartScreen
-                connecting={!sessionId || busy}
+                connecting={!runBlocked && (!sessionId || busy)}
                 disabled={!sessionId || busy}
                 error={startError}
                 onRetry={() => {

@@ -11,6 +11,7 @@ import time
 from typing import Any, Literal
 
 from gaik.software_components.env_file import load_env_file
+from gaik.software_components.image_metadata import strip_image_metadata
 from gaik.software_components.llm import create_llm_client, get_llm_config, resolve_provider
 from gaik.software_components.llm.parameters import normalize_chat_kwargs
 from gaik.software_components.source_material import SourceMaterial
@@ -319,6 +320,9 @@ class LLMJudge:
         system_prompt: str,
     ) -> tuple[str, int, int]:
         """Route to the right ``_call_*`` for ``self.model_provider``."""
+        # Every path sends the pages without the text their files carry besides
+        # the pixels (image_metadata): a caller may pass a photo or a scan.
+        source_pages = [strip_image_metadata(page, strict=True)[0] for page in source_pages]
         if self.config is not None:
             return self._call_shared(user_prompt, system_prompt, source_pages)
         provider_call = {
@@ -524,8 +528,8 @@ class LLMJudge:
 def _vertex_provider(judge: Any) -> Any:
     """The judge's :class:`GoogleProvider` for the current Vertex AI settings.
 
-    The EU multi-region unless ``GOOGLE_VERTEXAI_LOCATION`` is set, and the global
-    endpoint for a model the EU does not serve or while the EU does not answer.
+    The EU multi-region unless ``GOOGLE_VERTEXAI_LOCATION`` is set. Requests stay
+    there unless ``GOOGLE_CLOUD_LOCATION_FALLBACK`` names a fallback location.
     The provider is built once per project and location and kept on the judge, so
     its clients are not built again for each call; what the EU was found not to
     serve is shared by every provider in the process. Threads that share a judge
