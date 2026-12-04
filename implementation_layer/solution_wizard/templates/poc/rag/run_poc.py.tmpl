@@ -27,6 +27,7 @@ from dotenv import load_dotenv
 # Only the PoC's own .env, never one from a parent folder.
 load_dotenv(Path(__file__).parent / ".env")
 
+from gaik.software_components.llm import ContentBlockedError  # noqa: E402
 from gaik.software_modules.RAG_workflow import RAGWorkflow  # noqa: E402
 sys.path.insert(0, str(Path(__file__).parent))
 from input_bundle import uploaded_names  # noqa: E402
@@ -329,7 +330,21 @@ def main() -> None:
         session_results = []
 
         def ask(query: str, show: bool) -> None:
-            result = workflow.ask(query, stream=False)
+            try:
+                result = workflow.ask(query, stream=False)
+            except ContentBlockedError as exc:
+                # A filtered or declined reply is this question's result: the other
+                # questions are still asked, and the answers before it are saved.
+                if exc.reason == "content_filter":
+                    note = "the model provider's content filter blocked the question or its answer"
+                else:
+                    note = "the model declined to answer"
+                answer = f"No answer: {note}."
+                print(f"\nAnswer: {answer}")
+                session_results.append(
+                    {"query": query, "answer": answer, "blocked": exc.reason, "citations": []}
+                )
+                return
             answer = getattr(result, "answer", str(result))
             if show:
                 print(f"\nAnswer: {answer}")

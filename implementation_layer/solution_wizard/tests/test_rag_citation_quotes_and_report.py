@@ -53,6 +53,10 @@ _STUBS = {
         "    config = {'provider': provider, **settings}\n"
         "    config.setdefault('embedding_model', 'stub-embedding')\n"
         "    return config\n"
+        "\n"
+        "\n"
+        "class ContentBlockedError(RuntimeError):\n"
+        "    pass\n"
     ),
     "gaik/software_components/llm/providers.py": "def resolve_provider(name):\n    return name\n",
     "gaik/software_modules/__init__.py": "",
