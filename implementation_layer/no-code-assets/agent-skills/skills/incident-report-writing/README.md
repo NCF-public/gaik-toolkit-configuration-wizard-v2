@@ -68,7 +68,7 @@ Before setting up, please install:
 **Step 4: Install the Skill**
 
 1. Open Claude Desktop
-2. **Customize** → **Skills** → **Add** → **Upload skill**
+2. Open **Plugins** in the sidebar (formerly **Customize** → **Skills**) and choose **Upload a skill**
 3. Upload `incident-report-writing.zip` (created by setup script)
 
 ✅ **Setup complete!**
@@ -243,7 +243,7 @@ If you prefer manual configuration:
 **Install Dependencies:**
 ```bash
 python -m venv transcription-MCP\.venv
-transcription-MCP\.venv\Scripts\python.exe -m pip install mcp==1.30.0 "gaik[transcriber]==0.12.0" python-dotenv==1.2.4
+transcription-MCP\.venv\Scripts\python.exe -m pip install mcp==1.30.0 "gaik[transcriber]==0.13.0" python-dotenv==1.2.4
 ```
 
 **Configure API Key:**
@@ -282,7 +282,7 @@ The folder must not be a whole drive, your whole user folder or a folder that ho
 
 **Install Skill:**
 1. Zip `SKILL.md`
-2. Upload to Claude Desktop: Customize → Skills → Add → Upload skill
+2. Upload it in Claude Desktop: **Plugins** → **Upload a skill** (formerly **Customize** → **Skills**)
 
 ---
 
@@ -311,7 +311,7 @@ incident-report-writing/
 
 ### Dependencies
 
-- **Python packages:** `mcp==1.30.0`, `gaik[transcriber]==0.12.0`, `python-dotenv==1.2.4`
+- **Python packages:** `mcp==1.30.0`, `gaik[transcriber]==0.13.0`, `python-dotenv==1.2.4`
 - **External APIs:** OpenAI or Azure OpenAI transcription (`gpt-4o-transcribe` by default)
 
 ### Anti-Hallucination Design

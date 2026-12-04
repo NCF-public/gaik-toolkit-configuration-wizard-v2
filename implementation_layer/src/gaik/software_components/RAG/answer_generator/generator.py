@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import re
-import time
 from collections.abc import Iterable
 
-from openai import APIError, APITimeoutError, RateLimitError
 
 try:
     from langchain_core.documents import Document
@@ -15,8 +13,10 @@ except ImportError:
 
 from gaik.software_components.config import get_openai_config
 from gaik.software_components.llm.base import ProviderClient
+from gaik.software_components.llm.blocked import checked_openai
 from gaik.software_components.llm.factory import build_compat_client
 from gaik.software_components.llm.parameters import normalize_chat_kwargs
+from gaik.software_components.llm.retries import with_retries
 from gaik.software_components.source_material import (
     SourceMaterial,
     with_source_material_instruction,
@@ -83,16 +83,6 @@ def _validate_custom_prompt(prompt: str) -> None:
     missing = sorted({"{query}", "{context}"} - found)
     if missing:
         raise ValueError(f"Custom prompt is missing required placeholder(s): {', '.join(missing)}.")
-
-
-def _with_retries(call, *, tries: int = 4):
-    for attempt in range(tries):
-        try:
-            return call()
-        except (RateLimitError, APITimeoutError, APIError):
-            if attempt == tries - 1:
-                raise
-            time.sleep(2**attempt)
 
 
 class AnswerGenerator:
@@ -188,13 +178,13 @@ class AnswerGenerator:
         self, messages: list[dict], query: str, *, resolver: CitationResolver | None = None
     ) -> str:
         if isinstance(self.client, ProviderClient):
-            result = _with_retries(
+            result = with_retries(
                 lambda: self.client.chat(messages=messages, model=self.model, temperature=0.0)
             )
             answer = result.text or ""
         else:
-            response = _with_retries(
-                lambda: self.client.chat.completions.create(
+            response = with_retries(
+                lambda: checked_openai(self.client).chat.completions.create(
                     model=self.model,
                     messages=messages,
                     **normalize_chat_kwargs(self.model, {"temperature": 0.0}, config=self.config),
@@ -264,8 +254,8 @@ class AnswerGenerator:
                     if delta:
                         yield delta
             else:
-                response = _with_retries(
-                    lambda: self.client.chat.completions.create(
+                response = with_retries(
+                    lambda: checked_openai(self.client).chat.completions.create(
                         model=self.model,
                         messages=messages,
                         **normalize_chat_kwargs(

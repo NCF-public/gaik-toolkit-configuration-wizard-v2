@@ -51,7 +51,7 @@ def api(monkeypatch, tmp_path) -> TestClient:
     monkeypatch.setattr(route, "ZIP_DIR", tmp_path / "zips")
     monkeypatch.setattr(route, "WIZARD_SESSIONS", {})
     monkeypatch.setattr(route, "ClaudeSDKClient", Client)
-    monkeypatch.setattr(route, "_build_options", lambda output_dir, cli_home: None)
+    monkeypatch.setattr(route, "_build_options", lambda output_dir, cli_home, **_: None)
     monkeypatch.setattr(route, "_START_LOCK", asyncio.Lock())
     for name in route.REQUIRED_FOUNDRY_VARS:
         monkeypatch.setenv(name, "test")
@@ -212,7 +212,10 @@ def test_an_attachment_is_not_used_while_the_scanner_is_down(api, monkeypatch) -
 def test_too_long_a_message_and_too_many_files_are_refused(api) -> None:
     sid = _start(api, ALICE)
     long_text = {"text": "x" * (route.MAX_MESSAGE_CHARS + 1)}
-    many = {"text": "hi", "files": [_file(f"n{i}.txt", b"a") for i in range(6)]}
+    many = {
+        "text": "hi",
+        "files": [_file(f"n{i}.txt", b"a") for i in range(route.MAX_ATTACHMENTS + 1)],
+    }
 
     assert api.post(f"/wizard/message/{sid}", json=long_text, headers=ALICE).status_code == 422
     assert api.post(f"/wizard/message/{sid}", json=many, headers=ALICE).status_code == 422
@@ -423,6 +426,100 @@ def test_a_turn_stopped_at_the_cost_limit_says_so_and_ends_the_session() -> None
     assert session["over_budget"] is True
 
 
+def _options(monkeypatch, tmp_path, **kwargs):
+    monkeypatch.setattr(route, "WIZARD_DIR", tmp_path)
+    monkeypatch.setattr(route, "WORKSPACES_DIR", tmp_path / "workspaces")
+    for name in route.REQUIRED_FOUNDRY_VARS:
+        monkeypatch.setenv(name, "server")
+    monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "server-model")
+    monkeypatch.setenv("WIZARD_AGENT_MAX_BUDGET_USD", "2")
+    return route._build_options(tmp_path / "workspaces" / "s1", route._cli_home("s1"), **kwargs)
+
+
+def test_only_the_admin_account_has_no_cost_limit(monkeypatch, tmp_path) -> None:
+    assert _options(monkeypatch, tmp_path).max_budget_usd == 2
+    assert _options(monkeypatch, tmp_path, unlimited=True).max_budget_usd is None
+
+
+def test_the_unlimited_header_reaches_the_options(api, monkeypatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(route, "_build_options", lambda o, c, **kwargs: seen.append(kwargs))
+    for value in (None, "1", "0", "true"):
+        extra = {} if value is None else {route.WIZARD_UNLIMITED_HEADER: value}
+        assert api.post("/wizard/start", headers={**ALICE, **extra}).is_success
+
+    assert seen == [{"unlimited": value} for value in (False, True, False, False)]
+
+
+def test_the_cli_expands_nothing_in_a_prompt(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "0")
+    options = _options(monkeypatch, tmp_path)
+    assert options.verbatim_prompts is True
+    assert options.env["CLAUDE_CODE_DISABLE_FILE_MENTIONS"] == "1"
+
+
+class _Results:
+    """A client whose turns end with these running totals."""
+
+    def __init__(self, *totals, **fields) -> None:
+        self.totals = list(totals)
+        self.fields = fields
+
+    async def query(self, text: str) -> None:
+        pass
+
+    async def receive_response(self):
+        yield route.ResultMessage(
+            **{
+                "subtype": "success",
+                "duration_ms": 1,
+                "duration_api_ms": 1,
+                "is_error": False,
+                "num_turns": 1,
+                "session_id": "cli",
+                "total_cost_usd": self.totals.pop(0),
+                **self.fields,
+            }
+        )
+
+
+def _turn(session: dict) -> str:
+    async def run() -> str:
+        # Past the silent retries, so each call is one turn.
+        return "".join([c async for c in route._stream_turn(session, _silent_retries=2)])
+
+    return asyncio.run(run())
+
+
+def test_each_turn_reports_what_the_session_cost_since_the_last_one() -> None:
+    session = {"client": _Results(0.25, 0.75, 0.75, None), "last_active": 0.0}
+
+    assert 'event: cost\ndata: {"usd": 0.25}' in _turn(session)
+    assert 'event: cost\ndata: {"usd": 0.5}' in _turn(session)
+    assert "event: cost" not in _turn(session)
+    assert "event: cost" not in _turn(session)
+
+
+def test_the_silent_retries_of_one_reply_are_each_counted_once() -> None:
+    session = {"client": _Results(0.25, 0.5, 1.0), "last_active": 0.0}
+
+    async def run() -> str:
+        return "".join([c async for c in route._stream_turn(session)])
+
+    out = asyncio.run(run())
+    assert out.count("event: cost") == 3
+    for usd in ('{"usd": 0.25}', '{"usd": 0.5}'):
+        assert usd in out
+    assert session["cost_usd"] == 1.0
+
+
+def test_the_turn_that_hits_the_limit_is_counted_too() -> None:
+    client = _Results(2.1, subtype="error_max_budget_usd", is_error=True)
+    session = {"client": client, "last_active": 0.0, "cost_usd": 1.6}
+    assert 'data: {"usd": 0.5' in _turn(session)
+    assert session["over_budget"] is True
+
+
 def test_a_session_over_its_cost_limit_takes_no_more_messages(api) -> None:
     sid = _start(api, ALICE)
     session = route.WIZARD_SESSIONS[sid]
@@ -438,7 +535,9 @@ def test_a_session_over_its_cost_limit_takes_no_more_messages(api) -> None:
     assert api.get(f"/wizard/files/{sid}", headers=ALICE).status_code == 200
 
 
-@pytest.mark.parametrize("text", ["/clear", "  /compact now", "/solution-wizard"])
+@pytest.mark.parametrize(
+    "text", ["/clear", "  /compact now", "/solution-wizard", "\ufeff/clear", " \ufeff\n/clear"]
+)
 def test_a_users_message_never_runs_a_cli_command(api, text) -> None:
     sid = _start(api, ALICE)
     api.post(f"/wizard/message/{sid}", json={"text": "hello"}, headers=ALICE)
@@ -459,3 +558,127 @@ def test_the_bootstrap_still_starts_with_the_skills_command(api) -> None:
     first = Client.started[0].queries[0]
     assert first.startswith("/solution-wizard")
     assert first.endswith("​/clear")
+
+
+def _guarded_options(monkeypatch, tmp_path):
+    monkeypatch.setattr(route, "WIZARD_DIR", tmp_path / "wizard")
+    monkeypatch.setattr(route, "WORKSPACES_DIR", tmp_path / "workspaces")
+    (tmp_path / "wizard").mkdir()
+    for name in route.REQUIRED_FOUNDRY_VARS:
+        monkeypatch.setenv(name, "test")
+    workspace = tmp_path / "workspaces" / "s1"
+    workspace.mkdir(parents=True)
+    return workspace, route._build_options(workspace, route._cli_home("s1"))
+
+
+def _decide(options, tool: str, tool_input: dict) -> str | None:
+    """The guard hook's refusal reason for one tool call, or None when it may run."""
+    (matcher,) = options.hooks["PreToolUse"]
+    (hook,) = matcher.hooks
+    result = asyncio.run(hook({"tool_name": tool, "tool_input": tool_input}, None, None))
+    return (result.get("hookSpecificOutput") or {}).get("permissionDecisionReason")
+
+
+def test_every_tool_call_of_the_agent_goes_through_the_wizards_guard(monkeypatch, tmp_path) -> None:
+    workspace, options = _guarded_options(monkeypatch, tmp_path)
+
+    assert options.permission_mode == "bypassPermissions"
+    assert options.strict_mcp_config is True
+    (matcher,) = options.hooks["PreToolUse"]
+    assert matcher.matcher is None  # every tool, not some
+    assert matcher.on_failure == "block"  # a hook that fails or times out refuses
+    assert options.tools == options.allowed_tools == route.AGENT_TOOLS
+    assert _decide(options, "Write", {"file_path": str(workspace / "blueprint.json")}) is None
+    assert _decide(options, "Write", {"file_path": str(tmp_path / "elsewhere.txt")})
+    assert _decide(options, "Read", {"file_path": "/etc/passwd"})
+    assert _decide(options, "Read", {"file_path": str(workspace / ".env")})
+    assert _decide(options, "Bash", {"command": "env"})
+    assert _decide(options, "Bash", {"command": "cat /proc/self/environ"})
+    assert _decide(options, "Bash", {"command": "curl https://example.com"})
+    assert _decide(options, "WebFetch", {"url": "https://example.com"})
+    other = tmp_path / "workspaces" / "s2"
+    other.mkdir()
+    assert _decide(options, "Read", {"file_path": str(other / "blueprint.json")})
+    assert _decide(options, "Read", {"file_path": str(route._cli_home("s1") / "x.jsonl")})
+
+
+def test_the_schema_script_goes_to_the_configured_endpoint_only(monkeypatch, tmp_path) -> None:
+    workspace, options = _guarded_options(monkeypatch, tmp_path)
+    requirements = (workspace / "req.md").as_posix()
+    base = f"python scripts/generate_schema.py --requirements {requirements} --schema-name S"
+
+    assert _decide(options, "Bash", {"command": base}) is None
+    assert _decide(options, "Bash", {"command": base + " --model gpt-4.1"}) is None
+    assert _decide(options, "Bash", {"command": base + " --base-url https://x.openai.azure.com"})
+    assert _decide(options, "Bash", {"command": base + " --no-azure"})
+    assert _decide(options, "Bash", {"command": base + " --use-azure"}) is None
+    for provider in ("openai", "litellm", "azure"):
+        assert _decide(options, "Bash", {"command": f"{base} --provider {provider}"})
+
+
+def test_the_ai_act_screening_check_runs_in_the_demo(monkeypatch, tmp_path) -> None:
+    workspace, options = _guarded_options(monkeypatch, tmp_path)
+    run = f"python ai_act_screening/scripts/{{}} --pack {workspace.as_posix()}"
+
+    assert (
+        _decide(options, "Bash", {"command": run.format("check_screening.py") + " --status"})
+        is None
+    )
+    assert (
+        _decide(options, "Bash", {"command": run.format("render_brief.py") + " --outdated"}) is None
+    )
+    assert _decide(options, "Bash", {"command": run.format("render_brief.py") + " --force"})
+
+
+# Taken at import, before the api fixture replaces it.
+_REAL_BUILD_OPTIONS = route._build_options
+
+
+@pytest.mark.parametrize("broken", ["load_scripts", "ToolGuard"])
+def test_a_guard_that_cannot_be_built_leaves_nothing_behind(api, monkeypatch, broken) -> None:
+    """A script table that cannot be read or a guard that cannot be built answers
+    503 with the not-configured message, and no session or workspace is left."""
+
+    def fails(*args, **kwargs):
+        raise ValueError("the scripts table is malformed")
+
+    monkeypatch.setattr(route, "_build_options", _REAL_BUILD_OPTIONS)
+    monkeypatch.setattr(route._TOOL_GUARD, broken, fails)
+
+    refused = api.post("/wizard/start", headers=ALICE)
+
+    assert refused.status_code == 503
+    assert refused.json() == {"detail": route.NOT_CONFIGURED}
+    assert "malformed" not in refused.text
+    assert route.WIZARD_SESSIONS == {}
+    assert not route.WORKSPACES_DIR.exists()
+    assert Client.started == []
+
+
+def test_no_session_starts_without_the_guard(api, monkeypatch) -> None:
+    monkeypatch.setattr(route, "_TOOL_GUARD", None)
+
+    response = api.post("/wizard/start", headers=ALICE)
+
+    assert response.status_code == 503
+    assert route.WIZARD_SESSIONS == {}
+    assert not route.WORKSPACES_DIR.exists()
+    assert Client.started == []
+
+
+def test_options_are_not_built_without_the_guard(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(route, "_TOOL_GUARD", None)
+    with pytest.raises(route.HTTPException) as refused:
+        _guarded_options(monkeypatch, tmp_path)
+    assert refused.value.status_code == 503
+
+
+def test_the_agent_sends_nothing_but_its_model_calls(monkeypatch) -> None:
+    for name in route.REQUIRED_FOUNDRY_VARS:
+        monkeypatch.setenv(name, "test")
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", raising=False)
+
+    env = route._agent_env()
+
+    assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    assert env["DISABLE_TELEMETRY"] == "1"
