@@ -1,10 +1,9 @@
 """Take phone numbers, e-mail addresses and personal identity codes out of text a user typed.
 
-Before the text is stored or logged.
-
-A comment a user writes about a result is kept where more people read it than
-the session itself. What leads straight to a person is replaced by a marker
-first; everything else in the text stays as it was typed.
+This is done before the text is stored or logged. A comment a user writes about
+a result is kept where more people read it than the session itself. What leads
+straight to a person is replaced by a marker first; everything else in the text
+stays as it was typed.
 
 A phone number is a number of seven digits or more that starts with ``+`` or
 with ``0``, written as one run or in groups: ``0401234567``, ``040 123 4567``,
