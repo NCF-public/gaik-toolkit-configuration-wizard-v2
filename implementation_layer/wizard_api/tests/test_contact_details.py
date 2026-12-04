@@ -448,6 +448,24 @@ def test_removing_twice_changes_nothing_more():
     assert remove_contact_details(once) == once
 
 
+@pytest.mark.parametrize(
+    ("text", "cleaned"),
+    [
+        # a landline number glued to a phone number that is removed: no identifier's number
+        ("091234567/091234567", f"{P}/{P}"),
+        ("040 123 4567-09 123 4567", f"{P}-{P}"),
+        ("09-1234567/0045001234", f"{P}/{P}"),
+        ("131052-308T/09-1234567/09 123 4567", f"{ID}/{P}/{P}"),
+        ("matti@example.fi/091234567", f"{E}/{P}"),
+        # glued to a word it stays, also after a removed number
+        ("040 123 4567/puh/091234567", f"{P}/puh/091234567"),
+    ],
+)
+def test_the_first_run_removes_what_a_second_run_would(text, cleaned):
+    assert remove_contact_details(text) == cleaned
+    assert remove_contact_details(cleaned) == cleaned
+
+
 def test_long_runs_of_letters_or_digits_do_not_slow_it_down():
     # Bounded patterns: without the bounds these texts cost their length squared.
     letters = "a" * 200_000
