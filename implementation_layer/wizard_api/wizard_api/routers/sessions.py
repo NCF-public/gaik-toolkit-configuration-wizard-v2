@@ -1330,6 +1330,8 @@ def _gate_span(session, payload: SessionUpdate) -> Iterator[None]:
     if not changes:
         yield
         return
+    # The request's name says it set a gate, in place of the route's own name.
+    telemetry.record_on_request({telemetry.STEP: telemetry.gate_step(changes)})
     # A refused approval is an answer, not a failure of the API: no error status.
     with telemetry.tracer.start_as_current_span(
         "wizard.gate", record_exception=False, set_status_on_exception=False
@@ -1861,6 +1863,9 @@ async def chat(
             said = telemetry.message_attributes(_written_by_user(user_message, payload.written))
             turn_attributes.update(said)
             telemetry.record_on_request(said)
+        elif requester is not None:
+            # No text on this turn: its row in MLflow says so instead of being blank.
+            telemetry.record_on_request({telemetry.STEP: telemetry.CHAT_WITHOUT_TEXT})
         # This request's own database session is not needed while the reply
         # streams: ending its transaction gives its connection back to the
         # pool. Before the turn's task exists, which opens a session of its own.
