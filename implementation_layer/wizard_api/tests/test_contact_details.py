@@ -385,6 +385,10 @@ def test_a_personal_identity_code_is_removed_where_it_stands(text, cleaned):
         "131052-308T1",
         "131052-308Tx",
         "2131052-308T",
+        # another script's digits, in the date and in the individual number
+        "13105\u0662-308T",
+        "131052-30\u0668T",
+        "1\u0663\u0661\u0660\u0665\u0662-\u0663\u0660\u0668T",
     ],
 )
 def test_what_is_not_a_personal_identity_code_is_kept(text):
