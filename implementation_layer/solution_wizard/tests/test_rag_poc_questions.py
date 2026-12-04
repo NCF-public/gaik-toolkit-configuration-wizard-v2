@@ -195,6 +195,21 @@ def test_a_blocked_answer_is_recorded_and_the_other_questions_are_still_answered
     assert all(r["citations"] == [] for r in results)
 
 
+def test_a_single_blocked_question_on_the_command_line_writes_its_result(poc):
+    done = _run(poc, "--query", "A refusal question?")
+
+    assert done.returncode == 0, done.stderr
+    result = json.loads((poc / "output" / "query_result.json").read_text(encoding="utf-8"))
+    assert result == {
+        "query": "A refusal question?",
+        "answer": "No answer: the model declined to answer.",
+        "blocked": "refusal",
+        "citations": [],
+    }
+    # The reason is not the document's content, so the log says it without --verbose.
+    assert "No answer: the model declined to answer." in done.stdout
+
+
 def test_questions_piped_to_the_run_come_before_the_question_files(poc):
     """A piped question was answered before question files existed, and still is."""
     (poc / "sample_input" / "sample_questions.txt").write_text(
