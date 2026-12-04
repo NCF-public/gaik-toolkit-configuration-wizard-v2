@@ -356,6 +356,15 @@ def test_a_personal_identity_code_is_removed(code):
         # next to what else is removed, each with its own marker
         ("Matti\n131052-308T\n040 123 4567\nmatti@example.fi", f"Matti\n{ID}\n{P}\n{E}"),
         ("131052-308T@example.fi", E),  # in an address it goes with the address, domain and all
+        ("131052\u2013308T@example.fi", E),  # also with a dash an address has no place for
+        ("131052\u2013308T@", f"{ID}@"),
+        # right before an address with such a dash: the code whole, then the address
+        ("250609\u2013972M-m.v@example.fi", f"{ID}{E}"),
+        ("131052\u2013308T.matti@example.fi", f"{ID}{E}"),
+        ("hetu 131052\u2014308T_m.v@example.fi", f"hetu {ID}{E}"),
+        ("liite.131052\u2013308T@example.fi", f"liite.{E}"),
+        # a mistyped one there stays as far as the address leaves it
+        ("131052\u2013308X-m.v@example.fi", f"131052\u2013{E}"),
         ("040 123 4567 040123-9200", f"{P} {ID}"),
         ("040123-9200 040 123 4567", f"{ID} {P}"),
         # next to what is kept
