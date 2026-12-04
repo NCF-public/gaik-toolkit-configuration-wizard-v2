@@ -17,7 +17,9 @@ check character, as in ``131052-308T`` or ``010203A9013``, with letters in eithe
 case. A dash that a phone or a word processor makes of the hyphen counts as the
 hyphen. A code is removed only when the check character fits the digits, which
 keeps other numbers of that shape; one such number in 31 fits by chance and is
-removed too.
+removed too. A time stamp in a file's name is such a number (``261203-1203``
+for 3 December 2026 at 12.03). The date is not checked against the calendar,
+so a code for 31 February is removed like any other.
 
 Every other number is kept, because a comment about a result is full of them:
 order numbers, amounts, ranges, counts, references. So are the numbers that
