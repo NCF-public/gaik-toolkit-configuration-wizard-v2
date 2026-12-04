@@ -1640,3 +1640,56 @@ def test_every_step_name_has_the_shape_the_collector_accepts():
 )
 def test_a_gate_change_is_named_by_whether_it_approves(changes, name):
     assert telemetry.gate_step(changes) == name
+
+
+def _stored_session(client, user: str = "step-user", **session) -> tuple[str, dict]:
+    """A session of ``user`` that allowed storing; its id and the user's headers."""
+    headers = {"X-Wizard-User-Id": user}
+    created = client.post(
+        "/sessions",
+        json={"user_id": user, "title": "S", "aiops_recording": "stored", **session},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    return created.json()["id"], headers
+
+
+@requires_postgres
+def test_a_request_of_a_stored_session_is_named_by_what_it_does(client, spans):
+    sid, headers = _stored_session(client)
+
+    client.get(f"/sessions/{sid}", headers=headers)
+    client.get(f"/sessions/{sid}/refinements", headers=headers)
+
+    opened = _request_root(spans, "GET /sessions/{session_id}")
+    assert opened.attributes["gaik.step"] == "Session opened"
+    listed = _request_root(spans, "GET /sessions/{session_id}/refinements")
+    assert listed.attributes["gaik.step"] == "Refinements listed"
+    # A name and nothing else: the row shows no text of anyone's.
+    for root in (opened, listed):
+        assert "mlflow.spanInputs" not in root.attributes
+        assert "mlflow.spanOutputs" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_that_names_no_user_gets_no_step_name(client, monkeypatch, spans):
+    # Like its session id: nobody checked whose request this is.
+    monkeypatch.delenv("WIZARD_REQUIRE_USER_HEADER", raising=False)
+    sid, _ = _stored_session(client)
+
+    assert client.get(f"/sessions/{sid}").status_code == 200
+
+    root = _request_root(spans, "GET /sessions/{session_id}")
+    assert "gaik.session.id" not in root.attributes
+    assert "gaik.step" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_of_another_users_session_gets_no_step_name(client, spans):
+    sid, _ = _stored_session(client)
+
+    refused = client.get(f"/sessions/{sid}", headers={"X-Wizard-User-Id": "someone-else"})
+
+    assert refused.status_code == 404
+    root = _request_root(spans, "GET /sessions/{session_id}")
+    assert "gaik.step" not in root.attributes

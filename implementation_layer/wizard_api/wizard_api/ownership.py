@@ -93,6 +93,9 @@ def session_belongs_to_requester(
     if not stored:
         return
     telemetry.name_session(session_id, stored=True)
+    # What the request does, by its route alone: MLflow's list of the session's
+    # requests shows the name where a request has no text.
+    telemetry.name_step(request.method, getattr(request.scope.get("route"), "path", None))
     telemetry.name_blueprint_version(getattr(session, "active_version", None))
     from wizard_api.services import agent_service
 
