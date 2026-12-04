@@ -71,7 +71,8 @@ _WHOLE_INTERNATIONAL = 11
 # long run of letters before an "@" costs a fixed amount per character, not the run's
 # length. A longer local part loses its last 64 characters with the address.
 # The last part of the domain is letters: next@15.0.3 is a package, not an address.
-_EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?![\d_])")
+_DOMAIN = r"@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?![\d_])"
+_EMAIL = rf"[\w.+-]{{1,64}}{_DOMAIN}"
 
 # A Finnish personal identity code: day, month, year, the century's sign, an individual
 # number and a check character (131052-308T, 010203A9013), letters in either case. The
@@ -82,11 +83,19 @@ _SIGN = r"[-+A-FU-Ya-fu-y\u2010\u2011\u2013\u2014\u2212]"
 # Not inside a word or a number. An underscore next to it is no part of a word here:
 # a code stands so in a file's name (131052-308T_liite.pdf). The digits are 0-9 only,
 # not another script's digits, which \d would take in some places.
-_IDENTITY_CODE = re.compile(
-    rf"(?<![^\W_])(0[1-9]|[12][0-9]|3[01])(0[1-9]|1[0-2])([0-9]{{2}}){_SIGN}([0-9]{{3}})([0-9A-Ya-y])(?![^\W_])"
+_IDENTITY_CODE = (
+    rf"(?<![^\W_])(?P<date>(?:0[1-9]|[12][0-9]|3[01])(?:0[1-9]|1[0-2])[0-9]{{2}}){_SIGN}"
+    r"(?P<number>[0-9]{3})(?P<check>[0-9A-Ya-y])(?![^\W_])"
 )
 # The check character is the nine digits' remainder by 31, looked up here.
 _CHECK_CHARACTERS = "0123456789ABCDEFHJKLMNPRSTUVWXY"
+
+# The next address or identity code, whichever starts first; an address where both start.
+# A code written right before an address with a dash between (131052–308T-m.v@example.fi)
+# is so taken out whole, where the address alone would take the code's end with it.
+_ADDRESS_OR_CODE = re.compile(rf"(?P<address>{_EMAIL})|{_IDENTITY_CODE}")
+# The rest of an address right after a code: the code was the address's own first part.
+_ADDRESS_REST = re.compile(_DOMAIN)
 
 _SPACE = r"[ \u00a0\u2009\u202f]"
 
@@ -136,9 +145,8 @@ def remove_contact_details(text: str) -> str:
     The module's docstring says what counts as a phone number and as an identity
     code, what is kept and what is missed.
     """
-    text = _EMAIL.sub(EMAIL_REMOVED, text)
     # Before the phone numbers: a code that starts with 0 and ends in a digit reads as one.
-    text = _IDENTITY_CODE.sub(_identity_code_marker, text)
+    text = _without_addresses_and_identity_codes(text)
     cleaned: list[str] = []
     done = 0  # how far the text has been copied or replaced
     removed_to = -1  # where the phone number removed last ended
@@ -164,11 +172,30 @@ def remove_contact_details(text: str) -> str:
     return "".join(cleaned)
 
 
-def _identity_code_marker(found: re.Match[str]) -> str:
-    """The marker for a code whose check character is right; anything else as it was typed."""
-    day, month, year, number, check = found.groups()
-    right = _CHECK_CHARACTERS[int(day + month + year + number) % 31]
-    return IDENTITY_CODE_REMOVED if check.upper() == right else found.group()
+def _without_addresses_and_identity_codes(text: str) -> str:
+    """``text`` with each e-mail address and each identity code replaced by its marker."""
+    cleaned: list[str] = []
+    done = 0  # how far the text has been copied or replaced
+    look_from = 0
+    while (found := _ADDRESS_OR_CODE.search(text, look_from)) is not None:
+        marker, end = EMAIL_REMOVED, found.end()
+        if found["address"] is None:
+            if not _check_character_fits(found):
+                look_from = found.start() + 1  # as it was typed; an address may start inside it
+                continue
+            marker = IDENTITY_CODE_REMOVED
+            if (rest := _ADDRESS_REST.match(text, end)) is not None:
+                marker, end = EMAIL_REMOVED, rest.end()
+        cleaned += [text[done : found.start()], marker]
+        done = look_from = end
+    cleaned.append(text[done:])
+    return "".join(cleaned)
+
+
+def _check_character_fits(code: re.Match[str]) -> bool:
+    """Whether an identity code's check character is the one its nine digits give."""
+    right = _CHECK_CHARACTERS[int(code["date"] + code["number"]) % 31]
+    return code["check"].upper() == right
 
 
 def _standing_before(text: str, start: int, *, after_marker: bool) -> str:
