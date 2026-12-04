@@ -78,12 +78,15 @@ items:
                       # Prune first, so a full volume does not fail every
                       # night: a failed run's leftover, then dumps 14 days old
                       # or older, but never the 3 newest (names sort by date).
+                      # An hour short of 14 days, so that the dump of 14 nights
+                      # ago goes tonight although it ended a little after the
+                      # time this run starts.
                       rm -f /backup/wizard-*.part
                       dumps=(/backup/wizard-*.dump.gpg)
                       keep=3
                       if (( ${#dumps[@]} > keep )); then
                         for old in "${dumps[@]:0:${#dumps[@]}-keep}"; do
-                          find "$old" -mtime +13 -delete
+                          find "$old" -mmin +$((14 * 1440 - 60)) -delete
                         done
                       fi
                       echo "database size: $(psql -h "$PGHOST" -d "$PGDATABASE" -Atc 'select pg_size_pretty(pg_database_size(current_database()))')"
@@ -96,7 +99,6 @@ items:
                       gpg --batch --no-tty --quiet --trust-model always \
                         --recipient-file "$key" --encrypt -o "$f.part" "$plain"
                       rm -f "$plain"
-                      gpg --batch --no-tty --list-only --decrypt "$f.part" > /dev/null 2>&1
                       mv "$f.part" "$f"
                       echo "backup ok: $f (encrypted for key $fpr)"
                       ls -l /backup

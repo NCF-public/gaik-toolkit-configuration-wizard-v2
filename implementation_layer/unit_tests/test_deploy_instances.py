@@ -582,7 +582,8 @@ FAKE_OC_BACKUP = """#!/bin/bash
 echo "$*" >> "$FAKE_OC_LOG"
 case "$1" in
     whoami) echo tester ;;
-    get) [ "$2" = secret ] && exit "$FAKE_OC_SECRET_RC" ;;
+    get) [ "$2" = secret ] && exit "$FAKE_OC_SECRET_RC"
+         [ "$2" = job ] && echo "$FAKE_OC_JOB_STATE" ;;
     apply) cat > "$FAKE_OC_LOG.applied.$(date +%s%N)" ;;
     create) [ "$2" = secret ] && cat ;;
 esac
@@ -591,7 +592,7 @@ exit 0
 
 
 def run_with_fake_oc(
-    tmp_path: Path, *args: str, secret_rc: int = 0
+    tmp_path: Path, *args: str, secret_rc: int = 0, job_state: str = "Complete"
 ) -> tuple[subprocess.CompletedProcess, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -611,6 +612,7 @@ def run_with_fake_oc(
             "PATH": f"{bin_dir}:/usr/bin:/bin:{gpg_dir}",
             "FAKE_OC_LOG": str(log),
             "FAKE_OC_SECRET_RC": str(secret_rc),
+            "FAKE_OC_JOB_STATE": job_state,
         },
     )
     return result, log.read_text() if log.exists() else ""
@@ -622,6 +624,31 @@ def test_no_backup_is_installed_without_the_key_secret(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert "wizard-v2-s4-backup-key" in result.stdout
     assert "apply" not in calls and "create job" not in calls
+
+
+@pytest.mark.parametrize(
+    "state, ok", [("Complete", True), ("SuccessCriteriaMet Complete", True), ("Failed", False)]
+)
+def test_a_manual_backup_reports_how_its_job_ended_without_waiting_out_a_failure(
+    tmp_path: Path, state: str, ok: bool
+) -> None:
+    """A failed job is reported as soon as it fails, not after the wait runs out."""
+    result, calls = run_with_fake_oc(tmp_path, "backup", job_state=state)
+
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    assert ("Backup taken" in result.stdout) is ok
+    assert ("Backup failed" in result.stdout) is not ok
+    assert calls.count("get job") == 1
+    assert "create job -n proj wizard-v2-s4-db-backup-manual-" in calls
+
+
+def test_the_backup_prunes_a_14_day_old_dump_on_the_14th_night() -> None:
+    """A dump ends a little after the time the run 14 nights later starts: it goes then."""
+    _, _, pod = _backup_job(SECOND)
+    script = pod["containers"][0]["command"][-1]
+
+    assert 'find "$old" -mmin +$((14 * 1440 - 60)) -delete' in script
+    assert "-mtime" not in script
 
 
 @pytest.fixture
@@ -736,7 +763,22 @@ def test_backup_key_refuses_a_private_key_and_a_key_that_cannot_encrypt(
 ) -> None:
     signing_only, private = _gpg_key(tmp_path, gnupg_home, can_encrypt=False)
 
-    for file, reason in ((private, "private key"), (signing_only, "no usable encryption key")):
+    binary_private = tmp_path / "private.gpg"
+    binary_private.write_bytes(
+        subprocess.run(
+            [shutil.which("gpg"), "--dearmor"],
+            input=private.read_bytes(),
+            env={"GNUPGHOME": str(gnupg_home)},
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+
+    for file, reason in (
+        (private, "private key"),
+        (binary_private, "private key"),
+        (signing_only, "no usable encryption key"),
+    ):
         result, calls = run_with_fake_oc(tmp_path, "backup-key", str(file))
         assert result.returncode != 0
         assert reason in result.stdout

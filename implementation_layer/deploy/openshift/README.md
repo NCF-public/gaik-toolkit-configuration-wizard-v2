@@ -305,7 +305,8 @@ What a backup does not cover:
   database.
 - A session removed by its user or by the 90-day retention stays in the dumps
   until they are deleted, at most 14 days later (longer while fewer than 4 dumps
-  are kept).
+  are kept). A failed night keeps the dumps until the next run that succeeds in
+  pruning: check `backups` after a failure.
 - Where conversations are stored encrypted (`WIZARD_DATA_KEYS`), a restored dump
   is readable only with the data keys of its day: keep them with the private key.
 

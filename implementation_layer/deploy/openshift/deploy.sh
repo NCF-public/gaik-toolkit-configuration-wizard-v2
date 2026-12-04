@@ -565,9 +565,13 @@ backup_key() {  # <public key file>: the OpenPGP public key the dumps are encryp
         echo -e "${RED}$file holds a private key; give the public key only.${NC}"; exit 1
     fi
     command -v gpg >/dev/null || { echo -e "${RED}gpg is needed to check the key${NC}"; exit 1; }
-    local home; home="$(mktemp -d)"
-    if ! GNUPGHOME="$home" gpg --batch --with-colons --show-keys "$file" 2>/dev/null \
-        | awk -F: '$1=="pub" && $12 ~ /E/ {ok=1} END {exit !ok}'; then
+    local home keys; home="$(mktemp -d)"
+    keys="$(GNUPGHOME="$home" gpg --batch --with-colons --show-keys "$file" 2>/dev/null || true)"
+    # A binary (not armored) private key has no PRIVATE KEY header: gpg lists it as sec.
+    if grep -q '^sec:' <<<"$keys"; then
+        rm -rf "$home"; echo -e "${RED}$file holds a private key; give the public key only.${NC}"; exit 1
+    fi
+    if ! awk -F: '$1=="pub" && $12 ~ /E/ {ok=1} END {exit !ok}' <<<"$keys"; then
         rm -rf "$home"; echo -e "${RED}$file has no usable encryption key${NC}"; exit 1
     fi
     echo "Backups of $NAME will be encrypted for:"
@@ -586,7 +590,17 @@ deploy_backup() {  # install the nightly backup and take one now
     apply_manifest db-backup.yaml
     local job; job="$BACKUP_JOB-manual-$(date +%Y%m%d%H%M%S)"
     oc create job -n "$PROJECT" "$job" --from="cronjob/$BACKUP_JOB"
-    if oc wait -n "$PROJECT" "job/$job" --for=condition=complete --timeout=900s; then
+    # Wait until the job completes or fails, for as long as its deadline
+    # (activeDeadlineSeconds 1200) and a minute for the pod to start.
+    local state="" waited=0
+    while :; do
+        state="$(oc get job -n "$PROJECT" "$job" \
+            -o jsonpath='{.status.conditions[?(@.status=="True")].type}' 2>/dev/null || true)"
+        case " $state " in *" Complete "*|*" Failed "*) break ;; esac
+        (( waited >= 1260 )) && break
+        sleep 10; waited=$((waited + 10))
+    done
+    if [[ " $state " == *" Complete "* ]]; then
         oc logs -n "$PROJECT" "job/$job"
         echo -e "${GREEN}Backup taken; nightly at 02:20 Helsinki time.${NC}"
     else
