@@ -205,6 +205,14 @@ address are not reachable from it. As with the sandbox runs, any public host on
 
 Probes, `oc exec` and `oc port-forward` go through the node and keep working.
 
+Policies add up, and a project's own policies count too. A project-wide policy
+that admits every pod of the project (`podSelector: {}` in its `from`, as
+Rahti's default `deny-other-namespaces-access` does) keeps the ingress rules
+above from closing anything inside the project: they take effect only when
+that policy is narrowed, which is the project owner's decision. The api's
+egress rules take effect either way, since such defaults have none.
+`oc get networkpolicy` shows them.
+
 `manifests` and `all` leave the policies out: one that misses a caller cuts the
 stack off. Install them on s4 first:
 

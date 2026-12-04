@@ -26,7 +26,9 @@
 # working.
 #
 # Policies add up: one that selects these pods and allows more would widen
-# this. Installed with `./deploy.sh netpol`, which checks the connections from
+# this. A project-wide policy that admits every pod of the project (Rahti's
+# default deny-other-namespaces-access) leaves the ingress rules without effect
+# inside the project; the api's egress rules hold either way. Installed with `./deploy.sh netpol`, which checks the connections from
 # inside the pods and removes the policies again when an allowed one fails;
 # `./deploy.sh netpol-off` removes them. README.md, "Network policies".
 apiVersion: v1
