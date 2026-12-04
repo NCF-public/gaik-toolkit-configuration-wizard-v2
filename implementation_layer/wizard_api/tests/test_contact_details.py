@@ -395,6 +395,28 @@ def test_what_is_not_a_personal_identity_code_is_kept(text):
     assert remove_contact_details(text) == text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "310299-999C",  # no 31 February: the date is not checked against the calendar
+        "300299-998P",
+        # a time stamp, year first, whose last digit happens to fit: one in 31 does
+        "261203-1203",
+        "261203-0904",
+    ],
+)
+def test_what_the_filter_is_known_to_take_for_an_identity_code(text):
+    # Also stated in the docstring.
+    assert remove_contact_details(text) == ID
+    assert remove_contact_details(f"loki_{text}.txt") == f"loki_{ID}.txt"
+
+
+def test_most_time_stamps_are_kept():
+    # 30 of the 31 last digits do not fit.
+    assert remove_contact_details("loki_261203-1204.txt") == "loki_261203-1204.txt"
+    assert remove_contact_details("loki_261203-1202.txt") == "loki_261203-1202.txt"
+
+
 # -- the text as a whole ------------------------------------------------------
 
 
