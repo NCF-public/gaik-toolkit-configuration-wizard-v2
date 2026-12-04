@@ -86,7 +86,7 @@ MANIFESTS=(rbac.yaml networkpolicy-sandbox.yaml postgres.yaml pvc-sessions.yaml 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 
 print_usage() {
-    echo "Usage: PROJECT=<project> [INSTANCE=<name>] ./deploy.sh [secrets|manifests|api|web|poc-runner|scanner|retention|all|pin [tag]|signin|signin-off|verify|render <file>]"
+    echo "Usage: PROJECT=<project> [INSTANCE=<name>] ./deploy.sh [secrets|manifests|api|web|poc-runner|scanner|retention|netpol|netpol-off|all|pin [tag]|signin|signin-off|verify|render <file>]"
     echo ""
     echo "  secrets    Apply secrets.yaml (untracked) for this instance"
     echo "  manifests  Apply db + PVCs + services + route + deployments"
@@ -95,7 +95,10 @@ print_usage() {
     echo "  poc-runner Build and push $POC_RUNNER_IMAGE and point the api at it (restarts the api)"
     echo "  scanner    Build and push $SCANNER_DEPLOYMENT, apply and roll it out (upload malware check)"
     echo "  retention  Show a dry run, then on yes apply the nightly removal of sessions past the api's retention period"
-    echo "  all        manifests, then poc-runner, api and web (retention is installed on its own)"
+    echo "  netpol     Apply the network policies of api, web, db, sign-in and scanner, check the"
+    echo "             connections from inside the pods, and remove them again if an allowed one fails"
+    echo "  netpol-off Remove those network policies"
+    echo "  all        manifests, then poc-runner, api and web (retention and netpol are installed on their own)"
     echo "  pin [tag]  Pin every image of this stack by digest to what runs now (or api and web to <tag>)"
     echo "  signin     Put the Keycloak sign-in proxy in front of $WEB_DEPLOYMENT (signin-proxy.yaml)"
     echo "  signin-off Point the Route straight at $WEB_DEPLOYMENT again, back to its own sign-in"
@@ -625,6 +628,141 @@ deploy_signin() {
     echo -e "${GREEN}Sign-in for $NAME now goes through Keycloak: https://$WEB_HOST${NC}"
 }
 
+# --- Network policies of the stack's own pods (networkpolicy-app.yaml) ---------
+# Installed on their own, s4 first: a policy that misses a caller cuts the stack
+# off. `netpol` checks the connections from inside the pods before and after
+# applying and removes the policies again when an allowed one fails.
+
+NETPOL_NAMES=(api db web signin scanner)
+
+# Run inside the api container. Each argument is label=host:port:allow|deny,
+# or provider:allow, which takes the model provider's host from the pod's own
+# environment and never prints it. Prints one line a target; exits 1 when an
+# allowed target is not reachable, 2 when a denied one is.
+NETPOL_PROBE='
+import os, socket, sys, urllib.parse
+def provider():
+    url = os.environ.get("AZURE_ENDPOINT") or ""
+    host = urllib.parse.urlparse(url).hostname
+    if not host and os.environ.get("ANTHROPIC_FOUNDRY_RESOURCE"):
+        host = os.environ["ANTHROPIC_FOUNDRY_RESOURCE"] + ".services.ai.azure.com"
+    return host
+code = 0
+for arg in sys.argv[1:]:
+    label, target = arg.split("=", 1)
+    if target == "provider:allow":
+        host, port, want = provider(), 443, "allow"
+    else:
+        host, port, want = target.rsplit(":", 2)
+        port = int(port)
+    if not host:
+        print("  skip  " + label + ": not configured"); continue
+    try:
+        socket.getaddrinfo(host, port)
+    except OSError:
+        print("  skip  " + label + ": no such address here"); continue
+    try:
+        socket.create_connection((host, port), timeout=4).close(); got = "allow"
+    except OSError:
+        got = "deny"
+    ok = got == want
+    state = "reachable" if got == "allow" else "blocked"
+    print(("  ok    " if ok else "  FAIL  ") + label + ": " + state)
+    if not ok:
+        code = max(code, 1 if want == "allow" else 2)
+sys.exit(code)
+'
+
+netpol_probe_api() {
+    local targets=(
+        "database=$NAME-db:5432:allow"
+        "scanner=$SCANNER_DEPLOYMENT:3310:allow"
+        "cluster API=kubernetes.default.svc:443:allow"
+        "model provider=provider:allow"
+        "Keycloak=gaik-keycloak:8080:deny"
+        "metadata address=169.254.169.254:80:deny"
+    ) svc
+    # Another stack's api in the same project, which this api must not reach.
+    while IFS= read -r svc; do
+        svc="${svc#service/}"
+        if [[ "$svc" == wizard-v2*-api && "$svc" != "$API_DEPLOYMENT" ]]; then
+            targets+=("another stack's api=$svc:8100:deny")
+            break
+        fi
+    done < <(oc get svc -n "$PROJECT" -o name 2>/dev/null)
+    oc exec -n "$PROJECT" "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -- \
+        python3 -c "$NETPOL_PROBE" "${targets[@]}"
+}
+
+netpol_probe_web() {
+    # The web app's own pod reaching its api, the one caller the api accepts.
+    oc exec -n "$PROJECT" "deployment/$WEB_DEPLOYMENT" -- node -e "
+        const s = require('net').connect(8100, '$API_DEPLOYMENT');
+        s.setTimeout(4000);
+        s.on('connect', () => { console.log('  ok    web app -> api: reachable'); s.destroy(); });
+        s.on('timeout', () => { console.log('  FAIL  web app -> api: blocked'); process.exit(1); });
+        s.on('error', () => { console.log('  FAIL  web app -> api: blocked'); process.exit(1); });"
+}
+
+netpol_probe_route() {
+    local status
+    status="$(curl -s -o /dev/null -m 15 -w '%{http_code}' "https://$WEB_HOST/" || true)"
+    if [[ "$status" =~ ^[234] ]]; then
+        echo "  ok    router -> web: HTTP $status"
+    else
+        echo "  FAIL  router -> web: HTTP ${status:-none}"; return 1
+    fi
+}
+
+netpol_probe() {
+    local failed=0 status=0
+    netpol_probe_api || status=$?
+    # 2: only a connection the policies will close is open, as expected before.
+    [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && failed=1
+    netpol_probe_web || failed=1
+    netpol_probe_route || failed=1
+    return $failed
+}
+
+remove_netpol() {
+    local n names=()
+    for n in "${NETPOL_NAMES[@]}"; do names+=("networkpolicy/$NAME-$n"); done
+    oc delete "${names[@]}" -n "$PROJECT" --ignore-not-found
+}
+
+deploy_netpol() {
+    echo -e "${YELLOW}Network policies in $PROJECT now:${NC}"
+    oc get networkpolicy -n "$PROJECT"
+    echo -e "${YELLOW}Connections before (a denied one reachable here is what the policies close):${NC}"
+    if ! netpol_probe; then
+        echo -e "${RED}An allowed connection fails already; nothing applied.${NC}"
+        exit 1
+    fi
+    apply_manifest networkpolicy-app.yaml
+    sleep 5
+    echo -e "${YELLOW}Connections with the policies:${NC}"
+    local status=0
+    netpol_probe_api || status=$?
+    if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+        # The network plugin may still be programming the rules: once more.
+        sleep 10; status=0
+        echo -e "${YELLOW}Once more:${NC}"
+        netpol_probe_api || status=$?
+    fi
+    if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+        echo -e "${RED}An allowed connection of the api fails; removing the policies.${NC}"
+        remove_netpol; exit 1
+    fi
+    if ! netpol_probe_web || ! netpol_probe_route; then
+        echo -e "${RED}The web app lost a connection; removing the policies.${NC}"
+        remove_netpol; exit 1
+    fi
+    if [ "$status" -ne 0 ]; then
+        echo -e "${YELLOW}Applied, but a connection they should close is still open: the cluster may not enforce egress policies.${NC}"
+    fi
+    echo -e "${GREEN}Network policies of $NAME applied. Run a sandbox test run and a sign-in before calling it done.${NC}"
+}
+
 remove_signin() {
     apply_manifest route.yaml
     oc set env "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" WIZARD_AUTH_MODE- WIZARD_OIDC_ISSUER- \
@@ -671,6 +809,8 @@ case "$1" in
     poc-runner) check_docker; require_pushed_commit; deploy_poc_runner ;;
     scanner)    check_docker; require_pushed_commit; deploy_scanner ;;
     retention)  deploy_retention ;;
+    netpol)     deploy_netpol ;;
+    netpol-off) remove_netpol; echo -e "${GREEN}Network policies of $NAME removed.${NC}" ;;
     all)        check_docker; require_pushed_commit; deploy_scanner; deploy_manifests; deploy_poc_runner nopin; deploy_api; deploy_web ;;
     pin)        [ $# -le 2 ] || { print_usage; exit 1; }; pin_stack "${2:-}" ;;
     signin)     deploy_signin ;;

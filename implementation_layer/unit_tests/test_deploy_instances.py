@@ -508,3 +508,207 @@ def test_the_retention_job_removes_old_sessions_through_its_own_api(instance) ->
     assert env["WIZARD_API_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == f"{name}-token"
     assert pod["automountServiceAccountToken"] is False
     assert container["resources"]["limits"]
+
+
+# --- Network policies of the stack's own pods (networkpolicy-app.yaml) ---------
+
+PRIVATE_RANGES = {
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "169.254.0.0/16",
+    "127.0.0.0/8",
+}
+
+
+def app_policies(instance: str) -> dict[str, dict]:
+    (doc,) = [d for d in yaml.safe_load_all(render("networkpolicy-app.yaml", instance)) if d]
+    return {p["metadata"]["name"]: p for p in doc["items"]}
+
+
+def pod_labels(manifest: str, instance: str) -> dict:
+    """The pod template labels of the manifest's Deployment, Job or CronJob."""
+    for doc in yaml.safe_load_all(render(manifest, instance)):
+        for item in (doc or {}).get("items", [doc]) if doc else []:
+            spec = item.get("spec", {})
+            spec = spec.get("jobTemplate", {}).get("spec", spec)
+            if "template" in spec:
+                return spec["template"]["metadata"]["labels"]
+    raise AssertionError(f"no pod template in {manifest}")
+
+
+def callers(policy: dict, port: int) -> list[dict]:
+    return [
+        peer
+        for rule in policy["spec"]["ingress"]
+        if any(p["port"] == port for p in rule["ports"])
+        for peer in rule["from"]
+    ]
+
+
+def admits(peers: list[dict], labels: dict) -> bool:
+    return any(
+        "podSelector" in peer
+        and "namespaceSelector" not in peer
+        and all(labels.get(k) == v for k, v in peer["podSelector"]["matchLabels"].items())
+        for peer in peers
+    )
+
+
+ROUTER = {"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/ingress": ""}}}
+
+
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_each_pod_of_the_stack_has_a_policy_of_its_own(instance) -> None:
+    name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
+    policies = app_policies(instance)
+
+    assert set(policies) == {f"{name}-{n}" for n in ("api", "db", "web", "signin", "scanner")}
+    for policy_name, policy in policies.items():
+        assert policy["spec"]["podSelector"] == {"matchLabels": {"app": policy_name}}
+        assert "Ingress" in policy["spec"]["policyTypes"]
+
+
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_each_pod_accepts_its_own_stacks_callers(instance) -> None:
+    """A caller the policies miss is cut off: each is checked against its real pod labels."""
+    name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
+    policies = app_policies(instance)
+    web = pod_labels("deployment-web.yaml", instance)
+    api = pod_labels("deployment-api.yaml", instance)
+    run = pod_labels("sandbox-job.yaml", instance)
+    retention = pod_labels("cronjob-session-retention.yaml", instance)
+    signin = pod_labels("signin-proxy.yaml", instance)
+
+    assert admits(callers(policies[f"{name}-api"], 8100), web)
+    assert admits(callers(policies[f"{name}-api"], 8100), run)
+    assert admits(callers(policies[f"{name}-db"], 5432), api)
+    assert admits(callers(policies[f"{name}-db"], 5432), retention)
+    assert admits(callers(policies[f"{name}-db"], 5432), {"app": f"{name}-db-backup"})
+    assert admits(callers(policies[f"{name}-scanner"], 3310), api)
+    assert admits(callers(policies[f"{name}-web"], 3000), signin)
+    assert ROUTER in callers(policies[f"{name}-web"], 3000)
+    assert ROUTER in callers(policies[f"{name}-signin"], 4180)
+
+
+def test_no_pod_accepts_the_other_stack() -> None:
+    """Neither stack's pods and runs are callers of the other stack's pods."""
+    for instance, other in ((STAGING, SECOND), (SECOND, STAGING)):
+        policies = app_policies(instance)
+        for manifest in ("deployment-web.yaml", "deployment-api.yaml", "sandbox-job.yaml"):
+            labels = pod_labels(manifest, other)
+            for policy in policies.values():
+                for rule in policy["spec"]["ingress"]:
+                    assert not admits(rule["from"], labels), (policy["metadata"]["name"], manifest)
+
+
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
+    """The agent shares the api's pod: no other stack, no Keycloak, no metadata address."""
+    name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
+    egress = app_policies(instance)[f"{name}-api"]["spec"]["egress"]
+    assert "Egress" in app_policies(instance)[f"{name}-api"]["spec"]["policyTypes"]
+
+    pods, blocks, any_address = {}, [], []
+    for rule in egress:
+        ports = {p["port"] for p in rule["ports"]}
+        assert ports, "a rule without ports opens every port"
+        if "to" not in rule:
+            any_address.append(ports)
+        for peer in rule.get("to", []):
+            if "ipBlock" in peer:
+                blocks.append((peer["ipBlock"], ports))
+            elif "podSelector" in peer and "namespaceSelector" not in peer:
+                pods[peer["podSelector"]["matchLabels"]["app"]] = ports
+
+    assert pods == {f"{name}-db": {5432}, f"{name}-scanner": {3310}}
+    # The cluster API's endpoints, to start the sandbox runs.
+    assert any_address == [{6443}]
+    # Public addresses only, on 443.
+    ((block, ports),) = blocks
+    assert block["cidr"] == "0.0.0.0/0" and set(block["except"]) == PRIVATE_RANGES
+    assert ports == {443}
+
+
+def test_a_routine_deploy_does_not_install_the_network_policies() -> None:
+    """They can cut the stack off: `netpol` installs them, checks and removes them on a failure."""
+    script = DEPLOY.read_text()
+    manifests_line = next(line for line in script.splitlines() if line.startswith("MANIFESTS=("))
+    all_line = next(line for line in script.splitlines() if line.strip().startswith("all)"))
+
+    assert "networkpolicy-app.yaml" not in manifests_line
+    assert "netpol" not in all_line
+
+
+FAKE_OC_NETPOL = """#!/bin/bash
+echo "$*" >> "$FAKE_OC_LOG"
+case "$1" in
+    whoami) echo tester ;;
+    get) if [ "$2" = svc ]; then printf 'service/wizard-v2-api\\nservice/wizard-v2-s4-api\\n'; fi ;;
+    apply) cat > "$FAKE_OC_LOG.applied" ;;
+    exec)
+        # The api's probe fails once the policies are applied, when FAKE_FAIL says so.
+        if [ -e "$FAKE_OC_LOG.applied" ] && [ -n "$FAKE_FAIL" ] && [[ "$*" == *python3* ]]; then
+            echo "  FAIL  database: blocked"; exit "$FAKE_FAIL"
+        fi
+        echo "  ok" ;;
+esac
+"""
+
+
+def netpol(tmp_path: Path, fail: str) -> tuple[subprocess.CompletedProcess, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool, body in (
+        ("oc", FAKE_OC_NETPOL),
+        ("curl", "#!/bin/bash\nprintf 200\n"),
+        ("sleep", "#!/bin/bash\n"),
+    ):
+        path = bin_dir / tool
+        path.write_text(body)
+        path.chmod(0o755)
+    log = tmp_path / "oc.log"
+    result = subprocess.run(
+        ["bash", str(DEPLOY), "netpol"],
+        capture_output=True,
+        text=True,
+        env={
+            "PROJECT": PROJECT,
+            "INSTANCE": SECOND,
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "FAKE_OC_LOG": str(log),
+            "FAKE_FAIL": fail,
+        },
+    )
+    return result, log.read_text() if log.exists() else ""
+
+
+def test_the_policies_stay_when_every_allowed_connection_works(tmp_path: Path) -> None:
+    result, calls = netpol(tmp_path, fail="")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "oc.log.applied").exists()
+    assert "delete" not in calls
+    # The probe looks for the other stack's api, never its own.
+    assert "another stack's api=wizard-v2-api:8100:deny" in calls
+    assert "wizard-v2-s4-api:8100:deny" not in calls
+
+
+@pytest.mark.parametrize("fail", ["1", "126"], ids=["blocked", "probe did not run"])
+def test_the_policies_are_removed_when_an_allowed_connection_fails(tmp_path: Path, fail) -> None:
+    result, calls = netpol(tmp_path, fail=fail)
+
+    assert result.returncode != 0
+    deleted = next(line for line in calls.splitlines() if line.startswith("delete"))
+    for n in ("api", "db", "web", "signin", "scanner"):
+        assert f"networkpolicy/wizard-v2-s4-{n}" in deleted
+    assert "wizard-v2-api" not in deleted.replace("wizard-v2-s4-", "")
+
+
+def test_a_denied_connection_still_open_keeps_the_policies_and_says_so(tmp_path: Path) -> None:
+    result, calls = netpol(tmp_path, fail="2")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "delete" not in calls
+    assert "may not enforce" in result.stdout
