@@ -78,9 +78,10 @@ _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?![\d_])")
 # not break the line, an en dash, an em dash, a minus sign.
 _SIGN = r"[-+A-FU-Ya-fu-y\u2010\u2011\u2013\u2014\u2212]"
 # Not inside a word or a number. An underscore next to it is no part of a word here:
-# a code stands so in a file's name (131052-308T_liite.pdf).
+# a code stands so in a file's name (131052-308T_liite.pdf). The digits are 0-9 only,
+# not another script's digits, which \d would take in some places.
 _IDENTITY_CODE = re.compile(
-    rf"(?<![^\W_])(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(\d{{2}}){_SIGN}(\d{{3}})([0-9A-Ya-y])(?![^\W_])"
+    rf"(?<![^\W_])(0[1-9]|[12][0-9]|3[01])(0[1-9]|1[0-2])([0-9]{{2}}){_SIGN}([0-9]{{3}})([0-9A-Ya-y])(?![^\W_])"
 )
 # The check character is the nine digits' remainder by 31, looked up here.
 _CHECK_CHARACTERS = "0123456789ABCDEFHJKLMNPRSTUVWXY"
