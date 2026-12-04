@@ -1330,6 +1330,8 @@ def _gate_span(session, payload: SessionUpdate) -> Iterator[None]:
     if not changes:
         yield
         return
+    # The request's name says it set a gate, in place of the route's own name.
+    telemetry.record_on_request({telemetry.STEP: telemetry.gate_step(changes)})
     # A refused approval is an answer, not a failure of the API: no error status.
     with telemetry.tracer.start_as_current_span(
         "wizard.gate", record_exception=False, set_status_on_exception=False

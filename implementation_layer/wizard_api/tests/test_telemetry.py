@@ -1693,3 +1693,32 @@ def test_a_request_of_another_users_session_gets_no_step_name(client, spans):
     assert refused.status_code == 404
     root = _request_root(spans, "GET /sessions/{session_id}")
     assert "gaik.step" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_that_approves_a_gate_is_named_step_approved(client, db_session, spans):
+    from helpers import write_gate_artifacts
+    from wizard_api.services import session_service
+
+    sid, headers = _stored_session(client)
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    write_gate_artifacts(session.output_dir, through="gate_1")
+
+    approved = client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=headers
+    )
+
+    assert approved.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.step"] == "Step approved"
+
+
+@requires_postgres
+def test_a_request_that_changes_no_gate_keeps_its_routes_name(client, spans):
+    sid, headers = _stored_session(client)
+
+    renamed = client.patch(f"/sessions/{sid}", json={"title": "Renamed"}, headers=headers)
+
+    assert renamed.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.step"] == "Session details saved"
