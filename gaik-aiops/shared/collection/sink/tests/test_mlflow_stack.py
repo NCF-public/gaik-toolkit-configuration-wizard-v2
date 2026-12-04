@@ -666,3 +666,75 @@ def test_a_metric_by_the_wizard_apis_own_way_in_reaches_prometheus():
         assert time.monotonic() < deadline, "the metric did not reach Prometheus"
         time.sleep(1)
     assert [float(series["value"][1]) for series in found] == [7.0]
+
+
+# --- a request with no text is listed by the name of what it did --------------------------------
+
+UPLOAD = ("POST /sessions/{session_id}/poc/input", "/sessions/{session_id}/poc/input",
+          "wizard_api.routers.sessions.upload_poc_input")
+
+
+def _named_request(step: str, status_code: int = 201) -> tuple[str, list[dict]]:
+    """A request of the wizard API that carries no text, named by what it did (gaik.step)."""
+    trace_id, spans = _request_trace(*UPLOAD)
+    spans[0]["attributes"] += [_attr("gaik.step", step), _attr("http.response.status_code", status_code)]
+    return trace_id, spans
+
+
+@pytest.mark.parametrize("own_way_in", [True, False], ids=["the wizard API's own way in", "the shared way in"])
+@pytest.mark.parametrize("step", ["Test file uploaded", "Chat message, text not stored"])
+def test_a_request_without_text_is_listed_by_the_name_of_what_it_did(step, own_way_in):
+    trace_id, spans = _named_request(step)
+    _post_spans("wizard-v2-api", spans, own_way_in=own_way_in)
+    trace = _find_trace(trace_id)
+    # MLflow lists a session's requests by these two, which were blank for every request but a chat turn.
+    assert trace["trace_info"]["request_preview"] == step
+    assert trace["trace_info"]["response_preview"] == "Done"
+    attributes = _span_attributes(trace, UPLOAD[0])
+    assert attributes["gaik.step"] == step
+    # Kept as a message of the system: nobody wrote it, so it is not one of the user or the assistant.
+    # MLflow hands the message back as a structure, not as the string the collector wrote.
+    said = json.dumps(attributes["mlflow.spanInputs"])
+    assert '"system"' in said and '"user"' not in said and '"assistant"' not in said
+
+
+@pytest.mark.parametrize("status_code, ended", [(200, "Done"), (404, "Refused"), (409, "Refused"), (503, "Failed")])
+def test_a_named_request_says_how_it_ended(status_code, ended):
+    trace_id, spans = _named_request("Test run started", status_code)
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    assert _find_trace(trace_id)["trace_info"]["response_preview"] == ended
+
+
+@pytest.mark.parametrize("step", [
+    "What is on the invoice of Villa Kahvila Oy?",          # a question someone wrote
+    "Please send the report to matti@example.com.",          # a sentence with an address in it
+    "Uploaded " + "a very long description of the file " * 3,  # longer than a name
+    "invoice-2-missing-due-date.pdf",                        # a file name
+], ids=["a question", "a sentence", "too long", "a file name"])
+def test_text_that_is_not_in_the_shape_of_a_name_is_not_listed(step):
+    trace_id, spans = _named_request(step)
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace = _find_trace(trace_id)
+    assert "request_preview" not in trace["trace_info"]
+    assert "response_preview" not in trace["trace_info"]
+    attributes = _span_attributes(trace, UPLOAD[0])
+    assert "mlflow.spanInputs" not in attributes and "mlflow.spanOutputs" not in attributes
+
+
+def test_a_chat_turn_that_carries_its_text_keeps_it_over_its_name():
+    trace_id, spans = _wizard_chat_trace(_attr("gaik.step", "Chat message"))
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace = _find_trace(trace_id)
+    assert trace["trace_info"]["request_preview"] == "What is on the café’s invoice?\nThanks."
+    assert trace["trace_info"]["response_preview"] == "Three lines, 12,50 € in all."
+
+
+def test_a_name_on_a_span_inside_a_request_is_not_made_its_text():
+    # MLflow reads a trace's request and response on its root span only.
+    trace_id, spans = _request_trace(*UPLOAD)
+    [endpoint] = [s for s in spans if s["name"] == "fastapi.endpoint"]
+    endpoint["attributes"] += [_attr("gaik.step", "Test file uploaded"), _attr("http.response.status_code", 201)]
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace = _find_trace(trace_id)
+    assert "request_preview" not in trace["trace_info"]
+    assert "mlflow.spanInputs" not in _span_attributes(trace, "fastapi.endpoint")
