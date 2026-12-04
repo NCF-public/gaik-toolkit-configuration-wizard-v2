@@ -10,7 +10,9 @@ render`` needs no cluster).
 """
 
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -508,3 +510,276 @@ def test_the_retention_job_removes_old_sessions_through_its_own_api(instance) ->
     assert env["WIZARD_API_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == f"{name}-token"
     assert pod["automountServiceAccountToken"] is False
     assert container["resources"]["limits"]
+
+
+# --- Database backups ---------------------------------------------------------
+
+
+def _backup_job(instance: str) -> tuple[dict, dict, dict]:
+    items = yaml.safe_load(render("db-backup.yaml", instance))["items"]
+    pvc = next(i for i in items if i["kind"] == "PersistentVolumeClaim")
+    job = next(i for i in items if i["kind"] == "CronJob")
+    return pvc, job, job["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+
+
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_the_backup_reads_and_writes_only_its_own_instance(instance) -> None:
+    """A backup of s4 dumps s4's database to s4's volume, with s4's key."""
+    name = "wizard-v2" + (f"-{instance}" if instance else "")
+    pvc, job, pod = _backup_job(instance)
+    container = pod["containers"][0]
+    env = {e["name"]: e for e in container["env"]}
+    volumes = {v["name"]: v for v in pod["volumes"]}
+
+    assert pvc["metadata"]["name"] == f"{name}-db-backup"
+    assert job["metadata"]["name"] == f"{name}-db-backup"
+    assert env["PGHOST"]["value"] == f"{name}-db"
+    for var in ("PGDATABASE", "PGUSER", "PGPASSWORD"):
+        assert secret_ref(env[var]) == f"{name}-db"
+    assert volumes["backup"]["persistentVolumeClaim"]["claimName"] == f"{name}-db-backup"
+    assert volumes["key"]["secret"]["secretName"] == f"{name}-backup-key"
+    assert "PLACEHOLDER" not in render("db-backup.yaml", instance)
+
+
+def test_the_plain_dump_stays_in_memory_and_only_an_encrypted_one_is_kept() -> None:
+    _, job, pod = _backup_job(SECOND)
+    script = pod["containers"][0]["command"][-1]
+    work = next(v for v in pod["volumes"] if v["name"] == "work")
+
+    assert work["emptyDir"]["medium"] == "Memory"
+    assert "plain=/work/" in script
+    assert script.index("pg_restore --list") < script.index("--encrypt")
+    assert script.index("--encrypt") < script.index('mv "$f.part" "$f"')
+    assert 'f="/backup/wizard-$(date +%Y%m%d-%H%M%S).dump.gpg"' in script
+    # Without a key that can encrypt, it stops before anything is dumped.
+    assert script.index("no usable encryption key") < script.index("pg_dump")
+    assert job["spec"]["concurrencyPolicy"] == "Forbid"
+
+
+def test_the_backup_job_has_no_cluster_token_and_runs_unprivileged() -> None:
+    _, _, pod = _backup_job(SECOND)
+    container = pod["containers"][0]
+
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert container["resources"]["limits"]["memory"]
+
+
+def test_a_routine_deploy_does_not_install_the_backup() -> None:
+    """`backup` installs it per instance, s4 first; `manifests` and `all` leave it out."""
+    script = DEPLOY.read_text()
+    manifests_line = next(line for line in script.splitlines() if line.startswith("MANIFESTS=("))
+    all_line = next(line for line in script.splitlines() if line.strip().startswith("all)"))
+
+    assert "db-backup.yaml" not in manifests_line
+    assert "backup" not in all_line
+
+
+# A cluster without the key Secret, or with it; records what it is asked to do.
+FAKE_OC_BACKUP = """#!/bin/bash
+echo "$*" >> "$FAKE_OC_LOG"
+case "$1" in
+    whoami) echo tester ;;
+    get) [ "$2" = secret ] && exit "$FAKE_OC_SECRET_RC"
+         [ "$2" = job ] && echo "$FAKE_OC_JOB_STATE" ;;
+    apply) cat > "$FAKE_OC_LOG.applied.$(date +%s%N)" ;;
+    create) [ "$2" = secret ] && cat ;;
+esac
+exit 0
+"""
+
+
+def run_with_fake_oc(
+    tmp_path: Path, *args: str, secret_rc: int = 0, job_state: str = "Complete"
+) -> tuple[subprocess.CompletedProcess, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    oc = bin_dir / "oc"
+    oc.write_text(FAKE_OC_BACKUP)
+    oc.chmod(0o755)
+    log = tmp_path / "oc.log"
+    gpg = shutil.which("gpg")
+    gpg_dir = Path(gpg).parent if gpg else Path("/usr/bin")
+    result = subprocess.run(
+        ["bash", str(DEPLOY), *args],
+        capture_output=True,
+        text=True,
+        env={
+            "PROJECT": PROJECT,
+            "INSTANCE": SECOND,
+            "PATH": f"{bin_dir}:/usr/bin:/bin:{gpg_dir}",
+            "FAKE_OC_LOG": str(log),
+            "FAKE_OC_SECRET_RC": str(secret_rc),
+            "FAKE_OC_JOB_STATE": job_state,
+        },
+    )
+    return result, log.read_text() if log.exists() else ""
+
+
+def test_no_backup_is_installed_without_the_key_secret(tmp_path: Path) -> None:
+    result, calls = run_with_fake_oc(tmp_path, "backup", secret_rc=1)
+
+    assert result.returncode != 0
+    assert "wizard-v2-s4-backup-key" in result.stdout
+    assert "apply" not in calls and "create job" not in calls
+
+
+@pytest.mark.parametrize(
+    "state, ok", [("Complete", True), ("SuccessCriteriaMet Complete", True), ("Failed", False)]
+)
+def test_a_manual_backup_reports_how_its_job_ended_without_waiting_out_a_failure(
+    tmp_path: Path, state: str, ok: bool
+) -> None:
+    """A failed job is reported as soon as it fails, not after the wait runs out."""
+    result, calls = run_with_fake_oc(tmp_path, "backup", job_state=state)
+
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    assert ("Backup taken" in result.stdout) is ok
+    assert ("Backup failed" in result.stdout) is not ok
+    assert calls.count("get job") == 1
+    assert "create job -n proj wizard-v2-s4-db-backup-manual-" in calls
+
+
+def test_the_backup_prunes_a_14_day_old_dump_on_the_14th_night() -> None:
+    """A dump ends a little after the time the run 14 nights later starts: it goes then."""
+    _, _, pod = _backup_job(SECOND)
+    script = pod["containers"][0]["command"][-1]
+
+    assert 'find "$old" -mmin +$((14 * 1440 - 60)) -delete' in script
+    assert "-mtime" not in script
+
+
+@pytest.fixture
+def gnupg_home():
+    """A short GNUPGHOME: gpg-agent's socket path must fit in a Unix socket name."""
+    if not shutil.which("gpg"):
+        pytest.skip("gpg not installed")
+    home = Path(tempfile.mkdtemp(prefix="gnupg"))
+    home.chmod(0o700)
+    yield home
+    gpgconf = shutil.which("gpgconf")
+    if gpgconf:
+        subprocess.run(
+            [gpgconf, "--kill", "gpg-agent"], env={"GNUPGHOME": str(home)}, capture_output=True
+        )
+    shutil.rmtree(home, ignore_errors=True)
+
+
+def _gpg_key(tmp_path: Path, home: Path, *, can_encrypt: bool) -> tuple[Path, Path]:
+    gpg = shutil.which("gpg")
+    env = {"GNUPGHOME": str(home), "PATH": "/usr/bin:/bin"}
+    uid = "Backup test"
+    subprocess.run(
+        [
+            gpg,
+            "--batch",
+            "--pinentry-mode",
+            "loopback",
+            "--passphrase",
+            "",
+            "--quick-gen-key",
+            uid,
+            "ed25519",
+            "cert",
+            "never",
+        ],
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    fpr = (
+        subprocess.run(
+            [gpg, "--batch", "--with-colons", "--list-keys", uid],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        .stdout.split("fpr:::::::::", 1)[1]
+        .split(":", 1)[0]
+    )
+    if can_encrypt:
+        subprocess.run(
+            [
+                gpg,
+                "--batch",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase",
+                "",
+                "--quick-add-key",
+                fpr,
+                "cv25519",
+                "encr",
+                "never",
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+    public = tmp_path / "public.asc"
+    public.write_bytes(
+        subprocess.run(
+            [gpg, "--batch", "--export", "--armor", fpr], env=env, check=True, capture_output=True
+        ).stdout
+    )
+    private = tmp_path / "private.asc"
+    private.write_bytes(
+        subprocess.run(
+            [
+                gpg,
+                "--batch",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase",
+                "",
+                "--export-secret-keys",
+                "--armor",
+                fpr,
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+    return public, private
+
+
+def test_backup_key_sets_this_instances_secret_from_a_public_key(
+    tmp_path: Path, gnupg_home: Path
+) -> None:
+    public, _ = _gpg_key(tmp_path, gnupg_home, can_encrypt=True)
+    result, calls = run_with_fake_oc(tmp_path, "backup-key", str(public))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "create secret generic wizard-v2-s4-backup-key" in calls
+    assert "Secret wizard-v2-s4-backup-key set" in result.stdout
+
+
+def test_backup_key_refuses_a_private_key_and_a_key_that_cannot_encrypt(
+    tmp_path: Path, gnupg_home: Path
+) -> None:
+    signing_only, private = _gpg_key(tmp_path, gnupg_home, can_encrypt=False)
+
+    binary_private = tmp_path / "private.gpg"
+    binary_private.write_bytes(
+        subprocess.run(
+            [shutil.which("gpg"), "--dearmor"],
+            input=private.read_bytes(),
+            env={"GNUPGHOME": str(gnupg_home)},
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+
+    for file, reason in (
+        (private, "private key"),
+        (binary_private, "private key"),
+        (signing_only, "no usable encryption key"),
+    ):
+        result, calls = run_with_fake_oc(tmp_path, "backup-key", str(file))
+        assert result.returncode != 0
+        assert reason in result.stdout
+        assert "create secret" not in calls

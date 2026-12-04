@@ -274,6 +274,70 @@ Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-` an
 `./deploy.sh signin`. The sessions are kept either way; they belong to the
 e-mail address.
 
+## Database backups
+
+Every night at 02:20 (Helsinki) the CronJob `<name>-db-backup` (`db-backup.yaml`)
+dumps the wizard's database (`pg_dump -Fc`) into memory, checks it with
+`pg_restore --list`, encrypts it for an OpenPGP public key and only then writes
+it to the volume `<name>-db-backup` as `wizard-<date>.dump.gpg`. Before each run,
+dumps 14 days old or older are deleted, except the 3 newest. The public key is
+in the Secret `<name>-backup-key`; the private key is never in the project, so a
+copy of the volume or a read of the project's Secrets reads no dump. Without the
+Secret the job fails rather than write a plain dump.
+
+```bash
+PROJECT=gaik INSTANCE=s4 ./deploy.sh backup-key backup-public.asc   # set or replace the public key
+PROJECT=gaik INSTANCE=s4 ./deploy.sh backup                         # install the CronJob and take a backup now
+PROJECT=gaik INSTANCE=s4 ./deploy.sh backups                        # the latest run, the key used and the dumps kept
+```
+
+`manifests` and `all` leave the backup out; it is installed per instance with
+`backup`, s4 first. The key belongs to the GAIK team: making the key pair and
+keeping the private key are in the operations guide the team was given.
+`backup-key` refuses a file with a private key in it and a key that cannot
+encrypt, and prints the fingerprint it sets.
+
+What a backup does not cover:
+
+- The sessions volume (uploads, PoC packages, the agent's transcripts). It is
+  ReadWriteOnce and mounted by the api, so it needs another method.
+- The loss of the whole project: the volume is in the same project as the
+  database.
+- A session removed by its user or by the 90-day retention stays in the dumps
+  until they are deleted, at most 14 days later (longer while fewer than 4 dumps
+  are kept). A failed night keeps the dumps until the next run that succeeds in
+  pruning: check `backups` after a failure.
+- Where conversations are stored encrypted (`WIZARD_DATA_KEYS`), a restored dump
+  is readable only with the data keys of its day: keep them with the private key.
+
+### Restore drill
+
+Restore into a throwaway database in a pod of its own, never into the live one.
+The dump is decrypted on the computer that holds the private key and goes to the
+pod through a pipe, so the plain dump is written nowhere. Start the pod when no
+`<name>-db-backup-*` pod is running (a backup Job holds the volume while it runs):
+
+```bash
+N=wizard-v2-s4
+oc run $N-restore-drill -n gaik --restart=Never --image=docker.io/pgvector/pgvector:pg17 \
+  --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"'$N'-db-backup","readOnly":true}}],
+    "containers":[{"name":"drill","image":"docker.io/pgvector/pgvector:pg17",
+    "env":[{"name":"POSTGRES_HOST_AUTH_METHOD","value":"trust"},{"name":"PGDATA","value":"/tmp/pgdata"}],
+    "volumeMounts":[{"name":"b","mountPath":"/backup","readOnly":true}]}]}}'
+oc wait -n gaik pod/$N-restore-drill --for=condition=Ready
+oc exec -n gaik $N-restore-drill -- ls -l /backup
+set -o pipefail
+oc exec -n gaik $N-restore-drill -- cat /backup/wizard-<date>.dump.gpg \
+  | gpg --decrypt \
+  | oc exec -i -n gaik $N-restore-drill -- pg_restore -U postgres -d postgres --no-owner --exit-on-error
+oc exec -n gaik $N-restore-drill -- psql -U postgres -Atc \
+  'select count(*) from wizard_sessions; select count(*) from blueprint_versions'
+oc delete -n gaik pod/$N-restore-drill
+```
+
+Compare the counts with the live database's. The pod has no Service, so only
+`oc exec` reaches it, and its data goes with it.
+
 ## Environment variables
 
 **wizard-v2-api** (runtime):
