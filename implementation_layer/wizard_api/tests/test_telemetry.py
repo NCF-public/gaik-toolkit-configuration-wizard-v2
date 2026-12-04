@@ -1588,3 +1588,55 @@ def test_text_goes_on_no_span_when_there_is_no_request(spans):
 
     (other,) = spans("wizard.sandbox.start")
     assert "mlflow.spanInputs" not in other.attributes
+
+
+def _session_routes() -> set[tuple[str, str]]:
+    """Every (method, route) the API serves for one session."""
+    from wizard_api.main import app
+
+    # From the API's own description, which lists a route under its full path
+    # however its router was included.
+    return {
+        (method.upper(), path)
+        for path, methods in app.openapi()["paths"].items()
+        if "{session_id}" in path
+        for method in methods
+    }
+
+
+def test_the_api_has_requests_for_a_session_to_name():
+    assert ("POST", "/sessions/{session_id}/chat") in _session_routes()
+
+
+def test_every_request_of_a_session_has_a_step_name():
+    # A route added without one would be a blank row in MLflow's list of a
+    # session's requests.
+    assert _session_routes() - set(telemetry.STEP_LABELS) == set()
+
+
+def test_no_step_name_is_left_for_a_route_that_is_gone():
+    assert set(telemetry.STEP_LABELS) - _session_routes() == set()
+
+
+def test_every_step_name_has_the_shape_the_collector_accepts():
+    # The collector shows a step's name only in this shape (transform/session in
+    # gaik-aiops/deploy/compose/otel-collector.yaml); any other is left out there.
+    names = [
+        *telemetry.STEP_LABELS.values(),
+        telemetry.STEP_APPROVED,
+        telemetry.STEP_STATUS_CHANGED,
+        telemetry.CHAT_WITHOUT_TEXT,
+    ]
+    assert [name for name in names if not telemetry.STEP_SHAPE.fullmatch(name)] == []
+
+
+@pytest.mark.parametrize(
+    "changes, name",
+    [
+        ({"gate_1": ("pending", "approved")}, "Step approved"),
+        ({"gate_1": ("approved", "pending")}, "Step status changed"),
+        ({"gate_1": ("approved", "pending"), "gate_2": ("pending", "approved")}, "Step approved"),
+    ],
+)
+def test_a_gate_change_is_named_by_whether_it_approves(changes, name):
+    assert telemetry.gate_step(changes) == name
