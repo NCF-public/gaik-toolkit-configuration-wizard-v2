@@ -50,6 +50,12 @@ updates:
     # tests/test_agent_sdk_contract.py (see wizard_api/pyproject.toml).
     ignore:
       - dependency-name: "claude-agent-sdk"
+      # opentelemetry-api 1.46 makes get_logger's arguments keyword-only, and
+      # FastAPI 0.165's telemetry still passes them by position: every request
+      # fails (upstream GAIK-project/gaik-toolkit#418). Lift once FastAPI has
+      # caught up.
+      - dependency-name: "opentelemetry-*"
+        versions: [">=1.46"]
   - package-ecosystem: uv
     directories:
       - "/gaik-aiops/shared/collection/sink"
@@ -62,6 +68,10 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    # The authz service runs FastAPI too: see the opentelemetry entry above.
+    ignore:
+      - dependency-name: "opentelemetry-*"
+        versions: [">=1.46"]
   - package-ecosystem: docker
     directories:
       - "/implementation_layer/solution_wizard_v2"
