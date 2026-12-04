@@ -40,6 +40,10 @@ whose user allowed storing that text. The collector passes those two attributes 
 when they come in by the wizard API's own token-checked way in (port 4321), and deletes them
 everywhere else: the service name alone, which any producer can write, does not keep them.
 
+A request without such text may carry `gaik.step`, a short fixed name of what it did (`Test file
+uploaded`). The collector shows it in MLflow where the request's text would be. It is a name chosen
+in code, not content: nothing a person wrote, uploaded or named goes in it.
+
 ## Storage guarantees
 
 - Audit events are append-only: updates and truncation are refused, and a row can be deleted only after
