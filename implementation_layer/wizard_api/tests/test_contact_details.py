@@ -312,10 +312,11 @@ def test_what_the_filter_is_known_to_take_for_a_phone_number(text, cleaned):
         "300620E977V",
         "241201F933H",
         # what a phone or a word processor makes of the hyphen: a hyphen of its own, one
-        # that does not break the line, an en dash, a minus sign
+        # that does not break the line, an en dash, an em dash, a minus sign
         "131052\u2010308T",
         "131052\u2011308T",
         "131052\u2013308T",
+        "131052\u2014308T",
         "131052\u2212308T",
         "040123\u20139200",  # no phone number with an en dash either
         # letters as some type them
