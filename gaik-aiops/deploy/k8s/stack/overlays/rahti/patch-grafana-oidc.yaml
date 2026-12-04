@@ -38,6 +38,9 @@ spec:
               valueFrom: {secretKeyRef: {name: aiops-grafana-signin, key: client-secret}}
             - {name: GF_AUTH_GENERIC_OAUTH_SCOPES, value: "openid email profile groups"}
             - {name: GF_AUTH_GENERIC_OAUTH_USE_PKCE, value: "true"}
+            # The sign-in's state cookie lasts an hour instead of 10 minutes, so a sign-in
+            # page left open does not fail the first try (as in the oauth2-proxy sign-ins).
+            - {name: GF_AUTH_OAUTH_STATE_COOKIE_MAX_AGE, value: "3600"}
             - {name: GF_AUTH_GENERIC_OAUTH_AUTH_URL, value: "https://gaik-keycloak-gaik.2.rahtiapp.fi/realms/gaik/protocol/openid-connect/auth"}
             - {name: GF_AUTH_GENERIC_OAUTH_TOKEN_URL, value: "https://gaik-keycloak-gaik.2.rahtiapp.fi/realms/gaik/protocol/openid-connect/token"}
             - {name: GF_AUTH_GENERIC_OAUTH_API_URL, value: "https://gaik-keycloak-gaik.2.rahtiapp.fi/realms/gaik/protocol/openid-connect/userinfo"}

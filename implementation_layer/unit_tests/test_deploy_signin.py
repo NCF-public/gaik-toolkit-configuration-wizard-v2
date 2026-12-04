@@ -123,6 +123,15 @@ def test_a_sign_in_page_left_open_or_a_second_tab_does_not_fail_the_first_try(
         assert int(args["cookie-csrf-expire"][:-1]) >= 45
 
 
+def test_grafanas_sign_in_state_outlasts_a_sign_in_page_left_open() -> None:
+    """Grafana keeps its sign-in state 10 minutes by default; the first try failed after that."""
+    patch = aiops_docs("patch-grafana-oidc.yaml")[0]
+    env = {
+        e["name"]: e.get("value") for e in patch["spec"]["template"]["spec"]["containers"][0]["env"]
+    }
+    assert int(env["GF_AUTH_OAUTH_STATE_COOKIE_MAX_AGE"]) >= 45 * 60
+
+
 def test_the_proxy_waits_as_long_as_the_route_for_a_streamed_reply(
     instance: str, name: str
 ) -> None:
