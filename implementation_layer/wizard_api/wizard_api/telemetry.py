@@ -7,7 +7,8 @@ statuses and the session id, and never who the user is (no e-mail address, no
 ``enduser.id``). What the user wrote in a chat message and what the wizard
 answered is on a turn's spans only where the deployment switched it on and the
 session's user allowed storing under the notice that names the text
-(``text_recorded``); nothing else anyone wrote is recorded.
+(``text_recorded``); nothing else anyone wrote is recorded. A request's span also
+carries a fixed name of what the request did (``STEP``), chosen by its route.
 
 Without an endpoint ``setup()`` installs nothing and every span is a no-op, so
 tests and deployments that have not been pointed at a collector behave as before.
