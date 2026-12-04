@@ -1451,8 +1451,19 @@ _SPEAKS_OF_THE_RUN = re.compile(
 #: How many record numbers one warning names.
 _WARNING_RECORDS_TOLD = 10
 #: The reasons a PoC writes under "blocked" for a reply gaik's ContentBlockedError
-#: stopped; another value of a field of that name is a use case's own data.
+#: stopped, with an answer that starts "No answer: ". A field of that name in
+#: another record is a use case's own data.
 _BLOCKED_REASONS = ("content_filter", "refusal")
+
+
+def _is_blocked_answer(record: dict[str, Any]) -> bool:
+    """Whether the PoC wrote the record for a reply the provider blocked or declined."""
+    answer = record.get("answer")
+    return (
+        record.get("blocked") in _BLOCKED_REASONS
+        and isinstance(answer, str)
+        and answer.startswith("No answer: ")
+    )
 
 
 def _is_blank(value: Any) -> bool:
@@ -1564,7 +1575,8 @@ def output_warnings(
       text of a field the spec gives allowed values or a type other than text.
     - ``answer_blocked``: a record the PoC wrote for a reply the model provider
       blocked or declined (gaik's ``ContentBlockedError``; ``"blocked"`` names
-      the reason). It has no answer, so the sources and no-input checks skip it.
+      the reason and its answer starts "No answer: "). It has no answer, so the
+      sources and no-input checks leave it out, on both sides of the comparison.
 
     No model is asked, and a run with warnings is still a succeeded run: the
     person and the agent are told, and look.
@@ -1591,7 +1603,7 @@ def output_warnings(
             f"{_records_text(empty, total)} {verb} no values: every field is empty.",
         )
 
-    blocked = [i for i, r in enumerate(records, 1) if r.get("blocked") in _BLOCKED_REASONS]
+    blocked = [i for i, r in enumerate(records, 1) if _is_blocked_answer(r)]
     if blocked:
         verb = "has" if len(blocked) == 1 else "have"
         warn(
@@ -1627,7 +1639,7 @@ def output_warnings(
     }
     sourced = [_has_sources(r, sources_fields) for r in records]
     without = [i for i, has in enumerate(sourced, 1) if has is False and i not in skipped]
-    if without and any(sourced):
+    if without and any(has for i, has in enumerate(sourced, 1) if i not in skipped):
         verb = "names" if len(without) == 1 else "name"
         warn(
             "sources_missing",

@@ -181,7 +181,19 @@ def test_a_run_whose_every_answer_was_blocked_is_not_a_clean_result() -> None:
     assert _codes(BLOCKED, None) == ["answer_blocked"]
 
 
+def test_a_blocked_question_that_reads_like_a_source_list_does_not_count_as_one() -> None:
+    uncited = {"query": "Q1", "answer": "Twenty-five days a year.\nSources: none"}
+    blocked = {**BLOCKED, "query": "Sources: can you answer from policy.pdf?"}
+
+    assert _codes([uncited, blocked], None) == ["answer_blocked"]
+
+
 def test_a_use_case_field_named_blocked_is_not_a_blocked_answer() -> None:
+    # The value may even be one of the reasons: the PoC's record also has its "No answer".
+    assert _codes([{"decision_id": "D-17", "blocked": "refusal"}], None) == []
+    assert (
+        _codes([{"decision_id": "D-17", "answer": "Approved.", "blocked": "refusal"}], None) == []
+    )
     assert (
         _codes([{"gate": "North", "blocked": "yes"}, {"gate": "South", "blocked": False}], None)
         == []
