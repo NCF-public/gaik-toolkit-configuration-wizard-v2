@@ -75,8 +75,8 @@ _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?![\d_])")
 # number and a check character (131052-308T, 010203A9013), letters in either case. The
 # signs are + for the 1800s, - and U-Y for the 1900s, A-F for the 2000s. What a phone or
 # a word processor makes of the hyphen counts as one: a hyphen of its own, one that does
-# not break the line, an en dash, a minus sign.
-_SIGN = r"[-+A-FU-Ya-fu-y\u2010\u2011\u2013\u2212]"
+# not break the line, an en dash, an em dash, a minus sign.
+_SIGN = r"[-+A-FU-Ya-fu-y\u2010\u2011\u2013\u2014\u2212]"
 # Not inside a word or a number. An underscore next to it is no part of a word here:
 # a code stands so in a file's name (131052-308T_liite.pdf).
 _IDENTITY_CODE = re.compile(
