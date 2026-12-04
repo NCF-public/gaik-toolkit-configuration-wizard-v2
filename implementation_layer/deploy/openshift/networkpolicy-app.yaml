@@ -1,0 +1,191 @@
+# Network access of this stack's own pods: api, web, database, sign-in proxy
+# and malware scanner. The sandbox runs have theirs (networkpolicy-sandbox.yaml).
+#
+# Without these, any pod in the shared project can open a connection to them:
+# another stack's pods, a sandbox run of another stack, anything deployed
+# beside them. With them, each pod accepts only the callers it has:
+#
+#   api      <- this stack's web app and sandbox runs, on 8100
+#   database <- this stack's api, session removal and backup jobs, on 5432
+#   web      <- the OpenShift router and this stack's sign-in proxy, on 3000
+#   sign-in  <- the OpenShift router, on 4180
+#   scanner  <- this stack's api, on 3310
+#
+# The api's pod also runs the agent, which has shell tools. Its outgoing
+# connections are limited to what the api needs: DNS, this stack's database
+# and scanner, the cluster API (it starts the sandbox runs) and TCP 443 to
+# public addresses (model providers, the telemetry collector's public
+# address). Private, shared-address, link-local and loopback ranges are
+# excluded from the 443 rule, so the other stacks, Keycloak and the cloud
+# metadata address are not reachable from it. The cluster API is allowed on
+# 6443, the port of its endpoints: OVN-Kubernetes checks the policy after the
+# service address 172.30.0.1:443 is translated to them.
+#
+# Probes from the node's kubelet are not affected. `oc port-forward` and
+# `oc exec` reach a pod through the node, not the pod network, so they keep
+# working.
+#
+# Policies add up: one that selects these pods and allows more would widen
+# this. A project-wide policy that admits every pod of the project (Rahti's
+# default deny-other-namespaces-access) leaves the ingress rules without effect
+# inside the project; the api's egress rules hold either way. Installed with `./deploy.sh netpol`, which checks the connections from
+# inside the pods and removes the policies again when an allowed one fails;
+# `./deploy.sh netpol-off` removes them. README.md, "Network policies".
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: NAME_PLACEHOLDER-api
+      labels:
+        app: NAME_PLACEHOLDER-api
+        app.kubernetes.io/part-of: gaik-wizard-v2
+    spec:
+      podSelector:
+        matchLabels:
+          app: NAME_PLACEHOLDER-api
+      policyTypes: [Ingress, Egress]
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-web
+            - podSelector:
+                matchLabels:
+                  app: wizard-v2-poc-run
+                  wizard-v2/instance: NAME_PLACEHOLDER
+          ports:
+            - {protocol: TCP, port: 8100}
+      egress:
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: openshift-dns
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+          ports:
+            - {protocol: UDP, port: 53}
+            - {protocol: TCP, port: 53}
+            - {protocol: UDP, port: 5353}
+            - {protocol: TCP, port: 5353}
+        - to:
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-db
+          ports:
+            - {protocol: TCP, port: 5432}
+        - to:
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-scanner
+          ports:
+            - {protocol: TCP, port: 3310}
+        # The cluster API, after the service address is translated.
+        - ports:
+            - {protocol: TCP, port: 6443}
+        - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except:
+                  - 10.0.0.0/8
+                  - 172.16.0.0/12
+                  - 192.168.0.0/16
+                  - 100.64.0.0/10
+                  - 169.254.0.0/16
+                  - 127.0.0.0/8
+          ports:
+            - {protocol: TCP, port: 443}
+
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: NAME_PLACEHOLDER-db
+      labels:
+        app: NAME_PLACEHOLDER-db
+        app.kubernetes.io/part-of: gaik-wizard-v2
+    spec:
+      podSelector:
+        matchLabels:
+          app: NAME_PLACEHOLDER-db
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-api
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-session-retention
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-db-backup
+          ports:
+            - {protocol: TCP, port: 5432}
+
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: NAME_PLACEHOLDER-web
+      labels:
+        app: NAME_PLACEHOLDER-web
+        app.kubernetes.io/part-of: gaik-wizard-v2
+    spec:
+      podSelector:
+        matchLabels:
+          app: NAME_PLACEHOLDER-web
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - namespaceSelector:
+                matchLabels:
+                  policy-group.network.openshift.io/ingress: ""
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-signin
+          ports:
+            - {protocol: TCP, port: 3000}
+
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: NAME_PLACEHOLDER-signin
+      labels:
+        app: NAME_PLACEHOLDER-signin
+        app.kubernetes.io/part-of: gaik-wizard-v2
+    spec:
+      podSelector:
+        matchLabels:
+          app: NAME_PLACEHOLDER-signin
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - namespaceSelector:
+                matchLabels:
+                  policy-group.network.openshift.io/ingress: ""
+          ports:
+            - {protocol: TCP, port: 4180}
+
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: NAME_PLACEHOLDER-scanner
+      labels:
+        app: NAME_PLACEHOLDER-scanner
+        app.kubernetes.io/part-of: gaik-wizard-v2
+    spec:
+      podSelector:
+        matchLabels:
+          app: NAME_PLACEHOLDER-scanner
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-api
+          ports:
+            - {protocol: TCP, port: 3310}

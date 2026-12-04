@@ -180,6 +180,59 @@ not need a rollout; the instance label does nothing without the policy.
 oc -n "$PROJECT" delete networkpolicy "$NAME-poc-run"   # e.g. wizard-v2-poc-run
 ```
 
+## Network policies of the stack's own pods (networkpolicy-app.yaml)
+
+Without a policy, any pod in the shared project can connect to the api, the
+database, the web app, the sign-in proxy and the scanner: the other stack's
+pods, its sandbox runs, anything deployed beside them. These policies let each
+pod accept only its own stack's callers:
+
+| Pod | Accepts | Port |
+|---|---|---|
+| api | the web app, the sandbox runs | 8100 |
+| database | the api, the session removal and backup jobs | 5432 |
+| web | the OpenShift router, the sign-in proxy | 3000 |
+| sign-in proxy | the OpenShift router | 4180 |
+| scanner | the api | 3310 |
+
+The agent runs in the api's pod with shell tools, so the api's outgoing
+connections are limited too: DNS, its own database and scanner, the cluster
+API (it starts the sandbox runs; allowed on 6443, the port of the API's
+endpoints) and TCP 443 to public addresses (model providers, the telemetry
+collector's public address). Other stacks, Keycloak and the cloud metadata
+address are not reachable from it. As with the sandbox runs, any public host on
+443 stays reachable; limiting that needs an egress proxy.
+
+Probes, `oc exec` and `oc port-forward` go through the node and keep working.
+
+Policies add up, and a project's own policies count too. A project-wide policy
+that admits every pod of the project (`podSelector: {}` in its `from`, as
+Rahti's default `deny-other-namespaces-access` does) keeps the ingress rules
+above from closing anything inside the project: they take effect only when
+that policy is narrowed, which is the project owner's decision. The api's
+egress rules take effect either way, since such defaults have none.
+`oc get networkpolicy` shows them.
+
+`manifests` and `all` leave the policies out: one that misses a caller cuts the
+stack off. Install them on s4 first:
+
+```bash
+PROJECT=gaik INSTANCE=s4 ./deploy.sh netpol       # check, apply, check again
+PROJECT=gaik INSTANCE=s4 ./deploy.sh netpol-off   # remove them
+```
+
+`netpol` checks the connections from inside the api and web pods and the
+public address before applying, applies the policies, and checks again. When an
+allowed connection fails afterwards it removes the policies and stops. A
+connection that should be closed but is still open is reported, and the
+policies stay. After it, run a sandbox test run and a sign-in.
+
+Check them against a local cluster first:
+
+```bash
+KUBE_CONTEXT=colima-k8s ./scripts/test-app-network.sh
+```
+
 ## Two instances in one project
 
 Every resource name is built from `NAME_PLACEHOLDER`, which `deploy.sh`
