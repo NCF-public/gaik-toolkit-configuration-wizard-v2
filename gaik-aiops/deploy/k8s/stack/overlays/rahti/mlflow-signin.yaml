@@ -50,6 +50,11 @@ spec:
             - --cookie-secure=true
             - --cookie-samesite=lax
             - --cookie-expire=8h
+            # One sign-in cookie per sign-in, kept an hour: a sign-in page left
+            # open or two tabs no longer fail the first try (as in signin-proxy.yaml).
+            - --cookie-csrf-per-request=true
+            - --cookie-csrf-per-request-limit=10
+            - --cookie-csrf-expire=60m
             - --cookie-refresh=5m
             - --upstream-timeout=5m
             - --silence-ping-logging=true
