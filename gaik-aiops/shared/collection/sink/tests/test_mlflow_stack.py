@@ -321,6 +321,16 @@ def test_a_toolkit_run_is_not_in_the_wizard_apis_experiment():
     assert _experiment_of(_find_trace(trace_id)) != _experiment_id("wizard-v2-api")
 
 
+@pytest.mark.parametrize("service", ["my-invoice-app", "wizard-v2-api", None],
+                         ids=["a name of its own", "the wizard API's name", "no name"])
+def test_a_toolkit_run_gets_the_toolkits_experiment(service):
+    # gaik-toolkit is in the default MLFLOW_EXPERIMENTS list (deploy/compose/docker-compose.yml).
+    trace_id, spans = _request_trace("POST /sessions/{session_id}/chat", "/sessions/{session_id}/chat",
+                                     "wizard_api.routers.sessions.chat")
+    _post_spans(service, spans, toolkit=True)
+    assert _experiment_of(_find_trace(trace_id)) == _experiment_id("gaik-toolkit")
+
+
 # What the shared way in does with text must not depend on what else a request carries, or on how its
 # attribute lists are written.
 EXTRAS = {

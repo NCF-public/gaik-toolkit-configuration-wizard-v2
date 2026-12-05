@@ -183,6 +183,22 @@ def test_the_toolkits_own_way_in_asks_for_its_own_token_and_takes_traces_only(na
     assert takers == {"traces/in-toolkit": ["otlp/toolkit"]}
 
 
+def test_the_name_toolkit_runs_are_stored_under_has_an_experiment_in_both_stacks():
+    # The collector routes a trace to the experiment named after its service; a name that is not
+    # listed lands in Default. Compose and Kubernetes each have a list.
+    base = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())
+    [named] = [s for group in base["processors"]["transform/toolkit"]["trace_statements"]
+               for s in group["statements"] if s.startswith('set(resource.attributes["service.name"]')]
+    name = re.fullmatch(r'set\(resource\.attributes\["service\.name"\], "([^"]+)"\)', named).group(1)
+    compose = yaml.safe_load((COMPOSE / "docker-compose.yml").read_text())
+    listed = compose["services"]["mlflow-setup"]["environment"]["MLFLOW_EXPERIMENTS"]
+    assert name in re.fullmatch(r"\$\{MLFLOW_EXPERIMENTS:-(.+)\}", listed).group(1).split(",")
+    kustomization = yaml.safe_load((COMPOSE.parent / "k8s" / "stack" / "base" / "kustomization.yaml").read_text())
+    [generator] = [g for g in kustomization["configMapGenerator"] if g["name"] == "mlflow-experiments"]
+    [literal] = generator["literals"]
+    assert name in literal.removeprefix("MLFLOW_EXPERIMENTS=").split(",")
+
+
 def test_the_tokens_on_rahti_come_from_a_secret_each():
     # The variables are filled from Secrets by the manifests: the wizard API's and the toolkit's in the
     # base, the shared way in's in the Rahti overlay. One Secret behind two would make them one token.
