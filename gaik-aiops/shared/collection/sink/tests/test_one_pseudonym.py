@@ -163,6 +163,26 @@ def test_the_wizard_apis_own_way_in_asks_for_its_own_token(name, config):
     assert len(tokens) == len(set(tokens))
 
 
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_the_toolkits_own_way_in_asks_for_its_own_token_and_takes_traces_only(name, config):
+    receiver = config["receivers"]["otlp/toolkit"]["protocols"]
+    assert list(receiver) == ["http"]
+    authenticator = receiver["http"]["auth"]["authenticator"]
+    assert config["extensions"][authenticator] == {"scheme": "Bearer", "token": "${env:OTLP_TOOLKIT_TOKEN}"}
+    assert authenticator in config["service"]["extensions"]
+    # No other receiver is behind that authenticator, and nothing else reads the token's variable.
+    others = [key for key, r in config["receivers"].items() if key != "otlp/toolkit"
+              and authenticator in json.dumps(r)]
+    assert others == []
+    rest = {**config, "extensions": {k: v for k, v in config["extensions"].items() if k != authenticator}}
+    assert "OTLP_TOOLKIT_TOKEN" not in json.dumps(rest)
+    # The receiver is in one pipeline, its own, alone: it serves traces and neither logs nor metrics,
+    # and the toolkit's token opens no pipeline that another way in feeds.
+    takers = {key: p["receivers"] for key, p in config["service"]["pipelines"].items()
+              if "otlp/toolkit" in p["receivers"]}
+    assert takers == {"traces/in-toolkit": ["otlp/toolkit"]}
+
+
 def test_the_tokens_on_rahti_come_from_a_secret_each():
     # The variables are filled from Secrets by the manifests: the wizard API's and the toolkit's in the
     # base, the shared way in's in the Rahti overlay. One Secret behind two would make them one token.
