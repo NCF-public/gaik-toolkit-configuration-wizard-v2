@@ -425,6 +425,29 @@ def test_a_toolkit_run_does_not_bring_its_machine_or_its_user_along():
     assert tags["deployment.environment.name"] == "laptop"
 
 
+def _module_spans_counted(module: str) -> dict[str, float]:
+    """Prometheus's count of the toolkit's spans that name the module, by span name."""
+    expr = ('sum by (span_name) (traces_span_metrics_calls_total'
+            f'{{service_name="gaik-toolkit", gaik_module_name="{module}"}})')
+    result = _get(f"{PROM}/api/v1/query?" + urllib.parse.urlencode({"query": expr}))["data"]["result"]
+    return {r["metric"]["span_name"]: float(r["value"][1]) for r in result}
+
+
+def test_prometheus_counts_a_toolkit_run_by_its_module():
+    # WP5 M3: Grafana shows the toolkit's runs apart from the wizard's traffic, module by module. A
+    # module name of this run's own, so that nothing sent before is in the count.
+    module = f"SyntheticModule{secrets.token_hex(3)}"
+    _, spans = _module_run(module, "run", "AnswerGenerator")
+    _post_spans("wizard-v2-api", spans, toolkit=True)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and len(_module_spans_counted(module)) < 2:
+        time.sleep(1)
+    # The run and the model call in it, under the toolkit's name, not the one the sender gave.
+    assert _module_spans_counted(module) == {f"{module}.run": 1.0, "chat synthetic-model": 1.0}
+    expr = f'traces_span_metrics_calls_total{{service_name!="gaik-toolkit", gaik_module_name="{module}"}}'
+    assert _get(f"{PROM}/api/v1/query?" + urllib.parse.urlencode({"query": expr}))["data"]["result"] == []
+
+
 # What the shared way in does with text must not depend on what else a request carries, or on how its
 # attribute lists are written.
 EXTRAS = {
