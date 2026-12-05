@@ -1,0 +1,22 @@
+# CodeBuild: builds the wizard's four images from the checked-out version and pushes them to ECR
+# (repositories gaik-wizard/api, poc-runner, scanner, web), tagged with IMAGE_TAG. Same build as
+# build-images.sh. The project needs privileged mode for Docker and the ECR push permission.
+version: 0.2
+env:
+  variables:
+    IMAGE_TAG: "0.9.3"
+phases:
+  pre_build:
+    commands:
+      - REG=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com
+      - aws ecr get-login-password | docker login --username AWS --password-stdin $REG
+  build:
+    commands:
+      - cd $CODEBUILD_SRC_DIR/implementation_layer
+      - docker build --progress=plain --target production --build-arg APP_VERSION=$IMAGE_TAG -t $REG/gaik-wizard/api:$IMAGE_TAG -f wizard_api/Dockerfile .
+      - docker build --progress=plain -t $REG/gaik-wizard/poc-runner:$IMAGE_TAG deploy/poc-runner
+      - docker build --progress=plain -t $REG/gaik-wizard/scanner:$IMAGE_TAG deploy/scanner
+      - docker build --progress=plain --build-arg NEXT_PUBLIC_DEV_AUTH=true --build-arg NEXT_PUBLIC_APP_VERSION=$IMAGE_TAG -t $REG/gaik-wizard/web:$IMAGE_TAG -f solution_wizard_v2/Dockerfile solution_wizard_v2
+  post_build:
+    commands:
+      - for i in api poc-runner scanner web; do docker push -q $REG/gaik-wizard/$i:$IMAGE_TAG; done

@@ -1,0 +1,91 @@
+{
+ "AlarmName": "gaik-wizard-model-cost-per-day",
+ "AlarmDescription": "Bedrock model use of the wizard over 10 USD in a day (estimate from tokens)",
+ "Metrics": [
+  {
+   "Id": "si",
+   "ReturnData": false,
+   "MetricStat": {
+    "Metric": {
+     "Namespace": "AWS/Bedrock",
+     "MetricName": "InputTokenCount",
+     "Dimensions": [
+      {
+       "Name": "ModelId",
+       "Value": "eu.anthropic.claude-sonnet-4-6"
+      }
+     ]
+    },
+    "Period": 86400,
+    "Stat": "Sum"
+   }
+  },
+  {
+   "Id": "so",
+   "ReturnData": false,
+   "MetricStat": {
+    "Metric": {
+     "Namespace": "AWS/Bedrock",
+     "MetricName": "OutputTokenCount",
+     "Dimensions": [
+      {
+       "Name": "ModelId",
+       "Value": "eu.anthropic.claude-sonnet-4-6"
+      }
+     ]
+    },
+    "Period": 86400,
+    "Stat": "Sum"
+   }
+  },
+  {
+   "Id": "hi",
+   "ReturnData": false,
+   "MetricStat": {
+    "Metric": {
+     "Namespace": "AWS/Bedrock",
+     "MetricName": "InputTokenCount",
+     "Dimensions": [
+      {
+       "Name": "ModelId",
+       "Value": "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
+      }
+     ]
+    },
+    "Period": 86400,
+    "Stat": "Sum"
+   }
+  },
+  {
+   "Id": "ho",
+   "ReturnData": false,
+   "MetricStat": {
+    "Metric": {
+     "Namespace": "AWS/Bedrock",
+     "MetricName": "OutputTokenCount",
+     "Dimensions": [
+      {
+       "Name": "ModelId",
+       "Value": "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
+      }
+     ]
+    },
+    "Period": 86400,
+    "Stat": "Sum"
+   }
+  },
+  {
+   "Id": "usd",
+   "Label": "Estimated model cost per day (USD, eu-north-1 list prices)",
+   "ReturnData": true,
+   "Expression": "(FILL(si,0)*3.3 + FILL(so,0)*16.5 + FILL(hi,0)*1.1 + FILL(ho,0)*5.5) / 1000000"
+  }
+ ],
+ "Threshold": 10,
+ "ComparisonOperator": "GreaterThanThreshold",
+ "EvaluationPeriods": 1,
+ "TreatMissingData": "notBreaching",
+ "AlarmActions": [
+  "TOPIC"
+ ]
+}
