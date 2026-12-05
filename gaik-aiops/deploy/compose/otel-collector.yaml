@@ -141,6 +141,9 @@ processors:
   # another application's, the wizard's among them. The name the sender gave is kept beside it. Every
   # occurrence of either attribute goes before the two are written, and a failed statement refuses the
   # data instead of passing it on under the sender's name.
+  # A run from someone's own machine can also describe that machine and its user: the host's name, the
+  # account a process runs under, a command line with a home folder in it (host.*, process.*, which an
+  # application's OpenTelemetry setup may add). None of it is needed to read a run, so it is removed.
   transform/toolkit:
     error_mode: propagate
     trace_statements:
@@ -150,6 +153,7 @@ processors:
           - delete_matching_keys(resource.attributes, "^(service\\.name|gaik\\.producer\\.service_name)$$")
           - set(resource.attributes["service.name"], "gaik-toolkit")
           - set(resource.attributes["gaik.producer.service_name"], resource.cache["sender"]) where resource.cache["sender"] != nil
+          - delete_matching_keys(resource.attributes, "^(host|process)\\.")
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
