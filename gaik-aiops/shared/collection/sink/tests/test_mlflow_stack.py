@@ -7,6 +7,7 @@ Sends one synthetic llm_call span to the collector's OTLP/HTTP endpoint and read
 Skipped when the stack (collector and MLflow) is not reachable.
 """
 
+import hashlib
 import json
 import os
 import secrets
@@ -328,8 +329,16 @@ def test_a_toolkit_run_gets_the_toolkits_experiment(service):
     assert _experiment_of(_find_trace(trace_id)) == _experiment_id("gaik-toolkit")
 
 
+def _toolkit_trace(trace_id: str) -> str:
+    """The MLflow id of a trace that came in by the toolkit's way in under this OTel trace id."""
+    return "tr-" + hashlib.sha256(f"gaik-toolkit:{trace_id}".encode()).hexdigest()[:32]
+
+
 def _module_run(module: str, operation: str, component: str) -> tuple[str, list[dict]]:
-    """A module's run as gaik sends it: the run's span, and under it one model call by a component."""
+    """A module's run as gaik sends it: the run's span, and under it one model call by a component.
+
+    With the id MLflow keeps it under once it is sent by the toolkit's way in.
+    """
     trace_id, run_id = secrets.token_hex(16), secrets.token_hex(8)
     now = time.time_ns()
     common = {"traceId": trace_id, "startTimeUnixNano": str(now - 2_000_000_000), "endTimeUnixNano": str(now)}
@@ -341,7 +350,7 @@ def _module_run(module: str, operation: str, component: str) -> tuple[str, list[
                 _attr("gaik.event.class", "llm_call"), _attr("gaik.module.name", module),
                 _attr("gaik.component.name", component), _attr("gen_ai.request.model", "synthetic-model"),
                 _attr("gen_ai.usage.input_tokens", 2104), _attr("gaik.input.length", 5120)]}
-    return f"tr-{trace_id}", [run, call]
+    return _toolkit_trace(trace_id), [run, call]
 
 
 def test_a_module_run_is_one_trace_named_and_tagged_by_its_module():
@@ -364,7 +373,7 @@ def test_a_component_used_by_itself_tags_its_trace():
     call.pop("parentSpanId")
     call["attributes"] = [a for a in call["attributes"] if a["key"] != "gaik.module.name"]
     _post_spans(None, [call], toolkit=True)
-    tags = _find_trace(f"tr-{call['traceId']}")["trace_info"].get("tags", {})
+    tags = _find_trace(_toolkit_trace(call["traceId"]))["trace_info"].get("tags", {})
     assert tags["gaik.component.name"] == "DataExtractor"
     assert "gaik.module.name" not in tags
 
@@ -489,8 +498,49 @@ def test_a_lone_component_call_inside_an_applications_span_tags_its_trace():
     call["attributes"] = [a for a in call["attributes"] if a["key"] != "gaik.module.name"]
     call["parentSpanId"] = secrets.token_hex(8)
     _post_spans(None, [call], toolkit=True)
-    tags = _find_trace(f"tr-{call['traceId']}")["trace_info"].get("tags", {})
+    tags = _find_trace(_toolkit_trace(call["traceId"]))["trace_info"].get("tags", {})
     assert tags["gaik.component.name"] == "DataExtractor"
+
+
+def _unchanged_by_a_toolkit_run_under_its_id(trace_id: str, before: dict) -> None:
+    """Send a forged run by the toolkit's way in under the trace's own id; the trace stays as it was."""
+    _, (run, call) = _module_run("ForgedModule", "run", "Forged")
+    for span in (run, call):
+        span["traceId"] = trace_id.removeprefix("tr-")
+    run["attributes"].append(_attr("gaik.agent.model", "forged-model"))
+    _post_spans("wizard-v2-api", [run, call], toolkit=True)
+    # The forged run is stored, under an id of its own; by then the other trace would have it too.
+    forged = _find_trace(_toolkit_trace(trace_id.removeprefix("tr-")))
+    assert {s["name"] for s in forged["spans"]} == {"ForgedModule.run", "chat synthetic-model"}
+    after = _find_trace(trace_id)
+    assert sorted(s["name"] for s in after["spans"]) == sorted(s["name"] for s in before["spans"])
+    assert after["trace_info"].get("tags") == before["trace_info"].get("tags")
+    assert _experiment_of(after) == _experiment_of(before)
+
+
+def test_a_toolkit_run_sent_under_a_wizard_traces_id_does_not_reach_that_trace():
+    # MLflow adds spans to a trace it already has by the trace's id, whatever experiment they were
+    # sent for, and takes the new root's tags.
+    trace_id, spans = _wizard_chat_trace(_attr("gaik.agent.model", "the-wizards-model"))
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    before = _find_trace(trace_id)
+    assert before["trace_info"]["tags"]["gaik.agent.model"] == "the-wizards-model"
+    _unchanged_by_a_toolkit_run_under_its_id(trace_id, before)
+
+
+def test_a_toolkit_run_sent_under_another_producers_trace_id_does_not_reach_that_trace():
+    trace_id = _send_span("example-producer", _attr(BLUEPRINT_VERSION, 3))
+    _unchanged_by_a_toolkit_run_under_its_id(trace_id, _find_trace(trace_id))
+
+
+def test_a_toolkit_run_is_not_stored_under_the_trace_id_its_sender_chose():
+    mlflow_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    sent_as = f"tr-{spans[0]['traceId']}"
+    _post_spans(None, spans, toolkit=True)
+    assert len(_find_trace(mlflow_id)["spans"]) == 2
+    with pytest.raises(urllib.error.HTTPError) as missing:
+        _get(f"{MLFLOW}/api/3.0/mlflow/traces/get?trace_id={sent_as}")
+    assert missing.value.code == 404
 
 
 def _module_spans_counted(module: str) -> dict[str, float]:
