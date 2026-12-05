@@ -215,9 +215,6 @@ processors:
           - set(span.status.message, "")
           - set(span.parent_span_id, SpanID(0x0000000000000000)) where span.attributes["gaik.event.class"] == "module_run" or span.attributes["gaik.module.name"] == nil
           - set(span.trace_id.string, Substring(SHA256(Concat(["gaik-toolkit:", span.trace_id.string], "")), 0, 32))
-      - context: spanevent
-        statements:
-          - keep_matching_keys(spanevent.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
   # The toolkit's way in is for gaik's own spans: a module's run and a model call, each of which says
   # which of the two it is (gaik.event.class). An application whose own instrumentation exports to the
   # same address sends its other spans along (its HTTP requests, its database calls). Those are not
@@ -236,11 +233,17 @@ processors:
   # module used inside another, so a run's span is never under another of gaik's. A model call that
   # names no module is a component used by itself, and is a root the same way. Two runs made inside
   # one trace of the application are then one stored trace with two roots, tagged by one of them.
+  # gaik's spans carry no events and no links to other spans. An event's name and attributes and a
+  # link's attributes are the sender's words and would be stored, so every event is dropped here, and
+  # a span that has a link is not gaik's and is left out with the application's others.
   filter/toolkit:
     error_mode: propagate
     traces:
       span:
-        - attributes["gaik.event.class"] == nil
+        - attributes["gaik.event.class"] != "module_run" and attributes["gaik.event.class"] != "llm_call"
+        - Len(links) > 0
+      spanevent:
+        - "true"
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
