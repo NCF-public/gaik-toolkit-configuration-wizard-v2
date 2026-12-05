@@ -13,6 +13,9 @@ data:
           # Prompt caching: the system message (the PoC's fixed instructions) is cached by Bedrock,
           # so a run that repeats it pays the cache-read price for it.
           cache_control_injection_points: [{location: message, role: system}]
+          # Claude 4.5 and later on Bedrock refuse temperature and top_p together; gaik's
+          # Azure client sends both, so top_p is dropped.
+          additional_drop_params: [top_p]
       - model_name: claude-haiku
         litellm_params:
           model: bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0
@@ -20,9 +23,12 @@ data:
           # Prompt caching: the system message (the PoC's fixed instructions) is cached by Bedrock,
           # so a run that repeats it pays the cache-read price for it.
           cache_control_injection_points: [{location: message, role: system}]
+          # Claude 4.5 and later on Bedrock refuse temperature and top_p together; gaik's
+          # Azure client sends both, so top_p is dropped.
+          additional_drop_params: [top_p]
     litellm_settings:
       drop_params: true
-    # Bedrock guardrail on every call (aws/guardrail.json): checked on the request before the model
+    # Bedrock guardrail on every call (aws/guardrail.json): checked on the latest user message before the model
     # and on the answer after it. deploy.sh keeps these lines when BEDROCK_GUARDRAIL_ID is set and
     # drops them otherwise.
 #GR guardrails:
@@ -33,6 +39,9 @@ data:
 #GR       guardrailIdentifier: __GR_ID__
 #GR       guardrailVersion: "__GR_VERSION__"
 #GR       default_on: true
+#GR       # Only the latest user message is checked on the request: a PoC's own system
+#GR       # prompt (extraction instructions, a schema) read as a prompt attack otherwise.
+#GR       experimental_use_latest_role_message_only: true
 #GR   - guardrail_name: bedrock-answer
 #GR     litellm_params:
 #GR       guardrail: bedrock

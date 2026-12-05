@@ -1,0 +1,72 @@
+# CodeBuild: the agent chain's implementation step and its machine gates, in one build.
+# The coding agent is Claude Code on Amazon Bedrock (the project's role may invoke the
+# Anthropic models); with KIRO_API_KEY set, Kiro CLI's headless mode takes its place.
+#
+# Reads s3://$CHAIN_BUCKET/chain/$EXECUTION/spec.md and, from the second attempt on, the
+# previous review's findings; writes diff.patch, gates.json and agent-usage.json there.
+# The build succeeds whatever the tests say: gates.json carries the verdict, so the chain
+# can send the work back for another attempt.
+version: 0.2
+env:
+  variables:
+    CLAUDE_CODE_USE_BEDROCK: "1"
+    ANTHROPIC_MODEL: eu.anthropic.claude-sonnet-4-6
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: eu.anthropic.claude-haiku-4-5-20251001-v1:0
+    DISABLE_TELEMETRY: "1"
+    WIZARD_DATABASE_URL: postgresql+psycopg://wizard:wizard@localhost:5432/wizard_test
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+      nodejs: 22
+    commands:
+      - docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=wizard -e POSTGRES_PASSWORD=wizard -e POSTGRES_DB=wizard_test public.ecr.aws/docker/library/postgres:15-alpine
+      - |
+        if [ -n "$KIRO_API_KEY" ]; then
+          curl -fsSL https://cli.kiro.dev/install | bash
+        else
+          npm install -g --silent @anthropic-ai/claude-code@2.1.328
+        fi
+      - cd $CODEBUILD_SRC_DIR/implementation_layer/wizard_api && pip install -q -e ".[dev]"
+  build:
+    commands:
+      - cd $CODEBUILD_SRC_DIR
+      - P=s3://$CHAIN_BUCKET/chain/$EXECUTION
+      - aws s3 cp --only-show-errors $P/spec.md /tmp/spec.md
+      - PREV=$((ATTEMPT - 1)); aws s3 cp --only-show-errors $P/review-$PREV.json /tmp/review.json 2>/dev/null || echo '{}' > /tmp/review.json
+      - |
+        cat > /tmp/task.md <<EOF
+        Implement this specification in the repository in the current directory. Change only
+        what it needs, add or update tests for it, and do not commit. The tests of
+        implementation_layer/wizard_api must pass (pytest, a Postgres database is running).
+
+        $(cat /tmp/spec.md)
+
+        Findings of the previous review, to fix now (empty on the first attempt):
+        $(cat /tmp/review.json)
+        EOF
+      - |
+        if [ -n "$KIRO_API_KEY" ]; then
+          kiro-cli chat --no-interactive --trust-all-tools "$(cat /tmp/task.md)" > /tmp/agent.log 2>&1 || true
+          echo '{"agent": "kiro-cli"}' > /tmp/agent-usage.json
+        else
+          claude -p "$(cat /tmp/task.md)" --output-format json --permission-mode acceptEdits \
+            --allowedTools "Read,Grep,Glob,Edit,Write,Bash(pytest:*),Bash(python -m pytest:*)" \
+            --max-turns 60 > /tmp/agent.json 2>/tmp/agent.log || true
+          python3 -c "import json;d=json.load(open('/tmp/agent.json'));print(json.dumps({'agent':'claude-code','cost_usd':d.get('total_cost_usd'),'usage':d.get('usage'),'turns':d.get('num_turns')}))" > /tmp/agent-usage.json 2>/dev/null || echo '{"agent": "claude-code", "parse_error": true}' > /tmp/agent-usage.json
+        fi
+      - git add -N . && git diff > /tmp/diff.patch
+      - for i in $(seq 1 30); do docker exec pg pg_isready -U wizard && break; sleep 2; done
+      - cd implementation_layer/wizard_api && (pytest -q -p no:cacheprovider > /tmp/tests.log 2>&1; echo $? > /tmp/tests.rc); cd $CODEBUILD_SRC_DIR
+      - tail -40 /tmp/tests.log
+      - |
+        python3 - <<'PY' > /tmp/gates.json
+        import json, re
+        rc = int(open("/tmp/tests.rc").read())
+        lines = open("/tmp/tests.log").read().strip().splitlines()
+        summary = next((l for l in reversed(lines) if re.search(r"\b(passed|failed|error|errors|no tests ran)\b", l)), "")
+        print(json.dumps({"passed": rc == 0, "tests": "passed" if rc == 0 else "failed",
+                          "summary": summary.strip("= "), "tail": lines[-40:] if rc else []}))
+        PY
+      - for f in diff.patch gates.json agent-usage.json; do aws s3 cp --only-show-errors /tmp/$f $P/$f; done
+      - cat /tmp/gates.json /tmp/agent-usage.json
