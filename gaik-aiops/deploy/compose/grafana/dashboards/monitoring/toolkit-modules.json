@@ -43,7 +43,7 @@
    "id": 1,
    "type": "bargauge",
    "title": "Runs by module",
-   "description": "Module runs that ended in the time range of the view. No bars means no run came in.",
+   "description": "Module runs that ended in the time range of the view. Counted from the collector's counters: a restart of the collector is followed, and a run that was under way when it restarted is lost.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -77,7 +77,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "clamp_min(sum by (gaik_module_name) ((traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} - traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}), 0)",
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}[$__range]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}[$__range]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} * 0)))",
      "legendFormat": "{{gaik_module_name}}"
     }
    ]
@@ -120,7 +120,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "clamp_min(sum by (gaik_module_name) ((traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"} - traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"}), 0)",
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"}[$__range]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"}[$__range]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"} * 0)))",
      "legendFormat": "{{gaik_module_name}}"
     }
    ]
@@ -163,8 +163,17 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "label_replace(clamp_min(sum by (gaik_module_name) ((traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\"} - traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\"}), 0), \"gaik_module_name\", \"outside a module\", \"gaik_module_name\", \"\")",
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"}[$__range]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"}[$__range]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"} * 0)))",
      "legendFormat": "{{gaik_module_name}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum(increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"}[$__range]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"}[$__range]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"} * 0)))",
+     "legendFormat": "outside a module"
     }
    ]
   },
@@ -194,7 +203,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "clamp_min(sum by (gaik_module_name) ((traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} - traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} offset 1h) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}), 0)",
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}[1h]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}[1h]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} offset 1h) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} * 0)))",
      "legendFormat": "{{gaik_module_name}}"
     }
    ]
@@ -225,8 +234,17 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "label_replace(clamp_min(sum by (gaik_module_name) ((traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\"} - traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\"} offset 1h) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\"}), 0), \"gaik_module_name\", \"outside a module\", \"gaik_module_name\", \"\")",
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"}[1h]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"}[1h]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"} offset 1h) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"} * 0)))",
      "legendFormat": "{{gaik_module_name}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum(increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"}[1h]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"}[1h]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"} offset 1h) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"} * 0)))",
+     "legendFormat": "outside a module"
     }
    ]
   },
