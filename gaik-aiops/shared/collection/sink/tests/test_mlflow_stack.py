@@ -409,20 +409,25 @@ def test_a_toolkit_run_keeps_no_text_and_no_raw_identity():
 
 
 def test_a_toolkit_run_does_not_bring_its_machine_or_its_user_along():
-    # What an application's OpenTelemetry setup can add about the machine a run was made on.
+    # What an application's OpenTelemetry setup can add about the machine a run was made on, and the
+    # same under names and spellings no rule would list.
     machine = [("host.name", "someones-laptop.example"), ("host.id", "0A1B2C3D-someone"),
                ("process.owner", "someone"), ("process.command_line", "python /Users/someone/invoices/run.py"),
-               ("process.executable.path", "/Users/someone/.venv/bin/python"), ("process.pid", 4242),
-               ("host.name", "someones-laptop.example")]
+               ("process.executable.path", "/Users/someone/.venv/bin/python"), ("process.pid", 987654321),
+               ("host.name", "someones-laptop.example"), ("Host.name", "someones-laptop.example"),
+               ("os.description", "someones own build"), ("user.name", "someone"),
+               ("k8s.node.name", "node-of-someone"), ("container.name", "someones-container"),
+               ("service.instance.id", "instance-of-someone"), ("anything.else", "about someone")]
     trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
     _post_spans("my-invoice-app", spans, *(_attr(key, value) for key, value in machine),
-                _attr("deployment.environment.name", "laptop"), toolkit=True)
+                _attr("deployment.environment.name", "laptop"), _attr("service.version", "1.4.0"),
+                _attr("gaik.run.id", "run-7"), _attr("telemetry.sdk.language", "someones"), toolkit=True)
     trace = _find_trace(trace_id)
-    assert "someone" not in json.dumps(trace) and "4242" not in json.dumps(trace)
-    tags = trace["trace_info"].get("tags", {})
-    assert not [key for key in tags if key.startswith(("host.", "process."))]
-    # What the sender says about the run itself stays.
-    assert tags["deployment.environment.name"] == "laptop"
+    assert "someone" not in json.dumps(trace) and "987654321" not in json.dumps(trace)
+    tags = {key: value for key, value in trace["trace_info"].get("tags", {}).items() if not key.startswith("mlflow.")}
+    # What the sender says about the run itself stays, with the two names the collector writes.
+    assert tags == {"service.name": "gaik-toolkit", SENDER: "my-invoice-app", "gaik.module.name": "RAGWorkflow",
+                    "deployment.environment.name": "laptop", "service.version": "1.4.0", "gaik.run.id": "run-7"}
 
 
 def _module_spans_counted(module: str) -> dict[str, float]:
