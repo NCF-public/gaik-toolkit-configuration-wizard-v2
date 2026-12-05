@@ -7,6 +7,7 @@ Sends one synthetic llm_call span to the collector's OTLP/HTTP endpoint and read
 Skipped when the stack (collector and MLflow) is not reachable.
 """
 
+import hashlib
 import json
 import os
 import secrets
@@ -21,6 +22,9 @@ COLLECTOR = "http://127.0.0.1:4318"
 # The wizard API's own way in, and the token it asks for (the compose stack's local-only value).
 WIZARD_API_WAY_IN = "http://127.0.0.1:4321"
 WIZARD_API_TOKEN = os.environ.get("OTLP_WIZARD_API_TOKEN", "wizard-api-local-only")
+# The toolkit's own way in, and its token (the compose stack's local-only value).
+TOOLKIT_WAY_IN = "http://127.0.0.1:4322"
+TOOLKIT_TOKEN = os.environ.get("OTLP_TOOLKIT_TOKEN", "toolkit-local-only")
 MLFLOW = "http://127.0.0.1:5000"
 PROM = "http://127.0.0.1:9090"
 EXPERIMENT = os.environ.get("MLFLOW_TRACES_EXPERIMENT_ID", "0")
@@ -78,11 +82,12 @@ def _send_span(service: str, *extra: dict, environment: str | None = None) -> st
 
 
 def _post_spans(service: str | None, spans: list[dict], *more_resource: dict,
-                environment: str | None = None, own_way_in: bool = False) -> None:
+                environment: str | None = None, own_way_in: bool = False, toolkit: bool = False) -> None:
     """Send the spans in one request: they reach MLflow, or are left out, together.
 
-    own_way_in sends them as the wizard API does, to its own receiver with its token; otherwise they
-    go to the receiver every producer shares. A service of None names none.
+    own_way_in sends them as the wizard API does, to its own receiver with its token, and toolkit as
+    a toolkit run does, to the toolkit's receiver with its token; otherwise they go to the receiver
+    every producer shares. A service of None names none.
     """
     resource = [*([_attr("service.name", service)] if service else []), *more_resource]
     if environment:
@@ -92,10 +97,12 @@ def _post_spans(service: str | None, spans: list[dict], *more_resource: dict,
         "scopeSpans": [{"scope": {"name": "test"}, "spans": spans}],
     }]}
     headers = {"Content-Type": "application/json"}
+    way_in = COLLECTOR
     if own_way_in:
-        headers["Authorization"] = f"Bearer {WIZARD_API_TOKEN}"
-    req = urllib.request.Request(f"{WIZARD_API_WAY_IN if own_way_in else COLLECTOR}/v1/traces",
-                                 data=json.dumps(body).encode(), headers=headers)
+        way_in, headers["Authorization"] = WIZARD_API_WAY_IN, f"Bearer {WIZARD_API_TOKEN}"
+    elif toolkit:
+        way_in, headers["Authorization"] = TOOLKIT_WAY_IN, f"Bearer {TOOLKIT_TOKEN}"
+    req = urllib.request.Request(f"{way_in}/v1/traces", data=json.dumps(body).encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=5) as resp:
         assert resp.status == 200
 
@@ -237,6 +244,452 @@ def test_the_wizard_apis_own_way_in_refuses_a_request_without_its_token(signal, 
     with pytest.raises(urllib.error.HTTPError) as refused:
         urllib.request.urlopen(req, timeout=5)
     assert refused.value.code == 401
+
+
+def _refusal(url: str, authorization: str | None) -> int:
+    headers = {"Content-Type": "application/json"}
+    if authorization:
+        headers["Authorization"] = authorization
+    req = urllib.request.Request(url, data=b"{}", headers=headers)
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(req, timeout=5)
+    return refused.value.code
+
+
+@pytest.mark.parametrize("authorization", [None, "Bearer not-the-token", TOOLKIT_TOKEN, f"Bearer {WIZARD_API_TOKEN}"],
+                         ids=["no token", "another token", "the token without its scheme", "the wizard API's token"])
+def test_the_toolkits_own_way_in_refuses_a_request_without_its_token(authorization):
+    assert _refusal(f"{TOOLKIT_WAY_IN}/v1/traces", authorization) == 401
+
+
+@pytest.mark.parametrize("signal", ["logs", "metrics"])
+def test_the_toolkits_own_way_in_takes_no_logs_or_metrics(signal):
+    # The toolkit sends traces. With its token too, the receiver has no address for anything else.
+    assert _refusal(f"{TOOLKIT_WAY_IN}/v1/{signal}", f"Bearer {TOOLKIT_TOKEN}") == 404
+
+
+@pytest.mark.parametrize("signal", ["traces", "logs", "metrics"])
+def test_the_toolkits_token_does_not_open_the_wizard_apis_own_way_in(signal):
+    assert _refusal(f"{WIZARD_API_WAY_IN}/v1/{signal}", f"Bearer {TOOLKIT_TOKEN}") == 401
+
+
+SENDER = "gaik.producer.service_name"
+
+
+def _toolkit_tags(service: str | None, *more_resource: dict) -> dict:
+    """The tags of a module run's trace; MLflow makes resource attributes tags."""
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans(service, spans, *more_resource, toolkit=True)
+    return _find_trace(trace_id)["trace_info"].get("tags", {})
+
+
+def test_a_toolkit_run_is_stored_as_the_toolkits_with_the_name_it_gave_beside():
+    tags = _toolkit_tags("my-invoice-app")
+    assert tags["service.name"] == "gaik-toolkit"
+    assert tags[SENDER] == "my-invoice-app"
+
+
+def test_a_toolkit_run_that_names_no_service_is_the_toolkits_too():
+    tags = _toolkit_tags(None)
+    assert tags["service.name"] == "gaik-toolkit"
+    assert SENDER not in tags
+
+
+# The service name is the sender's word, and so is how often and where a request writes it.
+NAMED = {
+    "the wizard API's name": [("service.name", "wizard-v2-api")],
+    "the name twice": [("service.name", "wizard-v2-api")] * 2,
+    "the name after the toolkit's": [("service.name", "gaik-toolkit"), ("service.name", "wizard-v2-api")],
+    "the kept name written by the sender": [(SENDER, "wizard-v2-api"), ("service.name", "wizard-v2-api"),
+                                            (SENDER, "wizard-v2-api")],
+}
+
+
+@pytest.mark.parametrize("resource", NAMED.values(), ids=NAMED.keys())
+def test_a_toolkit_run_cannot_be_stored_as_the_wizard_apis(resource):
+    tags = _toolkit_tags(None, *(_attr(key, value) for key, value in resource))
+    assert tags["service.name"] == "gaik-toolkit"
+    # A name it gave is kept only under the attribute that says whose word it is: the first one it
+    # wrote, so not always the wizard API's.
+    assert {key for key, value in tags.items() if value == "wizard-v2-api"} <= {SENDER}
+
+
+def test_a_toolkit_run_is_not_in_the_wizard_apis_experiment():
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans("wizard-v2-api", spans, toolkit=True)
+    assert _experiment_of(_find_trace(trace_id)) != _experiment_id("wizard-v2-api")
+
+
+@pytest.mark.parametrize("service", ["my-invoice-app", "wizard-v2-api", None],
+                         ids=["a name of its own", "the wizard API's name", "no name"])
+def test_a_toolkit_run_gets_the_toolkits_experiment(service):
+    # gaik-toolkit is in the default MLFLOW_EXPERIMENTS list (deploy/compose/docker-compose.yml).
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans(service, spans, toolkit=True)
+    assert _experiment_of(_find_trace(trace_id)) == _experiment_id("gaik-toolkit")
+
+
+def _toolkit_trace(trace_id: str) -> str:
+    """The MLflow id of a trace that came in by the toolkit's way in under this OTel trace id."""
+    return "tr-" + hashlib.sha256(f"gaik-toolkit:{trace_id}".encode()).hexdigest()[:32]
+
+
+def _module_run(module: str, operation: str, component: str) -> tuple[str, list[dict]]:
+    """A module's run as gaik sends it: the run's span, and under it one model call by a component.
+
+    With the id MLflow keeps it under once it is sent by the toolkit's way in.
+    """
+    trace_id, run_id = secrets.token_hex(16), secrets.token_hex(8)
+    now = time.time_ns()
+    common = {"traceId": trace_id, "startTimeUnixNano": str(now - 2_000_000_000), "endTimeUnixNano": str(now)}
+    run = {**common, "spanId": run_id, "name": f"{module}.{operation}", "kind": 1, "attributes": [
+        _attr("gaik.event.class", "module_run"), _attr("gaik.module.name", module),
+        _attr("gaik.module.operation", operation), _attr("gaik.module.version", "0.14.0")]}
+    call = {**common, "spanId": secrets.token_hex(8), "parentSpanId": run_id, "name": "chat synthetic-model",
+            "kind": 3, "attributes": [
+                _attr("gaik.event.class", "llm_call"), _attr("gaik.module.name", module),
+                _attr("gaik.component.name", component), _attr("gen_ai.operation.name", "chat"),
+                _attr("gen_ai.request.model", "synthetic-model"),
+                _attr("gen_ai.usage.input_tokens", 2104), _attr("gaik.input.length", 5120)]}
+    return _toolkit_trace(trace_id), [run, call]
+
+
+def test_a_module_run_is_one_trace_named_and_tagged_by_its_module():
+    # WP5 M3: a run is found by its module, and each model call in it names the component that made it.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    assert trace["trace_info"].get("tags", {})["gaik.module.name"] == "RAGWorkflow"
+    assert {s["name"] for s in trace["spans"]} == {"RAGWorkflow.ask", "chat synthetic-model"}
+    call = _span_attributes(trace, "chat synthetic-model")
+    assert call["gaik.module.name"] == "RAGWorkflow" and call["gaik.component.name"] == "AnswerGenerator"
+    # MLflow reads the tag attribute on the root span only, so the call under it is not given one.
+    assert not [key for key in call if key.startswith("mlflow.traceTag.")]
+    # The component is a tag of a trace it is the root of, not of a module's run.
+    assert "gaik.component.name" not in trace["trace_info"]["tags"]
+
+
+def test_a_component_used_by_itself_tags_its_trace():
+    _, [_, call] = _module_run("unused", "run", "DataExtractor")
+    call.pop("parentSpanId")
+    call["attributes"] = [a for a in call["attributes"] if a["key"] != "gaik.module.name"]
+    _post_spans(None, [call], toolkit=True)
+    tags = _find_trace(_toolkit_trace(call["traceId"]))["trace_info"].get("tags", {})
+    assert tags["gaik.component.name"] == "DataExtractor"
+    assert "gaik.module.name" not in tags
+
+
+def test_the_trace_search_tells_modules_apart():
+    run = secrets.token_hex(4)
+    sent = {}
+    for module in ("RAGWorkflow", "ReportWriter"):
+        sent[module], spans = _module_run(module, "run", "AnswerGenerator")
+        _post_spans(None, spans, _attr("gaik.run.id", run), toolkit=True)
+        _find_trace(sent[module])
+    experiment = _experiment_id("gaik-toolkit")
+    assert _traces_matching(experiment, f"tags.`gaik.run.id` = '{run}'") == set(sent.values())
+    assert _traces_matching(experiment, f"tags.`gaik.run.id` = '{run}' AND tags.`gaik.module.name` = 'ReportWriter'") \
+        == {sent["ReportWriter"]}
+
+
+# What a sender's own instrumentation can put on a span beside gaik's names: text and identities under
+# the names the privacy rules know, and under names they do not.
+NOT_GAIKS = [
+    ("enduser.id", "someone@example.com"), ("client.address", "192.0.2.147"),
+    ("gen_ai.input.messages", "prompt text that must not be stored"),
+    ("gen_ai.prompt.0.content", "prompt text that must not be stored"),
+    ("gen_ai.system_instructions", "prompt text that must not be stored"),
+    ("mlflow.spanInputs", "span input that must not be stored"),
+    ("mlflow.spanOutputs", "span output that must not be stored"),
+    ("input.value", "span input that must not be stored"), ("output.value", "span output that must not be stored"),
+    ("traceloop.entity.input", "span input that must not be stored"),
+    ("user.id", "someone@example.com"), ("user.email", "someone@example.com"),
+    ("host.name", "someone@example.com"), ("note", "free text that must not be stored"),
+]
+
+
+def test_a_toolkit_run_keeps_no_text_and_no_raw_identity():
+    # WP5 M3: a stored module trace holds no prompt text and no raw personal identifier. gaik sends
+    # neither; of what a run carries beside gaik's own names, nothing is kept, on a span or its events.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    for span in spans:
+        span["attributes"] += [_attr(key, value) for key, value in NOT_GAIKS]
+        span["events"] = [{"timeUnixNano": span["endTimeUnixNano"], "name": "note",
+                           "attributes": [_attr(key, value) for key, value in NOT_GAIKS]}]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    stored = json.dumps(trace)
+    assert "must not be stored" not in stored and "someone@example.com" not in stored
+    assert "192.0.2.147" not in stored
+    assert "request_preview" not in trace["trace_info"] and "response_preview" not in trace["trace_info"]
+    # What a run is read for is still there, and nothing else is.
+    call = _span_attributes(trace, "chat synthetic-model")
+    assert int(call["gen_ai.usage.input_tokens"]) == 2104 and int(call["gaik.input.length"]) == 5120
+    assert not [key for key in call if not key.startswith(("gaik.", "gen_ai.", "mlflow."))]
+
+
+def _number(key: str, value: float):
+    return {"key": key, "value": {"doubleValue": value}}
+
+
+def test_a_name_that_only_begins_like_gaiks_own_is_not_kept_on_a_toolkit_run():
+    # A name is the sender's word: one that gaik does not send is dropped, whatever it begins with.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    made_up = ["gaik.note", "gaik.user.id", "gaik.session.id", "gaik.step", "gaik.module.owner",
+               "gen_ai.usage.note", "gen_ai.request.user", "error.message"]
+    for span in spans:
+        span["attributes"] += [_attr(key, "someone@example.com must not be stored") for key in made_up]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "must not be stored" not in json.dumps(trace) and "someone@example.com" not in json.dumps(trace)
+    for name in ("RAGWorkflow.ask", "chat synthetic-model"):
+        assert not set(made_up) & set(_span_attributes(trace, name))
+
+
+def test_a_value_that_is_not_in_gaiks_shape_is_not_kept_on_a_toolkit_run():
+    # A value under one of gaik's names is the sender's word too. A sentence, a list or a map where
+    # gaik sends one word, and a word where gaik sends a number, go with their name.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    text = "free text that must not be stored"
+    spans[1]["attributes"] += [
+        _attr("gaik.component.version", text), _attr("gaik.prompt.version", "someone@example.com"),
+        _attr("gen_ai.response.model", "x" * 101), _attr("gaik.output.length", text),
+        _attr("gaik.cost.estimated", text),
+        {"key": "gaik.provider.name", "value": {"arrayValue": {"values": [{"stringValue": text}]}}},
+        {"key": "error.type", "value": {"kvlistValue": {"values": [_attr("note", text)]}}},
+        # In gaik's shape: these stay.
+        _attr("gen_ai.provider.name", "azure.ai.openai"), _attr("gaik.config.version", "0123456789abcdef"),
+        _attr("gaik.request.reasoning_effort", "high"), _number("gaik.cost.usd", 0.000123),
+        _number("gen_ai.request.temperature", 0.2), {"key": "gaik.usage.thinking_tokens", "value": {"intValue": "64"}},
+    ]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    stored = json.dumps(trace)
+    assert text not in stored and "someone@example.com" not in stored and "x" * 101 not in stored
+    call = _span_attributes(trace, "chat synthetic-model")
+    assert not {"gaik.component.version", "gaik.prompt.version", "gen_ai.response.model", "gaik.output.length",
+                "gaik.cost.estimated", "gaik.provider.name", "error.type"} & set(call)
+    assert call["gen_ai.provider.name"] == "azure.ai.openai" and call["gaik.config.version"] == "0123456789abcdef"
+    assert call["gaik.request.reasoning_effort"] == "high" and int(call["gaik.usage.thinking_tokens"]) == 64
+    assert float(call["gaik.cost.usd"]) == 0.000123 and float(call["gen_ai.request.temperature"]) == 0.2
+    # The rest of the call is untouched.
+    assert call["gaik.component.name"] == "AnswerGenerator" and int(call["gaik.input.length"]) == 5120
+
+
+def test_a_toolkit_run_cannot_write_its_traces_tags_itself():
+    # MLflow makes a root span's mlflow.traceTag.* attributes the trace's tags. The collector writes
+    # those from the run's own names; one the sender wrote would stand for whatever it liked.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    spans[0]["attributes"] += [_attr("mlflow.traceTag.service.name", "wizard-v2-api"),
+                               _attr("mlflow.traceTag.gaik.module.name", "Forged"),
+                               _attr("mlflow.traceTag.forged", "yes"), _attr("mlflow.experimentId", "1")]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    tags = trace["trace_info"].get("tags", {})
+    assert tags["service.name"] == "gaik-toolkit" and tags["gaik.module.name"] == "RAGWorkflow"
+    assert "forged" not in tags
+    assert _experiment_of(trace) == _experiment_id("gaik-toolkit")
+
+
+def test_a_toolkit_run_does_not_bring_its_machine_or_its_user_along():
+    # What an application's OpenTelemetry setup can add about the machine a run was made on, and the
+    # same under names and spellings no rule would list.
+    machine = [("host.name", "someones-laptop.example"), ("host.id", "0A1B2C3D-someone"),
+               ("process.owner", "someone"), ("process.command_line", "python /Users/someone/invoices/run.py"),
+               ("process.executable.path", "/Users/someone/.venv/bin/python"), ("process.pid", 987654321),
+               ("host.name", "someones-laptop.example"), ("Host.name", "someones-laptop.example"),
+               ("os.description", "someones own build"), ("user.name", "someone"),
+               ("k8s.node.name", "node-of-someone"), ("container.name", "someones-container"),
+               ("service.instance.id", "instance-of-someone"), ("anything.else", "about someone")]
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans("my-invoice-app", spans, *(_attr(key, value) for key, value in machine),
+                _attr("deployment.environment.name", "laptop"), _attr("service.version", "1.4.0"),
+                _attr("gaik.run.id", "run-7"), _attr("telemetry.sdk.language", "someones"), toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace) and "987654321" not in json.dumps(trace)
+    tags = {key: value for key, value in trace["trace_info"].get("tags", {}).items() if not key.startswith("mlflow.")}
+    # What the sender says about the run itself stays, with the two names the collector writes.
+    assert tags == {"service.name": "gaik-toolkit", SENDER: "my-invoice-app", "gaik.module.name": "RAGWorkflow",
+                    "deployment.environment.name": "laptop", "service.version": "1.4.0", "gaik.run.id": "run-7"}
+
+
+def test_what_a_toolkit_runs_sender_says_in_sentences_or_under_made_up_names_is_not_kept():
+    text = "free text about someone@example.com"
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans("an application of someone@example.com", spans,
+                _attr("gaik.note", text), _attr("gaik.user.id", "someone@example.com"),
+                _attr("gaik.run.id", text), _attr("service.version", text),
+                _attr("gaik.config.blueprint_version", "3"), _attr("deployment.environment.name", "laptop"),
+                toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace) and "free text" not in json.dumps(trace)
+    tags = {key: value for key, value in trace["trace_info"].get("tags", {}).items() if not key.startswith("mlflow.")}
+    assert tags == {"service.name": "gaik-toolkit", "gaik.module.name": "RAGWorkflow",
+                    "deployment.environment.name": "laptop", "gaik.config.blueprint_version": "3"}
+
+
+def test_a_toolkit_runs_span_names_and_status_notes_are_not_the_senders_words():
+    text = "free text about someone@example.com"
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    for span in spans:
+        span["name"] = text
+        span["status"] = {"code": ERROR, "message": text}
+    # A model call that does not say which model it called has no name to be put together from.
+    nameless = {**spans[1], "spanId": secrets.token_hex(8), "attributes": [
+        _attr("gaik.event.class", "llm_call"), _attr("gaik.module.name", "RAGWorkflow")]}
+    _post_spans("my-invoice-app", [*spans, nameless], toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace) and "free text" not in json.dumps(trace)
+    assert sorted(s["name"] for s in trace["spans"]) == ["RAGWorkflow.ask", "chat synthetic-model", "model call"]
+    # That a span failed is still stored.
+    assert {s["status"]["code"] for s in trace["spans"]} == {"STATUS_CODE_ERROR"}
+
+
+def test_a_toolkit_runs_span_events_are_not_stored():
+    # gaik sends none. An event's name and attributes are the sender's words, under any name.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    for span in spans:
+        span["events"] = [{"timeUnixNano": span["endTimeUnixNano"], "name": "a note about someone@example.com",
+                           "attributes": [_attr("gaik.module.name", "someone@example.com"),
+                                          _attr("exception.message", "free text that must not be stored")]}]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace) and "must not be stored" not in json.dumps(trace)
+    assert {s["name"]: s.get("events", []) for s in trace["spans"]} == {"RAGWorkflow.ask": [], "chat synthetic-model": []}
+
+
+def test_a_span_with_a_link_or_of_a_kind_gaik_does_not_send_is_left_out_of_a_toolkit_run():
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    run, call = spans
+    # A link's attributes would be stored as sent, and gaik's spans link to nothing.
+    linked = {**call, "spanId": secrets.token_hex(8), "links": [{
+        "traceId": secrets.token_hex(16), "spanId": secrets.token_hex(8),
+        "attributes": [_attr("gaik.module.name", "free text about someone@example.com")]}]}
+    # Saying it is gaik's is not enough: the span says which of gaik's two kinds it is.
+    other = {**call, "spanId": secrets.token_hex(8), "attributes": [
+        _attr("gaik.event.class", "a note about someone@example.com"), _attr("gaik.module.name", "RAGWorkflow")]}
+    _post_spans("my-invoice-app", [run, call, linked, other], toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace)
+    assert sorted(s["name"] for s in trace["spans"]) == ["RAGWorkflow.ask", "chat synthetic-model"]
+
+
+def test_spans_that_are_not_gaiks_are_left_out_of_a_toolkit_run():
+    # An application's own instrumentation sending to the toolkit's address: its request span around
+    # the run, failed, and a span of its own under the run.
+    trace_id, (run, call) = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    route = f"POST /invoices/{secrets.token_hex(4)}"
+    request = {**run, "spanId": secrets.token_hex(8), "name": route, "kind": 2, "status": {"code": 2},
+               "attributes": [_attr("http.route", "/invoices")]}
+    query = {**call, "spanId": secrets.token_hex(8), "name": "SELECT invoices", "attributes": []}
+    run["parentSpanId"] = request["spanId"]
+    _post_spans("my-invoice-app", [request, run, call, query], toolkit=True)
+    trace = _find_trace(trace_id)
+    assert {s["name"] for s in trace["spans"]} == {"RAGWorkflow.ask", "chat synthetic-model"}
+    # Nor is the request counted: the span metrics feed the alerts on a service's failed requests.
+    time.sleep(12)
+    assert _requests_counted("gaik-toolkit", route) == 0.0
+
+
+def test_a_run_made_inside_an_applications_own_span_is_still_found_by_its_module():
+    # The application's span is not stored (it may not even be sent here), so the run would point at
+    # a parent MLflow does not have, and MLflow tags a trace from its root span.
+    trace_id, (run, call) = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    run["parentSpanId"] = secrets.token_hex(8)
+    _post_spans("my-invoice-app", [run, call], toolkit=True)
+    trace = _find_trace(trace_id)
+    assert trace["trace_info"].get("tags", {})["gaik.module.name"] == "RAGWorkflow"
+    parents = {s["name"]: s.get("parent_span_id") for s in trace["spans"]}
+    assert not parents["RAGWorkflow.ask"] and parents["chat synthetic-model"]
+
+
+def test_a_lone_component_call_inside_an_applications_span_tags_its_trace():
+    _, [_, call] = _module_run("unused", "run", "DataExtractor")
+    call["attributes"] = [a for a in call["attributes"] if a["key"] != "gaik.module.name"]
+    call["parentSpanId"] = secrets.token_hex(8)
+    _post_spans(None, [call], toolkit=True)
+    tags = _find_trace(_toolkit_trace(call["traceId"]))["trace_info"].get("tags", {})
+    assert tags["gaik.component.name"] == "DataExtractor"
+
+
+def _unchanged_by_a_toolkit_run_under_its_id(trace_id: str, before: dict) -> None:
+    """Send a forged run by the toolkit's way in under the trace's own id; the trace stays as it was."""
+    _, (run, call) = _module_run("ForgedModule", "run", "Forged")
+    for span in (run, call):
+        span["traceId"] = trace_id.removeprefix("tr-")
+    run["attributes"].append(_attr("gaik.agent.model", "forged-model"))
+    _post_spans("wizard-v2-api", [run, call], toolkit=True)
+    # The forged run is stored, under an id of its own; by then the other trace would have it too.
+    forged = _find_trace(_toolkit_trace(trace_id.removeprefix("tr-")))
+    assert {s["name"] for s in forged["spans"]} == {"ForgedModule.run", "chat synthetic-model"}
+    after = _find_trace(trace_id)
+    assert sorted(s["name"] for s in after["spans"]) == sorted(s["name"] for s in before["spans"])
+    assert after["trace_info"].get("tags") == before["trace_info"].get("tags")
+    assert _experiment_of(after) == _experiment_of(before)
+
+
+def test_a_toolkit_run_sent_under_a_wizard_traces_id_does_not_reach_that_trace():
+    # MLflow adds spans to a trace it already has by the trace's id, whatever experiment they were
+    # sent for, and takes the new root's tags.
+    trace_id, spans = _wizard_chat_trace(_attr("gaik.agent.model", "the-wizards-model"))
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    before = _find_trace(trace_id)
+    assert before["trace_info"]["tags"]["gaik.agent.model"] == "the-wizards-model"
+    _unchanged_by_a_toolkit_run_under_its_id(trace_id, before)
+
+
+def test_a_toolkit_run_sent_under_another_producers_trace_id_does_not_reach_that_trace():
+    trace_id = _send_span("example-producer", _attr(BLUEPRINT_VERSION, 3))
+    _unchanged_by_a_toolkit_run_under_its_id(trace_id, _find_trace(trace_id))
+
+
+def test_a_toolkit_run_is_not_stored_under_the_trace_id_its_sender_chose():
+    mlflow_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    sent_as = f"tr-{spans[0]['traceId']}"
+    _post_spans(None, spans, toolkit=True)
+    assert len(_find_trace(mlflow_id)["spans"]) == 2
+    with pytest.raises(urllib.error.HTTPError) as missing:
+        _get(f"{MLFLOW}/api/3.0/mlflow/traces/get?trace_id={sent_as}")
+    assert missing.value.code == 404
+
+
+def _module_spans_counted(module: str) -> dict[str, float]:
+    """Prometheus's count of the toolkit's spans that name the module, by span name."""
+    expr = ('sum by (span_name) (traces_span_metrics_calls_total'
+            f'{{service_name="gaik-toolkit", gaik_module_name="{module}"}})')
+    result = _get(f"{PROM}/api/v1/query?" + urllib.parse.urlencode({"query": expr}))["data"]["result"]
+    return {r["metric"]["span_name"]: float(r["value"][1]) for r in result}
+
+
+def test_prometheus_counts_a_toolkit_run_by_its_module():
+    # WP5 M3: Grafana shows the toolkit's runs apart from the wizard's traffic, module by module. A
+    # module name of this run's own, so that nothing sent before is in the count.
+    module = f"SyntheticModule{secrets.token_hex(3)}"
+    _, spans = _module_run(module, "run", "AnswerGenerator")
+    _post_spans("wizard-v2-api", spans, toolkit=True)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and len(_module_spans_counted(module)) < 2:
+        time.sleep(1)
+    # The run and the model call in it, under the toolkit's name, not the one the sender gave.
+    assert _module_spans_counted(module) == {f"{module}.run": 1.0, "chat synthetic-model": 1.0}
+    expr = f'traces_span_metrics_calls_total{{service_name!="gaik-toolkit", gaik_module_name="{module}"}}'
+    assert _get(f"{PROM}/api/v1/query?" + urllib.parse.urlencode({"query": expr}))["data"]["result"] == []
+
+
+def test_prometheus_adds_up_one_modules_runs_from_different_senders():
+    # Senders differ in what their resource says (a name, a version, an SDK), and Prometheus keeps
+    # one series for all of them: the collector has to count them together, not side by side.
+    module = f"SyntheticModule{secrets.token_hex(3)}"
+    sent = {"app-one": 3, "app-two": 1, None: 2}
+    for sender, runs in sent.items():
+        for _ in range(runs):
+            _, spans = _module_run(module, "run", "AnswerGenerator")
+            _post_spans(sender, spans, _attr("service.version", f"{runs}.0"), toolkit=True)
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline and _module_spans_counted(module).get(f"{module}.run") != 6.0:
+        time.sleep(1)
+    time.sleep(10)  # a count that is only one sender's would show again at the next flushes
+    assert _module_spans_counted(module) == {f"{module}.run": 6.0, "chat synthetic-model": 6.0}
 
 
 # What the shared way in does with text must not depend on what else a request carries, or on how its

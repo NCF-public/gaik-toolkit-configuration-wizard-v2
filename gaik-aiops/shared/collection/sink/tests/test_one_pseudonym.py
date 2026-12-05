@@ -129,12 +129,13 @@ def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     # The traces pipeline takes only what an entry pipeline has been through.
     assert pipelines["traces"]["receivers"] == ["forward/traces"]
     entries = {key: p for key, p in pipelines.items() if "forward/traces" in p.get("exporters", [])}
-    assert set(entries) == {"traces/in", "traces/in-wizard-api"}
+    assert set(entries) == {"traces/in", "traces/in-wizard-api", "traces/in-toolkit"}
     # The pipeline with the exception has the token-checked receiver alone; every other way in drops.
     assert entries["traces/in-wizard-api"]["receivers"] == ["otlp/wizard-api"]
     assert "transform/text-wizard-api" in entries["traces/in-wizard-api"]["processors"]
     assert "otlp/wizard-api" not in entries["traces/in"]["receivers"]
     assert "transform/text-drop" in entries["traces/in"]["processors"]
+    assert "transform/text-drop" in entries["traces/in-toolkit"]["processors"]
     assert not [key for key, p in pipelines.items()
                 if key != "traces/in-wizard-api" and "transform/text-wizard-api" in p.get("processors", [])]
     # Nothing takes spans around the two: no other pipeline of traces has a receiver of its own.
@@ -162,9 +163,173 @@ def test_the_wizard_apis_own_way_in_asks_for_its_own_token(name, config):
     assert len(tokens) == len(set(tokens))
 
 
-def test_the_two_tokens_on_rahti_come_from_two_secrets():
-    # The variables are filled from Secrets by the manifests: the wizard API's in the base, the shared
-    # way in's in the Rahti overlay. One Secret behind both would make them one token again.
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_the_toolkits_own_way_in_asks_for_its_own_token_and_takes_traces_only(name, config):
+    receiver = config["receivers"]["otlp/toolkit"]["protocols"]
+    assert list(receiver) == ["http"]
+    authenticator = receiver["http"]["auth"]["authenticator"]
+    assert config["extensions"][authenticator] == {"scheme": "Bearer", "token": "${env:OTLP_TOOLKIT_TOKEN}"}
+    assert authenticator in config["service"]["extensions"]
+    # No other receiver is behind that authenticator, and nothing else reads the token's variable.
+    others = [key for key, r in config["receivers"].items() if key != "otlp/toolkit"
+              and authenticator in json.dumps(r)]
+    assert others == []
+    rest = {**config, "extensions": {k: v for k, v in config["extensions"].items() if k != authenticator}}
+    assert "OTLP_TOOLKIT_TOKEN" not in json.dumps(rest)
+    # The receiver is in one pipeline, its own, alone: it serves traces and neither logs nor metrics,
+    # and the toolkit's token opens no pipeline that another way in feeds.
+    takers = {key: p["receivers"] for key, p in config["service"]["pipelines"].items()
+              if "otlp/toolkit" in p["receivers"]}
+    assert takers == {"traces/in-toolkit": ["otlp/toolkit"]}
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_the_toolkits_own_steps_run_on_its_own_way_in_and_in_this_order(name, config):
+    pipelines = config["service"]["pipelines"]
+    # Other spans are left out first, text goes, then names, the top of the trace and its id are set.
+    assert pipelines["traces/in-toolkit"]["processors"] == [
+        "memory_limiter", "filter/toolkit", "transform/text-drop", "transform/toolkit"]
+    # A step that fails stops the batch: a span is never passed on half-treated.
+    assert config["processors"]["filter/toolkit"]["error_mode"] == "propagate"
+    assert config["processors"]["transform/toolkit"]["error_mode"] == "propagate"
+    # No other way in loses its spans or its names to the toolkit's steps.
+    assert not [key for key, p in pipelines.items() if key != "traces/in-toolkit"
+                and {"filter/toolkit", "transform/toolkit"} & set(p.get("processors", []))]
+
+
+# What gaik 0.14 puts on a span (gaik/observability/tracing.py), by the shape of its value.
+GAIK_WORDS = {
+    "gaik.module.name", "gaik.module.operation", "gaik.module.version", "gaik.provider.name",
+    "gaik.component.name", "gaik.component.version", "gaik.prompt.version", "gaik.config.version",
+    "gaik.request.reasoning_effort", "gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.request.model",
+    "gen_ai.response.model", "error.type",
+}
+GAIK_NUMBERS = {
+    "gaik.input.length", "gaik.output.length", "gaik.usage.thinking_tokens", "gaik.cost.usd",
+    "gen_ai.request.temperature", "gen_ai.request.top_p", "gen_ai.request.top_k", "gen_ai.request.max_tokens",
+    "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens",
+    "gen_ai.usage.cache_creation.input_tokens",
+}
+SENDER_WORDS = {"service.version", "deployment.environment.name", "gaik.run.id", "gaik.config.blueprint_version"}
+WORD = "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$"
+NUMBER = r"^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$"
+NOT_GAIKS_NAMES = ["gaik.note", "gaik.step", "gaik.session.id", "gaik.user.id", "gaik.module.name.note",
+                   "xgaik.module.name", "gen_ai.usage.note", "gen_ai.input.messages", "error.message",
+                   "mlflow.traceTag.gaik.module.name", "gaik.", "gaik.module"]
+
+
+def _toolkit_statements(config: dict, context: str) -> list[str]:
+    [group] = [g for g in config["processors"]["transform/toolkit"]["trace_statements"] if g["context"] == context]
+    # The collector reads $$ as a dollar sign.
+    return [s.replace("$$", "$") for s in group["statements"]]
+
+
+def _kept_and_checked(statements: list[str], on: str) -> tuple[str, dict[str, str]]:
+    [keep] = [s for s in statements if s.startswith("keep_matching_keys(")]
+    pattern = re.fullmatch(rf'keep_matching_keys\({re.escape(on)}, "(.+)"\)', keep).group(1).replace("\\\\", "\\")
+    checks = [re.fullmatch(rf'delete_key\({re.escape(on)}, "([^"]+)"\) where not IsMatch\({re.escape(on)}\["([^"]+)"\], "(.+)"\)', s)
+              for s in statements if s.startswith("delete_key(")]
+    assert all(checks) and all(c.group(1) == c.group(2) for c in checks)
+    shapes = {c.group(1): c.group(3).replace("\\\\", "\\") for c in checks}
+    assert len(shapes) == len(checks)
+    return pattern, shapes
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_toolkit_span_keeps_gaiks_listed_names_and_checks_the_value_of_each(name, config):
+    pattern, shapes = _kept_and_checked(_toolkit_statements(config, "span"), "span.attributes")
+    listed = GAIK_WORDS | GAIK_NUMBERS | {"gaik.cost.estimated", "gaik.event.class"}
+    assert all(re.fullmatch(pattern, key) for key in listed)
+    assert not [key for key in NOT_GAIKS_NAMES if re.fullmatch(pattern, key)]
+    # No part of the pattern takes whatever follows.
+    assert ".*" not in pattern and ".+" not in pattern and "[^" not in pattern
+    # Every kept name's value is checked, but the kind's, which the way in has compared already.
+    assert shapes == {**dict.fromkeys(GAIK_WORDS, WORD), **dict.fromkeys(GAIK_NUMBERS, NUMBER),
+                      "gaik.cost.estimated": "^(true|false)$"}
+    taken = config["processors"]["filter/toolkit"]["traces"]
+    assert 'attributes["gaik.event.class"] != "module_run" and attributes["gaik.event.class"] != "llm_call"' in taken["span"]
+    # A word holds no space, so no sentence, and is short.
+    assert re.fullmatch(WORD, "anthropic.claude-sonnet-4-5:0") and re.fullmatch(WORD, "publishers/google/models/gemini")
+    assert not re.fullmatch(WORD, "two words") and not re.fullmatch(WORD, "someone@example.com")
+    assert not re.fullmatch(WORD, "x" * 101) and not re.fullmatch(WORD, "line\nbreak")
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_toolkit_runs_sender_keeps_four_listed_facts_and_each_is_one_word(name, config):
+    statements = _toolkit_statements(config, "resource")
+    pattern, shapes = _kept_and_checked(statements, "resource.attributes")
+    assert all(re.fullmatch(pattern, key) for key in SENDER_WORDS)
+    assert not [key for key in [*NOT_GAIKS_NAMES, "host.name", "service.instance.id", "gaik.run.id.note"]
+                if re.fullmatch(pattern, key)]
+    assert ".*" not in pattern and ".+" not in pattern
+    assert shapes == dict.fromkeys(SENDER_WORDS, WORD)
+    # The sender's own name is kept beside the toolkit's only when it is one word as well.
+    assert statements[0] == ('set(resource.cache["sender"], resource.attributes["service.name"]) '
+                             f'where IsMatch(resource.attributes["service.name"], "{WORD}")')
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_toolkit_run_brings_no_events_links_or_words_of_its_own_beside_its_attributes(name, config):
+    taken = config["processors"]["filter/toolkit"]["traces"]
+    assert taken["spanevent"] == ["true"] and "Len(links) > 0" in taken["span"]
+    span = _toolkit_statements(config, "span")
+    assert 'set(span.status.message, "")' in span
+    # The name is set for both kinds before it is put together from the checked values.
+    named = [s for s in span if s.startswith("set(span.name, ")]
+    assert named[0] == 'set(span.name, "module run") where span.attributes["gaik.event.class"] == "module_run"'
+    assert named[1] == 'set(span.name, "model call") where span.attributes["gaik.event.class"] == "llm_call"'
+    assert len(named) == 4 and all("Concat([span.attributes[" in s for s in named[2:])
+    # Values are checked before anything is written from them.
+    last_check = max(i for i, s in enumerate(span) if s.startswith("delete_key("))
+    assert last_check < span.index(named[0])
+
+
+def test_the_name_toolkit_runs_are_stored_under_has_an_experiment_in_both_stacks():
+    # The collector routes a trace to the experiment named after its service; a name that is not
+    # listed lands in Default. Compose and Kubernetes each have a list.
+    base = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())
+    [named] = [s for group in base["processors"]["transform/toolkit"]["trace_statements"]
+               for s in group["statements"] if s.startswith('set(resource.attributes["service.name"]')]
+    name = re.fullmatch(r'set\(resource\.attributes\["service\.name"\], "([^"]+)"\)', named).group(1)
+    compose = yaml.safe_load((COMPOSE / "docker-compose.yml").read_text())
+    listed = compose["services"]["mlflow-setup"]["environment"]["MLFLOW_EXPERIMENTS"]
+    assert name in re.fullmatch(r"\$\{MLFLOW_EXPERIMENTS:-(.+)\}", listed).group(1).split(",")
+    kustomization = yaml.safe_load((COMPOSE.parent / "k8s" / "stack" / "base" / "kustomization.yaml").read_text())
+    [generator] = [g for g in kustomization["configMapGenerator"] if g["name"] == "mlflow-experiments"]
+    [literal] = generator["literals"]
+    assert name in literal.removeprefix("MLFLOW_EXPERIMENTS=").split(",")
+
+
+def test_the_toolkits_public_address_reaches_the_toolkits_receiver_and_nothing_else():
+    stack = COMPOSE.parent / "k8s" / "stack"
+    route, policy = yaml.safe_load_all((stack / "overlays" / "rahti" / "otlp-toolkit.yaml").read_text())
+    [service] = [m for m in yaml.safe_load_all((stack / "base" / "otel-collector.yaml").read_text())
+                 if m["kind"] == "Service"]
+    ports = {p["name"]: p["targetPort"] for p in service["spec"]["ports"]}
+    receiver = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())["receivers"]["otlp/toolkit"]
+    port = int(receiver["protocols"]["http"]["endpoint"].rsplit(":", 1)[1])
+    assert route["spec"]["to"]["name"] == service["metadata"]["name"]
+    assert ports[route["spec"]["port"]["targetPort"]] == port
+    # Plain HTTP is refused: a redirect would come after the token was sent in clear.
+    assert route["spec"]["tls"] == {"termination": "edge", "insecureEdgeTerminationPolicy": "None"}
+    # The policy opens that one port of the collector, to the router and to nobody else.
+    assert policy["spec"]["podSelector"] == {"matchLabels": {"app.kubernetes.io/name": "otel-collector"}}
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    [rule] = policy["spec"]["ingress"]
+    assert rule["ports"] == [{"protocol": "TCP", "port": port}]
+    assert rule["from"] == [
+        {"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/ingress": ""}}}]
+    # No policy of the base opens it to the namespaces that send by the shared way in.
+    base = [m for m in yaml.safe_load_all((stack / "base" / "networkpolicy.yaml").read_text()) if m]
+    opened = [p["port"] for m in base for r in m["spec"].get("ingress", []) for p in r.get("ports", [])]
+    assert port not in opened
+    kustomization = yaml.safe_load((stack / "overlays" / "rahti" / "kustomization.yaml").read_text())
+    assert "otlp-toolkit.yaml" in kustomization["resources"]
+
+
+def test_the_tokens_on_rahti_come_from_a_secret_each():
+    # The variables are filled from Secrets by the manifests: the wizard API's and the toolkit's in the
+    # base, the shared way in's in the Rahti overlay. One Secret behind two would make them one token.
     stack = COMPOSE.parent / "k8s" / "stack"
     manifests = [*yaml.safe_load_all((stack / "base" / "otel-collector.yaml").read_text()),
                  *yaml.safe_load_all((stack / "overlays" / "rahti" / "patch-otlp-ingress.yaml").read_text())]
@@ -177,8 +342,8 @@ def test_the_two_tokens_on_rahti_come_from_two_secrets():
                 if variable["name"].startswith("OTLP_") and variable["name"].endswith("_TOKEN"):
                     ref = variable["valueFrom"]["secretKeyRef"]
                     sources[variable["name"]] = (ref["name"], ref["key"])
-    assert set(sources) == {"OTLP_WIZARD_API_TOKEN", "OTLP_INGRESS_TOKEN"}
-    assert sources["OTLP_WIZARD_API_TOKEN"][0] != sources["OTLP_INGRESS_TOKEN"][0]
+    assert set(sources) == {"OTLP_WIZARD_API_TOKEN", "OTLP_TOOLKIT_TOKEN", "OTLP_INGRESS_TOKEN"}
+    assert len({name for name, _ in sources.values()}) == len(sources)
 
 
 def test_a_file_merged_over_the_base_keeps_its_receivers_and_extensions():

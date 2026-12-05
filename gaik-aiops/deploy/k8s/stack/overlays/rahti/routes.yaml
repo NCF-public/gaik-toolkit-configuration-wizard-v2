@@ -3,7 +3,7 @@
 #   mlflow  -> https://mlflow-gaik-aiops.2.rahtiapp.fi   (basic auth in mlflow-auth, then MLflow)
 # spec.host is the one place they are written: kustomization.yaml copies them into Grafana's root URL
 # and MLflow's allowed hosts. The collector's token-checked OTLP ways in have their Routes in
-# otlp-ingress.yaml and otlp-wizard-api.yaml.
+# otlp-ingress.yaml, otlp-wizard-api.yaml and otlp-toolkit.yaml.
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
