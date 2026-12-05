@@ -445,6 +445,36 @@ def test_a_name_that_only_begins_like_gaiks_own_is_not_kept_on_a_toolkit_run():
         assert not set(made_up) & set(_span_attributes(trace, name))
 
 
+def test_a_value_that_is_not_in_gaiks_shape_is_not_kept_on_a_toolkit_run():
+    # A value under one of gaik's names is the sender's word too. A sentence, a list or a map where
+    # gaik sends one word, and a word where gaik sends a number, go with their name.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    text = "free text that must not be stored"
+    spans[1]["attributes"] += [
+        _attr("gaik.component.version", text), _attr("gaik.prompt.version", "someone@example.com"),
+        _attr("gen_ai.response.model", "x" * 101), _attr("gaik.output.length", text),
+        _attr("gaik.cost.estimated", text),
+        {"key": "gaik.provider.name", "value": {"arrayValue": {"values": [{"stringValue": text}]}}},
+        {"key": "error.type", "value": {"kvlistValue": {"values": [_attr("note", text)]}}},
+        # In gaik's shape: these stay.
+        _attr("gen_ai.provider.name", "azure.ai.openai"), _attr("gaik.config.version", "0123456789abcdef"),
+        _attr("gaik.request.reasoning_effort", "high"), _number("gaik.cost.usd", 0.000123),
+        _number("gen_ai.request.temperature", 0.2), {"key": "gaik.usage.thinking_tokens", "value": {"intValue": "64"}},
+    ]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    stored = json.dumps(trace)
+    assert text not in stored and "someone@example.com" not in stored and "x" * 101 not in stored
+    call = _span_attributes(trace, "chat synthetic-model")
+    assert not {"gaik.component.version", "gaik.prompt.version", "gen_ai.response.model", "gaik.output.length",
+                "gaik.cost.estimated", "gaik.provider.name", "error.type"} & set(call)
+    assert call["gen_ai.provider.name"] == "azure.ai.openai" and call["gaik.config.version"] == "0123456789abcdef"
+    assert call["gaik.request.reasoning_effort"] == "high" and int(call["gaik.usage.thinking_tokens"]) == 64
+    assert float(call["gaik.cost.usd"]) == 0.000123 and float(call["gen_ai.request.temperature"]) == 0.2
+    # The rest of the call is untouched.
+    assert call["gaik.component.name"] == "AnswerGenerator" and int(call["gaik.input.length"]) == 5120
+
+
 def test_a_toolkit_run_cannot_write_its_traces_tags_itself():
     # MLflow makes a root span's mlflow.traceTag.* attributes the trace's tags. The collector writes
     # those from the run's own names; one the sender wrote would stand for whatever it liked.
