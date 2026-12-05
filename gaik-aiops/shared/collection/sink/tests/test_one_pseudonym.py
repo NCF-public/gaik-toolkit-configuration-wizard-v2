@@ -197,6 +197,63 @@ def test_the_toolkits_own_steps_run_on_its_own_way_in_and_in_this_order(name, co
                 and {"filter/toolkit", "transform/toolkit"} & set(p.get("processors", []))]
 
 
+# What gaik 0.14 puts on a span (gaik/observability/tracing.py), by the shape of its value.
+GAIK_WORDS = {
+    "gaik.module.name", "gaik.module.operation", "gaik.module.version", "gaik.provider.name",
+    "gaik.component.name", "gaik.component.version", "gaik.prompt.version", "gaik.config.version",
+    "gaik.request.reasoning_effort", "gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.request.model",
+    "gen_ai.response.model", "error.type",
+}
+GAIK_NUMBERS = {
+    "gaik.input.length", "gaik.output.length", "gaik.usage.thinking_tokens", "gaik.cost.usd",
+    "gen_ai.request.temperature", "gen_ai.request.top_p", "gen_ai.request.top_k", "gen_ai.request.max_tokens",
+    "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens",
+    "gen_ai.usage.cache_creation.input_tokens",
+}
+SENDER_WORDS = {"service.version", "deployment.environment.name", "gaik.run.id", "gaik.config.blueprint_version"}
+WORD = "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$"
+NUMBER = r"^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$"
+NOT_GAIKS_NAMES = ["gaik.note", "gaik.step", "gaik.session.id", "gaik.user.id", "gaik.module.name.note",
+                   "xgaik.module.name", "gen_ai.usage.note", "gen_ai.input.messages", "error.message",
+                   "mlflow.traceTag.gaik.module.name", "gaik.", "gaik.module"]
+
+
+def _toolkit_statements(config: dict, context: str) -> list[str]:
+    [group] = [g for g in config["processors"]["transform/toolkit"]["trace_statements"] if g["context"] == context]
+    # The collector reads $$ as a dollar sign.
+    return [s.replace("$$", "$") for s in group["statements"]]
+
+
+def _kept_and_checked(statements: list[str], on: str) -> tuple[str, dict[str, str]]:
+    [keep] = [s for s in statements if s.startswith("keep_matching_keys(")]
+    pattern = re.fullmatch(rf'keep_matching_keys\({re.escape(on)}, "(.+)"\)', keep).group(1).replace("\\\\", "\\")
+    checks = [re.fullmatch(rf'delete_key\({re.escape(on)}, "([^"]+)"\) where not IsMatch\({re.escape(on)}\["([^"]+)"\], "(.+)"\)', s)
+              for s in statements if s.startswith("delete_key(")]
+    assert all(checks) and all(c.group(1) == c.group(2) for c in checks)
+    shapes = {c.group(1): c.group(3).replace("\\\\", "\\") for c in checks}
+    assert len(shapes) == len(checks)
+    return pattern, shapes
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_toolkit_span_keeps_gaiks_listed_names_and_checks_the_value_of_each(name, config):
+    pattern, shapes = _kept_and_checked(_toolkit_statements(config, "span"), "span.attributes")
+    listed = GAIK_WORDS | GAIK_NUMBERS | {"gaik.cost.estimated", "gaik.event.class"}
+    assert all(re.fullmatch(pattern, key) for key in listed)
+    assert not [key for key in NOT_GAIKS_NAMES if re.fullmatch(pattern, key)]
+    # No part of the pattern takes whatever follows.
+    assert ".*" not in pattern and ".+" not in pattern and "[^" not in pattern
+    # Every kept name's value is checked, but the kind's, which the way in has compared already.
+    assert shapes == {**dict.fromkeys(GAIK_WORDS, WORD), **dict.fromkeys(GAIK_NUMBERS, NUMBER),
+                      "gaik.cost.estimated": "^(true|false)$"}
+    taken = config["processors"]["filter/toolkit"]["traces"]
+    assert 'attributes["gaik.event.class"] != "module_run" and attributes["gaik.event.class"] != "llm_call"' in taken["span"]
+    # A word holds no space, so no sentence, and is short.
+    assert re.fullmatch(WORD, "anthropic.claude-sonnet-4-5:0") and re.fullmatch(WORD, "publishers/google/models/gemini")
+    assert not re.fullmatch(WORD, "two words") and not re.fullmatch(WORD, "someone@example.com")
+    assert not re.fullmatch(WORD, "x" * 101) and not re.fullmatch(WORD, "line\nbreak")
+
+
 def test_the_name_toolkit_runs_are_stored_under_has_an_experiment_in_both_stacks():
     # The collector routes a trace to the experiment named after its service; a name that is not
     # listed lands in Default. Compose and Kubernetes each have a list.
