@@ -184,6 +184,16 @@ connectors:
   # Request rate, errors and duration from spans (any producer that emits traces).
   spanmetrics:
     metrics_flush_interval: 5s
+    # One counter for each series Prometheus keeps. Prometheus tells series apart by the resource
+    # attributes it makes labels (prometheus.yml and its OTLP defaults: these four), and the connector
+    # would otherwise keep a counter for every resource that differs in anything: a version, an SDK,
+    # the name a toolkit run's sender gave. Those counters would share one series and overwrite each
+    # other there, so runs of one module from two senders would show as one sender's.
+    resource_metrics_key_attributes:
+      - service.name
+      - service.namespace
+      - service.instance.id
+      - deployment.environment.name
     # A toolkit run's spans name their module (the run's own span and each model call in it), so the
     # counts can be told apart by module. A span that names none gets no such label, as before.
     dimensions:
