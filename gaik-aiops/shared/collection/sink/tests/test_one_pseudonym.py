@@ -199,6 +199,24 @@ def test_the_name_toolkit_runs_are_stored_under_has_an_experiment_in_both_stacks
     assert name in literal.removeprefix("MLFLOW_EXPERIMENTS=").split(",")
 
 
+def test_the_toolkits_public_address_reaches_the_toolkits_receiver_and_nothing_else():
+    stack = COMPOSE.parent / "k8s" / "stack"
+    route, policy = yaml.safe_load_all((stack / "overlays" / "rahti" / "otlp-toolkit.yaml").read_text())
+    [service] = [m for m in yaml.safe_load_all((stack / "base" / "otel-collector.yaml").read_text())
+                 if m["kind"] == "Service"]
+    ports = {p["name"]: p["targetPort"] for p in service["spec"]["ports"]}
+    receiver = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())["receivers"]["otlp/toolkit"]
+    port = int(receiver["protocols"]["http"]["endpoint"].rsplit(":", 1)[1])
+    assert route["spec"]["to"]["name"] == service["metadata"]["name"]
+    assert ports[route["spec"]["port"]["targetPort"]] == port
+    # Plain HTTP is refused: a redirect would come after the token was sent in clear.
+    assert route["spec"]["tls"] == {"termination": "edge", "insecureEdgeTerminationPolicy": "None"}
+    [rule] = policy["spec"]["ingress"]
+    assert rule["ports"] == [{"protocol": "TCP", "port": port}]
+    kustomization = yaml.safe_load((stack / "overlays" / "rahti" / "kustomization.yaml").read_text())
+    assert "otlp-toolkit.yaml" in kustomization["resources"]
+
+
 def test_the_tokens_on_rahti_come_from_a_secret_each():
     # The variables are filled from Secrets by the manifests: the wizard API's and the toolkit's in the
     # base, the shared way in's in the Rahti overlay. One Secret behind two would make them one token.
