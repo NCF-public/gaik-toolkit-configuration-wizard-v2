@@ -7,9 +7,19 @@ data:
   config.yaml: |
     model_list:
       - model_name: claude-sonnet
-        litellm_params: {model: bedrock/eu.anthropic.claude-sonnet-4-6, aws_region_name: eu-north-1}
+        litellm_params:
+          model: bedrock/eu.anthropic.claude-sonnet-4-6
+          aws_region_name: eu-north-1
+          # Prompt caching: the system message (the PoC's fixed instructions) is cached by Bedrock,
+          # so a run that repeats it pays the cache-read price for it.
+          cache_control_injection_points: [{location: message, role: system}]
       - model_name: claude-haiku
-        litellm_params: {model: bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0, aws_region_name: eu-north-1}
+        litellm_params:
+          model: bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0
+          aws_region_name: eu-north-1
+          # Prompt caching: the system message (the PoC's fixed instructions) is cached by Bedrock,
+          # so a run that repeats it pays the cache-read price for it.
+          cache_control_injection_points: [{location: message, role: system}]
     litellm_settings:
       drop_params: true
     general_settings:

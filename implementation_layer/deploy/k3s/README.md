@@ -19,11 +19,14 @@ it is not for customer data (see "Sign-in").
 |---|---|
 | `build-images.sh` | Builds the four images on the node and imports them into k3s (no registry) |
 | `deploy.sh` | Makes the Secrets, applies the manifests, sets the Bedrock settings |
-| `litellm.yaml` | The model gateway for the PoC test runs, and the policy that lets the runs reach it |
+| `litellm.yaml` | The model gateway for the PoC test runs (prompt caching on the system message), and the policy that lets the runs reach it |
 | `aws/bedrock-invoke-policy.json` | The instance role's only permission: invoke Anthropic models on Bedrock |
 | `aws/ec2-trust-policy.json` | Lets EC2 take that role |
 | `aws/budget.json` | A monthly cost budget (100 USD) |
 | `aws/cloudwatch-agent.json` | The CloudWatch agent on the node: the wizard's container logs and the node's memory, disk and swap |
+| `aws/guardrail.json` | A Bedrock guardrail: a Finnish personal identity code is refused in a request and masked in an answer, e-mail and phone numbers masked in answers, keys and passwords refused, prompt attacks filtered |
+| `aws/dlm-policy.json` | Daily snapshots of the instance's disk, the last 7 kept |
+| `aws/token-cost-alarm.json` | A CloudWatch alarm when the day's model use, estimated from tokens, passes 10 USD |
 | `aws/dashboard.json` | A CloudWatch dashboard: tokens and calls per Bedrock model, refusals, latency, the node, recent errors |
 
 ## How the models are reached
@@ -160,6 +163,15 @@ Bedrock publishes each model's calls, tokens, latency and refusals to CloudWatch
    aws cloudwatch put-dashboard --dashboard-name gaik-wizard \
      --dashboard-body file://implementation_layer/deploy/k3s/aws/dashboard.json
    ```
+
+## Guardrail, backups, audit trail and a cost alarm
+
+Optional, each on its own (on your machine, from the repository root; `A=implementation_layer/deploy/k3s/aws`).
+
+- **Guardrail.** `aws bedrock create-guardrail --cli-input-json file://$A/guardrail.json`, then `aws bedrock create-guardrail-version --guardrail-identifier <id>`. Check it on its own with `aws bedrock-runtime apply-guardrail` and a synthetic text. Bedrock masks only in answers: the identity code is therefore refused in a request and masked in an answer. The guardrail is not yet attached to the agent or the gateway; that needs its id and version on the calls.
+- **Backups.** Tag the instance `backup=gaik-wizard-daily`, run `aws dlm create-default-role --resource-type snapshot`, then `aws dlm create-lifecycle-policy --description "gaik wizard instance daily keep 7" --state ENABLED --execution-role-arn <AWSDataLifecycleManagerDefaultRole arn> --policy-details file://$A/dlm-policy.json`.
+- **Audit trail.** A CloudTrail trail to a private, encrypted S3 bucket with log file validation records who did what in the account, beyond the 90 days the console keeps. A trail's first copy of management events is free; the bucket costs cents.
+- **Cost alarm.** An SNS topic with your e-mail (confirm the subscription from the mail), then `aws cloudwatch put-metric-alarm --cli-input-json file://$A/token-cost-alarm.json` with the topic's ARN in place of `TOPIC`. The model ids in it must match the ones `deploy.sh` uses.
 
 ## Sign-in
 
