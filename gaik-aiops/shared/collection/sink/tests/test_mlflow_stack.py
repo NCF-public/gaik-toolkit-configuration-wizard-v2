@@ -21,6 +21,9 @@ COLLECTOR = "http://127.0.0.1:4318"
 # The wizard API's own way in, and the token it asks for (the compose stack's local-only value).
 WIZARD_API_WAY_IN = "http://127.0.0.1:4321"
 WIZARD_API_TOKEN = os.environ.get("OTLP_WIZARD_API_TOKEN", "wizard-api-local-only")
+# The toolkit's own way in, and its token (the compose stack's local-only value).
+TOOLKIT_WAY_IN = "http://127.0.0.1:4322"
+TOOLKIT_TOKEN = os.environ.get("OTLP_TOOLKIT_TOKEN", "toolkit-local-only")
 MLFLOW = "http://127.0.0.1:5000"
 PROM = "http://127.0.0.1:9090"
 EXPERIMENT = os.environ.get("MLFLOW_TRACES_EXPERIMENT_ID", "0")
@@ -78,11 +81,12 @@ def _send_span(service: str, *extra: dict, environment: str | None = None) -> st
 
 
 def _post_spans(service: str | None, spans: list[dict], *more_resource: dict,
-                environment: str | None = None, own_way_in: bool = False) -> None:
+                environment: str | None = None, own_way_in: bool = False, toolkit: bool = False) -> None:
     """Send the spans in one request: they reach MLflow, or are left out, together.
 
-    own_way_in sends them as the wizard API does, to its own receiver with its token; otherwise they
-    go to the receiver every producer shares. A service of None names none.
+    own_way_in sends them as the wizard API does, to its own receiver with its token, and toolkit as
+    a toolkit run does, to the toolkit's receiver with its token; otherwise they go to the receiver
+    every producer shares. A service of None names none.
     """
     resource = [*([_attr("service.name", service)] if service else []), *more_resource]
     if environment:
@@ -92,10 +96,12 @@ def _post_spans(service: str | None, spans: list[dict], *more_resource: dict,
         "scopeSpans": [{"scope": {"name": "test"}, "spans": spans}],
     }]}
     headers = {"Content-Type": "application/json"}
+    way_in = COLLECTOR
     if own_way_in:
-        headers["Authorization"] = f"Bearer {WIZARD_API_TOKEN}"
-    req = urllib.request.Request(f"{WIZARD_API_WAY_IN if own_way_in else COLLECTOR}/v1/traces",
-                                 data=json.dumps(body).encode(), headers=headers)
+        way_in, headers["Authorization"] = WIZARD_API_WAY_IN, f"Bearer {WIZARD_API_TOKEN}"
+    elif toolkit:
+        way_in, headers["Authorization"] = TOOLKIT_WAY_IN, f"Bearer {TOOLKIT_TOKEN}"
+    req = urllib.request.Request(f"{way_in}/v1/traces", data=json.dumps(body).encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=5) as resp:
         assert resp.status == 200
 
@@ -237,6 +243,33 @@ def test_the_wizard_apis_own_way_in_refuses_a_request_without_its_token(signal, 
     with pytest.raises(urllib.error.HTTPError) as refused:
         urllib.request.urlopen(req, timeout=5)
     assert refused.value.code == 401
+
+
+def _refusal(url: str, authorization: str | None) -> int:
+    headers = {"Content-Type": "application/json"}
+    if authorization:
+        headers["Authorization"] = authorization
+    req = urllib.request.Request(url, data=b"{}", headers=headers)
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(req, timeout=5)
+    return refused.value.code
+
+
+@pytest.mark.parametrize("authorization", [None, "Bearer not-the-token", TOOLKIT_TOKEN, f"Bearer {WIZARD_API_TOKEN}"],
+                         ids=["no token", "another token", "the token without its scheme", "the wizard API's token"])
+def test_the_toolkits_own_way_in_refuses_a_request_without_its_token(authorization):
+    assert _refusal(f"{TOOLKIT_WAY_IN}/v1/traces", authorization) == 401
+
+
+@pytest.mark.parametrize("signal", ["logs", "metrics"])
+def test_the_toolkits_own_way_in_takes_no_logs_or_metrics(signal):
+    # The toolkit sends traces. With its token too, the receiver has no address for anything else.
+    assert _refusal(f"{TOOLKIT_WAY_IN}/v1/{signal}", f"Bearer {TOOLKIT_TOKEN}") == 404
+
+
+@pytest.mark.parametrize("signal", ["traces", "logs", "metrics"])
+def test_the_toolkits_token_does_not_open_the_wizard_apis_own_way_in(signal):
+    assert _refusal(f"{WIZARD_API_WAY_IN}/v1/{signal}", f"Bearer {TOOLKIT_TOKEN}") == 401
 
 
 # What the shared way in does with text must not depend on what else a request carries, or on how its
