@@ -408,6 +408,23 @@ def test_a_toolkit_run_keeps_no_text_and_no_raw_identity():
     assert int(call["gen_ai.usage.input_tokens"]) == 2104 and int(call["gaik.input.length"]) == 5120
 
 
+def test_a_toolkit_run_does_not_bring_its_machine_or_its_user_along():
+    # What an application's OpenTelemetry setup can add about the machine a run was made on.
+    machine = [("host.name", "someones-laptop.example"), ("host.id", "0A1B2C3D-someone"),
+               ("process.owner", "someone"), ("process.command_line", "python /Users/someone/invoices/run.py"),
+               ("process.executable.path", "/Users/someone/.venv/bin/python"), ("process.pid", 4242),
+               ("host.name", "someones-laptop.example")]
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans("my-invoice-app", spans, *(_attr(key, value) for key, value in machine),
+                _attr("deployment.environment.name", "laptop"), toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace) and "4242" not in json.dumps(trace)
+    tags = trace["trace_info"].get("tags", {})
+    assert not [key for key in tags if key.startswith(("host.", "process."))]
+    # What the sender says about the run itself stays.
+    assert tags["deployment.environment.name"] == "laptop"
+
+
 # What the shared way in does with text must not depend on what else a request carries, or on how its
 # attribute lists are written.
 EXTRAS = {
