@@ -164,6 +164,7 @@ processors:
       - context: span
         statements:
           - keep_matching_keys(span.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
+          - set(span.parent_span_id, SpanID(0x0000000000000000)) where span.attributes["gaik.event.class"] == "module_run" or span.attributes["gaik.module.name"] == nil
       - context: spanevent
         statements:
           - keep_matching_keys(spanevent.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
@@ -172,6 +173,12 @@ processors:
   # same address sends its other spans along (its HTTP requests, its database calls). Those are not
   # toolkit runs: stored, they would be counted as the toolkit's requests, errors and latency, and
   # could set off the alerts that go by them. They are left out here, before anything counts them.
+  # With the application's spans left out, a run made inside one of them would point at a parent that
+  # is not stored, and MLflow reads a trace's tags from its root span only. So a module's run is made
+  # the root of what is stored (transform/toolkit): gaik makes one span for a run and none for a
+  # module used inside another, so a run's span is never under another of gaik's. A model call that
+  # names no module is a component used by itself, and is a root the same way. Two runs made inside
+  # one trace of the application are then one stored trace with two roots, tagged by one of them.
   filter/toolkit:
     error_mode: propagate
     traces:
