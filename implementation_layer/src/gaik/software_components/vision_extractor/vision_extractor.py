@@ -4,6 +4,7 @@ Single-pass vision extraction: PDF/image → structured data in one LLM call.
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import time
@@ -11,12 +12,13 @@ import types
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, BeforeValidator, Field, create_model
 from pydantic_core import PydanticUndefined
 
 from gaik.observability import UsageRecord, build_usage_record
+from gaik.observability.tracing import llm_span, provider_of, record_request, record_response
 from gaik.software_components import _http
 from gaik.software_components.endpoints import check_endpoint
 from gaik.software_components.extractor import (
@@ -38,7 +40,9 @@ from gaik.software_components.extractor.schema import (
     normalize_extracted_data,
     sanitize_model_name,
 )
+from gaik.software_components.image_metadata import strip_image_metadata
 from gaik.software_components.input_limits import InputLimits
+from gaik.software_components.llm.parameters import accepts_reasoning
 from gaik.software_components.parsers.multimodal_parser.config import (
     create_claude_client,
     create_openai_client,
@@ -58,19 +62,17 @@ from gaik.software_components.source_material import with_source_material_instru
 from . import text_layer
 from .prompts import SYSTEM_PROMPTS, USER_PROMPTS, VERIFICATION_PROMPT
 
+
+def _encode_input(path: Path) -> str:
+    """Base64 of an input file; an image goes without the text its file carries
+    besides the pixels (image_metadata)."""
+    if _is_pdf(path):
+        return _encode_pdf_base64(path)
+    return base64.b64encode(strip_image_metadata(path.read_bytes(), strict=True)[0]).decode("ascii")
+
+
 ModelProvider = Literal["openai", "claude", "google"]
 ReasoningEffort = Literal["low", "medium", "high"]
-
-#: OpenAI model families that accept ``reasoning``. Sending the parameter to
-#: any other model is a hard 400 ("Unsupported parameter: 'reasoning.effort'"),
-#: so a plain gpt-4o deployment could not be used at all.
-_OPENAI_REASONING_PREFIXES = ("o1", "o3", "o4", "gpt-5")
-
-
-def _supports_reasoning(model: str) -> bool:
-    return model.lower().startswith(_OPENAI_REASONING_PREFIXES)
-
-
 RequirementsSpec = ExtractionRequirements | CompositeExtractionRequirements
 
 # ---------------------------------------------------------------------------
@@ -396,33 +398,13 @@ def _combine_with_verification(data: dict, verification: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-#: Regex constructs the strict-output grammar (an RE2-style engine) cannot
-#: compile. A schema carrying one is accepted by the API and then yields zero
-#: output tokens with status=incomplete — no error naming the pattern. Pydantic
-#: renders ``decimal.Decimal`` with exactly such a lookahead, so any money field
-#: silently produced an empty extraction. Measured 23 Sep 2026: the same schema
-#: with only the pattern removed extracts correctly.
-_UNSUPPORTED_REGEX = ("(?=", "(?!", "(?<=", "(?<!", "\\1", "\\2")
-
-
-def _drop_uncompilable_patterns(schema: dict) -> dict:
-    """Remove ``pattern`` constraints the strict grammar cannot compile.
-
-    The pattern only narrows values the schema already types; dropping it keeps
-    the structure intact and is far better than an empty response.
-    """
-    pattern = schema.get("pattern")
-    if isinstance(pattern, str) and any(tok in pattern for tok in _UNSUPPORTED_REGEX):
-        schema = {k: v for k, v in schema.items() if k != "pattern"}
-    return schema
-
-
-def _incomplete_with_no_output(response: object) -> bool:
-    """The shape the API returns when it cannot honour a strict schema."""
-    if getattr(response, "status", None) != "incomplete":
-        return False
-    usage = getattr(response, "usage", None)
-    return bool(usage) and getattr(usage, "output_tokens", 0) == 0
+#: How every pattern Pydantic 2.12 and 2.13 put on a ``decimal.Decimal`` field's string
+#: branch starts (with or without ``max_digits``/``decimal_places``). OpenAI's strict
+#: structured outputs reject it with 400 "Invalid JSON schema: regex lookaround is not
+#: supported", so a hand-written model with a Decimal field failed. Pydantic 2.14 emits
+#: no pattern there; dropping it gives older versions the same schema. A caller's own
+#: pattern is left alone: its 400 names the pattern to change.
+_PYDANTIC_DECIMAL_PATTERN_START = r"^(?!^[-+.]*$)[+-]?0*"
 
 
 def _make_schema_strict(schema: dict) -> dict:
@@ -431,9 +413,14 @@ def _make_schema_strict(schema: dict) -> dict:
     Recursively ensures every object node has all its properties listed in
     required and additionalProperties=false — replicating what
     client.beta.chat.completions.parse() does internally but for the
-    Responses API which requires an explicit raw schema.
+    Responses API which requires an explicit raw schema. It also goes into
+    anyOf branches (an optional field is one), and drops the pattern
+    older Pydantic puts on a Decimal (``_PYDANTIC_DECIMAL_PATTERN_START``).
     """
-    schema = _drop_uncompilable_patterns(schema.copy())
+    schema = schema.copy()
+    pattern = schema.get("pattern")
+    if isinstance(pattern, str) and pattern.startswith(_PYDANTIC_DECIMAL_PATTERN_START):
+        del schema["pattern"]
     if "$ref" in schema:
         # OpenAI strict JSON schema rejects sibling keywords next to $ref
         # (for example {"$ref": "...", "description": "..."}).
@@ -446,12 +433,13 @@ def _make_schema_strict(schema: dict) -> dict:
         schema["$defs"] = {k: _make_schema_strict(v) for k, v in schema["$defs"].items()}
     if schema.get("type") == "array" and "items" in schema:
         schema["items"] = _make_schema_strict(schema["items"])
-    # Optional fields arrive as anyOf branches (``Decimal | None`` and friends).
-    # Without this the branches keep whatever pydantic emitted — including the
-    # patterns above, and objects that never get additionalProperties=false.
-    for combinator in ("anyOf", "oneOf", "allOf"):
-        if isinstance(schema.get(combinator), list):
-            schema[combinator] = [_make_schema_strict(b) for b in schema[combinator]]
+    # Pydantic writes an optional field or a union as anyOf. allOf/oneOf stay as they
+    # were: making each allOf object branch strict on its own could forbid the others.
+    if isinstance(schema.get("anyOf"), list):
+        schema["anyOf"] = [
+            _make_schema_strict(branch) if isinstance(branch, dict) else branch
+            for branch in schema["anyOf"]
+        ]
     return schema
 
 
@@ -1196,22 +1184,27 @@ class VisionExtractor:
         if self.model_provider in _ANTHROPIC_PROVIDERS:
             options["timeout"] = self.config.get("timeout") or _ANTHROPIC_TIMEOUT_S
         try:
-            result = client.chat_parsed(
-                [
-                    {"role": "system", "content": system_prompt},
-                    {
-                        "role": "user",
-                        "content": build_chat_document_content(
-                            file_paths,
-                            user_prompt,
-                            include_text_layer=True,
-                            limits=self.limits,
-                        ),
-                    },
-                ],
-                response_format=_within_schema_name_limit(extraction_model),
-                **options,
-            )
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": build_chat_document_content(
+                        file_paths,
+                        user_prompt,
+                        include_text_layer=True,
+                        limits=self.limits,
+                    ),
+                },
+            ]
+            with llm_span(
+                "VisionExtractor", provider=provider_of(client), model=self.model
+            ) as call:
+                result = client.chat_parsed(
+                    messages,
+                    response_format=_within_schema_name_limit(extraction_model),
+                    **options,
+                )
+                call.record_text(messages, result)
             # ProviderClient's parsed-output contract returns only the validated
             # model; don't fabricate usage counts when the adapter doesn't expose them.
             return result.model_dump(), None
@@ -1235,7 +1228,7 @@ class VisionExtractor:
         content: list[dict] = []
         for fp in file_paths:
             mime = _detect_mime_type(fp)
-            b64 = _encode_pdf_base64(fp)
+            b64 = _encode_input(fp)
             data_url = f"data:{mime};base64,{b64}"
             if _is_pdf(fp):
                 content.append({"type": "input_file", "filename": fp.name, "file_data": data_url})
@@ -1243,49 +1236,36 @@ class VisionExtractor:
                 content.append({"type": "input_image", "image_url": data_url})
         content.append({"type": "input_text", "text": user_prompt})
 
-        t0 = time.perf_counter()
-        request: dict[str, Any] = {
+        request = {
             "model": self.model,
             "instructions": system_prompt,
             "input": [{"role": "user", "content": content}],
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": sanitize_model_name(extraction_model.__name__),
+                    "schema": _make_schema_strict(extraction_model.model_json_schema()),
+                    "strict": True,
+                }
+            },
             "max_output_tokens": 32768,
         }
-        if _supports_reasoning(self.model):
+        if accepts_reasoning(self.model, self.config):
             request["reasoning"] = {"effort": self.reasoning_effort}
-        response_format = {
-            "type": "json_schema",
-            "name": sanitize_model_name(extraction_model.__name__),
-            "schema": _make_schema_strict(extraction_model.model_json_schema()),
-            "strict": True,
-        }
-        response = client.responses.create(**request, text={"format": response_format})
+        t0 = time.perf_counter()
+        with llm_span("VisionExtractor", provider=provider_of(client), model=self.model) as call:
+            record_request(
+                {
+                    "reasoning_effort": request.get("reasoning", {}).get("effort"),
+                    "max_tokens": request["max_output_tokens"],
+                }
+            )
+            response = client.responses.create(**request)
+            record_response(response)
+            call.record_text([system_prompt, content], response.output_text)
         elapsed = time.perf_counter() - t0
 
-        text = response.output_text or ""
-        if not text.strip() and _incomplete_with_no_output(response):
-            # Strict structured output silently yields nothing once the schema
-            # grows past a handful of object-valued properties: the API reports
-            # status=incomplete / max_output_tokens with zero output tokens
-            # instead of rejecting the schema. Measured 23 Sep 2026 against
-            # gpt-4o — three verifiable fields return data, four return nothing,
-            # and the same schema with strict=False extracts correctly. The
-            # schema still shapes the answer; only the grammar guarantee is lost.
-            response = client.responses.create(
-                **request, text={"format": {**response_format, "strict": False}}
-            )
-            text = response.output_text or ""
-        if not text.strip():
-            status = getattr(response, "status", "unknown")
-            details = getattr(response, "incomplete_details", None)
-            reason = getattr(details, "reason", None) if details else None
-            raise RuntimeError(
-                f"OpenAI returned no text for model {self.model!r} "
-                f"(status={status}"
-                + (f", incomplete: {reason}" if reason else "")
-                + "). Nothing to parse — check that the model is available to "
-                "this key and that max_output_tokens leaves room for the answer."
-            )
-        result_dict = json.loads(text)
+        result_dict = json.loads(response.output_text)
         usage_dict = _extract_openai_usage(response)
         usage = (
             build_usage_record("openai", self.model, usage_dict, elapsed)
@@ -1306,7 +1286,7 @@ class VisionExtractor:
         content: list[dict] = []
         for fp in file_paths:
             mime = _detect_mime_type(fp)
-            b64 = _encode_pdf_base64(fp)
+            b64 = _encode_input(fp)
             if _is_pdf(fp):
                 content.append(
                     {
@@ -1331,17 +1311,23 @@ class VisionExtractor:
         }
 
         t0 = time.perf_counter()
-        with client.messages.stream(
-            model=self.model,
-            max_tokens=32768,
-            system=system_prompt,
-            thinking={"type": "adaptive"},
-            output_config={"effort": self.reasoning_effort},
-            tools=[tool_schema],
-            tool_choice={"type": "auto"},
-            messages=[{"role": "user", "content": content}],
-        ) as stream:
+        with (
+            llm_span("VisionExtractor", provider=provider_of(client), model=self.model) as call,
+            client.messages.stream(
+                model=self.model,
+                max_tokens=32768,
+                system=system_prompt,
+                thinking={"type": "adaptive"},
+                output_config={"effort": self.reasoning_effort},
+                tools=[tool_schema],
+                tool_choice={"type": "auto"},
+                messages=[{"role": "user", "content": content}],
+            ) as stream,
+        ):
+            record_request({"reasoning_effort": self.reasoning_effort, "max_tokens": 32768})
             response = stream.get_final_message()
+            record_response(response)
+            call.record_text([system_prompt, content], _tool_input(response, "extract_data"))
         elapsed = time.perf_counter() - t0
 
         result_dict: dict = {}
@@ -1372,7 +1358,7 @@ class VisionExtractor:
         parts: list[dict] = []
         for fp in file_paths:
             mime = _detect_mime_type(fp)
-            parts.append({"inlineData": {"mimeType": mime, "data": _encode_pdf_base64(fp)}})
+            parts.append({"inlineData": {"mimeType": mime, "data": _encode_input(fp)}})
         parts.append({"text": user_prompt})
 
         is_vertex = self.config.get("vertex_ai", True)
@@ -1421,10 +1407,17 @@ class VisionExtractor:
             }
 
         t0 = time.perf_counter()
-        resp = _http.post(url, service="Gemini", headers=headers, json=body, timeout=(30, 300))
+        provider = "vertex" if is_vertex else "google"
+        with llm_span("VisionExtractor", provider=provider, model=self.model) as call:
+            record_request(
+                {"temperature": 0, "max_tokens": 32768, "reasoning_effort": thinking_level}
+            )
+            resp = _http.post(url, service="Gemini", headers=headers, json=body, timeout=(30, 300))
+            payload = resp.json()
+            record_response(payload)
+            call.record_text([system_prompt, parts])
         elapsed = time.perf_counter() - t0
 
-        payload = resp.json()
         candidates = payload.get("candidates", [])
         if not candidates:
             raise ValueError(
@@ -1551,3 +1544,11 @@ class VisionExtractor:
         if self.additional_instructions:
             prompt = prompt.rstrip() + "\n" + self.additional_instructions + "\n"
         return prompt
+
+
+def _tool_input(response, name: str):
+    """The input Claude gave tool ``name``, for its span's output length; ``None`` if none."""
+    for block in getattr(response, "content", None) or []:
+        if getattr(block, "type", None) == "tool_use" and getattr(block, "name", None) == name:
+            return block.input
+    return None
