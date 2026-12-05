@@ -46,6 +46,7 @@ configMapGenerator:
       - ../../../compose/grafana/dashboards/monitoring/service-health.json
       - ../../../compose/grafana/dashboards/monitoring/wizard-operations.json
       - ../../../compose/grafana/dashboards/monitoring/hackathon-live.json
+      - ../../../compose/grafana/dashboards/monitoring/toolkit-modules.json
   - name: grafana-dashboards-security
     files: [../../../compose/grafana/dashboards/security/audit-trail.json]
   - name: grafana-setup
