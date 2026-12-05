@@ -25,7 +25,7 @@ configMapGenerator:
   - name: otel-collector
     files: [../../../compose/otel-collector.yaml]
   - name: mlflow-experiments
-    literals: ["MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,example-producer"]
+    literals: ["MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,gaik-toolkit,example-producer"]
   - name: prometheus
     files: [../../../compose/prometheus/prometheus.yml]
   - name: prometheus-rules

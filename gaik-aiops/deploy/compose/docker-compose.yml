@@ -136,7 +136,7 @@ services:
     command: ["python", "/opt/setup_experiments.py"]
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000
-      MLFLOW_EXPERIMENTS: ${MLFLOW_EXPERIMENTS:-wizard-v2-api,wizard-v2-web,gaik-poc,example-producer}
+      MLFLOW_EXPERIMENTS: ${MLFLOW_EXPERIMENTS:-wizard-v2-api,wizard-v2-web,gaik-poc,gaik-toolkit,example-producer}
       ROUTES_FILE: /routes/mlflow-routes.yaml
     volumes:
       - mlflow-routes:/routes

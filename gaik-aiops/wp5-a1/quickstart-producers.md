@@ -45,7 +45,7 @@ listed in `MLFLOW_EXPERIMENTS` (see `deploy/compose/docker-compose.yml`); anythi
 *Default*. To add one:
 
 ```bash
-MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,example-producer,my-component docker compose -f deploy/compose/docker-compose.yml up -d --wait
+MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,gaik-toolkit,example-producer,my-component docker compose -f deploy/compose/docker-compose.yml up -d --wait
 ```
 
 An application that runs in more than one environment names it, and all of them share the

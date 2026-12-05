@@ -55,7 +55,7 @@ The conditions are part of the MLflow image, whose script the collector's init c
 change to them reaches Rahti with a build (`oc start-build aiops-mlflow`), not with `oc apply`.
 
 MLflow runs at `http://127.0.0.1:5000`. Each application listed in `MLFLOW_EXPERIMENTS` (service names,
-default `wizard-v2-api,wizard-v2-web,gaik-poc,example-producer`) gets its own experiment, named after
+default `wizard-v2-api,wizard-v2-web,gaik-poc,gaik-toolkit,example-producer`) gets its own experiment, named after
 its `service.name`: the one-shot `mlflow-setup` service creates the experiments and writes the
 collector's routes to them (`deploy/compose/mlflow/setup_experiments.py`), because MLflow assigns
 experiment ids itself. Traces from any other service go to experiment `0` (Default). All environments
