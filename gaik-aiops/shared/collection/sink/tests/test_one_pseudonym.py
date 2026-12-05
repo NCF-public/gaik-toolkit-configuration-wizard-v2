@@ -129,12 +129,13 @@ def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     # The traces pipeline takes only what an entry pipeline has been through.
     assert pipelines["traces"]["receivers"] == ["forward/traces"]
     entries = {key: p for key, p in pipelines.items() if "forward/traces" in p.get("exporters", [])}
-    assert set(entries) == {"traces/in", "traces/in-wizard-api"}
+    assert set(entries) == {"traces/in", "traces/in-wizard-api", "traces/in-toolkit"}
     # The pipeline with the exception has the token-checked receiver alone; every other way in drops.
     assert entries["traces/in-wizard-api"]["receivers"] == ["otlp/wizard-api"]
     assert "transform/text-wizard-api" in entries["traces/in-wizard-api"]["processors"]
     assert "otlp/wizard-api" not in entries["traces/in"]["receivers"]
     assert "transform/text-drop" in entries["traces/in"]["processors"]
+    assert "transform/text-drop" in entries["traces/in-toolkit"]["processors"]
     assert not [key for key, p in pipelines.items()
                 if key != "traces/in-wizard-api" and "transform/text-wizard-api" in p.get("processors", [])]
     # Nothing takes spans around the two: no other pipeline of traces has a receiver of its own.
@@ -162,9 +163,9 @@ def test_the_wizard_apis_own_way_in_asks_for_its_own_token(name, config):
     assert len(tokens) == len(set(tokens))
 
 
-def test_the_two_tokens_on_rahti_come_from_two_secrets():
-    # The variables are filled from Secrets by the manifests: the wizard API's in the base, the shared
-    # way in's in the Rahti overlay. One Secret behind both would make them one token again.
+def test_the_tokens_on_rahti_come_from_a_secret_each():
+    # The variables are filled from Secrets by the manifests: the wizard API's and the toolkit's in the
+    # base, the shared way in's in the Rahti overlay. One Secret behind two would make them one token.
     stack = COMPOSE.parent / "k8s" / "stack"
     manifests = [*yaml.safe_load_all((stack / "base" / "otel-collector.yaml").read_text()),
                  *yaml.safe_load_all((stack / "overlays" / "rahti" / "patch-otlp-ingress.yaml").read_text())]
@@ -177,8 +178,8 @@ def test_the_two_tokens_on_rahti_come_from_two_secrets():
                 if variable["name"].startswith("OTLP_") and variable["name"].endswith("_TOKEN"):
                     ref = variable["valueFrom"]["secretKeyRef"]
                     sources[variable["name"]] = (ref["name"], ref["key"])
-    assert set(sources) == {"OTLP_WIZARD_API_TOKEN", "OTLP_INGRESS_TOKEN"}
-    assert sources["OTLP_WIZARD_API_TOKEN"][0] != sources["OTLP_INGRESS_TOKEN"][0]
+    assert set(sources) == {"OTLP_WIZARD_API_TOKEN", "OTLP_TOOLKIT_TOKEN", "OTLP_INGRESS_TOKEN"}
+    assert len({name for name, _ in sources.values()}) == len(sources)
 
 
 def test_a_file_merged_over_the_base_keeps_its_receivers_and_extensions():

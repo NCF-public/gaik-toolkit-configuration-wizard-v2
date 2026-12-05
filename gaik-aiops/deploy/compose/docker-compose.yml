@@ -151,6 +151,8 @@ services:
       PSEUDONYM_KEY: ${PSEUDONYM_KEY:-local-dev-key}
       # The token the wizard API's own way in (port 4321) asks for; a local-only value here.
       OTLP_WIZARD_API_TOKEN: ${OTLP_WIZARD_API_TOKEN:-wizard-api-local-only}
+      # The token the toolkit's own way in (port 4322) asks for; a local-only value here.
+      OTLP_TOOLKIT_TOKEN: ${OTLP_TOOLKIT_TOKEN:-toolkit-local-only}
       MLFLOW_TRACES_EXPERIMENT_ID: ${MLFLOW_TRACES_EXPERIMENT_ID:-0}
     volumes:
       - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
@@ -159,6 +161,7 @@ services:
       - "127.0.0.1:4317:4317"   # OTLP gRPC
       - "127.0.0.1:4318:4318"   # OTLP HTTP
       - "127.0.0.1:4321:4321"   # OTLP HTTP, the wizard API's own way in (token-checked)
+      - "127.0.0.1:4322:4322"   # OTLP HTTP, the toolkit's own way in (token-checked, traces only)
     depends_on:
       sink:
         condition: service_healthy

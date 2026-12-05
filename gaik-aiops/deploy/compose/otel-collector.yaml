@@ -6,6 +6,11 @@ extensions:
   bearertokenauth/wizard-api:
     scheme: Bearer
     token: ${env:OTLP_WIZARD_API_TOKEN}
+  # The token of the toolkit's own way in (otlp/toolkit below), handed to people who run GAIK toolkit
+  # modules. Compose sets a local-only value; on Kubernetes it comes from the Secret aiops-otlp-toolkit.
+  bearertokenauth/toolkit:
+    scheme: Bearer
+    token: ${env:OTLP_TOOLKIT_TOKEN}
 
 receivers:
   otlp:
@@ -25,6 +30,16 @@ receivers:
         max_request_body_size: 4194304
         auth:
           authenticator: bearertokenauth/wizard-api
+  # The way in for runs of the GAIK toolkit (the gaik library's modules and components), from wherever
+  # they run. Only a request with the toolkit's token gets in. It takes traces only: the toolkit sends
+  # nothing else, and the receiver is in no other pipeline.
+  otlp/toolkit:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4322
+        max_request_body_size: 4194304
+        auth:
+          authenticator: bearertokenauth/toolkit
 
 processors:
   # First in every pipeline that has a receiver: refuse data while the collector nears its memory
@@ -139,7 +154,8 @@ processors:
           - set(span.attributes["mlflow.traceTag.gaik.agent.reasoning"], span.attributes["gaik.agent.reasoning"]) where span.attributes["gaik.agent.reasoning"] != nil and IsRootSpan()
 
 connectors:
-  # Joins the two ways in for traces (traces/in, traces/in-wizard-api) into the one traces pipeline.
+  # Joins the ways in for traces (traces/in, traces/in-wizard-api, traces/in-toolkit) into the one
+  # traces pipeline.
   forward/traces: {}
   # Request rate, errors and duration from spans (any producer that emits traces).
   spanmetrics:
@@ -177,7 +193,7 @@ exporters:
 
 service:
   # A file merged over this one replaces lists: one that names extensions must name this one too.
-  extensions: [bearertokenauth/wizard-api]
+  extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit]
   # Collector self-monitoring, scraped by Prometheus.
   telemetry:
     metrics:
@@ -192,9 +208,9 @@ service:
       receivers: [otlp, otlp/wizard-api]
       processors: [memory_limiter, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
-    # Traces come in by one of two pipelines, which differ in what they do with message text (see
-    # transform/text-drop), and go on together. A new receiver for traces belongs in traces/in; the
-    # traces pipeline itself takes only what one of the two has been through.
+    # Traces come in by one of three pipelines, one for each kind of way in, and go on together. Only
+    # the wizard API's keeps message text (see transform/text-drop). A new receiver for traces belongs
+    # in traces/in; the traces pipeline itself takes only what an entry pipeline has been through.
     traces/in:
       receivers: [otlp]
       processors: [memory_limiter, transform/text-drop]
@@ -202,6 +218,10 @@ service:
     traces/in-wizard-api:
       receivers: [otlp/wizard-api]
       processors: [memory_limiter, transform/text-wizard-api]
+      exporters: [forward/traces]
+    traces/in-toolkit:
+      receivers: [otlp/toolkit]
+      processors: [memory_limiter, transform/text-drop]
       exporters: [forward/traces]
     traces:
       receivers: [forward/traces]
