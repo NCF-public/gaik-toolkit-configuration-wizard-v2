@@ -144,8 +144,11 @@ processors:
   # A run from someone's own machine can also describe that machine and its user: the host's name, the
   # account a process runs under, a command line with a home folder in it, an instance id made for
   # each process (which would also be a Prometheus label with a new value for every run). So of what
-  # the sender's resource says only what a run is read by is kept: its version, its environment and
-  # the gaik.* names. Everything else is removed, under whatever name or spelling it comes.
+  # the sender's resource says only what a run is read by is kept: its version, its environment, and
+  # the run id and blueprint version that gaik's own guide has a sender set (gaik.run.id,
+  # gaik.config.blueprint_version). Everything else is removed, under whatever name or spelling it
+  # comes. Those four and the sender's name are kept as a single word of the shape described below; a
+  # sender's name that is a sentence is not kept at all.
   # The same goes for a span. gaik's spans hold a fixed set of names: its own for the module, the
   # component, the versions, the lengths and the cost, the GenAI names for the call's provider, model,
   # settings and tokens, and an error's type, never text. Only those names are kept, each one listed:
@@ -163,9 +166,13 @@ processors:
     trace_statements:
       - context: resource
         statements:
-          - set(resource.cache["sender"], resource.attributes["service.name"])
+          - set(resource.cache["sender"], resource.attributes["service.name"]) where IsMatch(resource.attributes["service.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
           - delete_matching_keys(resource.attributes, "^(service\\.name|gaik\\.producer\\.service_name)$$")
-          - keep_matching_keys(resource.attributes, "^(service\\.version|deployment\\.environment\\.name|gaik\\..*)$$")
+          - keep_matching_keys(resource.attributes, "^(service\\.version|deployment\\.environment\\.name|gaik\\.run\\.id|gaik\\.config\\.blueprint_version)$$")
+          - delete_key(resource.attributes, "service.version") where not IsMatch(resource.attributes["service.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(resource.attributes, "deployment.environment.name") where not IsMatch(resource.attributes["deployment.environment.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(resource.attributes, "gaik.run.id") where not IsMatch(resource.attributes["gaik.run.id"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(resource.attributes, "gaik.config.blueprint_version") where not IsMatch(resource.attributes["gaik.config.blueprint_version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
           - set(resource.attributes["service.name"], "gaik-toolkit")
           - set(resource.attributes["gaik.producer.service_name"], resource.cache["sender"]) where resource.cache["sender"] != nil
       - context: span
