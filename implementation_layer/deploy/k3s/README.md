@@ -1,0 +1,176 @@
+# Solution Wizard v2 on k3s, with Amazon Bedrock
+
+An alternative install of the Solution Wizard v2: one virtual machine running
+[k3s](https://k3s.io), with the agent and the PoC test runs on Amazon Bedrock. The
+example below uses an AWS EC2 instance; the scripts need only a k3s node, and Bedrock
+only for the models.
+
+The OpenShift install in [`../openshift`](../openshift) is unchanged. This folder adds
+files only: `deploy.sh` renders the same manifests from `../openshift` and patches what k3s
+does not do by itself.
+
+**Status: a test install.** It ran on one EC2 instance in eu-north-1: web, API, database,
+scanner and the model gateway start, the sandbox network policy holds, and a gateway call
+reached Bedrock. Not yet checked end to end: an agent conversation and a PoC test run (they
+waited for the account's Anthropic model access, step 1). It uses the development sign-in, so
+it is not for customer data (see "Sign-in").
+
+| File | What it is |
+|---|---|
+| `build-images.sh` | Builds the four images on the node and imports them into k3s (no registry) |
+| `deploy.sh` | Makes the Secrets, applies the manifests, sets the Bedrock settings |
+| `litellm.yaml` | The model gateway for the PoC test runs, and the policy that lets the runs reach it |
+| `aws/bedrock-invoke-policy.json` | The instance role's only permission: invoke Anthropic models on Bedrock |
+| `aws/ec2-trust-policy.json` | Lets EC2 take that role |
+| `aws/budget.json` | A monthly cost budget (100 USD) |
+
+## How the models are reached
+
+- **The agent** (Claude Code in the API pod, both containers) runs on Bedrock with
+  `CLAUDE_CODE_USE_BEDROCK=1`. The wizard API passes its environment to the agent, so no
+  code changes. Credentials come from the instance role via the metadata service (IMDSv2,
+  hop limit 2 so a pod reaches it). No key is stored.
+- **The PoC test runs** use gaik's `azure` provider, which reads `AZURE_*` from the Secret
+  `gaik-demo-api-keys`. Here that points at an in-cluster [LiteLLM](https://docs.litellm.ai)
+  gateway, which offers the Azure OpenAI API and calls Bedrock with the instance role. A run
+  holds only the gateway's key, and an extra NetworkPolicy lets the run pods reach the gateway
+  on port 4000. The sandbox policy itself is unchanged and still blocks the metadata address
+  and private ranges.
+- Speech to text does not go through the gateway (Bedrock has no Whisper), so PoCs that
+  transcribe audio fail here.
+
+Defaults: agent `eu.anthropic.claude-sonnet-4-6`, its small model and the PoC runs Claude Haiku
+4.5 (`eu.anthropic.claude-haiku-4-5-20251001-v1:0`), region `eu-north-1`. The `eu.` profiles keep
+the requests in EU regions. Change them with the variables at the top of `deploy.sh`; a model
+that is not in `litellm.yaml` needs a line there too. Check the
+[Bedrock model list](https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html)
+for current IDs.
+
+## 1. AWS account
+
+Done once, with the AWS CLI signed in as a user that may manage IAM, EC2 and budgets
+(`aws configure`). Run from the repository root.
+
+1. **Anthropic model access.** In the Bedrock console, in your region: Model catalog → an
+   Anthropic model → submit the use case details. Until then every Claude call is refused
+   with "Model use case details have not been submitted".
+2. **A role for the instance**, allowed only to invoke Anthropic models:
+
+   ```bash
+   aws iam create-role --role-name gaik-wizard-bedrock \
+     --assume-role-policy-document file://implementation_layer/deploy/k3s/aws/ec2-trust-policy.json
+   aws iam put-role-policy --role-name gaik-wizard-bedrock --policy-name bedrock-invoke-claude \
+     --policy-document file://implementation_layer/deploy/k3s/aws/bedrock-invoke-policy.json
+   aws iam create-instance-profile --instance-profile-name gaik-wizard-bedrock
+   aws iam add-role-to-instance-profile --instance-profile-name gaik-wizard-bedrock --role-name gaik-wizard-bedrock
+   ```
+
+3. **A budget**, so cost surprises arrive by email (replace the address and the account id):
+
+   ```bash
+   aws budgets create-budget --account-id <account id> \
+     --budget file://implementation_layer/deploy/k3s/aws/budget.json \
+     --notifications-with-subscribers '[{"Notification":{"NotificationType":"ACTUAL","ComparisonOperator":"GREATER_THAN","Threshold":80,"ThresholdType":"PERCENTAGE"},"Subscribers":[{"SubscriptionType":"EMAIL","Address":"<you@example.org>"}]}]'
+   ```
+
+## 2. The instance
+
+A t3.large (2 vCPU, 8 GiB) with 60 GB of encrypted gp3 and Ubuntu 24.04 is enough for a test
+install; the build needs swap on top.
+
+```bash
+export AWS_REGION=eu-north-1
+MYIP=$(curl -s https://checkip.amazonaws.com)
+aws ec2 create-key-pair --key-name gaik-wizard --key-type ed25519 --query KeyMaterial --output text > ~/.ssh/gaik-wizard.pem
+chmod 600 ~/.ssh/gaik-wizard.pem
+SG=$(aws ec2 create-security-group --group-name gaik-wizard --description "gaik wizard k3s" \
+  --vpc-id <vpc id> --query GroupId --output text)
+for p in 22 80 443; do
+  aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port $p --cidr "$MYIP/32"
+done
+aws ec2 run-instances --image-id <Ubuntu 24.04 AMI of the region> --instance-type t3.large \
+  --key-name gaik-wizard --security-group-ids "$SG" --iam-instance-profile Name=gaik-wizard-bedrock \
+  --metadata-options HttpTokens=required,HttpPutResponseHopLimit=2,HttpEndpoint=enabled \
+  --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=60,VolumeType=gp3,Encrypted=true,DeleteOnTermination=true}' \
+  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=gaik-wizard-k3s}]'
+```
+
+The security group lets in only your own address. When it changes, SSH and the web page
+time out: add the new address to the group.
+
+An Elastic IP keeps the address over restarts (`aws ec2 allocate-address`,
+`aws ec2 associate-address`).
+
+## 3. k3s and the build tools
+
+On the instance (`ssh -i ~/.ssh/gaik-wizard.pem ubuntu@<address>`):
+
+```bash
+sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo "/swapfile none swap sw 0 0" | sudo tee -a /etc/fstab
+sudo apt-get update && sudo apt-get install -y docker.io git
+sudo usermod -aG docker ubuntu   # sign out and in again
+curl -sfL https://get.k3s.io | sudo INSTALL_K3S_EXEC="--write-kubeconfig-mode 600" sh -
+```
+
+k3s enforces NetworkPolicies by itself, which the sandbox relies on.
+
+## 4. Build and install
+
+```bash
+git clone --depth 1 --branch <release tag> https://github.com/NCF-public/gaik-toolkit-configuration-wizard-v2.git wiz
+cd wiz
+implementation_layer/deploy/k3s/build-images.sh      # 20 to 40 minutes on a t3.large
+implementation_layer/deploy/k3s/deploy.sh
+```
+
+Run both with the same version (the default is the checkout's tag). `deploy.sh` can be run
+again: it keeps the Secrets it made and applies the rest anew. The site is then at
+`https://<address>` (self-signed certificate) or `http://<address>`.
+
+## Sign-in
+
+The web image is built with the development sign-in: two users, `dev@gaik.local` and
+`dev2@gaik.local`, whose passwords `deploy.sh` writes to `~/wizard-dev-users.txt` on the node
+(mode 600). Hand them out yourself, and keep the security group to known addresses: the
+development sign-in is not for a public address or for customer data. A real sign-in (OIDC)
+is set up as in the OpenShift install.
+
+## Check it
+
+```bash
+sudo k3s kubectl -n wizard get pods                      # all Running
+sudo k3s kubectl -n wizard logs deploy/wizard-litellm | tail
+aws bedrock get-use-case-for-model-access --region eu-north-1   # from your machine: submitted?
+```
+
+Then start a session in the web app, and once the blueprint is approved, a PoC test run.
+
+## Cost
+
+Roughly, per month: the instance with its disk and address 60 to 80 USD when it runs all the
+time (stop it when not in use), plus the model use. Bedrock bills per token; in eu-north-1 Haiku
+4.5 costs about a third of Sonnet 4.6. A managed cluster (EKS) would add its control plane fee
+on top, which is not needed for one node.
+
+## What differs from the OpenShift install
+
+| | OpenShift (Rahti) | k3s (this folder) |
+|---|---|---|
+| Images | BuildConfigs into the project registry | built on the node, imported into k3s |
+| Pod user | assigned by OpenShift | set to 1001 by `deploy.sh` |
+| Public address | Route with TLS | Traefik Ingress, self-signed certificate |
+| Agent model | Claude on Azure Foundry | Claude on Bedrock, instance role |
+| PoC run model | Azure OpenAI | LiteLLM gateway to Bedrock |
+| Sign-in | OIDC proxy | development sign-in |
+| Session retention | `cronjob-session-retention.yaml`, 90 days | the same CronJob, 90 days |
+
+## Remove it
+
+```bash
+sudo k3s kubectl delete namespace wizard        # on the node: the install and its data
+aws ec2 terminate-instances --instance-ids <instance id>
+aws ec2 release-address --allocation-id <allocation id>
+```
+
+The role, the instance profile, the security group and the budget stay until removed.

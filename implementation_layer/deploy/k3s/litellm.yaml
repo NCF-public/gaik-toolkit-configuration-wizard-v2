@@ -1,0 +1,67 @@
+# Model gateway for the PoC test runs: Azure OpenAI-style API in, Bedrock out.
+# Credentials come from the EC2 instance role; the runs only hold the gateway key.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: wizard-litellm}
+data:
+  config.yaml: |
+    model_list:
+      - model_name: claude-sonnet
+        litellm_params: {model: bedrock/eu.anthropic.claude-sonnet-4-6, aws_region_name: eu-north-1}
+      - model_name: claude-haiku
+        litellm_params: {model: bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0, aws_region_name: eu-north-1}
+    litellm_settings:
+      drop_params: true
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: wizard-litellm, labels: {app: wizard-litellm}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: wizard-litellm}}
+  template:
+    metadata: {labels: {app: wizard-litellm}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: litellm
+          image: ghcr.io/berriai/litellm:main-stable
+          args: ["--config", "/etc/litellm/config.yaml", "--port", "4000"]
+          env:
+            - name: LITELLM_MASTER_KEY
+              valueFrom: {secretKeyRef: {name: wizard-litellm, key: master-key}}
+            - {name: AWS_REGION, value: eu-north-1}
+            - {name: LITELLM_LOCAL_MODEL_COST_MAP, value: "True"}
+          ports: [{containerPort: 4000}]
+          securityContext: {allowPrivilegeEscalation: false}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {cpu: "1", memory: 2Gi}
+          readinessProbe:
+            httpGet: {path: /health/liveliness, port: 4000}
+            initialDelaySeconds: 40
+            periodSeconds: 10
+          volumeMounts: [{name: config, mountPath: /etc/litellm}]
+      volumes: [{name: config, configMap: {name: wizard-litellm}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: wizard-litellm}
+spec:
+  selector: {app: wizard-litellm}
+  ports: [{port: 4000, targetPort: 4000}]
+---
+# Adds one destination to the PoC runs' egress (policies are additive):
+# the gateway on 4000. The run policy itself is unchanged.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: wizard-v2-poc-run-gateway}
+spec:
+  podSelector:
+    matchLabels: {app: wizard-v2-poc-run, wizard-v2/instance: wizard-v2}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: wizard-litellm}}}]
+      ports: [{protocol: TCP, port: 4000}]
