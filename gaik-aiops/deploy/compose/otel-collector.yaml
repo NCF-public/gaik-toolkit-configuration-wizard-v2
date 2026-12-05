@@ -146,6 +146,11 @@ processors:
   # each process (which would also be a Prometheus label with a new value for every run). So of what
   # the sender's resource says only what a run is read by is kept: its version, its environment and
   # the gaik.* names. Everything else is removed, under whatever name or spelling it comes.
+  # The same goes for a span and for a span's events. gaik's spans hold the gaik.* names, the GenAI
+  # names for the call's provider, model, settings and tokens, and an error's type, never text. Only
+  # those are kept, so whatever else a sender's own instrumentation puts on a span (a prompt under a
+  # name of its own, a user, an address) is not stored, and neither is an mlflow.* name by which a
+  # sender would write a trace's tags itself.
   transform/toolkit:
     error_mode: propagate
     trace_statements:
@@ -156,6 +161,12 @@ processors:
           - keep_matching_keys(resource.attributes, "^(service\\.version|deployment\\.environment\\.name|gaik\\..*)$$")
           - set(resource.attributes["service.name"], "gaik-toolkit")
           - set(resource.attributes["gaik.producer.service_name"], resource.cache["sender"]) where resource.cache["sender"] != nil
+      - context: span
+        statements:
+          - keep_matching_keys(span.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
+      - context: spanevent
+        statements:
+          - keep_matching_keys(spanevent.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
