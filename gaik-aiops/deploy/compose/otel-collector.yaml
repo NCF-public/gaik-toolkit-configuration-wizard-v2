@@ -165,6 +165,7 @@ processors:
         statements:
           - keep_matching_keys(span.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
           - set(span.parent_span_id, SpanID(0x0000000000000000)) where span.attributes["gaik.event.class"] == "module_run" or span.attributes["gaik.module.name"] == nil
+          - set(span.trace_id.string, Substring(SHA256(Concat(["gaik-toolkit:", span.trace_id.string], "")), 0, 32))
       - context: spanevent
         statements:
           - keep_matching_keys(spanevent.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
@@ -173,6 +174,13 @@ processors:
   # same address sends its other spans along (its HTTP requests, its database calls). Those are not
   # toolkit runs: stored, they would be counted as the toolkit's requests, errors and latency, and
   # could set off the alerts that go by them. They are left out here, before anything counts them.
+  # MLflow keeps a trace by its id alone: spans that come with the id of a trace it has are added to
+  # that trace, in whatever experiment it is, and their root's tags replace its tags. A sender picks
+  # its trace ids, so with the id of a wizard session's trace a toolkit run would be stored into that
+  # trace. The ids of what comes in here are therefore replaced by a hash of themselves
+  # (transform/toolkit): the spans of one trace still get one id, a sender cannot choose which, and
+  # no id it sends reaches a trace that came in another way. A run is found in MLflow by its module,
+  # its sender's name and its time, not by the trace id the sender's own tools show.
   # With the application's spans left out, a run made inside one of them would point at a parent that
   # is not stored, and MLflow reads a trace's tags from its root span only. So a module's run is made
   # the root of what is stored (transform/toolkit): gaik makes one span for a run and none for a
