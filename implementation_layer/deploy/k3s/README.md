@@ -23,6 +23,8 @@ it is not for customer data (see "Sign-in").
 | `aws/bedrock-invoke-policy.json` | The instance role's only permission: invoke Anthropic models on Bedrock |
 | `aws/ec2-trust-policy.json` | Lets EC2 take that role |
 | `aws/budget.json` | A monthly cost budget (100 USD) |
+| `aws/cloudwatch-agent.json` | The CloudWatch agent on the node: the wizard's container logs and the node's memory, disk and swap |
+| `aws/dashboard.json` | A CloudWatch dashboard: tokens and calls per Bedrock model, refusals, latency, the node, recent errors |
 
 ## How the models are reached
 
@@ -127,6 +129,37 @@ implementation_layer/deploy/k3s/deploy.sh
 Run both with the same version (the default is the checkout's tag). `deploy.sh` can be run
 again: it keeps the Secrets it made and applies the rest anew. The site is then at
 `https://<address>` (self-signed certificate) or `http://<address>`.
+
+## Monitoring with CloudWatch
+
+Bedrock publishes each model's calls, tokens, latency and refusals to CloudWatch by itself (namespace `AWS/Bedrock`). The node adds the wizard's logs and its own memory, disk and swap; the dashboard shows both.
+
+1. Let the instance role write logs and metrics, and create the log group (on your machine):
+
+   ```bash
+   aws iam attach-role-policy --role-name gaik-wizard-bedrock \
+     --policy-arn arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+   aws logs create-log-group --log-group-name /gaik/wizard/k3s
+   aws logs put-retention-policy --log-group-name /gaik/wizard/k3s --retention-in-days 14
+   ```
+
+2. Install and start the agent (on the node, from the checkout):
+
+   ```bash
+   curl -sfO https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb
+   sudo dpkg -i -E amazon-cloudwatch-agent.deb
+   sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s \
+     -c file:$PWD/implementation_layer/deploy/k3s/aws/cloudwatch-agent.json
+   ```
+
+   Each component gets its own log stream (`<instance>-api`, `-web`, `-db`, `-scanner`, `-gateway`, `-poc-runs`, `-retention`), kept 14 days. The logs are the wizard's own; keep test data synthetic.
+
+3. Create the dashboard (on your machine):
+
+   ```bash
+   aws cloudwatch put-dashboard --dashboard-name gaik-wizard \
+     --dashboard-body file://implementation_layer/deploy/k3s/aws/dashboard.json
+   ```
 
 ## Sign-in
 

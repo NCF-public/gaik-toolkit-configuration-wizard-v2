@@ -1,0 +1,82 @@
+{
+  "agent": {
+    "run_as_user": "root",
+    "metrics_collection_interval": 60
+  },
+  "metrics": {
+    "namespace": "GAIK/Wizard",
+    "append_dimensions": {
+      "InstanceId": "${aws:InstanceId}"
+    },
+    "metrics_collected": {
+      "mem": {
+        "measurement": [
+          "mem_used_percent"
+        ]
+      },
+      "disk": {
+        "measurement": [
+          "used_percent"
+        ],
+        "resources": [
+          "/"
+        ]
+      },
+      "swap": {
+        "measurement": [
+          "swap_used_percent"
+        ]
+      }
+    }
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/var/log/containers/wizard-v2-api-*_wizard_*.log",
+            "log_group_name": "/gaik/wizard/k3s",
+            "log_stream_name": "{instance_id}-api",
+            "retention_in_days": 14
+          },
+          {
+            "file_path": "/var/log/containers/wizard-v2-web-*_wizard_*.log",
+            "log_group_name": "/gaik/wizard/k3s",
+            "log_stream_name": "{instance_id}-web",
+            "retention_in_days": 14
+          },
+          {
+            "file_path": "/var/log/containers/wizard-v2-db-*_wizard_*.log",
+            "log_group_name": "/gaik/wizard/k3s",
+            "log_stream_name": "{instance_id}-db",
+            "retention_in_days": 14
+          },
+          {
+            "file_path": "/var/log/containers/wizard-v2-scanner-*_wizard_*.log",
+            "log_group_name": "/gaik/wizard/k3s",
+            "log_stream_name": "{instance_id}-scanner",
+            "retention_in_days": 14
+          },
+          {
+            "file_path": "/var/log/containers/wizard-litellm-*_wizard_*.log",
+            "log_group_name": "/gaik/wizard/k3s",
+            "log_stream_name": "{instance_id}-gateway",
+            "retention_in_days": 14
+          },
+          {
+            "file_path": "/var/log/containers/*_wizard_*poc*.log",
+            "log_group_name": "/gaik/wizard/k3s",
+            "log_stream_name": "{instance_id}-poc-runs",
+            "retention_in_days": 14
+          },
+          {
+            "file_path": "/var/log/containers/wizard-v2-session-retention-*_wizard_*.log",
+            "log_group_name": "/gaik/wizard/k3s",
+            "log_stream_name": "{instance_id}-retention",
+            "retention_in_days": 14
+          }
+        ]
+      }
+    }
+  }
+}
