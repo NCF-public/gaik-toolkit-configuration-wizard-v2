@@ -558,6 +558,22 @@ def test_a_toolkit_runs_span_events_are_not_stored():
     assert {s["name"]: s.get("events", []) for s in trace["spans"]} == {"RAGWorkflow.ask": [], "chat synthetic-model": []}
 
 
+def test_a_span_with_a_link_or_of_a_kind_gaik_does_not_send_is_left_out_of_a_toolkit_run():
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    run, call = spans
+    # A link's attributes would be stored as sent, and gaik's spans link to nothing.
+    linked = {**call, "spanId": secrets.token_hex(8), "links": [{
+        "traceId": secrets.token_hex(16), "spanId": secrets.token_hex(8),
+        "attributes": [_attr("gaik.module.name", "free text about someone@example.com")]}]}
+    # Saying it is gaik's is not enough: the span says which of gaik's two kinds it is.
+    other = {**call, "spanId": secrets.token_hex(8), "attributes": [
+        _attr("gaik.event.class", "a note about someone@example.com"), _attr("gaik.module.name", "RAGWorkflow")]}
+    _post_spans("my-invoice-app", [run, call, linked, other], toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace)
+    assert sorted(s["name"] for s in trace["spans"]) == ["RAGWorkflow.ask", "chat synthetic-model"]
+
+
 def test_spans_that_are_not_gaiks_are_left_out_of_a_toolkit_run():
     # An application's own instrumentation sending to the toolkit's address: its request span around
     # the run, failed, and a span of its own under the run.
