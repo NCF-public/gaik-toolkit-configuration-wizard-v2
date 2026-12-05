@@ -348,7 +348,8 @@ def _module_run(module: str, operation: str, component: str) -> tuple[str, list[
     call = {**common, "spanId": secrets.token_hex(8), "parentSpanId": run_id, "name": "chat synthetic-model",
             "kind": 3, "attributes": [
                 _attr("gaik.event.class", "llm_call"), _attr("gaik.module.name", module),
-                _attr("gaik.component.name", component), _attr("gen_ai.request.model", "synthetic-model"),
+                _attr("gaik.component.name", component), _attr("gen_ai.operation.name", "chat"),
+                _attr("gen_ai.request.model", "synthetic-model"),
                 _attr("gen_ai.usage.input_tokens", 2104), _attr("gaik.input.length", 5120)]}
     return _toolkit_trace(trace_id), [run, call]
 

@@ -161,6 +161,9 @@ processors:
   # another shape (a sentence, a list, a map) is removed with its name. What still fits is a short
   # code: the list keeps text out, not every identifier a sender is set on sending.
   # The list is gaik 0.14's. A name a later gaik adds is dropped here until it is listed.
+  # A span's name and the note beside its status are the sender's words as well, and both are stored.
+  # gaik names a run <module>.<operation> and a model call <operation> <model>, and sets no note. So
+  # the name is written here from the checked values, as gaik writes it, and the note is emptied.
   transform/toolkit:
     error_mode: propagate
     trace_statements:
@@ -205,6 +208,11 @@ processors:
           - delete_key(span.attributes, "gen_ai.usage.cache_read.input_tokens") where not IsMatch(span.attributes["gen_ai.usage.cache_read.input_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
           - delete_key(span.attributes, "gen_ai.usage.cache_creation.input_tokens") where not IsMatch(span.attributes["gen_ai.usage.cache_creation.input_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
           - delete_key(span.attributes, "gaik.cost.estimated") where not IsMatch(span.attributes["gaik.cost.estimated"], "^(true|false)$$")
+          - set(span.name, "module run") where span.attributes["gaik.event.class"] == "module_run"
+          - set(span.name, "model call") where span.attributes["gaik.event.class"] == "llm_call"
+          - set(span.name, Concat([span.attributes["gaik.module.name"], span.attributes["gaik.module.operation"]], ".")) where span.attributes["gaik.event.class"] == "module_run" and span.attributes["gaik.module.name"] != nil and span.attributes["gaik.module.operation"] != nil
+          - set(span.name, Concat([span.attributes["gen_ai.operation.name"], span.attributes["gen_ai.request.model"]], " ")) where span.attributes["gaik.event.class"] == "llm_call" and span.attributes["gen_ai.operation.name"] != nil and span.attributes["gen_ai.request.model"] != nil
+          - set(span.status.message, "")
           - set(span.parent_span_id, SpanID(0x0000000000000000)) where span.attributes["gaik.event.class"] == "module_run" or span.attributes["gaik.module.name"] == nil
           - set(span.trace_id.string, Substring(SHA256(Concat(["gaik-toolkit:", span.trace_id.string], "")), 0, 32))
       - context: spanevent
