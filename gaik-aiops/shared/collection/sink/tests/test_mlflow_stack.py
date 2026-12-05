@@ -272,6 +272,55 @@ def test_the_toolkits_token_does_not_open_the_wizard_apis_own_way_in(signal):
     assert _refusal(f"{WIZARD_API_WAY_IN}/v1/{signal}", f"Bearer {TOOLKIT_TOKEN}") == 401
 
 
+SENDER = "gaik.producer.service_name"
+
+
+def _toolkit_tags(service: str | None, *more_resource: dict) -> dict:
+    """The tags of a trace sent as a toolkit run sends one; MLflow makes resource attributes tags."""
+    trace_id, spans = _request_trace("POST /sessions/{session_id}/chat", "/sessions/{session_id}/chat",
+                                     "wizard_api.routers.sessions.chat")
+    _post_spans(service, spans, *more_resource, toolkit=True)
+    return _find_trace(trace_id)["trace_info"].get("tags", {})
+
+
+def test_a_toolkit_run_is_stored_as_the_toolkits_with_the_name_it_gave_beside():
+    tags = _toolkit_tags("my-invoice-app")
+    assert tags["service.name"] == "gaik-toolkit"
+    assert tags[SENDER] == "my-invoice-app"
+
+
+def test_a_toolkit_run_that_names_no_service_is_the_toolkits_too():
+    tags = _toolkit_tags(None)
+    assert tags["service.name"] == "gaik-toolkit"
+    assert SENDER not in tags
+
+
+# The service name is the sender's word, and so is how often and where a request writes it.
+NAMED = {
+    "the wizard API's name": [("service.name", "wizard-v2-api")],
+    "the name twice": [("service.name", "wizard-v2-api")] * 2,
+    "the name after the toolkit's": [("service.name", "gaik-toolkit"), ("service.name", "wizard-v2-api")],
+    "the kept name written by the sender": [(SENDER, "wizard-v2-api"), ("service.name", "wizard-v2-api"),
+                                            (SENDER, "wizard-v2-api")],
+}
+
+
+@pytest.mark.parametrize("resource", NAMED.values(), ids=NAMED.keys())
+def test_a_toolkit_run_cannot_be_stored_as_the_wizard_apis(resource):
+    tags = _toolkit_tags(None, *(_attr(key, value) for key, value in resource))
+    assert tags["service.name"] == "gaik-toolkit"
+    # A name it gave is kept only under the attribute that says whose word it is: the first one it
+    # wrote, so not always the wizard API's.
+    assert {key for key, value in tags.items() if value == "wizard-v2-api"} <= {SENDER}
+
+
+def test_a_toolkit_run_is_not_in_the_wizard_apis_experiment():
+    trace_id, spans = _request_trace("POST /sessions/{session_id}/chat", "/sessions/{session_id}/chat",
+                                     "wizard_api.routers.sessions.chat")
+    _post_spans("wizard-v2-api", spans, toolkit=True)
+    assert _experiment_of(_find_trace(trace_id)) != _experiment_id("wizard-v2-api")
+
+
 # What the shared way in does with text must not depend on what else a request carries, or on how its
 # attribute lists are written.
 EXTRAS = {
