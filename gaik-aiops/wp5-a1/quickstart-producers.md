@@ -17,6 +17,7 @@ docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
 |---|---|---|
 | Collector (OTLP/HTTP) | `http://127.0.0.1:4318` | Where producers send |
 | Collector, the wizard API's own way in | `http://127.0.0.1:4321` | Where the wizard API sends, with its token (below) |
+| Collector, the toolkit's own way in | `http://127.0.0.1:4322` | Where a run of the gaik library sends, with the toolkit's token (below) |
 | MLflow | `http://127.0.0.1:5000` | Traces, later evaluations and feedback |
 | Grafana | `http://127.0.0.1:3000` (`admin` / `admin-local-only`) | Service health, alerts |
 | Prometheus | `http://127.0.0.1:9090` | Metrics derived from spans and logs |
@@ -58,8 +59,8 @@ export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=staging
 
 ## What the collector does to every span
 
-Before any destination sees it (`deploy/compose/otel-collector.yaml`, `transform/privacy` and, for
-the last two names, `transform/text-drop`):
+Before any destination sees it, by whichever way in it came (`deploy/compose/otel-collector.yaml`,
+`transform/privacy` and, for the last two names, `transform/text-drop`):
 
 - `enduser.id` becomes `enduser.pseudo.id` (keyed hash); the raw value is deleted
 - `client.address` is masked to /24 (IPv4) or /48 (IPv6)
@@ -89,6 +90,44 @@ export OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20wizard-api-local-only
 
 Another producer that is to store content needs the same decision by its users, and a way in, a
 token and an entry pipeline of its own, like the wizard API's.
+
+## Runs of the GAIK toolkit
+
+The gaik library (0.14.0 or later, with the extra `gaik[otel]`) sends a span for every model call
+its components make, and one trace for each run of a software module (`RAGWorkflow`, `ReportWriter`,
+`AudioToStructuredData`, `DocumentsToStructuredData`, `MultiSourceReportGenerator`). It sends them
+wherever the standard variables point, and stays off while they are unset. For the compose stack,
+with its local-only token:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4322
+export OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20toolkit-local-only
+```
+
+That is the toolkit's own way in, port 4322. It asks for the toolkit's token, which is handed to
+the people who run the toolkit and to no deployment, and it takes traces only. What comes in there
+(`transform/toolkit`, `transform/session`):
+
+- is stored under the service name `gaik-toolkit`, in the MLflow experiment of that name, whatever
+  `OTEL_SERVICE_NAME` says. The name the sender gave is kept as `gaik.producer.service_name`. So
+  the wizard's traffic and the toolkit's are apart in MLflow and in Grafana, and a holder of the
+  toolkit's token cannot store a run as the wizard's;
+- loses what it says about the machine it ran on and its user (`host.*`, `process.*`);
+- loses span text and has its identities pseudonymised, like every span (below). gaik sends
+  neither: a span holds the lengths of a prompt and its answer, never their text.
+
+A module's run is one trace, named `<module>.<operation>`, with the module as the tag
+`gaik.module.name`; each model call under it names its component (`gaik.component.name`), the
+provider, the model, the tokens and an estimated cost. A component used by itself, outside a
+module, is a trace of its own with the tag `gaik.component.name`:
+
+| To find | Filter in the experiment `gaik-toolkit` |
+|---|---|
+| One module's runs | ``tags.`gaik.module.name` = 'RAGWorkflow'`` |
+| One component's own calls | ``tags.`gaik.component.name` = 'DataExtractor'`` |
+| The runs of one application | ``tags.`gaik.producer.service_name` = 'my-app'`` |
+
+Grafana counts the same runs by module on the *Toolkit modules* dashboard.
 
 ## Names
 
