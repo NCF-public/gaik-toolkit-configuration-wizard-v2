@@ -512,6 +512,21 @@ def test_a_toolkit_run_does_not_bring_its_machine_or_its_user_along():
                     "deployment.environment.name": "laptop", "service.version": "1.4.0", "gaik.run.id": "run-7"}
 
 
+def test_what_a_toolkit_runs_sender_says_in_sentences_or_under_made_up_names_is_not_kept():
+    text = "free text about someone@example.com"
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans("an application of someone@example.com", spans,
+                _attr("gaik.note", text), _attr("gaik.user.id", "someone@example.com"),
+                _attr("gaik.run.id", text), _attr("service.version", text),
+                _attr("gaik.config.blueprint_version", "3"), _attr("deployment.environment.name", "laptop"),
+                toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace) and "free text" not in json.dumps(trace)
+    tags = {key: value for key, value in trace["trace_info"].get("tags", {}).items() if not key.startswith("mlflow.")}
+    assert tags == {"service.name": "gaik-toolkit", "gaik.module.name": "RAGWorkflow",
+                    "deployment.environment.name": "laptop", "gaik.config.blueprint_version": "3"}
+
+
 def test_spans_that_are_not_gaiks_are_left_out_of_a_toolkit_run():
     # An application's own instrumentation sending to the toolkit's address: its request span around
     # the run, failed, and a span of its own under the run.
