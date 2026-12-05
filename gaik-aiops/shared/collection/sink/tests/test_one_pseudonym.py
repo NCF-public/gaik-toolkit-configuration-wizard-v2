@@ -254,6 +254,20 @@ def test_a_toolkit_span_keeps_gaiks_listed_names_and_checks_the_value_of_each(na
     assert not re.fullmatch(WORD, "x" * 101) and not re.fullmatch(WORD, "line\nbreak")
 
 
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_toolkit_runs_sender_keeps_four_listed_facts_and_each_is_one_word(name, config):
+    statements = _toolkit_statements(config, "resource")
+    pattern, shapes = _kept_and_checked(statements, "resource.attributes")
+    assert all(re.fullmatch(pattern, key) for key in SENDER_WORDS)
+    assert not [key for key in [*NOT_GAIKS_NAMES, "host.name", "service.instance.id", "gaik.run.id.note"]
+                if re.fullmatch(pattern, key)]
+    assert ".*" not in pattern and ".+" not in pattern
+    assert shapes == dict.fromkeys(SENDER_WORDS, WORD)
+    # The sender's own name is kept beside the toolkit's only when it is one word as well.
+    assert statements[0] == ('set(resource.cache["sender"], resource.attributes["service.name"]) '
+                             f'where IsMatch(resource.attributes["service.name"], "{WORD}")')
+
+
 def test_the_name_toolkit_runs_are_stored_under_has_an_experiment_in_both_stacks():
     # The collector routes a trace to the experiment named after its service; a name that is not
     # listed lands in Default. Compose and Kubernetes each have a list.
