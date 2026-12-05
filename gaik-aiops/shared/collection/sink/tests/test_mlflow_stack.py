@@ -545,6 +545,19 @@ def test_a_toolkit_runs_span_names_and_status_notes_are_not_the_senders_words():
     assert {s["status"]["code"] for s in trace["spans"]} == {"STATUS_CODE_ERROR"}
 
 
+def test_a_toolkit_runs_span_events_are_not_stored():
+    # gaik sends none. An event's name and attributes are the sender's words, under any name.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    for span in spans:
+        span["events"] = [{"timeUnixNano": span["endTimeUnixNano"], "name": "a note about someone@example.com",
+                           "attributes": [_attr("gaik.module.name", "someone@example.com"),
+                                          _attr("exception.message", "free text that must not be stored")]}]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace) and "must not be stored" not in json.dumps(trace)
+    assert {s["name"]: s.get("events", []) for s in trace["spans"]} == {"RAGWorkflow.ask": [], "chat synthetic-model": []}
+
+
 def test_spans_that_are_not_gaiks_are_left_out_of_a_toolkit_run():
     # An application's own instrumentation sending to the toolkit's address: its request span around
     # the run, failed, and a span of its own under the run.
