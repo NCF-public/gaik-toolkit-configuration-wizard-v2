@@ -386,6 +386,28 @@ def test_the_trace_search_tells_modules_apart():
         == {sent["ReportWriter"]}
 
 
+def test_a_toolkit_run_keeps_no_text_and_no_raw_identity():
+    # WP5 M3: a stored module trace holds no prompt text and no raw personal identifier. gaik sends
+    # neither; if a run did, the toolkit's way in treats it as every shared way in does.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    spans[1]["attributes"] += [
+        _attr("enduser.id", "someone@example.com"), _attr("client.address", "192.0.2.147"),
+        _attr("gen_ai.input.messages", "prompt text that must not be stored"),
+        _attr("gen_ai.prompt.0.content", "prompt text that must not be stored"),
+        _attr("mlflow.spanInputs", "span input that must not be stored"),
+        _attr("mlflow.spanOutputs", "span output that must not be stored")]
+    spans[0]["attributes"] += [_attr("mlflow.spanInputs", "span input that must not be stored")]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    stored = json.dumps(trace)
+    assert "must not be stored" not in stored and "someone@example.com" not in stored
+    assert "192.0.2.147" not in stored
+    call = _span_attributes(trace, "chat synthetic-model")
+    assert len(call["enduser.pseudo.id"]) == 64 and call["client.address"] == "192.0.2.0"
+    # What a run is read for is still there.
+    assert int(call["gen_ai.usage.input_tokens"]) == 2104 and int(call["gaik.input.length"]) == 5120
+
+
 # What the shared way in does with text must not depend on what else a request carries, or on how its
 # attribute lists are written.
 EXTRAS = {
