@@ -331,6 +331,61 @@ def test_a_toolkit_run_gets_the_toolkits_experiment(service):
     assert _experiment_of(_find_trace(trace_id)) == _experiment_id("gaik-toolkit")
 
 
+def _module_run(module: str, operation: str, component: str) -> tuple[str, list[dict]]:
+    """A module's run as gaik sends it: the run's span, and under it one model call by a component."""
+    trace_id, run_id = secrets.token_hex(16), secrets.token_hex(8)
+    now = time.time_ns()
+    common = {"traceId": trace_id, "startTimeUnixNano": str(now - 2_000_000_000), "endTimeUnixNano": str(now)}
+    run = {**common, "spanId": run_id, "name": f"{module}.{operation}", "kind": 1, "attributes": [
+        _attr("gaik.event.class", "module_run"), _attr("gaik.module.name", module),
+        _attr("gaik.module.operation", operation), _attr("gaik.module.version", "0.14.0")]}
+    call = {**common, "spanId": secrets.token_hex(8), "parentSpanId": run_id, "name": "chat synthetic-model",
+            "kind": 3, "attributes": [
+                _attr("gaik.event.class", "llm_call"), _attr("gaik.module.name", module),
+                _attr("gaik.component.name", component), _attr("gen_ai.request.model", "synthetic-model"),
+                _attr("gen_ai.usage.input_tokens", 2104), _attr("gaik.input.length", 5120)]}
+    return f"tr-{trace_id}", [run, call]
+
+
+def test_a_module_run_is_one_trace_named_and_tagged_by_its_module():
+    # WP5 M3: a run is found by its module, and each model call in it names the component that made it.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    assert trace["trace_info"].get("tags", {})["gaik.module.name"] == "RAGWorkflow"
+    assert {s["name"] for s in trace["spans"]} == {"RAGWorkflow.ask", "chat synthetic-model"}
+    call = _span_attributes(trace, "chat synthetic-model")
+    assert call["gaik.module.name"] == "RAGWorkflow" and call["gaik.component.name"] == "AnswerGenerator"
+    # MLflow reads the tag attribute on the root span only, so the call under it is not given one.
+    assert not [key for key in call if key.startswith("mlflow.traceTag.")]
+    # The component is a tag of a trace it is the root of, not of a module's run.
+    assert "gaik.component.name" not in trace["trace_info"]["tags"]
+
+
+def test_a_component_used_by_itself_tags_its_trace():
+    _, [_, call] = _module_run("unused", "run", "DataExtractor")
+    call.pop("parentSpanId")
+    call["attributes"] = [a for a in call["attributes"] if a["key"] != "gaik.module.name"]
+    _post_spans(None, [call], toolkit=True)
+    tags = _find_trace(f"tr-{call['traceId']}")["trace_info"].get("tags", {})
+    assert tags["gaik.component.name"] == "DataExtractor"
+    assert "gaik.module.name" not in tags
+
+
+def test_the_trace_search_tells_modules_apart():
+    run = secrets.token_hex(4)
+    sent = {}
+    for module in ("RAGWorkflow", "ReportWriter"):
+        sent[module], spans = _module_run(module, "run", "AnswerGenerator")
+        spans[0]["attributes"].append(_attr("mlflow.traceTag.test_run", run))
+        _post_spans(None, spans, toolkit=True)
+        _find_trace(sent[module])
+    experiment = _experiment_id("gaik-toolkit")
+    assert _traces_matching(experiment, f"tags.test_run = '{run}'") == set(sent.values())
+    assert _traces_matching(experiment, f"tags.test_run = '{run}' AND tags.`gaik.module.name` = 'ReportWriter'") \
+        == {sent["ReportWriter"]}
+
+
 # What the shared way in does with text must not depend on what else a request carries, or on how its
 # attribute lists are written.
 EXTRAS = {
