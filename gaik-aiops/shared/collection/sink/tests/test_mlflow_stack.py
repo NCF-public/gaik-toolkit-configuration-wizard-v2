@@ -472,6 +472,27 @@ def test_spans_that_are_not_gaiks_are_left_out_of_a_toolkit_run():
     assert _requests_counted("gaik-toolkit", route) == 0.0
 
 
+def test_a_run_made_inside_an_applications_own_span_is_still_found_by_its_module():
+    # The application's span is not stored (it may not even be sent here), so the run would point at
+    # a parent MLflow does not have, and MLflow tags a trace from its root span.
+    trace_id, (run, call) = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    run["parentSpanId"] = secrets.token_hex(8)
+    _post_spans("my-invoice-app", [run, call], toolkit=True)
+    trace = _find_trace(trace_id)
+    assert trace["trace_info"].get("tags", {})["gaik.module.name"] == "RAGWorkflow"
+    parents = {s["name"]: s.get("parent_span_id") for s in trace["spans"]}
+    assert not parents["RAGWorkflow.ask"] and parents["chat synthetic-model"]
+
+
+def test_a_lone_component_call_inside_an_applications_span_tags_its_trace():
+    _, [_, call] = _module_run("unused", "run", "DataExtractor")
+    call["attributes"] = [a for a in call["attributes"] if a["key"] != "gaik.module.name"]
+    call["parentSpanId"] = secrets.token_hex(8)
+    _post_spans(None, [call], toolkit=True)
+    tags = _find_trace(f"tr-{call['traceId']}")["trace_info"].get("tags", {})
+    assert tags["gaik.component.name"] == "DataExtractor"
+
+
 def _module_spans_counted(module: str) -> dict[str, float]:
     """Prometheus's count of the toolkit's spans that name the module, by span name."""
     expr = ('sum by (span_name) (traces_span_metrics_calls_total'
