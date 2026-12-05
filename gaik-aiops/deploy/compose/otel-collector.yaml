@@ -156,9 +156,11 @@ processors:
   # MLflow also makes a root span's mlflow.traceTag.<key> attributes the trace's tags, which its trace
   # search filters by: the blueprint version a root span names becomes the tag gaik.config.blueprint_version.
   # Only root spans get the attribute, as MLflow reads it nowhere else. The agent's model and reasoning
-  # level become tags the same way (gaik.agent.model, gaik.agent.reasoning). The wizard version and the
-  # environment need no rule: MLflow makes resource attributes (service.version,
-  # deployment.environment.name) tags by itself.
+  # level become tags the same way (gaik.agent.model, gaik.agent.reasoning), and so do the toolkit
+  # module a run's root span names (gaik.module.name) and the component a root span names
+  # (gaik.component.name: a component used by itself, outside a module, is its trace's root). The
+  # wizard version and the environment need no rule: MLflow makes resource attributes
+  # (service.version, deployment.environment.name) tags by itself.
   transform/session:
     error_mode: ignore
     trace_statements:
@@ -168,6 +170,8 @@ processors:
           - set(span.attributes["mlflow.traceTag.gaik.config.blueprint_version"], span.attributes["gaik.config.blueprint_version"]) where span.attributes["gaik.config.blueprint_version"] != nil and IsRootSpan()
           - set(span.attributes["mlflow.traceTag.gaik.agent.model"], span.attributes["gaik.agent.model"]) where span.attributes["gaik.agent.model"] != nil and IsRootSpan()
           - set(span.attributes["mlflow.traceTag.gaik.agent.reasoning"], span.attributes["gaik.agent.reasoning"]) where span.attributes["gaik.agent.reasoning"] != nil and IsRootSpan()
+          - set(span.attributes["mlflow.traceTag.gaik.module.name"], span.attributes["gaik.module.name"]) where span.attributes["gaik.module.name"] != nil and IsRootSpan()
+          - set(span.attributes["mlflow.traceTag.gaik.component.name"], span.attributes["gaik.component.name"]) where span.attributes["gaik.component.name"] != nil and IsRootSpan()
 
 connectors:
   # Joins the ways in for traces (traces/in, traces/in-wizard-api, traces/in-toolkit) into the one
