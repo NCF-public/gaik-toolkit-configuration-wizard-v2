@@ -134,6 +134,22 @@ processors:
       - context: span
         statements:
           - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")
+  # What comes in by the toolkit's own way in is a toolkit run, whatever it calls itself: a service name
+  # is the sender's own word, and the people who hold the toolkit's token run it from their own
+  # machines under any name, or none. So the name is set here, to gaik-toolkit, which is what MLflow's
+  # experiment, the span metrics and the dashboards go by; a toolkit run can then not be stored as
+  # another application's, the wizard's among them. The name the sender gave is kept beside it. Every
+  # occurrence of either attribute goes before the two are written, and a failed statement refuses the
+  # data instead of passing it on under the sender's name.
+  transform/toolkit:
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - set(resource.cache["sender"], resource.attributes["service.name"])
+          - delete_matching_keys(resource.attributes, "^(service\\.name|gaik\\.producer\\.service_name)$$")
+          - set(resource.attributes["service.name"], "gaik-toolkit")
+          - set(resource.attributes["gaik.producer.service_name"], resource.cache["sender"]) where resource.cache["sender"] != nil
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
@@ -221,7 +237,7 @@ service:
       exporters: [forward/traces]
     traces/in-toolkit:
       receivers: [otlp/toolkit]
-      processors: [memory_limiter, transform/text-drop]
+      processors: [memory_limiter, transform/text-drop, transform/toolkit]
       exporters: [forward/traces]
     traces:
       receivers: [forward/traces]
