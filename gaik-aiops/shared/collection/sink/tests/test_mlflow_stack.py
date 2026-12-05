@@ -427,6 +427,24 @@ def test_a_toolkit_run_keeps_no_text_and_no_raw_identity():
     assert not [key for key in call if not key.startswith(("gaik.", "gen_ai.", "mlflow."))]
 
 
+def _number(key: str, value: float):
+    return {"key": key, "value": {"doubleValue": value}}
+
+
+def test_a_name_that_only_begins_like_gaiks_own_is_not_kept_on_a_toolkit_run():
+    # A name is the sender's word: one that gaik does not send is dropped, whatever it begins with.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    made_up = ["gaik.note", "gaik.user.id", "gaik.session.id", "gaik.step", "gaik.module.owner",
+               "gen_ai.usage.note", "gen_ai.request.user", "error.message"]
+    for span in spans:
+        span["attributes"] += [_attr(key, "someone@example.com must not be stored") for key in made_up]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "must not be stored" not in json.dumps(trace) and "someone@example.com" not in json.dumps(trace)
+    for name in ("RAGWorkflow.ask", "chat synthetic-model"):
+        assert not set(made_up) & set(_span_attributes(trace, name))
+
+
 def test_a_toolkit_run_cannot_write_its_traces_tags_itself():
     # MLflow makes a root span's mlflow.traceTag.* attributes the trace's tags. The collector writes
     # those from the run's own names; one the sender wrote would stand for whatever it liked.
