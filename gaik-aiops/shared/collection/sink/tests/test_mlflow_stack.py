@@ -276,9 +276,8 @@ SENDER = "gaik.producer.service_name"
 
 
 def _toolkit_tags(service: str | None, *more_resource: dict) -> dict:
-    """The tags of a trace sent as a toolkit run sends one; MLflow makes resource attributes tags."""
-    trace_id, spans = _request_trace("POST /sessions/{session_id}/chat", "/sessions/{session_id}/chat",
-                                     "wizard_api.routers.sessions.chat")
+    """The tags of a module run's trace; MLflow makes resource attributes tags."""
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
     _post_spans(service, spans, *more_resource, toolkit=True)
     return _find_trace(trace_id)["trace_info"].get("tags", {})
 
@@ -315,8 +314,7 @@ def test_a_toolkit_run_cannot_be_stored_as_the_wizard_apis(resource):
 
 
 def test_a_toolkit_run_is_not_in_the_wizard_apis_experiment():
-    trace_id, spans = _request_trace("POST /sessions/{session_id}/chat", "/sessions/{session_id}/chat",
-                                     "wizard_api.routers.sessions.chat")
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
     _post_spans("wizard-v2-api", spans, toolkit=True)
     assert _experiment_of(_find_trace(trace_id)) != _experiment_id("wizard-v2-api")
 
@@ -325,8 +323,7 @@ def test_a_toolkit_run_is_not_in_the_wizard_apis_experiment():
                          ids=["a name of its own", "the wizard API's name", "no name"])
 def test_a_toolkit_run_gets_the_toolkits_experiment(service):
     # gaik-toolkit is in the default MLFLOW_EXPERIMENTS list (deploy/compose/docker-compose.yml).
-    trace_id, spans = _request_trace("POST /sessions/{session_id}/chat", "/sessions/{session_id}/chat",
-                                     "wizard_api.routers.sessions.chat")
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
     _post_spans(service, spans, toolkit=True)
     assert _experiment_of(_find_trace(trace_id)) == _experiment_id("gaik-toolkit")
 
@@ -456,6 +453,23 @@ def test_a_toolkit_run_does_not_bring_its_machine_or_its_user_along():
     # What the sender says about the run itself stays, with the two names the collector writes.
     assert tags == {"service.name": "gaik-toolkit", SENDER: "my-invoice-app", "gaik.module.name": "RAGWorkflow",
                     "deployment.environment.name": "laptop", "service.version": "1.4.0", "gaik.run.id": "run-7"}
+
+
+def test_spans_that_are_not_gaiks_are_left_out_of_a_toolkit_run():
+    # An application's own instrumentation sending to the toolkit's address: its request span around
+    # the run, failed, and a span of its own under the run.
+    trace_id, (run, call) = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    route = f"POST /invoices/{secrets.token_hex(4)}"
+    request = {**run, "spanId": secrets.token_hex(8), "name": route, "kind": 2, "status": {"code": 2},
+               "attributes": [_attr("http.route", "/invoices")]}
+    query = {**call, "spanId": secrets.token_hex(8), "name": "SELECT invoices", "attributes": []}
+    run["parentSpanId"] = request["spanId"]
+    _post_spans("my-invoice-app", [request, run, call, query], toolkit=True)
+    trace = _find_trace(trace_id)
+    assert {s["name"] for s in trace["spans"]} == {"RAGWorkflow.ask", "chat synthetic-model"}
+    # Nor is the request counted: the span metrics feed the alerts on a service's failed requests.
+    time.sleep(12)
+    assert _requests_counted("gaik-toolkit", route) == 0.0
 
 
 def _module_spans_counted(module: str) -> dict[str, float]:
