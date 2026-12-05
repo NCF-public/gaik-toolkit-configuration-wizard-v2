@@ -93,6 +93,12 @@ $K set env "deploy/$NAME-api" -c "$NAME-api" "${BEDROCK[@]}" \
    "WIZARD_POC_RUNNER_IMAGE=docker.io/gaik/wizard-poc-runner:$V" >/dev/null
 $K set env "deploy/$NAME-api" -c agent "${BEDROCK[@]}" >/dev/null
 
+# One small node: the API pod's CPU requests (1 CPU in all for Rahti's shared nodes) would leave no room for the
+# sign-in proxy, Keycloak and the PoC runs; it stays allowed to use up to its limit.
+$K patch deploy "$NAME-api" --type=strategic -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[
+   {\"name\":\"$NAME-api\",\"resources\":{\"requests\":{\"cpu\":\"250m\"}}},
+   {\"name\":\"agent\",\"resources\":{\"requests\":{\"cpu\":\"250m\"}}}]}}}}" >/dev/null
+
 # The first start migrates the database before it answers: give it time before the liveness probe.
 $K patch deploy "$NAME-api" --type=json \
    -p '[{"op":"replace","path":"/spec/template/spec/containers/0/livenessProbe/initialDelaySeconds","value":90}]' >/dev/null
@@ -108,6 +114,9 @@ spec:
         paths:
           - {path: /, pathType: Prefix, backend: {service: {name: $NAME-web, port: {number: 3000}}}}
 I
+
+# Behind Keycloak (keycloak.sh signin), the web app keeps its sign-in settings.
+if $K get deploy "$NAME-signin" >/dev/null 2>&1; then "$HERE/keycloak.sh" signin-env; fi
 
 $K rollout status "deploy/$NAME-api" --timeout=10m
 $K rollout status "deploy/$NAME-web" --timeout=5m

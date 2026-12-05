@@ -27,6 +27,7 @@ it is not for customer data (see "Sign-in").
 | `aws/guardrail.json` | A Bedrock guardrail: a Finnish personal identity code is refused in a request and masked in an answer, e-mail and phone numbers masked in answers, keys and passwords refused, prompt attacks filtered |
 | `aws/dlm-policy.json` | Daily snapshots of the instance's disk, the last 7 kept |
 | `aws/token-cost-alarm.json` | A CloudWatch alarm when the day's model use, estimated from tokens, passes 10 USD |
+| `keycloak.sh` | Keycloak and the sign-in proxy in front of the web app, from the Rahti manifests |
 | `pull-images.sh` | Pulls the images from ECR into k3s, in place of `build-images.sh` |
 | `aws/buildspec-tests.yml` | CodeBuild: the wizard API's unit tests on AWS, with a throwaway Postgres |
 | `aws/buildspec-images.yml` | CodeBuild: builds the four images and pushes them to ECR |
@@ -190,11 +191,21 @@ These are the pieces of the AI-native way of working that run on AWS; each is op
 
 ## Sign-in
 
-The web image is built with the development sign-in: two users, `dev@gaik.local` and
-`dev2@gaik.local`, whose passwords `deploy.sh` writes to `~/wizard-dev-users.txt` on the node
-(mode 600). Hand them out yourself, and keep the security group to known addresses: the
-development sign-in is not for a public address or for customer data. A real sign-in (OIDC)
-is set up as in the OpenShift install.
+`deploy.sh` starts the wizard with the development sign-in (two shared accounts). Put Keycloak in front of it, as on Rahti, before anyone else uses the install:
+
+```bash
+implementation_layer/deploy/k3s/keycloak.sh install     # Keycloak and its database, realm gaik, the GAIK look
+implementation_layer/deploy/k3s/keycloak.sh signin      # the wizard's client, the oauth2-proxy, the web app behind it
+implementation_layer/deploy/k3s/keycloak.sh users 3     # tester1..3@gaik.local in wizard-user
+```
+
+- The Keycloak and proxy manifests are the Rahti ones (`../keycloak/keycloak.yaml`, `../openshift/signin-proxy.yaml`), read and rendered for k3s: no Route, this install's addresses, the proxy talking to Keycloak inside the cluster.
+- Addresses: `https://<ip with dashes>.sslip.io` for the wizard and `https://kc.<ip with dashes>.sslip.io` for Keycloak, both names of the node's own address (sslip.io), or `WEB_HOST` and `KC_HOST`. Only the wizard's name leads to the app; the bare IP address no longer does.
+- TLS is Traefik's own self-signed certificate: the browser warns once for each name. A certificate from Let's Encrypt needs port 80 open to the internet for its check; it is not set up here.
+- The realm signs in by e-mail. The test accounts' first passwords are in `~/wizard-kc-users.txt` on the node (mode 600), and each is changed at the first sign-in. New accounts land in `pending` as on Rahti; an admin moves them to `wizard-user` in the console (`https://kc.<…>/admin`, admin in the Secret `gaik-keycloak-admin`).
+- `keycloak.sh setup` makes first and last name optional and keeps sign-in events for 30 days; with `KC_REQUIRE_TOTP=1` every new account sets up an authenticator app, as on Rahti.
+- `deploy.sh` keeps the web app behind the proxy when it is run again.
+- On one 2-CPU node the API pod's CPU requests are lowered to 250m a container (`deploy.sh`), so that Keycloak, the proxy and the PoC runs fit.
 
 ## Check it
 
@@ -222,7 +233,7 @@ on top, which is not needed for one node.
 | Public address | Route with TLS | Traefik Ingress, self-signed certificate |
 | Agent model | Claude on Azure Foundry | Claude on Bedrock, instance role |
 | PoC run model | Azure OpenAI | LiteLLM gateway to Bedrock |
-| Sign-in | OIDC proxy | development sign-in |
+| Sign-in | OIDC proxy, Keycloak | the same, with its own Keycloak (`keycloak.sh`); development sign-in until then |
 | Session retention | `cronjob-session-retention.yaml`, 90 days | the same CronJob, 90 days |
 
 ## Remove it
