@@ -377,35 +377,63 @@ def test_the_trace_search_tells_modules_apart():
     sent = {}
     for module in ("RAGWorkflow", "ReportWriter"):
         sent[module], spans = _module_run(module, "run", "AnswerGenerator")
-        spans[0]["attributes"].append(_attr("mlflow.traceTag.test_run", run))
-        _post_spans(None, spans, toolkit=True)
+        _post_spans(None, spans, _attr("gaik.run.id", run), toolkit=True)
         _find_trace(sent[module])
     experiment = _experiment_id("gaik-toolkit")
-    assert _traces_matching(experiment, f"tags.test_run = '{run}'") == set(sent.values())
-    assert _traces_matching(experiment, f"tags.test_run = '{run}' AND tags.`gaik.module.name` = 'ReportWriter'") \
+    assert _traces_matching(experiment, f"tags.`gaik.run.id` = '{run}'") == set(sent.values())
+    assert _traces_matching(experiment, f"tags.`gaik.run.id` = '{run}' AND tags.`gaik.module.name` = 'ReportWriter'") \
         == {sent["ReportWriter"]}
+
+
+# What a sender's own instrumentation can put on a span beside gaik's names: text and identities under
+# the names the privacy rules know, and under names they do not.
+NOT_GAIKS = [
+    ("enduser.id", "someone@example.com"), ("client.address", "192.0.2.147"),
+    ("gen_ai.input.messages", "prompt text that must not be stored"),
+    ("gen_ai.prompt.0.content", "prompt text that must not be stored"),
+    ("gen_ai.system_instructions", "prompt text that must not be stored"),
+    ("mlflow.spanInputs", "span input that must not be stored"),
+    ("mlflow.spanOutputs", "span output that must not be stored"),
+    ("input.value", "span input that must not be stored"), ("output.value", "span output that must not be stored"),
+    ("traceloop.entity.input", "span input that must not be stored"),
+    ("user.id", "someone@example.com"), ("user.email", "someone@example.com"),
+    ("host.name", "someone@example.com"), ("note", "free text that must not be stored"),
+]
 
 
 def test_a_toolkit_run_keeps_no_text_and_no_raw_identity():
     # WP5 M3: a stored module trace holds no prompt text and no raw personal identifier. gaik sends
-    # neither; if a run did, the toolkit's way in treats it as every shared way in does.
+    # neither; of what a run carries beside gaik's own names, nothing is kept, on a span or its events.
     trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
-    spans[1]["attributes"] += [
-        _attr("enduser.id", "someone@example.com"), _attr("client.address", "192.0.2.147"),
-        _attr("gen_ai.input.messages", "prompt text that must not be stored"),
-        _attr("gen_ai.prompt.0.content", "prompt text that must not be stored"),
-        _attr("mlflow.spanInputs", "span input that must not be stored"),
-        _attr("mlflow.spanOutputs", "span output that must not be stored")]
-    spans[0]["attributes"] += [_attr("mlflow.spanInputs", "span input that must not be stored")]
+    for span in spans:
+        span["attributes"] += [_attr(key, value) for key, value in NOT_GAIKS]
+        span["events"] = [{"timeUnixNano": span["endTimeUnixNano"], "name": "note",
+                           "attributes": [_attr(key, value) for key, value in NOT_GAIKS]}]
     _post_spans("my-invoice-app", spans, toolkit=True)
     trace = _find_trace(trace_id)
     stored = json.dumps(trace)
     assert "must not be stored" not in stored and "someone@example.com" not in stored
     assert "192.0.2.147" not in stored
+    assert "request_preview" not in trace["trace_info"] and "response_preview" not in trace["trace_info"]
+    # What a run is read for is still there, and nothing else is.
     call = _span_attributes(trace, "chat synthetic-model")
-    assert len(call["enduser.pseudo.id"]) == 64 and call["client.address"] == "192.0.2.0"
-    # What a run is read for is still there.
     assert int(call["gen_ai.usage.input_tokens"]) == 2104 and int(call["gaik.input.length"]) == 5120
+    assert not [key for key in call if not key.startswith(("gaik.", "gen_ai.", "mlflow."))]
+
+
+def test_a_toolkit_run_cannot_write_its_traces_tags_itself():
+    # MLflow makes a root span's mlflow.traceTag.* attributes the trace's tags. The collector writes
+    # those from the run's own names; one the sender wrote would stand for whatever it liked.
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    spans[0]["attributes"] += [_attr("mlflow.traceTag.service.name", "wizard-v2-api"),
+                               _attr("mlflow.traceTag.gaik.module.name", "Forged"),
+                               _attr("mlflow.traceTag.forged", "yes"), _attr("mlflow.experimentId", "1")]
+    _post_spans("my-invoice-app", spans, toolkit=True)
+    trace = _find_trace(trace_id)
+    tags = trace["trace_info"].get("tags", {})
+    assert tags["service.name"] == "gaik-toolkit" and tags["gaik.module.name"] == "RAGWorkflow"
+    assert "forged" not in tags
+    assert _experiment_of(trace) == _experiment_id("gaik-toolkit")
 
 
 def test_a_toolkit_run_does_not_bring_its_machine_or_its_user_along():
