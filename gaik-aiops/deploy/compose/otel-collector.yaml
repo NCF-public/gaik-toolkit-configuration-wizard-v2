@@ -167,6 +167,16 @@ processors:
       - context: spanevent
         statements:
           - keep_matching_keys(spanevent.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
+  # The toolkit's way in is for gaik's own spans: a module's run and a model call, each of which says
+  # which of the two it is (gaik.event.class). An application whose own instrumentation exports to the
+  # same address sends its other spans along (its HTTP requests, its database calls). Those are not
+  # toolkit runs: stored, they would be counted as the toolkit's requests, errors and latency, and
+  # could set off the alerts that go by them. They are left out here, before anything counts them.
+  filter/toolkit:
+    error_mode: propagate
+    traces:
+      span:
+        - attributes["gaik.event.class"] == nil
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
@@ -272,7 +282,7 @@ service:
       exporters: [forward/traces]
     traces/in-toolkit:
       receivers: [otlp/toolkit]
-      processors: [memory_limiter, transform/text-drop, transform/toolkit]
+      processors: [memory_limiter, filter/toolkit, transform/text-drop, transform/toolkit]
       exporters: [forward/traces]
     traces:
       receivers: [forward/traces]
