@@ -11,6 +11,14 @@
                 "arn:aws:bedrock:*::foundation-model/anthropic.*",
                 "arn:aws:bedrock:*:*:inference-profile/eu.anthropic.*"
             ]
+        },
+        {
+            "Sid": "ApplyGuardrail",
+            "Effect": "Allow",
+            "Action": [
+                "bedrock:ApplyGuardrail"
+            ],
+            "Resource": "arn:aws:bedrock:*:*:guardrail/*"
         }
     ]
 }

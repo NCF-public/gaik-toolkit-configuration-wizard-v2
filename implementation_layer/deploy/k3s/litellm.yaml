@@ -22,6 +22,24 @@ data:
           cache_control_injection_points: [{location: message, role: system}]
     litellm_settings:
       drop_params: true
+    # Bedrock guardrail on every call (aws/guardrail.json): checked on the request before the model
+    # and on the answer after it. deploy.sh keeps these lines when BEDROCK_GUARDRAIL_ID is set and
+    # drops them otherwise.
+#GR guardrails:
+#GR   - guardrail_name: bedrock-request
+#GR     litellm_params:
+#GR       guardrail: bedrock
+#GR       mode: pre_call
+#GR       guardrailIdentifier: __GR_ID__
+#GR       guardrailVersion: "__GR_VERSION__"
+#GR       default_on: true
+#GR   - guardrail_name: bedrock-answer
+#GR     litellm_params:
+#GR       guardrail: bedrock
+#GR       mode: post_call
+#GR       guardrailIdentifier: __GR_ID__
+#GR       guardrailVersion: "__GR_VERSION__"
+#GR       default_on: true
     general_settings:
       master_key: os.environ/LITELLM_MASTER_KEY
 ---

@@ -27,6 +27,10 @@ it is not for customer data (see "Sign-in").
 | `aws/guardrail.json` | A Bedrock guardrail: a Finnish personal identity code is refused in a request and masked in an answer, e-mail and phone numbers masked in answers, keys and passwords refused, prompt attacks filtered |
 | `aws/dlm-policy.json` | Daily snapshots of the instance's disk, the last 7 kept |
 | `aws/token-cost-alarm.json` | A CloudWatch alarm when the day's model use, estimated from tokens, passes 10 USD |
+| `pull-images.sh` | Pulls the images from ECR into k3s, in place of `build-images.sh` |
+| `aws/buildspec-tests.yml` | CodeBuild: the wizard API's unit tests on AWS, with a throwaway Postgres |
+| `aws/buildspec-images.yml` | CodeBuild: builds the four images and pushes them to ECR |
+| `aws/agent-chain.asl.json` | Step Functions: the agent chain from a ticket to a pull request; the agent steps are placeholders until the agents run on Bedrock AgentCore |
 | `aws/dashboard.json` | A CloudWatch dashboard: tokens and calls per Bedrock model, refusals, latency, the node, recent errors |
 
 ## How the models are reached
@@ -172,6 +176,17 @@ Optional, each on its own (on your machine, from the repository root; `A=impleme
 - **Backups.** Tag the instance `backup=gaik-wizard-daily`, run `aws dlm create-default-role --resource-type snapshot`, then `aws dlm create-lifecycle-policy --description "gaik wizard instance daily keep 7" --state ENABLED --execution-role-arn <AWSDataLifecycleManagerDefaultRole arn> --policy-details file://$A/dlm-policy.json`.
 - **Audit trail.** A CloudTrail trail to a private, encrypted S3 bucket with log file validation records who did what in the account, beyond the 90 days the console keeps. A trail's first copy of management events is free; the bucket costs cents.
 - **Cost alarm.** An SNS topic with your e-mail (confirm the subscription from the mail), then `aws cloudwatch put-metric-alarm --cli-input-json file://$A/token-cost-alarm.json` with the topic's ARN in place of `TOPIC`. The model ids in it must match the ones `deploy.sh` uses.
+
+## On AWS's own tools: CI, images, the agent chain, a knowledge base
+
+These are the pieces of the AI-native way of working that run on AWS; each is optional.
+
+- **Model call log.** `aws bedrock put-model-invocation-logging-configuration` with a CloudWatch log group, a role Bedrock may assume to write it, and `textDataDeliveryEnabled`, `imageDataDeliveryEnabled`, `embeddingDataDeliveryEnabled` and `videoDataDeliveryEnabled` all `false`: every call is logged with its model, tokens and time, never its text. It is a setting of the account and region, so it covers every Bedrock call there.
+- **Guardrail on the gateway.** Run `deploy.sh` with `BEDROCK_GUARDRAIL_ID` and `BEDROCK_GUARDRAIL_VERSION` set; the instance role also needs `bedrock:ApplyGuardrail` (in `aws/bedrock-invoke-policy.json`). A request the guardrail stops gets a 400 from the gateway before the model is called.
+- **Tests in CodeBuild.** A project with the public repository as its source (no GitHub connection needed for a public repository), `aws/buildspec-tests.yml` as its buildspec, the `aws/codebuild/standard:7.0` image, privileged mode, and a role that may write its log group and test reports. The JUnit report shows in CodeBuild's Reports.
+- **Images in ECR.** Repositories `gaik-wizard/api`, `poc-runner`, `scanner` and `web` (scan on push, the last 10 images kept), a project with `aws/buildspec-images.yml` (`BUILD_GENERAL1_LARGE`, privileged), its role allowed to push to them. On the node: the AWS CLI (`sudo snap install aws-cli --classic`), the instance role with `AmazonEC2ContainerRegistryReadOnly`, then `pull-images.sh <tag>` and `deploy.sh <tag>`.
+- **The agent chain.** `aws stepfunctions create-state-machine --definition file://aws/agent-chain.asl.json` with a role Step Functions may assume. Start it with `{"ticket": "...", "simulate": {"gates_pass": true, "review_pass": true}}`: a passing ticket ends ready for a person's approval, a failing one gets three attempts and then goes to a person.
+- **Knowledge base.** A private S3 bucket with the source texts, an S3 Vectors bucket and index (1024 dimensions, cosine, `AMAZON_BEDROCK_TEXT` and `AMAZON_BEDROCK_METADATA` not filterable), a role for Bedrock with the Titan Text Embeddings V2 model, the bucket and the index, then `aws bedrock-agent create-knowledge-base` (`S3_VECTORS` storage), a data source and an ingestion job. `aws bedrock-agent-runtime retrieve` searches it without a Claude model. The test install holds the RTTI regulation (EU) 2022/670 and the ITS directive 2010/40/EU in English and Finnish, from EUR-Lex.
 
 ## Sign-in
 

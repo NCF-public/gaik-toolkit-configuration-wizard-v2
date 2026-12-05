@@ -11,6 +11,9 @@
 #   SMALL_MODEL       default eu.anthropic.claude-haiku-4-5-20251001-v1:0 (the agent's small model)
 #   POC_MODEL         default claude-haiku: the gateway model the PoC test runs use
 #                     (claude-haiku or claude-sonnet, see litellm.yaml)
+#   BEDROCK_GUARDRAIL_ID, BEDROCK_GUARDRAIL_VERSION
+#                     optional: the gateway checks every PoC run's request and answer with this
+#                     Bedrock guardrail (aws/guardrail.json); unset, it uses none
 # Secrets are made on the first run only and never printed. The development sign-in passwords are
 # written to ~/wizard-dev-users.txt (mode 600) on the node.
 set -euo pipefail
@@ -23,6 +26,8 @@ REGION="${AWS_REGION:-eu-north-1}"
 AGENT_MODEL="${AGENT_MODEL:-eu.anthropic.claude-sonnet-4-6}"
 SMALL_MODEL="${SMALL_MODEL:-eu.anthropic.claude-haiku-4-5-20251001-v1:0}"
 POC_MODEL="${POC_MODEL:-claude-haiku}"
+GUARDRAIL_ID="${BEDROCK_GUARDRAIL_ID:-}"
+GUARDRAIL_VERSION="${BEDROCK_GUARDRAIL_VERSION:-DRAFT}"
 KC="sudo k3s kubectl"
 K="$KC -n $NS"
 
@@ -60,7 +65,12 @@ $K create secret generic gaik-demo-api-keys \
    --from-literal=AZURE_DEPLOYMENT="$POC_MODEL" \
    --dry-run=client -o yaml | $K apply -f - >/dev/null
 unset LK
-sed "s/eu-north-1/$REGION/g" "$HERE/litellm.yaml" | $K apply -f - >/dev/null
+if [ -n "$GUARDRAIL_ID" ]; then
+  GR=(-e "s/^#GR /    /" -e "s/__GR_ID__/$GUARDRAIL_ID/" -e "s/__GR_VERSION__/$GUARDRAIL_VERSION/")
+else
+  GR=(-e "/^#GR /d")
+fi
+sed -e "s/eu-north-1/$REGION/g" "${GR[@]}" "$HERE/litellm.yaml" | $K apply -f - >/dev/null
 
 for m in pvc-sessions.yaml postgres.yaml services.yaml rbac.yaml deployment-scanner.yaml \
          deployment-api.yaml deployment-web.yaml networkpolicy-sandbox.yaml cronjob-session-retention.yaml; do
