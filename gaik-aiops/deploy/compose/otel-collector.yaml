@@ -146,11 +146,18 @@ processors:
   # each process (which would also be a Prometheus label with a new value for every run). So of what
   # the sender's resource says only what a run is read by is kept: its version, its environment and
   # the gaik.* names. Everything else is removed, under whatever name or spelling it comes.
-  # The same goes for a span and for a span's events. gaik's spans hold the gaik.* names, the GenAI
-  # names for the call's provider, model, settings and tokens, and an error's type, never text. Only
-  # those are kept, so whatever else a sender's own instrumentation puts on a span (a prompt under a
-  # name of its own, a user, an address) is not stored, and neither is an mlflow.* name by which a
-  # sender would write a trace's tags itself.
+  # The same goes for a span. gaik's spans hold a fixed set of names: its own for the module, the
+  # component, the versions, the lengths and the cost, the GenAI names for the call's provider, model,
+  # settings and tokens, and an error's type, never text. Only those names are kept, each one listed:
+  # a name that merely begins with gaik. is the sender's own word like any other. So whatever else a
+  # sender puts on a span (a prompt under a name of its own, a user, an address) is not stored, and
+  # neither is an mlflow.* name by which a sender would write a trace's tags itself.
+  # A kept name's value is the sender's word too, so each is kept only in the shape gaik gives it: a
+  # count, a length, a setting and a cost is a number, and every other one is a single word of at most
+  # 100 letters, digits and . _ : / + - (a module, a model, a version, an error's class). A value of
+  # another shape (a sentence, a list, a map) is removed with its name. What still fits is a short
+  # code: the list keeps text out, not every identifier a sender is set on sending.
+  # The list is gaik 0.14's. A name a later gaik adds is dropped here until it is listed.
   transform/toolkit:
     error_mode: propagate
     trace_statements:
@@ -163,7 +170,34 @@ processors:
           - set(resource.attributes["gaik.producer.service_name"], resource.cache["sender"]) where resource.cache["sender"] != nil
       - context: span
         statements:
-          - keep_matching_keys(span.attributes, "^(gaik\\..*|gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\..*)|error\\.type)$$")
+          - keep_matching_keys(span.attributes, "^(gaik\\.(event\\.class|module\\.(name|operation|version)|provider\\.name|component\\.(name|version)|prompt\\.version|config\\.version|request\\.reasoning_effort|input\\.length|output\\.length|usage\\.thinking_tokens|cost\\.(usd|estimated))|gen_ai\\.(operation\\.name|provider\\.name|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\.(input_tokens|output_tokens|cache_read\\.input_tokens|cache_creation\\.input_tokens))|error\\.type)$$")
+          - delete_key(span.attributes, "gaik.module.name") where not IsMatch(span.attributes["gaik.module.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.module.operation") where not IsMatch(span.attributes["gaik.module.operation"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.module.version") where not IsMatch(span.attributes["gaik.module.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.provider.name") where not IsMatch(span.attributes["gaik.provider.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.component.name") where not IsMatch(span.attributes["gaik.component.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.component.version") where not IsMatch(span.attributes["gaik.component.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.prompt.version") where not IsMatch(span.attributes["gaik.prompt.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.config.version") where not IsMatch(span.attributes["gaik.config.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.request.reasoning_effort") where not IsMatch(span.attributes["gaik.request.reasoning_effort"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gen_ai.operation.name") where not IsMatch(span.attributes["gen_ai.operation.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gen_ai.provider.name") where not IsMatch(span.attributes["gen_ai.provider.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gen_ai.request.model") where not IsMatch(span.attributes["gen_ai.request.model"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gen_ai.response.model") where not IsMatch(span.attributes["gen_ai.response.model"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "error.type") where not IsMatch(span.attributes["error.type"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.input.length") where not IsMatch(span.attributes["gaik.input.length"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gaik.output.length") where not IsMatch(span.attributes["gaik.output.length"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gaik.usage.thinking_tokens") where not IsMatch(span.attributes["gaik.usage.thinking_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gaik.cost.usd") where not IsMatch(span.attributes["gaik.cost.usd"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.request.temperature") where not IsMatch(span.attributes["gen_ai.request.temperature"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.request.top_p") where not IsMatch(span.attributes["gen_ai.request.top_p"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.request.top_k") where not IsMatch(span.attributes["gen_ai.request.top_k"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.request.max_tokens") where not IsMatch(span.attributes["gen_ai.request.max_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.usage.input_tokens") where not IsMatch(span.attributes["gen_ai.usage.input_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.usage.output_tokens") where not IsMatch(span.attributes["gen_ai.usage.output_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.usage.cache_read.input_tokens") where not IsMatch(span.attributes["gen_ai.usage.cache_read.input_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.usage.cache_creation.input_tokens") where not IsMatch(span.attributes["gen_ai.usage.cache_creation.input_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gaik.cost.estimated") where not IsMatch(span.attributes["gaik.cost.estimated"], "^(true|false)$$")
           - set(span.parent_span_id, SpanID(0x0000000000000000)) where span.attributes["gaik.event.class"] == "module_run" or span.attributes["gaik.module.name"] == nil
           - set(span.trace_id.string, Substring(SHA256(Concat(["gaik-toolkit:", span.trace_id.string], "")), 0, 32))
       - context: spanevent
