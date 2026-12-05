@@ -105,16 +105,32 @@ export OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20toolkit-local-only
 ```
 
 That is the toolkit's own way in, port 4322. It asks for the toolkit's token, which is handed to
-the people who run the toolkit and to no deployment, and it takes traces only. What comes in there
-(`transform/toolkit`, `transform/session`):
+the people who run the toolkit and to no deployment, and it takes traces only. Of what comes in
+there (`filter/toolkit`, `transform/toolkit`, `transform/session`):
 
-- is stored under the service name `gaik-toolkit`, in the MLflow experiment of that name, whatever
-  `OTEL_SERVICE_NAME` says. The name the sender gave is kept as `gaik.producer.service_name`. So
-  the wizard's traffic and the toolkit's are apart in MLflow and in Grafana, and a holder of the
-  toolkit's token cannot store a run as the wizard's;
-- loses what it says about the machine it ran on and its user (`host.*`, `process.*`);
-- loses span text and has its identities pseudonymised, like every span (below). gaik sends
-  neither: a span holds the lengths of a prompt and its answer, never their text.
+- only gaik's own spans are taken: a module's run and a model call, which carry
+  `gaik.event.class`. The other spans of the application that used the toolkit (its HTTP requests,
+  its database calls) are left out, here and in the span metrics; an application that wants those
+  stored sends them by the shared way in, under its own name;
+- a run is stored under the service name `gaik-toolkit`, in the MLflow experiment of that name,
+  whatever `OTEL_SERVICE_NAME` says. The name the sender gave is kept as
+  `gaik.producer.service_name`. So the wizard's traffic and the toolkit's are apart in MLflow and
+  in Grafana, and a holder of the toolkit's token cannot store a run as the wizard's;
+- of what the sender says about itself only `service.version`, `deployment.environment.name` and
+  `gaik.*` are kept. The rest goes, under whatever name: the machine, its user, the process, the
+  command line, the SDK;
+- a span and a span event keep `gaik.*`, `error.type` and the `gen_ai.*` names for the operation,
+  the provider, the model, the request's settings and the token usage, and nothing else. So text
+  cannot ride in under another name, and a sender cannot set MLflow's own tags
+  (`mlflow.traceTag.*`). gaik sends no text: a span holds the lengths of a prompt and its answer;
+- a module's run is the top of its stored trace, also when the application made it inside a span of
+  its own, and a component used by itself is the top of its own;
+- the trace id is replaced by a hash of it. A toolkit run can therefore never be added to another
+  producer's trace, and it is **not found by the application's trace id**: find it by its module,
+  its sender and its time (the table below). The spans of one run still share one id. Two module
+  runs that an application makes inside one trace of its own are stored as one trace with two tops.
+
+What is left then goes through the same steps as every span (below).
 
 A module's run is one trace, named `<module>.<operation>`, with the module as the tag
 `gaik.module.name`; each model call under it names its component (`gaik.component.name`), the
