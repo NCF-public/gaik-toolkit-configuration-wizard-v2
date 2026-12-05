@@ -268,6 +268,22 @@ def test_a_toolkit_runs_sender_keeps_four_listed_facts_and_each_is_one_word(name
                              f'where IsMatch(resource.attributes["service.name"], "{WORD}")')
 
 
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_toolkit_run_brings_no_events_links_or_words_of_its_own_beside_its_attributes(name, config):
+    taken = config["processors"]["filter/toolkit"]["traces"]
+    assert taken["spanevent"] == ["true"] and "Len(links) > 0" in taken["span"]
+    span = _toolkit_statements(config, "span")
+    assert 'set(span.status.message, "")' in span
+    # The name is set for both kinds before it is put together from the checked values.
+    named = [s for s in span if s.startswith("set(span.name, ")]
+    assert named[0] == 'set(span.name, "module run") where span.attributes["gaik.event.class"] == "module_run"'
+    assert named[1] == 'set(span.name, "model call") where span.attributes["gaik.event.class"] == "llm_call"'
+    assert len(named) == 4 and all("Concat([span.attributes[" in s for s in named[2:])
+    # Values are checked before anything is written from them.
+    last_check = max(i for i, s in enumerate(span) if s.startswith("delete_key("))
+    assert last_check < span.index(named[0])
+
+
 def test_the_name_toolkit_runs_are_stored_under_has_an_experiment_in_both_stacks():
     # The collector routes a trace to the experiment named after its service; a name that is not
     # listed lands in Default. Compose and Kubernetes each have a list.
