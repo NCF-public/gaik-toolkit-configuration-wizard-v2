@@ -448,6 +448,22 @@ def test_prometheus_counts_a_toolkit_run_by_its_module():
     assert _get(f"{PROM}/api/v1/query?" + urllib.parse.urlencode({"query": expr}))["data"]["result"] == []
 
 
+def test_prometheus_adds_up_one_modules_runs_from_different_senders():
+    # Senders differ in what their resource says (a name, a version, an SDK), and Prometheus keeps
+    # one series for all of them: the collector has to count them together, not side by side.
+    module = f"SyntheticModule{secrets.token_hex(3)}"
+    sent = {"app-one": 3, "app-two": 1, None: 2}
+    for sender, runs in sent.items():
+        for _ in range(runs):
+            _, spans = _module_run(module, "run", "AnswerGenerator")
+            _post_spans(sender, spans, _attr("service.version", f"{runs}.0"), toolkit=True)
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline and _module_spans_counted(module).get(f"{module}.run") != 6.0:
+        time.sleep(1)
+    time.sleep(10)  # a count that is only one sender's would show again at the next flushes
+    assert _module_spans_counted(module) == {f"{module}.run": 6.0, "chat synthetic-model": 6.0}
+
+
 # What the shared way in does with text must not depend on what else a request carries, or on how its
 # attribute lists are written.
 EXTRAS = {
