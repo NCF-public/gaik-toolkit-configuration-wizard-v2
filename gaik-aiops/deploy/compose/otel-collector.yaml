@@ -184,6 +184,10 @@ connectors:
   # Request rate, errors and duration from spans (any producer that emits traces).
   spanmetrics:
     metrics_flush_interval: 5s
+    # A toolkit run's spans name their module (the run's own span and each model call in it), so the
+    # counts can be told apart by module. A span that names none gets no such label, as before.
+    dimensions:
+      - name: gaik.module.name
     histogram:
       explicit:
         buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s, 30s, 60s]
