@@ -183,6 +183,20 @@ def test_the_toolkits_own_way_in_asks_for_its_own_token_and_takes_traces_only(na
     assert takers == {"traces/in-toolkit": ["otlp/toolkit"]}
 
 
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_the_toolkits_own_steps_run_on_its_own_way_in_and_in_this_order(name, config):
+    pipelines = config["service"]["pipelines"]
+    # Other spans are left out first, text goes, then names, the top of the trace and its id are set.
+    assert pipelines["traces/in-toolkit"]["processors"] == [
+        "memory_limiter", "filter/toolkit", "transform/text-drop", "transform/toolkit"]
+    # A step that fails stops the batch: a span is never passed on half-treated.
+    assert config["processors"]["filter/toolkit"]["error_mode"] == "propagate"
+    assert config["processors"]["transform/toolkit"]["error_mode"] == "propagate"
+    # No other way in loses its spans or its names to the toolkit's steps.
+    assert not [key for key, p in pipelines.items() if key != "traces/in-toolkit"
+                and {"filter/toolkit", "transform/toolkit"} & set(p.get("processors", []))]
+
+
 def test_the_name_toolkit_runs_are_stored_under_has_an_experiment_in_both_stacks():
     # The collector routes a trace to the experiment named after its service; a name that is not
     # listed lands in Default. Compose and Kubernetes each have a list.
