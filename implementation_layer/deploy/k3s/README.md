@@ -12,8 +12,8 @@ does not do by itself.
 **Status: a test install.** It ran on one EC2 instance in eu-north-1: web, API, database,
 scanner and the model gateway start, the sandbox network policy holds, and a gateway call
 reached Bedrock. Not yet checked end to end: an agent conversation and a PoC test run (they
-waited for the account's Anthropic model access, step 1). It uses the development sign-in, so
-it is not for customer data (see "Sign-in").
+waited for the account's Anthropic model access, step 1). Sign-in goes through its own Keycloak
+(see "Sign-in"); the install is for synthetic test data, not customer data.
 
 | File | What it is |
 |---|---|
