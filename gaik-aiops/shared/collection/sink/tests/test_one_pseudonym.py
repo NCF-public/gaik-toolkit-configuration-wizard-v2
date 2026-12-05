@@ -211,8 +211,17 @@ def test_the_toolkits_public_address_reaches_the_toolkits_receiver_and_nothing_e
     assert ports[route["spec"]["port"]["targetPort"]] == port
     # Plain HTTP is refused: a redirect would come after the token was sent in clear.
     assert route["spec"]["tls"] == {"termination": "edge", "insecureEdgeTerminationPolicy": "None"}
+    # The policy opens that one port of the collector, to the router and to nobody else.
+    assert policy["spec"]["podSelector"] == {"matchLabels": {"app.kubernetes.io/name": "otel-collector"}}
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
     [rule] = policy["spec"]["ingress"]
     assert rule["ports"] == [{"protocol": "TCP", "port": port}]
+    assert rule["from"] == [
+        {"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/ingress": ""}}}]
+    # No policy of the base opens it to the namespaces that send by the shared way in.
+    base = [m for m in yaml.safe_load_all((stack / "base" / "networkpolicy.yaml").read_text()) if m]
+    opened = [p["port"] for m in base for r in m["spec"].get("ingress", []) for p in r.get("ports", [])]
+    assert port not in opened
     kustomization = yaml.safe_load((stack / "overlays" / "rahti" / "kustomization.yaml").read_text())
     assert "otlp-toolkit.yaml" in kustomization["resources"]
 
