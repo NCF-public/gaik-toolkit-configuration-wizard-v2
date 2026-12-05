@@ -528,6 +528,23 @@ def test_what_a_toolkit_runs_sender_says_in_sentences_or_under_made_up_names_is_
                     "deployment.environment.name": "laptop", "gaik.config.blueprint_version": "3"}
 
 
+def test_a_toolkit_runs_span_names_and_status_notes_are_not_the_senders_words():
+    text = "free text about someone@example.com"
+    trace_id, spans = _module_run("RAGWorkflow", "ask", "AnswerGenerator")
+    for span in spans:
+        span["name"] = text
+        span["status"] = {"code": ERROR, "message": text}
+    # A model call that does not say which model it called has no name to be put together from.
+    nameless = {**spans[1], "spanId": secrets.token_hex(8), "attributes": [
+        _attr("gaik.event.class", "llm_call"), _attr("gaik.module.name", "RAGWorkflow")]}
+    _post_spans("my-invoice-app", [*spans, nameless], toolkit=True)
+    trace = _find_trace(trace_id)
+    assert "someone" not in json.dumps(trace) and "free text" not in json.dumps(trace)
+    assert sorted(s["name"] for s in trace["spans"]) == ["RAGWorkflow.ask", "chat synthetic-model", "model call"]
+    # That a span failed is still stored.
+    assert {s["status"]["code"] for s in trace["spans"]} == {"STATUS_CODE_ERROR"}
+
+
 def test_spans_that_are_not_gaiks_are_left_out_of_a_toolkit_run():
     # An application's own instrumentation sending to the toolkit's address: its request span around
     # the run, failed, and a span of its own under the run.
