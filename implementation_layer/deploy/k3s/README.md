@@ -222,7 +222,28 @@ Then start a session in the web app, and once the blueprint is approved, a PoC t
 Roughly, per month: the instance with its disk and address 60 to 80 USD when it runs all the
 time (stop it when not in use), plus the model use. Bedrock bills per token; in eu-north-1 Haiku
 4.5 costs about a third of Sonnet 4.6. A managed cluster (EKS) would add its control plane fee
-on top, which is not needed for one node.
+on top, which is not needed for one node. One full session through the gates with a PoC run
+on Sonnet 4.6 has cost in the order of 20 USD, most of it cached context read on each turn.
+
+### Turn it off between uses
+
+`aws/wizard-power.sh` switches the instance and the model access separately, so that neither
+runs up a bill by accident:
+
+```bash
+aws/wizard-power.sh status      # instance state, model access, Bedrock calls today
+aws/wizard-power.sh off         # model access off, then the instance stopped
+aws/wizard-power.sh on          # the instance started; model access stays off
+aws/wizard-power.sh model on    # model access on, only when you are about to use it
+aws/wizard-power.sh model off
+```
+
+Model access is turned off with an explicit Deny on the instance role (inline policy
+`bedrock-off`), which wins over the policy that allows the calls. While it is off, the web
+app works but the agent and the PoC runs get no answer from the model. A stopped instance
+costs its disk and its Elastic IP only, about 10 USD a month; k3s brings the pods back when it
+starts. The switch covers the instance only: IAM users with Bedrock rights of their own can
+still call the models.
 
 ## What differs from the OpenShift install
 
