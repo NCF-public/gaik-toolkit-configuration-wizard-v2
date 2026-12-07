@@ -40,10 +40,12 @@ spec:
           env:
             - name: MLFLOW_DB_PASSWORD
               valueFrom: {secretKeyRef: {name: aiops-db, key: mlflow-password}}
-            # No server-side jobs (judges and prompt optimisation started from MLflow's UI): the stack
-            # scores sessions with its own CronJob (session-scores.yaml). Left on, the server starts
-            # eight more Python processes for them, about 200 MiB each, which takes the container over
-            # its memory limit, and every start leaves a job queue behind in the pod's 64 MiB /dev/shm.
+            # No server-side jobs: judges and prompt optimisation started from MLflow's UI, and its
+            # periodic jobs (online scoring with registered scorers, trace archival), which therefore
+            # never run. The stack uses none of them and scores sessions with its own CronJob
+            # (session-scores.yaml). Left on, the server starts eight more Python processes for them,
+            # about 200 MiB each, which takes the container over its memory limit, and every start
+            # leaves a job queue behind in the pod's 64 MiB /dev/shm.
             - {name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false"}
           args:
             - mlflow
