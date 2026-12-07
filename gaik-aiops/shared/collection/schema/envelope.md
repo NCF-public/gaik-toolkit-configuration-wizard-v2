@@ -42,7 +42,8 @@ everywhere else: the service name alone, which any producer can write, does not 
 
 A request without such text may carry `gaik.request.name`, a short fixed name of what it did (`Test file
 uploaded`). The collector shows it in MLflow where the request's text would be. It is a name chosen
-in code, not content: nothing a person wrote, uploaded or named goes in it.
+in code, not content: nothing a person wrote, uploaded or named goes in it. Like the text, it is kept
+only from the wizard API's own way in, and deleted everywhere else.
 
 ## Storage guarantees
 
