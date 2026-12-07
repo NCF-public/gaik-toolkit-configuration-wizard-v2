@@ -47,10 +47,25 @@ Always pass `--context` explicitly; never apply with whatever context happens to
   way in, which asks for its token on top), and only when labelled `gaik-aiops/producer=true`.
 - **No public endpoints in the base:** MLflow has no sign-in of its own and gets no Route there.
   Routes, TLS and the sign-in in front of MLflow belong in the environment overlay (`overlays/rahti`).
+- **MLflow without its server-side jobs:** `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`, in compose
+  too. With them on, `mlflow server` starts a job runner and seven queue consumers, about 200 MiB each,
+  for the judges and prompt optimisation that are started from its UI and for its periodic jobs
+  (online scoring with registered scorers, trace archival). The stack uses none of them:
+  sessions are scored by its own CronJob (`wp5-a1/session_scores`). Those actions in the UI now answer
+  with an error that names the setting. On Rahti those processes took the
+  container over its memory limit, and each restart left a job queue in the pod's 64 MiB `/dev/shm`,
+  which outlives the container, until it was full and the consumers failed in a loop (issue 461). A
+  stack deployed before this gets it with
+  `oc -n gaik-aiops set env deployment/mlflow MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`: the new pod
+  starts with an empty `/dev/shm`. Before turning the jobs on, size the memory limit for the eight processes
+  and give the job queue another home (`MLFLOW_SERVER_JOB_HUEY_REDIS_URL`): in `/dev/shm` every
+  container start in the same pod leaves one more queue behind, whatever the memory limit.
 
 ## Not yet covered
 
 - The collector's OTLP Route for producers in other projects (M2)
 - OpenBao on Kubernetes; the pseudonymisation key comes from a Secret here
 - A purge CronJob for `collection.purge_expired()`
-- MLflow runs two workers within a 2 GiB limit; size it against real use before the hackathon
+- MLflow runs two workers within a 2 GiB limit. Without the job processes the rest add up to about
+  0.9 GiB at rest, going by their sizes on Rahti before the change; the container has not been read
+  after it, nor with many users at once
