@@ -173,22 +173,20 @@ test.describe("BPMN lanes", () => {
     expect(operations(sent)[1]).toEqual([{ op: "remove_lane", lane_id: lane.id.replace(/^Lane_/, "") }]);
     await expect(page.getByTestId("bpmn-status")).toContainText("Kaistaa ei poistettu: siinä on vaiheita.");
 
-    // Renamed in place: rename_lane with the lane's participant. (Picked again: a click on
-    // the lane still selected opens no pad.)
+    // Renamed in place: rename_lane with the lane's participant. The refusal above draws the
+    // server's diagram again, and the canvas is busy until it has: an edit started on the
+    // diagram it replaces would go with it.
     await expect(page.locator(".bpmn-editable")).toHaveAttribute("aria-busy", "false");
-    await clickLane(page, lanes[0].id);
     await clickLane(page, lane.id);
-    // The pad of this lane, settled: the refusal above redraws the diagram, and a pad
-    // opened during that redraw is replaced under the click (a flake in CI).
     await expect(page.locator(`.bpmn-editable .djs-shape[data-element-id="${lane.id}"]`)).toHaveClass(/selected/);
     await expect(pad.locator(".entry")).toHaveCount(2);
-    await expect(page.locator(".bpmn-editable")).toHaveAttribute("aria-busy", "false");
     await pad.locator('.entry[data-action="gaik-lane-rename"]').click();
     const editor = page.locator(".djs-direct-editing-parent");
     await expect(editor).toBeVisible();
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("Tarkastajat");
-    await page.mouse.click(5, 5);
+    // Enter ends the edit; a click outside the canvas would leave it open.
+    await page.keyboard.press("Enter");
     await expect.poll(() => operations(sent).length).toBe(3);
     expect(operations(sent)[2]).toEqual([
       { op: "rename_lane", lane_id: lane.id.replace(/^Lane_/, ""), name: "Tarkastajat" },

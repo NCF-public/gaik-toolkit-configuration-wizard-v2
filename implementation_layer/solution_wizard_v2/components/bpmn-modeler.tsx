@@ -162,6 +162,8 @@ export const BpmnModeler = forwardRef<
     onEditingEnd?: () => void;
     /** A new value imports `xml` again even when the text is the same (after an edit was refused). */
     importKey?: number;
+    /** An edit or a redraw is on its way: the canvas says it is busy until the diagram it brings is drawn. */
+    busy?: boolean;
     /** The diagram can be looked at, moved and its elements picked, but not changed. */
     readOnly?: boolean;
     /** The minimap's name for a screen reader, in the UI language. */
@@ -183,6 +185,7 @@ export const BpmnModeler = forwardRef<
     onImported,
     onEditingEnd,
     importKey = 0,
+    busy = false,
     readOnly = false,
     minimapLabel,
     onToggleFullscreen,
@@ -214,6 +217,8 @@ export const BpmnModeler = forwardRef<
   const [modeler, setModeler] = useState<BpmnCanvas | null>(null);
   const [error, setError] = useState(false);
   const [ready, setReady] = useState(false);
+  // The `xml` and `importKey` last drawn (or that failed to draw): a newer pair is still on its way.
+  const [drawn, setDrawn] = useState<{ xml: string; importKey: number } | null>(null);
 
   const viewMode = useRef<BpmnViewMode>("start");
   // True while this component moves the view itself; any other change of the
@@ -482,7 +487,10 @@ export const BpmnModeler = forwardRef<
       } catch (err) {
         importing.current = false;
         console.error("[BpmnModeler] import failed:", err);
-        if (!cancelled) setError(true);
+        if (!cancelled) {
+          setError(true);
+          setDrawn({ xml, importKey });
+        }
         return;
       }
       importing.current = false;
@@ -499,6 +507,7 @@ export const BpmnModeler = forwardRef<
       if (again) (modeler.get("selection") as Selection).select(again);
       else callbacks.current.onSelectionChange?.(null);
       setReady(true);
+      setDrawn({ xml, importKey });
       callbacks.current.onImported?.();
     })();
 
@@ -559,7 +568,7 @@ export const BpmnModeler = forwardRef<
         className={`bpmn-viewer-themed bpmn-editable isolate h-full overflow-hidden ${className}`}
         role="application"
         aria-label={ariaLabel}
-        aria-busy={!ready}
+        aria-busy={!ready || busy || drawn?.xml !== xml || drawn.importKey !== importKey}
         data-read-only={readOnly}
       />
     </>

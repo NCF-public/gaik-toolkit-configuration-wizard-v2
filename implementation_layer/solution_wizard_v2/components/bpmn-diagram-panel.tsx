@@ -365,7 +365,11 @@ export function BpmnDiagramPanel({
   // reload is on its way (it reads the newest one) or a name is being typed.
   useEffect(() => {
     if (xml === propXml.current) return;
-    if (busy.current) return;
+    if (busy.current) {
+      // Kept for a reload that fails (redraw): the canvas then draws this one.
+      waitingXml.current = xml;
+      return;
+    }
     if (modelerRef.current?.isEditing()) {
       waitingXml.current = xml;
       return;
@@ -382,10 +386,30 @@ export function BpmnDiagramPanel({
     else latest.current?.flushPending();
   }
 
-  /** The server's diagram goes back on the canvas: after a refused edit, or a change no operation describes. */
+  /** The server's diagram goes back on the canvas: after a change no operation describes. */
   async function revert() {
     // An edit on its way draws the server's diagram itself when it is answered.
     if (busy.current) return;
+    busy.current = true;
+    setWorking(true);
+    modelerRef.current?.refreshOps();
+    try {
+      await redraw();
+    } finally {
+      busy.current = false;
+      setWorking(false);
+      modelerRef.current?.refreshOps();
+    }
+    latest.current?.flushPending();
+  }
+
+  /**
+   * Reads the server's diagram and hands it to the canvas. The caller keeps
+   * edits out (`busy`) until then: one started on the diagram this replaces
+   * would go with it, half typed or on another element. The canvas stays
+   * `aria-busy` until it has drawn the diagram.
+   */
+  async function redraw() {
     // Until the server's diagram is back, a kept rename would be matched against the old one.
     reverting.current = true;
     try {
@@ -393,12 +417,13 @@ export function BpmnDiagramPanel({
       await flushLayout();
       showDiagram(await readServerDiagram());
     } catch {
-      // The diagram the canvas stood on, drawn again.
-      setImportKey((k) => k + 1);
+      // The diagram the page brought meanwhile, or the one the canvas stood on, drawn again.
+      const page = waitingXml.current;
+      if (page) showPageDiagram(page);
+      else setImportKey((k) => k + 1);
     } finally {
       reverting.current = false;
     }
-    latest.current?.flushPending();
   }
 
   /** What a refused edit says, in the UI language: never wizard_api's own (English) words. */
@@ -476,6 +501,8 @@ export function BpmnDiagramPanel({
       }
       busy.current = false;
       if (next) showDiagram(next);
+      // A page diagram that came meanwhile may lack this edit: the error's retry reads the server's.
+      else waitingXml.current = null;
       onSynced({ blueprint: result.blueprint, xml: next?.xml ?? null, version: result.version, via: result.via });
       // Made, but its diagram did not come: the way to read it again.
       const warnings = "warnings" in result ? result.warnings : [];
@@ -488,7 +515,7 @@ export function BpmnDiagramPanel({
       );
       return true;
     } catch (err) {
-      busy.current = false;
+      // `busy` stays until the server's diagram is back (redraw below): no edit starts on the one it replaces.
       if (err instanceof OperationRefused && err.code === "no_draft") {
         // The agent has not written its blueprint yet: the editor waits for it, as the note says.
         setStatus({ kind: "idle" });
@@ -511,7 +538,7 @@ export function BpmnDiagramPanel({
         lastRefusal.current = refusalMessage(err);
         setStatus({ kind: "error", message: lastRefusal.current });
       }
-      await revert();
+      await redraw();
       return false;
     } finally {
       busy.current = false;
@@ -622,9 +649,8 @@ export function BpmnDiagramPanel({
       showDiagram(next);
       setStatus({ kind: "layout_reset" });
     } catch {
-      busy.current = false;
       setStatus({ kind: "error", message: t.wsBpmnSaveError });
-      await revert();
+      await redraw();
     } finally {
       busy.current = false;
       setWorking(false);
@@ -994,6 +1020,7 @@ export function BpmnDiagramPanel({
           ref={modelerRef}
           xml={shownXml}
           importKey={importKey}
+          busy={working}
           readOnly={readOnly}
           ariaLabel={t.wsTabFlow}
           loadErrorLabel={t.wsBpmnError}
