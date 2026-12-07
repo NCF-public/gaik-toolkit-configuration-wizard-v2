@@ -697,6 +697,21 @@ def test_a_request_without_text_is_listed_by_the_name_of_what_it_did(step):
     assert '"system"' in said and '"user"' not in said and '"assistant"' not in said
 
 
+@pytest.mark.parametrize("service, own_way_in", [
+    ("wizard-v2-api", False),   # the wizard API's name, by the way in every producer shares
+    ("another-app", True),      # the wizard API's own way in, under another name
+], ids=["the shared way in", "another service name"])
+def test_a_request_name_from_any_other_way_in_is_not_listed_or_kept(service, own_way_in):
+    trace_id, spans = _named_request("Test file uploaded")
+    _post_spans(service, spans, own_way_in=own_way_in)
+    trace = _find_trace(trace_id)
+    assert "request_preview" not in trace["trace_info"]
+    assert "response_preview" not in trace["trace_info"]
+    attributes = _span_attributes(trace, UPLOAD[0])
+    assert "gaik.request.name" not in attributes
+    assert "mlflow.spanInputs" not in attributes and "mlflow.spanOutputs" not in attributes
+
+
 @pytest.mark.parametrize("status_code, ended", [(200, "Done"), (404, "Refused"), (409, "Refused"), (503, "Failed")])
 def test_a_named_request_says_how_it_ended(status_code, ended):
     trace_id, spans = _named_request("Test run started", status_code)
