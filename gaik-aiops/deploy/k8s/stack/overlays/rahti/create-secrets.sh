@@ -49,6 +49,10 @@ printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-ingress
 # own way in").
 printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-wizard-api
 
+# The toolkit's token, for its own way in (port 4322): handed to the people who run GAIK toolkit
+# modules against this stack, and to nobody's deployment. It lets in traces only.
+printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-toolkit
+
 # Sign-in for people goes through the GAIK Keycloak: its deploy.sh add-client makes the Secrets
 # aiops-grafana-signin and aiops-mlflow-signin here (README.md, Signing in).
 for s in aiops-grafana-signin aiops-mlflow-signin; do

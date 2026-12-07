@@ -20,6 +20,7 @@ resources:
   - networkpolicy-router.yaml
   - otlp-ingress.yaml
   - otlp-wizard-api.yaml
+  - otlp-toolkit.yaml
 
 images:
   # Built on Rahti into the project's own image streams.
