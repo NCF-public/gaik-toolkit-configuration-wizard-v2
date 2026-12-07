@@ -48,7 +48,11 @@ RUN pip install --no-cache-dir "gaik[${GAIK_EXTRAS}]==${GAIK_VERSION}" "pyyaml==
 # [sandbox] brings the Kubernetes client the SandboxRunner needs to create and
 # follow Jobs. Without it the image starts fine and every sandbox run then fails
 # with "the kubernetes client is not installed".
-RUN pip install --no-cache-dir -e ".[sandbox]"
+# chromadb (gaik[vector-store]) brings the OTLP gRPC exporter unpinned, and its
+# newest release needs an opentelemetry-sdk newer than the 1.45.2 pyproject.toml
+# pins: chromadb's import then fails with "No module named
+# 'opentelemetry.sdk.logs'". Held at the same release as the other three.
+RUN pip install --no-cache-dir -e ".[sandbox]" "opentelemetry-exporter-otlp-proto-grpc==1.45.2"
 # Fail the build, not the agent's turn, if a component the agent designs with
 # cannot be imported here. Same list as the runner's smoke test.
 RUN python - <<'PY'
