@@ -17,6 +17,7 @@ docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
 |---|---|---|
 | Collector (OTLP/HTTP) | `http://127.0.0.1:4318` | Where producers send |
 | Collector, the wizard API's own way in | `http://127.0.0.1:4321` | Where the wizard API sends, with its token (below) |
+| Collector, the toolkit's own way in | `http://127.0.0.1:4322` | Where a run of the gaik library sends, with the toolkit's token (below) |
 | MLflow | `http://127.0.0.1:5000` | Traces, later evaluations and feedback |
 | Grafana | `http://127.0.0.1:3000` (`admin` / `admin-local-only`) | Service health, alerts |
 | Prometheus | `http://127.0.0.1:9090` | Metrics derived from spans and logs |
@@ -45,7 +46,7 @@ listed in `MLFLOW_EXPERIMENTS` (see `deploy/compose/docker-compose.yml`); anythi
 *Default*. To add one:
 
 ```bash
-MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,example-producer,my-component docker compose -f deploy/compose/docker-compose.yml up -d --wait
+MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,gaik-toolkit,example-producer,my-component docker compose -f deploy/compose/docker-compose.yml up -d --wait
 ```
 
 An application that runs in more than one environment names it, and all of them share the
@@ -58,8 +59,8 @@ export OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=staging
 
 ## What the collector does to every span
 
-Before any destination sees it (`deploy/compose/otel-collector.yaml`, `transform/privacy` and, for
-the last two names, `transform/text-drop`):
+Before any destination sees it, by whichever way in it came (`deploy/compose/otel-collector.yaml`,
+`transform/privacy` and, for the last two names, `transform/text-drop`):
 
 - `enduser.id` becomes `enduser.pseudo.id` (keyed hash); the raw value is deleted
 - `client.address` is masked to /24 (IPv4) or /48 (IPv6)
@@ -89,6 +90,71 @@ export OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20wizard-api-local-only
 
 Another producer that is to store content needs the same decision by its users, and a way in, a
 token and an entry pipeline of its own, like the wizard API's.
+
+## Runs of the GAIK toolkit
+
+The gaik library (0.14.0 or later, with the extra `gaik[otel]`) sends a span for every model call
+its components make, and one trace for each run of a software module (`RAGWorkflow`, `ReportWriter`,
+`AudioToStructuredData`, `DocumentsToStructuredData`, `MultiSourceReportGenerator`). It sends them
+wherever the standard variables point, and stays off while they are unset. For the compose stack,
+with its local-only token:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4322
+export OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20toolkit-local-only
+```
+
+That is the toolkit's own way in, port 4322. It asks for the toolkit's token, which is handed to
+the people who run the toolkit and to no deployment, and it takes traces only. Of what comes in
+there (`filter/toolkit`, `transform/toolkit`, `transform/session`):
+
+- only gaik's own spans are taken: a module's run and a model call, which say which of the two
+  they are (`gaik.event.class`). The other spans of the application that used the toolkit (its HTTP
+  requests, its database calls) are left out, here and in the span metrics, and so is a span that
+  links to another; an application that wants its own spans stored sends them by the shared way in,
+  under its own name;
+- a run is stored under the service name `gaik-toolkit`, in the MLflow experiment of that name,
+  whatever `OTEL_SERVICE_NAME` says. The name the sender gave is kept as
+  `gaik.producer.service_name`. So the wizard's traffic and the toolkit's are apart in MLflow and
+  in Grafana, and a holder of the toolkit's token cannot store a run as the wizard's;
+- of what the sender says about itself four facts are kept: `service.version`,
+  `deployment.environment.name`, `gaik.run.id` and `gaik.config.blueprint_version`. The rest goes,
+  under whatever name: the machine, its user, the process, the command line, the SDK;
+- a span keeps the names gaik 0.14 sends, each one listed in the collector's configuration, and no
+  other: a name that only begins with `gaik.` is not kept, and neither is one of MLflow's own
+  (`mlflow.traceTag.*`). The names are gaik's for the module, the component, the versions, the
+  lengths and the cost, the `gen_ai.*` names for the operation, the provider, the model, the
+  request's settings and the token usage, and `error.type`. **A name a later gaik adds is dropped
+  until it is listed there**;
+- a kept value is kept only in the shape gaik gives it: a number where gaik sends a number, and
+  elsewhere one word of at most 100 letters, digits and `. _ : / + -`. A sentence, a list or a
+  value with a space or an `@` in it is removed with its name, and so is a sender's name of that
+  kind. A span's name is written by the collector from those values, its status keeps the code
+  without the note, and its events are dropped; gaik sends neither a note nor an event. So text
+  does not come in by this way in. What a word of that shape can still hold is a short code, which
+  a sender who meant to could use as an identifier: do not put one in a module's, a component's or
+  a model's name;
+- a module's run is the top of its stored trace, also when the application made it inside a span of
+  its own, and a component used by itself is the top of its own;
+- the trace id is replaced by a hash of it. A toolkit run can therefore never be added to another
+  producer's trace, and it is **not found by the application's trace id**: find it by its module,
+  its sender and its time (the table below). The spans of one run still share one id. Two module
+  runs that an application makes inside one trace of its own are stored as one trace with two tops.
+
+What is left then goes through the same steps as every span (below).
+
+A module's run is one trace, named `<module>.<operation>`, with the module as the tag
+`gaik.module.name`; each model call under it names its component (`gaik.component.name`), the
+provider, the model, the tokens and an estimated cost. A component used by itself, outside a
+module, is a trace of its own with the tag `gaik.component.name`:
+
+| To find | Filter in the experiment `gaik-toolkit` |
+|---|---|
+| One module's runs | ``tags.`gaik.module.name` = 'RAGWorkflow'`` |
+| One component's own calls | ``tags.`gaik.component.name` = 'DataExtractor'`` |
+| The runs of one application | ``tags.`gaik.producer.service_name` = 'my-app'`` |
+
+Grafana counts the same runs by module on the *Toolkit modules* dashboard.
 
 ## Names
 

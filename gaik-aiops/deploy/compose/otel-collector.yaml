@@ -6,6 +6,11 @@ extensions:
   bearertokenauth/wizard-api:
     scheme: Bearer
     token: ${env:OTLP_WIZARD_API_TOKEN}
+  # The token of the toolkit's own way in (otlp/toolkit below), handed to people who run GAIK toolkit
+  # modules. Compose sets a local-only value; on Kubernetes it comes from the Secret aiops-otlp-toolkit.
+  bearertokenauth/toolkit:
+    scheme: Bearer
+    token: ${env:OTLP_TOOLKIT_TOKEN}
 
 receivers:
   otlp:
@@ -25,6 +30,16 @@ receivers:
         max_request_body_size: 4194304
         auth:
           authenticator: bearertokenauth/wizard-api
+  # The way in for runs of the GAIK toolkit (the gaik library's modules and components), from wherever
+  # they run. Only a request with the toolkit's token gets in. It takes traces only: the toolkit sends
+  # nothing else, and the receiver is in no other pipeline.
+  otlp/toolkit:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4322
+        max_request_body_size: 4194304
+        auth:
+          authenticator: bearertokenauth/toolkit
 
 processors:
   # First in every pipeline that has a receiver: refuse data while the collector nears its memory
@@ -124,15 +139,127 @@ processors:
         statements:
           - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")
           - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$") where resource.attributes["service.name"] != "wizard-v2-api"
+  # What comes in by the toolkit's own way in is a toolkit run, whatever it calls itself: a service name
+  # is the sender's own word, and the people who hold the toolkit's token run it from their own
+  # machines under any name, or none. So the name is set here, to gaik-toolkit, which is what MLflow's
+  # experiment, the span metrics and the dashboards go by; a toolkit run can then not be stored as
+  # another application's, the wizard's among them. The name the sender gave is kept beside it. Every
+  # occurrence of either attribute goes before the two are written, and a failed statement refuses the
+  # data instead of passing it on under the sender's name.
+  # A run from someone's own machine can also describe that machine and its user: the host's name, the
+  # account a process runs under, a command line with a home folder in it, an instance id made for
+  # each process (which would also be a Prometheus label with a new value for every run). So of what
+  # the sender's resource says only what a run is read by is kept: its version, its environment, and
+  # the run id and blueprint version that gaik's own guide has a sender set (gaik.run.id,
+  # gaik.config.blueprint_version). Everything else is removed, under whatever name or spelling it
+  # comes. Those four and the sender's name are kept as a single word of the shape described below; a
+  # sender's name that is a sentence is not kept at all.
+  # The same goes for a span. gaik's spans hold a fixed set of names: its own for the module, the
+  # component, the versions, the lengths and the cost, the GenAI names for the call's provider, model,
+  # settings and tokens, and an error's type, never text. Only those names are kept, each one listed:
+  # a name that merely begins with gaik. is the sender's own word like any other. So whatever else a
+  # sender puts on a span (a prompt under a name of its own, a user, an address) is not stored, and
+  # neither is an mlflow.* name by which a sender would write a trace's tags itself.
+  # A kept name's value is the sender's word too, so each is kept only in the shape gaik gives it: a
+  # count, a length, a setting and a cost is a number, and every other one is a single word of at most
+  # 100 letters, digits and . _ : / + - (a module, a model, a version, an error's class). A value of
+  # another shape (a sentence, a list, a map) is removed with its name. What still fits is a short
+  # code: the list keeps text out, not every identifier a sender is set on sending.
+  # The list is gaik 0.14's. A name a later gaik adds is dropped here until it is listed.
+  # A span's name and the note beside its status are the sender's words as well, and both are stored.
+  # gaik names a run <module>.<operation> and a model call <operation> <model>, and sets no note. So
+  # the name is written here from the checked values, as gaik writes it, and the note is emptied.
+  transform/toolkit:
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - set(resource.cache["sender"], resource.attributes["service.name"]) where IsMatch(resource.attributes["service.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_matching_keys(resource.attributes, "^(service\\.name|gaik\\.producer\\.service_name)$$")
+          - keep_matching_keys(resource.attributes, "^(service\\.version|deployment\\.environment\\.name|gaik\\.run\\.id|gaik\\.config\\.blueprint_version)$$")
+          - delete_key(resource.attributes, "service.version") where not IsMatch(resource.attributes["service.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(resource.attributes, "deployment.environment.name") where not IsMatch(resource.attributes["deployment.environment.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(resource.attributes, "gaik.run.id") where not IsMatch(resource.attributes["gaik.run.id"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(resource.attributes, "gaik.config.blueprint_version") where not IsMatch(resource.attributes["gaik.config.blueprint_version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - set(resource.attributes["service.name"], "gaik-toolkit")
+          - set(resource.attributes["gaik.producer.service_name"], resource.cache["sender"]) where resource.cache["sender"] != nil
+      - context: span
+        statements:
+          - keep_matching_keys(span.attributes, "^(gaik\\.(event\\.class|module\\.(name|operation|version)|provider\\.name|component\\.(name|version)|prompt\\.version|config\\.version|request\\.reasoning_effort|input\\.length|output\\.length|usage\\.thinking_tokens|cost\\.(usd|estimated))|gen_ai\\.(operation\\.name|provider\\.name|request\\.(model|temperature|top_p|top_k|max_tokens)|response\\.model|usage\\.(input_tokens|output_tokens|cache_read\\.input_tokens|cache_creation\\.input_tokens))|error\\.type)$$")
+          - delete_key(span.attributes, "gaik.module.name") where not IsMatch(span.attributes["gaik.module.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.module.operation") where not IsMatch(span.attributes["gaik.module.operation"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.module.version") where not IsMatch(span.attributes["gaik.module.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.provider.name") where not IsMatch(span.attributes["gaik.provider.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.component.name") where not IsMatch(span.attributes["gaik.component.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.component.version") where not IsMatch(span.attributes["gaik.component.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.prompt.version") where not IsMatch(span.attributes["gaik.prompt.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.config.version") where not IsMatch(span.attributes["gaik.config.version"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.request.reasoning_effort") where not IsMatch(span.attributes["gaik.request.reasoning_effort"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gen_ai.operation.name") where not IsMatch(span.attributes["gen_ai.operation.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gen_ai.provider.name") where not IsMatch(span.attributes["gen_ai.provider.name"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gen_ai.request.model") where not IsMatch(span.attributes["gen_ai.request.model"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gen_ai.response.model") where not IsMatch(span.attributes["gen_ai.response.model"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "error.type") where not IsMatch(span.attributes["error.type"], "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$$")
+          - delete_key(span.attributes, "gaik.input.length") where not IsMatch(span.attributes["gaik.input.length"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gaik.output.length") where not IsMatch(span.attributes["gaik.output.length"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gaik.usage.thinking_tokens") where not IsMatch(span.attributes["gaik.usage.thinking_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gaik.cost.usd") where not IsMatch(span.attributes["gaik.cost.usd"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.request.temperature") where not IsMatch(span.attributes["gen_ai.request.temperature"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.request.top_p") where not IsMatch(span.attributes["gen_ai.request.top_p"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.request.top_k") where not IsMatch(span.attributes["gen_ai.request.top_k"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.request.max_tokens") where not IsMatch(span.attributes["gen_ai.request.max_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.usage.input_tokens") where not IsMatch(span.attributes["gen_ai.usage.input_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.usage.output_tokens") where not IsMatch(span.attributes["gen_ai.usage.output_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.usage.cache_read.input_tokens") where not IsMatch(span.attributes["gen_ai.usage.cache_read.input_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gen_ai.usage.cache_creation.input_tokens") where not IsMatch(span.attributes["gen_ai.usage.cache_creation.input_tokens"], "^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$$")
+          - delete_key(span.attributes, "gaik.cost.estimated") where not IsMatch(span.attributes["gaik.cost.estimated"], "^(true|false)$$")
+          - set(span.name, "module run") where span.attributes["gaik.event.class"] == "module_run"
+          - set(span.name, "model call") where span.attributes["gaik.event.class"] == "llm_call"
+          - set(span.name, Concat([span.attributes["gaik.module.name"], span.attributes["gaik.module.operation"]], ".")) where span.attributes["gaik.event.class"] == "module_run" and span.attributes["gaik.module.name"] != nil and span.attributes["gaik.module.operation"] != nil
+          - set(span.name, Concat([span.attributes["gen_ai.operation.name"], span.attributes["gen_ai.request.model"]], " ")) where span.attributes["gaik.event.class"] == "llm_call" and span.attributes["gen_ai.operation.name"] != nil and span.attributes["gen_ai.request.model"] != nil
+          - set(span.status.message, "")
+          - set(span.parent_span_id, SpanID(0x0000000000000000)) where span.attributes["gaik.event.class"] == "module_run" or span.attributes["gaik.module.name"] == nil
+          - set(span.trace_id.string, Substring(SHA256(Concat(["gaik-toolkit:", span.trace_id.string], "")), 0, 32))
+  # The toolkit's way in is for gaik's own spans: a module's run and a model call, each of which says
+  # which of the two it is (gaik.event.class). An application whose own instrumentation exports to the
+  # same address sends its other spans along (its HTTP requests, its database calls). Those are not
+  # toolkit runs: stored, they would be counted as the toolkit's requests, errors and latency, and
+  # could set off the alerts that go by them. They are left out here, before anything counts them.
+  # MLflow keeps a trace by its id alone: spans that come with the id of a trace it has are added to
+  # that trace, in whatever experiment it is, and their root's tags replace its tags. A sender picks
+  # its trace ids, so with the id of a wizard session's trace a toolkit run would be stored into that
+  # trace. The ids of what comes in here are therefore replaced by a hash of themselves
+  # (transform/toolkit): the spans of one trace still get one id, a sender cannot choose which, and
+  # no id it sends reaches a trace that came in another way. A run is found in MLflow by its module,
+  # its sender's name and its time, not by the trace id the sender's own tools show.
+  # With the application's spans left out, a run made inside one of them would point at a parent that
+  # is not stored, and MLflow reads a trace's tags from its root span only. So a module's run is made
+  # the root of what is stored (transform/toolkit): gaik makes one span for a run and none for a
+  # module used inside another, so a run's span is never under another of gaik's. A model call that
+  # names no module is a component used by itself, and is a root the same way. Two runs made inside
+  # one trace of the application are then one stored trace with two roots, tagged by one of them.
+  # gaik's spans carry no events and no links to other spans. An event's name and attributes and a
+  # link's attributes are the sender's words and would be stored, so every event is dropped here, and
+  # a span that has a link is not gaik's and is left out with the application's others.
+  filter/toolkit:
+    error_mode: propagate
+    traces:
+      span:
+        - attributes["gaik.event.class"] != "module_run" and attributes["gaik.event.class"] != "llm_call"
+        - Len(links) > 0
+      spanevent:
+        - "true"
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
   # MLflow also makes a root span's mlflow.traceTag.<key> attributes the trace's tags, which its trace
   # search filters by: the blueprint version a root span names becomes the tag gaik.config.blueprint_version.
   # Only root spans get the attribute, as MLflow reads it nowhere else. The agent's model and reasoning
-  # level become tags the same way (gaik.agent.model, gaik.agent.reasoning). The wizard version and the
-  # environment need no rule: MLflow makes resource attributes (service.version,
-  # deployment.environment.name) tags by itself.
+  # level become tags the same way (gaik.agent.model, gaik.agent.reasoning), and so do the toolkit
+  # module a run's root span names (gaik.module.name) and the component a root span names
+  # (gaik.component.name: a component used by itself, outside a module, is its trace's root). The
+  # wizard version and the environment need no rule: MLflow makes resource attributes
+  # (service.version, deployment.environment.name) tags by itself.
   transform/session:
     error_mode: ignore
     trace_statements:
@@ -154,13 +281,30 @@ processors:
           - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Done\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] < 400
           - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Refused\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] >= 400 and span.attributes["http.response.status_code"] < 500
           - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Failed\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] >= 500
+          - set(span.attributes["mlflow.traceTag.gaik.module.name"], span.attributes["gaik.module.name"]) where span.attributes["gaik.module.name"] != nil and IsRootSpan()
+          - set(span.attributes["mlflow.traceTag.gaik.component.name"], span.attributes["gaik.component.name"]) where span.attributes["gaik.component.name"] != nil and IsRootSpan()
 
 connectors:
-  # Joins the two ways in for traces (traces/in, traces/in-wizard-api) into the one traces pipeline.
+  # Joins the ways in for traces (traces/in, traces/in-wizard-api, traces/in-toolkit) into the one
+  # traces pipeline.
   forward/traces: {}
   # Request rate, errors and duration from spans (any producer that emits traces).
   spanmetrics:
     metrics_flush_interval: 5s
+    # One counter for each series Prometheus keeps. Prometheus tells series apart by the resource
+    # attributes it makes labels (prometheus.yml and its OTLP defaults: these four), and the connector
+    # would otherwise keep a counter for every resource that differs in anything: a version, an SDK,
+    # the name a toolkit run's sender gave. Those counters would share one series and overwrite each
+    # other there, so runs of one module from two senders would show as one sender's.
+    resource_metrics_key_attributes:
+      - service.name
+      - service.namespace
+      - service.instance.id
+      - deployment.environment.name
+    # A toolkit run's spans name their module (the run's own span and each model call in it), so the
+    # counts can be told apart by module. A span that names none gets no such label, as before.
+    dimensions:
+      - name: gaik.module.name
     histogram:
       explicit:
         buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s, 30s, 60s]
@@ -194,7 +338,7 @@ exporters:
 
 service:
   # A file merged over this one replaces lists: one that names extensions must name this one too.
-  extensions: [bearertokenauth/wizard-api]
+  extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit]
   # Collector self-monitoring, scraped by Prometheus.
   telemetry:
     metrics:
@@ -209,9 +353,9 @@ service:
       receivers: [otlp, otlp/wizard-api]
       processors: [memory_limiter, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
-    # Traces come in by one of two pipelines, which differ in what they do with message text (see
-    # transform/text-drop), and go on together. A new receiver for traces belongs in traces/in; the
-    # traces pipeline itself takes only what one of the two has been through.
+    # Traces come in by one of three pipelines, one for each kind of way in, and go on together. Only
+    # the wizard API's keeps message text (see transform/text-drop). A new receiver for traces belongs
+    # in traces/in; the traces pipeline itself takes only what an entry pipeline has been through.
     traces/in:
       receivers: [otlp]
       processors: [memory_limiter, transform/text-drop]
@@ -219,6 +363,10 @@ service:
     traces/in-wizard-api:
       receivers: [otlp/wizard-api]
       processors: [memory_limiter, transform/text-wizard-api]
+      exporters: [forward/traces]
+    traces/in-toolkit:
+      receivers: [otlp/toolkit]
+      processors: [memory_limiter, filter/toolkit, transform/text-drop, transform/toolkit]
       exporters: [forward/traces]
     traces:
       receivers: [forward/traces]
