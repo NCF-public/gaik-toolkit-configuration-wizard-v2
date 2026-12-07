@@ -392,6 +392,8 @@ test.describe("the choices under a finger", () => {
     await chatField(page).press("Enter");
     const form = page.getByTestId("chat-questions");
     await expect(form).toBeVisible();
+    // Measured once the form has slid in: mid-animation its box reads a hair under 44.
+    await form.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     await tall("option", form.getByRole("button", { name: "PDF sähköpostilla" }));
     await tall("skip", form.getByTestId("chat-question-skip-0"));
 
