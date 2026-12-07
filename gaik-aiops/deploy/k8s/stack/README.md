@@ -65,5 +65,6 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 - The collector's OTLP Route for producers in other projects (M2)
 - OpenBao on Kubernetes; the pseudonymisation key comes from a Secret here
 - A purge CronJob for `collection.purge_expired()`
-- MLflow runs two workers within a 2 GiB limit and rests at about 0.9 GiB of it; it has not been
-  measured with many users at once
+- MLflow runs two workers within a 2 GiB limit. Without the job processes the rest add up to about
+  0.9 GiB at rest, going by their sizes on Rahti before the change; the container has not been read
+  after it, nor with many users at once
