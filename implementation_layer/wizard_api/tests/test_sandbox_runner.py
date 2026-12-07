@@ -1188,3 +1188,22 @@ def test_the_run_keeps_its_model_settings_beside_the_monitoring(toolkit_way_in):
 
     assert env["AZURE_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "gaik-demo-api-keys"
     assert env["WIZARD_RUN_ID"]["value"] == "r1"
+
+
+def test_creating_a_monitored_run_submits_a_job_that_sends_its_spans(toolkit_way_in):
+    batch = FakeBatch()
+
+    run_id = _runner(batch=batch).create_run(SESSION, monitored=True, blueprint_version="2")
+
+    env = _run_env(batch.created[0]["body"])
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith(
+        f"gaik.run.id={run_id},gaik.config.blueprint_version=2"
+    )
+
+
+def test_a_run_is_created_unmonitored_unless_asked(toolkit_way_in):
+    batch = FakeBatch()
+
+    _runner(batch=batch).create_run(SESSION)
+
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in _run_env(batch.created[0]["body"])

@@ -694,12 +694,15 @@ class SandboxRunner:
         case_id: str | None = None,
         user_id: str | None = None,
         version: str | None = None,
+        monitored: bool = False,
+        blueprint_version: str | None = None,
     ) -> str:
         """Submit one run and return its id. The Job fetches the package itself.
 
         ``kind="check"`` submits the preflight instead of a run of the package;
         ``case_id`` runs the package on that case's inputs; ``version`` labels a
-        preflight with the package version it checks.
+        preflight with the package version it checks. ``monitored`` sends the
+        run's gaik spans to the toolkit's way in (``render_job_manifest``).
 
         Raises ``RunLimitError`` when this stack or this user already has
         ``max_active_runs`` / ``max_active_runs_per_user`` runs unfinished.
@@ -718,6 +721,8 @@ class SandboxRunner:
             case_id=case_id,
             user_id=user_id,
             version=version,
+            monitored=monitored,
+            blueprint_version=blueprint_version,
         )
         # Count and create as one step: two requests that both counted before
         # either Job existed would both get one (8 of 8 did in a test).
