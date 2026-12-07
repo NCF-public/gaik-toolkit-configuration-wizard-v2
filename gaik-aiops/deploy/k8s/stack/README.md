@@ -55,7 +55,9 @@ Always pass `--context` explicitly; never apply with whatever context happens to
   which outlives the container, until it was full and the consumers failed in a loop (issue 461). A
   stack deployed before this gets it with
   `oc -n gaik-aiops set env deployment/mlflow MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`: the new pod
-  starts with an empty `/dev/shm`. Size the memory limit for the eight processes before turning the jobs on.
+  starts with an empty `/dev/shm`. Before turning the jobs on, size the memory limit for the eight processes
+  and give the job queue another home (`MLFLOW_SERVER_JOB_HUEY_REDIS_URL`): in `/dev/shm` every
+  container start in the same pod leaves one more queue behind, whatever the memory limit.
 
 ## Not yet covered
 
