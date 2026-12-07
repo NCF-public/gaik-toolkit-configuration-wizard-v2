@@ -3455,7 +3455,7 @@ export function WorkspacePanel({
   // finished solution's banner does not have it) and how to start it. The last
   // step's card gives the part a heading; the finished run's card has it under
   // the run's own rows without one.
-  const runLocal =(download: ReactNode, heading: boolean) =>
+  const runLocal = (download: ReactNode, heading: boolean) =>
     pocReady && (
       <div className="flex flex-col gap-2.5 border-t border-border px-4 py-3" data-testid="poc-run-local">
         {heading && <h4 className="text-xs font-semibold text-text-strong">{t.pocRunLocalTitle}</h4>}
