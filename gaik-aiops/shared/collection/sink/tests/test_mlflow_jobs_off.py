@@ -50,12 +50,15 @@ def _mlflow_up() -> bool:
 
 @pytest.mark.skipif(not _mlflow_up(), reason="MLflow not running")
 def test_the_running_mlflow_refuses_a_job():
-    # No parameters, so a server that has jobs on answers with the missing ones (a 400) and starts
-    # nothing either.
+    # No parameters, so a server that has jobs on answers with the missing ones and starts nothing
+    # either. A server that has them off names the setting that would turn them on; the test goes by
+    # that name, not by the rest of MLflow's wording. It shows that MLflow's workers got the setting:
+    # in the MLflow of the image (3.17.2) the server reads the same variable before it starts its job
+    # processes.
     job = {"job_name": "invoke_scorer", "params": {}}
     request = urllib.request.Request(
         f"{MLFLOW}/ajax-api/3.0/jobs/", data=json.dumps(job).encode(), headers={"Content-Type": "application/json"}
     )
     with pytest.raises(urllib.error.HTTPError) as refused:
         urllib.request.urlopen(request, timeout=10)
-    assert "job execution feature is not enabled" in json.load(refused.value)["detail"]
+    assert SETTING in json.load(refused.value)["detail"]
