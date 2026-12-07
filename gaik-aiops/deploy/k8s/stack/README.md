@@ -50,7 +50,8 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 - **MLflow without its server-side jobs:** `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`, in compose
   too. With them on, `mlflow server` starts a job runner and seven queue consumers, about 200 MiB each,
   for the judges and prompt optimisation that are started from its UI. The stack submits no such job:
-  sessions are scored by its own CronJob (`wp5-a1/session_scores`). On Rahti those processes took the
+  sessions are scored by its own CronJob (`wp5-a1/session_scores`). Those actions in the UI now answer
+  with an error that names the setting. On Rahti those processes took the
   container over its memory limit, and each restart left a job queue in the pod's 64 MiB `/dev/shm`,
   which outlives the container, until it was full and the consumers failed in a loop (issue 461). A
   stack deployed before this gets it with
