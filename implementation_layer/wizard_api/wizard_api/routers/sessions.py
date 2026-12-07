@@ -1272,6 +1272,7 @@ def update_session(
     session_id: uuid.UUID,
     payload: SessionUpdate,
     db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -1284,7 +1285,7 @@ def update_session(
     approves_gate_3 = (payload.gate_statuses or {}).get(
         "gate_3"
     ) == "approved" and session.gate_statuses.get("gate_3") != "approved"
-    with _gate_span(session, payload):
+    with _gate_span(session, payload, named_user=requester is not None):
         _check_gate_readiness(session, payload)
         try:
             updated = session_service.update_session(db, session, payload)
@@ -1320,8 +1321,11 @@ def _turn_failed(frame: str) -> bool:
 
 
 @contextmanager
-def _gate_span(session, payload: SessionUpdate) -> Iterator[None]:
-    """A ``wizard.gate`` span around a request that changes a gate, with the refusal if any."""
+def _gate_span(session, payload: SessionUpdate, named_user: bool = False) -> Iterator[None]:
+    """A ``wizard.gate`` span around a request that changes a gate, with the refusal if any.
+
+    The request is named after the gate change only when it named its user, like
+    every other request (``session_belongs_to_requester``)."""
     changes = {
         key: (session.gate_statuses.get(key, "pending"), value)
         for key, value in (payload.gate_statuses or {}).items()
@@ -1331,8 +1335,9 @@ def _gate_span(session, payload: SessionUpdate) -> Iterator[None]:
         yield
         return
     # The request's name says it sets a gate, in place of the route's own name.
-    step = telemetry.gate_step(changes)
-    telemetry.record_on_request({telemetry.STEP: step})
+    step = telemetry.gate_step(changes) if named_user else None
+    if step is not None:
+        telemetry.record_on_request({telemetry.STEP: step})
     # A refused approval is an answer, not a failure of the API: no error status.
     with telemetry.tracer.start_as_current_span(
         "wizard.gate", record_exception=False, set_status_on_exception=False
