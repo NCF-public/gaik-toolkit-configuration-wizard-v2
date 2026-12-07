@@ -116,6 +116,8 @@ export async function openAgentChatStream(
   id: string,
   message: string,
   locale?: string,
+  /** Files attached to the message, by the names the upload gave them. */
+  attachments: string[] = [],
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   // A session's first message starts with the app's own lines (lib/chat-background.ts).
@@ -135,6 +137,7 @@ export async function openAgentChatStream(
       message,
       ...(locale ? { locale } : {}),
       ...(written && written !== message ? { written } : {}),
+      ...(attachments.length ? { attachments } : {}),
     }),
     cache: "no-store",
   });
@@ -610,6 +613,25 @@ export async function apiUploadPocInput(id: string, form: FormData): Promise<Res
     body: form,
     cache: "no-store",
   });
+}
+
+/** A file for the next chat message (wizard_api `chat_attachments`). */
+export async function apiUploadAttachment(id: string, form: FormData): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    method: "POST",
+    headers: await outgoingHeaders(),
+    body: form,
+    cache: "no-store",
+  });
+}
+
+export async function apiDeleteAttachment(id: string, name: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(
+    `${base}/sessions/${encodeURIComponent(id)}/attachments/${encodeURIComponent(name)}`,
+    { method: "DELETE", headers: await outgoingHeaders(), cache: "no-store" },
+  );
 }
 
 export async function apiDeletePocInput(id: string, name: string): Promise<Response> {

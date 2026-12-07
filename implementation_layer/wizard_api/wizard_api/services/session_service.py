@@ -818,8 +818,12 @@ def append_messages(
     *,
     stopped: dict | None = None,
     from_client: bool = False,
+    attachments: list[str] | None = None,
 ) -> WizardSession:
     """Store one exchange. ``stopped`` marks a reply the user stopped.
+
+    ``attachments`` names the files the user attached to the message
+    (``chat_attachments``), so a reload shows them under it.
 
     ``from_client``: the reply was written by a caller of the API, not by the
     agent. It is marked so (``fromClient``), and a restored transcript gives it
@@ -833,14 +837,15 @@ def append_messages(
     metadata = dict(session.session_metadata)
     messages = list(metadata.get("messages") or [])
     ts = datetime.now(UTC).isoformat()
-    messages.append(
-        {
-            "id": f"msg_{uuid.uuid4().hex[:8]}",
-            "role": "user",
-            "content": user_content,
-            "createdAt": ts,
-        }
-    )
+    asked = {
+        "id": f"msg_{uuid.uuid4().hex[:8]}",
+        "role": "user",
+        "content": user_content,
+        "createdAt": ts,
+    }
+    if attachments:
+        asked["attachments"] = list(attachments)
+    messages.append(asked)
     reply = {
         "id": f"msg_{uuid.uuid4().hex[:8]}",
         "role": "assistant",

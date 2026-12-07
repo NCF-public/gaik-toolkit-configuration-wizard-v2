@@ -78,6 +78,7 @@ export function ComposerCard({
   readOnly = false,
   large = false,
   tools,
+  leading,
   sendLabel,
   sendDisabled = false,
   sendBusy = false,
@@ -99,6 +100,9 @@ export function ComposerCard({
   large?: boolean;
   /** What sits at the start of the tools row. */
   tools?: ReactNode;
+  /** A control before the text (attaching a file): at the start of the tools
+   *  row when there is one, else beside the field. */
+  leading?: ReactNode;
   sendLabel: string;
   sendDisabled?: boolean;
   /** The message is on its way: the button turns. */
@@ -167,6 +171,7 @@ export function ComposerCard({
         large ? "p-2 shadow-md" : "p-1.5 shadow-sm"
       }`}
     >
+      {!tools && leading}
       <textarea
         ref={fieldRef}
         id={fieldId}
@@ -193,7 +198,10 @@ export function ComposerCard({
       {tools ? (
         <div className="flex min-h-9 items-center gap-2 pl-0.5 pt-1">
           {/* A container: a tool gives up its label for its icon when the row is narrow. */}
-          <div className="@container flex min-w-0 flex-1 items-center gap-2">{tools}</div>
+          <div className="@container flex min-w-0 flex-1 items-center gap-2">
+            {leading}
+            {tools}
+          </div>
           {send}
         </div>
       ) : (

@@ -1,0 +1,98 @@
+/**
+ * Files attached to a chat message (wizard_api `chat_attachments`).
+ *
+ * The api keeps them in the session's own folder, apart from the package, and
+ * tells the agent of the ones a message names. These are its limits, said
+ * here so the chat can refuse a file before it is sent, and the words for a
+ * refusal in the page's language.
+ */
+
+import type { CaseStrings } from "@/lib/case-strings";
+import { caseErrorText, type AcceptedInput } from "@/lib/case-error";
+
+/** wizard_api `chat_attachments.MAX_BYTES`, `MAX_PER_MESSAGE`, `MAX_FILES`. */
+export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
+export const MAX_ATTACHMENTS_PER_SESSION = 30;
+
+/** The types the agent can read (wizard_api `chat_attachments.KINDS`). */
+export const CHAT_ATTACHMENT_TYPES: AcceptedInput[] = [
+  { kind: "pdf", label: "PDF", extensions: [".pdf"] },
+  { kind: "docx", label: "Word (DOCX)", extensions: [".docx"] },
+  { kind: "xlsx", label: "Excel (XLSX)", extensions: [".xlsx"] },
+  { kind: "png", label: "PNG", extensions: [".png"] },
+  { kind: "jpeg", label: "JPEG", extensions: [".jpg", ".jpeg"] },
+  { kind: "gif", label: "GIF", extensions: [".gif"] },
+  { kind: "webp", label: "WebP", extensions: [".webp"] },
+  { kind: "txt", label: "TXT", extensions: [".txt"] },
+  { kind: "md", label: "MD", extensions: [".md", ".markdown"] },
+  { kind: "csv", label: "CSV", extensions: [".csv"] },
+  { kind: "json", label: "JSON", extensions: [".json"] },
+];
+
+/** The file picker's `accept`. */
+export const CHAT_ATTACHMENT_ACCEPT = CHAT_ATTACHMENT_TYPES.flatMap((t) => t.extensions).join(",");
+
+export type ChatAttachLabels = {
+  /** The paperclip button. */
+  attach: string;
+  /** "Poista liite": the chip's remove button, followed by the file's name. */
+  remove: string;
+  /** Read out while a file is on its way. */
+  uploading: string;
+  /** What is sent when the user attached files and wrote nothing. */
+  onlyFiles: string;
+  /** Shown once under the chips: what not to attach. */
+  reminder: string;
+  /** "Viestiin voi liittää enintään {n} tiedostoa." */
+  perMessage: string;
+  /** "Sessiossa on jo {n} liitettä. Poista ..." */
+  sessionFull: string;
+  /** The message named a file the session no longer holds. */
+  missing: string;
+  /** The upload failed for a reason the api did not name. */
+  failed: string;
+  /** "Tiedosto on liian suuri. Enimmäiskoko on {mb} Mt." */
+  tooLarge: string;
+};
+
+/** Null when the file may be sent; else why not, in the page's language. */
+export function attachmentSizeProblem(size: number, s: CaseStrings): string | null {
+  if (size <= MAX_ATTACHMENT_BYTES) return null;
+  return s.errors.tooLarge.replace("{mb}", String(MAX_ATTACHMENT_BYTES / (1024 * 1024)));
+}
+
+/** Whether the file's name is one of the types the agent can read. */
+export function attachmentTypeAccepted(name: string): boolean {
+  const lower = name.toLowerCase();
+  return CHAT_ATTACHMENT_TYPES.some((t) => t.extensions.some((ext) => lower.endsWith(ext)));
+}
+
+/**
+ * Why the api refused an attachment, in the page's language: the refusals a
+ * file meets as a case input are worded as they are there; the size and the
+ * session's limit are the chat's own.
+ */
+export function attachmentRefusalText(
+  status: number,
+  body: unknown,
+  s: CaseStrings,
+  labels: Pick<ChatAttachLabels, "sessionFull" | "failed">,
+): string {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  const fields = detail && typeof detail === "object" ? (detail as { error?: unknown; reason?: unknown }) : {};
+  if (status === 413 || fields.error === "input_too_large") {
+    return s.errors.tooLarge.replace("{mb}", String(MAX_ATTACHMENT_BYTES / (1024 * 1024)));
+  }
+  if (fields.reason === "attachment_limit") {
+    return labels.sessionFull.replace("{n}", String(MAX_ATTACHMENTS_PER_SESSION));
+  }
+  if (
+    fields.error === "input_type_not_accepted" ||
+    fields.error === "input_unsafe" ||
+    fields.error === "scanner_unavailable"
+  ) {
+    return caseErrorText(status, body, s, labels.failed, CHAT_ATTACHMENT_TYPES);
+  }
+  return labels.failed;
+}

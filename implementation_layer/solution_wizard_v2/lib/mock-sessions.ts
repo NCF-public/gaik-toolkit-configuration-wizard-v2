@@ -105,6 +105,8 @@ export type ChatMessage = {
   stopped?: boolean;
   /** The note the stored text of a stopped reply ends with ("(Pysäytetty)"). */
   stoppedNote?: string;
+  /** Files the user attached to the message (lib/chat-attachments), by name. */
+  attachments?: string[];
 };
 
 export type SessionRecordingState = "stored" | "not_stored" | "not_asked";

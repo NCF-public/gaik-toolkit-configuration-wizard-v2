@@ -31,6 +31,8 @@ export type AuditEvent =
   | "poc.input.upload"
   | "poc.input.sample"
   | "poc.input.delete"
+  | "chat.attachment.upload"
+  | "chat.attachment.delete"
   | "case.create"
   | "case.delete"
   | "case.input.upload"

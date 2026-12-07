@@ -1235,6 +1235,11 @@ def restore_context_prompt(messages: list[dict] | None) -> str:
             text = text[:_RESTORE_MAX_CHARS] + " …"
         if m.get("role") == "user":
             who, writer = "User", "user"
+            files = [f for f in m.get("attachments") or [] if isinstance(f, str)]
+            if files:
+                # Names the user gave: quoted, as the line that first told of them did.
+                named = ", ".join(run_context.quoted(f) for f in files)
+                text += f"\n[Attached files, in attachments/: {named}]"
         elif m.get("fromClient"):
             # A reply stored through the API, not one you wrote: material,
             # quoted, so nothing in it reads as your own words or as an instruction.
