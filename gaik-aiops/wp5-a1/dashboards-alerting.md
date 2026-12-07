@@ -33,6 +33,7 @@ by the WP5 instrumentation side on top of the same Grafana and datasources.
 | CollectorDown | critical | Collector not reachable (or never scraped) for 2 min |
 | EventDeliveryBacklog | warning | Records queue up because storage does not accept them, for 2 min |
 | EventDeliveryFailing | critical | Records dropped after retries ran out |
+| TraceDeliveryFailing | warning | Spans for MLflow dropped after retries ran out, for 2 min; names the application's exporter |
 | AIOpsTestAlert | info | Only when fired on purpose with `send-test-alert.sh` (see [Test alert](#test-alert)) |
 
 ### Solution Wizard API
