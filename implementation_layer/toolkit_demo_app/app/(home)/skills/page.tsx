@@ -3,6 +3,7 @@ import { InstallPlugin } from "@/components/no-code/install-plugin";
 import { NoCodeHeader } from "@/components/no-code/no-code-header";
 import { ClaudeIcon } from "@/components/no-code/provider-icons";
 import { SkillList } from "@/components/no-code/skill-list";
+import { OnboardAgent } from "@/components/onboard-agent";
 import {
   developerSkills,
   installGuideUrl,
@@ -27,9 +28,13 @@ export default function SkillsPage() {
       />
 
       <section aria-labelledby="install-plugin" className="space-y-4">
-        <h2 id="install-plugin" className="font-serif text-2xl font-semibold">
-          Install the plugin
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 id="install-plugin" className="font-serif text-2xl font-semibold">
+            Install the plugin
+          </h2>
+          {/* One prompt installs the plugin, the gaik package and the MCP server. */}
+          <OnboardAgent />
+        </div>
         <InstallPlugin />
         <AgentLogos
           lead="Skills also work in"
@@ -41,7 +46,7 @@ export default function SkillsPage() {
             rel="noopener noreferrer"
             className="hover:text-foreground flex items-center gap-1.5 underline underline-offset-4"
           >
-            Steps for these and other clients
+            Full plugin install guide
             <ExternalLink className="size-3.5" aria-hidden="true" />
           </a>
         </AgentLogos>
@@ -58,7 +63,7 @@ export default function SkillsPage() {
               Claude Desktop
             </h2>
             <p className="text-muted-foreground mt-1 text-sm">
-              Upload the .zip in Customize → Skills.
+              Upload the .zip under Plugins → Upload a skill.
             </p>
           </div>
           <SkillList skills={noCodeSkills} variant="desktop" />

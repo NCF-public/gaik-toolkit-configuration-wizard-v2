@@ -50,6 +50,7 @@ import {
   REPORT_UPLOAD_MAX_MB,
   totalFileBytes,
 } from "@/lib/report-writer/upload-limit";
+import { UploadReminder } from "@/components/upload-reminder";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -92,7 +93,8 @@ const DEFAULT_SECTIONS: SectionRow[] = [
 
 const DEFAULT_OPTIONS: ReportOptions = {
   parserChoice: "auto",
-  transcriptionModel: "gpt-4o-transcribe",
+  // Empty runs the server's transcription model.
+  transcriptionModel: "",
   language: "",
   enhancedTranscript: false,
   diarization: false,
@@ -108,7 +110,8 @@ const DEFAULT_OPTIONS: ReportOptions = {
   curate: true,
   polish: true,
   strictReview: true,
-  reviewModel: "gpt-5.5-deployment",
+  // Empty: the reviewer runs on the writer's model, one a signed-in user may run.
+  reviewModel: "",
   reportLanguage: "English",
   includeSourceRefs: false,
   outputDocx: true,
@@ -317,6 +320,7 @@ function MultiFileUpload({
           onChange={(e) => addFiles(Array.from(e.target.files || []))}
         />
       </div>
+      <UploadReminder />
       {files.length > 0 && (
         <ul className="space-y-1">
           {files.map((f, i) => (
@@ -661,7 +665,7 @@ export default function ReportWriterPage() {
         />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* ── LEFT COLUMN ── */}
         <div className="space-y-5">
           {/* Use Case */}

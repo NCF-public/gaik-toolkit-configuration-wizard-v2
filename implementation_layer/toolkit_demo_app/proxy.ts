@@ -2,12 +2,15 @@ import {
   SIGNED_IN_HEADER,
   USER_HEADER,
   namesItsUser,
+  WIZARD_OWN_KEY_HEADER,
+  WIZARD_UNLIMITED_HEADER,
   WIZARD_USER_HEADER,
   accessRefusal,
   handsOutStorageLink,
   isStateChanging,
   isWizardApiPath,
   needsApprovedUser,
+  wizardOwnKey,
   wizardRefusal,
   writesSharedData,
 } from "@/lib/api-access";
@@ -29,10 +32,15 @@ import {
 } from "@/lib/model-tier";
 import { verifyAdminSessionValue } from "@/lib/admin/session";
 import { isAnalyticsPath } from "@/lib/analytics-path";
+import {
+  BackendTimeout,
+  fetchBackend,
+  noAnswerMessage,
+} from "@/lib/backend-fetch";
 import { backendTarget, isApiPath } from "@/lib/backend-target";
 import { routedPath } from "@/lib/request-path";
 import { clientIp } from "@/lib/client-ip";
-import { checkRateLimit, ratelimit } from "@/lib/rate-limit";
+import { checkRequestLimits } from "@/lib/rate-limit";
 import {
   type AccessState,
   getAccessState,
@@ -40,8 +48,15 @@ import {
   withSessionCookies,
 } from "@/lib/supabase/proxy";
 import { takeTrialRun } from "@/lib/trial";
-import { recordWizardUse, wizardUseKind } from "@/lib/wizard-usage";
+import { hasNoWizardLimit, wizardMessageRefusal } from "@/lib/wizard-limit";
+import {
+  recordWizardCost,
+  recordWizardUse,
+  tapWizardCost,
+  wizardUseKind,
+} from "@/lib/wizard-usage";
 import { attachCsp, isPagePath, setCsp } from "@/lib/csp";
+import { maintenanceGate, maintenanceSettings } from "@/lib/maintenance";
 import {
   type BodyLimit,
   bodyLimitFor,
@@ -97,6 +112,19 @@ async function route(request: NextRequest): Promise<NextResponse> {
     return NextResponse.next({ request: { headers } });
   }
 
+  // Maintenance mode (lib/maintenance.ts), before every other check, so it
+  // covers the routes that forward their requests themselves as well. An admin
+  // session still gets in, to check the demo before it opens.
+  const maintenance = maintenanceSettings();
+  if (maintenance.state === "on") {
+    const closed = maintenanceGate(
+      pathname,
+      verifyAdminSessionValue(request.cookies.get(ADMIN_COOKIE_NAME)?.value),
+      maintenance,
+    );
+    if (closed) return closed;
+  }
+
   // Read at most once per request, by the API gates. Reading it can refresh the
   // session, and every response below carries the new cookies.
   let access: AccessState | undefined;
@@ -119,16 +147,18 @@ async function route(request: NextRequest): Promise<NextResponse> {
     // Rate limit requests that change state (heavy processing, deletes). While
     // the configured Redis does not answer, the limiter refuses them (503).
     if (isStateChanging(request.method)) {
-      const limited = await checkRateLimit(
-        ratelimit,
+      const limited = await checkRequestLimits(
         clientIp(request.headers),
+        async () => (await accessState()).userId,
         "Liian monta pyyntöä. Yritä hetken päästä uudelleen.",
         "[rate-limit]",
       );
       if (limited) {
-        return NextResponse.json(
-          { error: limited.error },
-          { status: limited.status, headers: limited.headers },
+        return reply(
+          NextResponse.json(
+            { error: limited.error },
+            { status: limited.status, headers: limited.headers },
+          ),
         );
       }
     }
@@ -142,7 +172,7 @@ async function route(request: NextRequest): Promise<NextResponse> {
       declaresMoreThan(request, bodyLimit.maxBytes)
     ) {
       await request.body?.cancel().catch(() => {});
-      return tooLarge(bodyLimit);
+      return reply(tooLarge(bodyLimit));
     }
 
     // The first Solution Wizard has a gate of its own on top of the one below,
@@ -191,12 +221,14 @@ async function route(request: NextRequest): Promise<NextResponse> {
       supportsModelSettings(pathname, request.method);
     if (needsApprovedUser(request.method)) {
       const state = await accessState();
-      // Starting Aitta's idle models is no demo run, and neither is ending a
-      // wizard session: they spend no trial run.
+      // Starting Aitta's idle models is no demo run, and neither is a DELETE,
+      // which clears the user's own data (a RAG collection, a Tabular Agent
+      // session, a wizard session): they spend no trial run and still work
+      // after the trial has ended. The API checks ownership; shared data needs
+      // the admin session below.
       const noTrialRun =
         pathname === "/api/model-settings/aitta/warm" ||
-        (request.method === "DELETE" &&
-          pathname.startsWith("/api/wizard/end/"));
+        request.method === "DELETE";
       const sharedData = writesSharedData(request.method, pathname);
       const refusal = await accessRefusal(state, takeTrialRun, {
         ownModelKey,
@@ -213,6 +245,46 @@ async function route(request: NextRequest): Promise<NextResponse> {
         console.warn(
           `[api-gate] ${refusal.status} ${request.method} ${pathname} loggedIn=${state.loggedIn} approved=${state.approved} pending=${state.pending}`,
         );
+        return reply(
+          NextResponse.json(
+            { error: refusal.error },
+            { status: refusal.status },
+          ),
+        );
+      }
+    }
+
+    // The user's own Anthropic key for the first wizard. One in any other form
+    // is refused here; the API checks a well-formed one with Anthropic.
+    const rawOwnKey = wizardApi
+      ? request.headers.get(WIZARD_OWN_KEY_HEADER)
+      : null;
+    const ownWizardKey = wizardOwnKey(rawOwnKey);
+    if (rawOwnKey?.trim() && !ownWizardKey) {
+      return reply(
+        NextResponse.json(
+          { error: "That is not an Anthropic API key." },
+          { status: 400 },
+        ),
+      );
+    }
+
+    // A message to the first wizard also counts against its user's day
+    // (lib/wizard-limit.ts), once every gate above let it through. Not the admin
+    // account's, and not one on the user's own key: the API takes that only for
+    // a session that runs on the same key.
+    if (
+      wizardApi &&
+      !ownWizardKey &&
+      wizardUseKind(request.method, pathname) === "message"
+    ) {
+      const { userId, email } = await accessState();
+      const refusal =
+        userId && !hasNoWizardLimit(email)
+          ? await wizardMessageRefusal(userId)
+          : null;
+      if (refusal) {
+        console.warn(`[wizard-limit] ${refusal.status}`);
         return reply(
           NextResponse.json(
             { error: refusal.error },
@@ -264,8 +336,10 @@ async function route(request: NextRequest): Promise<NextResponse> {
     // user from this header, which only the proxy sets: the headers sent to the
     // backend are built here, not copied from the browser's request.
     if (wizardApi) {
-      const { userId } = await accessState();
+      const { userId, email } = await accessState();
       if (userId) headers.set(WIZARD_USER_HEADER, userId);
+      if (hasNoWizardLimit(email)) headers.set(WIZARD_UNLIMITED_HEADER, "1");
+      if (ownWizardKey) headers.set(WIZARD_OWN_KEY_HEADER, ownWizardKey);
     }
     // A generated result (PDF, subtitles, tabular session) belongs to the user
     // whose run made it; the API serves it only to the same user. Set on every
@@ -307,8 +381,14 @@ async function route(request: NextRequest): Promise<NextResponse> {
       backendPath === "/model-settings/server" ||
       backendPath === "/extract-vision/models"
     ) {
-      const { email } = await accessState();
-      if (isModelStaff(email, request.cookies.get(ADMIN_COOKIE_NAME)?.value))
+      const { email, approved } = await accessState();
+      if (
+        isModelStaff(
+          email,
+          request.cookies.get(ADMIN_COOKIE_NAME)?.value,
+          approved,
+        )
+      )
         headers.set(MODEL_TIER_HEADER, "staff");
     }
 
@@ -323,7 +403,9 @@ async function route(request: NextRequest): Promise<NextResponse> {
         headers.set("content-length", body.byteLength.toString());
       }
 
-      const response = await fetch(targetUrl, {
+      // A run on a slow model can take minutes before it answers at all
+      // (lib/backend-fetch.ts says how long the proxy waits).
+      const response = await fetchBackend(targetUrl, {
         method: request.method,
         headers,
         body,
@@ -343,8 +425,18 @@ async function route(request: NextRequest): Promise<NextResponse> {
 
       // For SSE streaming responses, pass through directly
       if (response.headers.get("content-type")?.includes("text/event-stream")) {
+        // A wizard reply also says what it cost; kept for /admin.
+        const { userId } =
+          wizardUse === "message" ? await accessState() : { userId: null };
+        const stream =
+          userId && response.body
+            ? tapWizardCost(
+                response.body,
+                (usd) => void recordWizardCost(userId, usd),
+              )
+            : response.body;
         return reply(
-          new NextResponse(response.body, {
+          new NextResponse(stream, {
             status: response.status,
             statusText: response.statusText,
             headers: {
@@ -366,6 +458,22 @@ async function route(request: NextRequest): Promise<NextResponse> {
         }),
       );
     } catch (error) {
+      if (error instanceof BackendTimeout) {
+        // The API may still finish the run; the page is told to stop waiting.
+        console.warn(
+          `[proxy] 504 ${request.method} ${pathname}: no answer after ${Math.round(error.waitedMs / 1000)} s`,
+        );
+        const message = noAnswerMessage(
+          headers.get(SERVER_MODEL_HEADER),
+          error.waitedMs,
+        );
+        return reply(
+          NextResponse.json(
+            { error: message, detail: message },
+            { status: 504 },
+          ),
+        );
+      }
       // The reason names the backend's address; it goes to the log, not the page.
       const id = crypto.randomUUID().slice(0, 12);
       console.error(`[proxy] error id ${id}: backend request failed:`, error);

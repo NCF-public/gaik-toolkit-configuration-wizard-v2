@@ -7,11 +7,19 @@ from fastapi.concurrency import run_in_threadpool
 
 try:
     from utils.config import get_api_config
-    from utils.model_allow_list import chat_models, offered_to, transcription_models
+    from utils.model_allow_list import (
+        chat_models,
+        offered_to,
+        transcription_models,
+    )
     from utils.model_settings import request_model_settings
 except ImportError:
     from api.utils.config import get_api_config
-    from api.utils.model_allow_list import chat_models, offered_to, transcription_models
+    from api.utils.model_allow_list import (
+        chat_models,
+        offered_to,
+        transcription_models,
+    )
     from api.utils.model_settings import request_model_settings
 
 try:
