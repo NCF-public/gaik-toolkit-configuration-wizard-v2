@@ -157,6 +157,22 @@ export function isCredentialName(name: string): boolean {
   return upper.split("_").some((part) => part !== "" && CREDENTIAL_WORDS.some((word) => part.endsWith(word)));
 }
 
+// A part of a name ending in one of these names a setting that is no secret:
+// AZURE_OPENAI_ENDPOINT, OPENAI_MODEL, AZURE_API_VERSION, GOOGLE_CLOUD_LOCATION.
+const PLAIN_WORDS = ["ENDPOINT", "MODEL", "DEPLOYMENT", "VERSION", "LOCATION", "REGION", "PROJECT"];
+
+/**
+ * A setting that may be typed in the clear. Only names known to hold no secret
+ * are: a name a blueprint gives (`DATABASE_URL`, `SMTP_PASS`, `SAS_URL`) can
+ * carry one under any wording, so anything else is masked.
+ */
+export function isPlainSetting(name: string): boolean {
+  if (isCredentialName(name)) return false;
+  const upper = name.toUpperCase();
+  if (upper === "BASE_URL" || upper.endsWith("_BASE_URL")) return true;
+  return upper.split("_").some((part) => part !== "" && PLAIN_WORDS.some((word) => part.endsWith(word)));
+}
+
 /** A value that is plainly no key: empty, `<your key>`, `your-key-here`, `xxxx`. */
 function isPlaceholder(value: string): boolean {
   const v = value.trim();

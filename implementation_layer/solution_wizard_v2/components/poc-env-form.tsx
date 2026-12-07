@@ -5,7 +5,7 @@ import { Icon } from "@/components/icons";
 import type { Dict } from "@/lib/i18n";
 import {
   ENV_NAME_RE,
-  isCredentialName,
+  isPlainSetting,
   keyPages,
   type EnvLayout,
   type EnvSection,
@@ -26,9 +26,9 @@ import {
  * Nothing typed here leaves the page: the parent keeps the values in React
  * state, writes them into the downloaded zip in the browser (lib/zip-env) and
  * drops them when the PoC tab is left. No input has a name, so no form post
- * or password manager picks them up, and autocomplete is off. A credential is
- * masked until shown; a model name or an endpoint is typed in the clear, and a
- * variable the user adds is masked, since its name says nothing for sure.
+ * or password manager picks them up, and autocomplete is off. A value is masked
+ * until shown unless its name is a plain setting (a model name, an endpoint):
+ * a name a blueprint or the user gives can hold a secret under any wording.
  */
 export function PocEnvForm({
   layout,
@@ -129,7 +129,7 @@ export function PocEnvForm({
                 variable.name,
                 variable.example,
                 (v) => onValue(variable.name, v),
-                isCredentialName(variable.name),
+                !isPlainSetting(variable.name),
               )}
             </li>
           );

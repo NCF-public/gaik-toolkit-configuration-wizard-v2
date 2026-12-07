@@ -1562,12 +1562,12 @@ def _start_here(variables: dict[str, Any], with_page: bool) -> str:
     """
     if with_page:
         finish = (
-            "then start the test page with `python app.py` and tell me the address to "
+            "start the test page with `python app.py` and tell me the address to "
             "open in my browser."
         )
     else:
         finish = (
-            "then put my input files in a folder named sample_input next to run_poc.py "
+            "put my input files in a folder named sample_input next to run_poc.py "
             "(ask me for them), run `python run_poc.py` and tell me where the results are."
         )
     rows = [
@@ -1587,9 +1587,10 @@ def _start_here(variables: dict[str, Any], with_page: bool) -> str:
         "or Cursor, and give it this message:\n\n"
         "> Find the folder that holds README.md and config.yaml (`poc/` in the downloaded "
         "package) and start the proof of concept in it. Read README.md, create a Python "
-        "virtual environment, install requirements.txt and check that .env has the keys "
-        "config.yaml needs: ask me for any that are missing and never show their values; "
-        f"{finish}\n\n"
+        "virtual environment, install requirements.txt and check which of the keys "
+        "config.yaml needs are missing from .env: look at the names only, never read or "
+        "show a value, and do not overwrite .env. Tell me which are missing and where to "
+        f"get each; I will add them to .env myself. Then {finish}\n\n"
         "**By hand:** install [Python 3.11 or newer](https://www.python.org/downloads/), "
         'then follow "Setup" and "Running the PoC" below.\n\n'
         "**Keys** go in `.env` beside this README. The wizard's download adds the ones you "

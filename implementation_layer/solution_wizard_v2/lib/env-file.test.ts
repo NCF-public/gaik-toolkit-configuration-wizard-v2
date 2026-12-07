@@ -6,6 +6,7 @@ import {
   envLayout,
   envValue,
   hasEnvValues,
+  isPlainSetting,
   keyPages,
   layoutVariables,
   parseEnvExample,
@@ -424,5 +425,37 @@ describe("envExampleKeyValues", () => {
     ].join("\n");
 
     expect(envExampleKeyValues(text)).toEqual([]);
+  });
+});
+
+describe("isPlainSetting", () => {
+  it("types only known non-secret settings in the clear", () => {
+    for (const name of [
+      "AZURE_OPENAI_ENDPOINT",
+      "OPENAI_MODEL",
+      "AZURE_OPENAI_DEPLOYMENT",
+      "AZURE_API_VERSION",
+      "GOOGLE_CLOUD_PROJECT",
+      "GOOGLE_CLOUD_LOCATION",
+      "OPENAI_BASE_URL",
+    ]) {
+      expect(isPlainSetting(name), name).toBe(true);
+    }
+    // A blueprint's own names can hold a secret under any wording: masked.
+    for (const name of [
+      "AZURE_OPENAI_API_KEY",
+      "AITTA_TOKEN",
+      "CLIENT_SECRET",
+      "DATABASE_URL",
+      "SMTP_PASS",
+      "DB_PASSWD",
+      "API_KEYS",
+      "STORAGE_CONNECTION_STRING",
+      "SAS_URL",
+      "PROJECT_SECRET",
+      "MAX_TOKENS",
+    ]) {
+      expect(isPlainSetting(name), name).toBe(false);
+    }
   });
 });

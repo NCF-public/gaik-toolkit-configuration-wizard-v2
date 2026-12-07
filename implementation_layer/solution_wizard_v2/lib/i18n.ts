@@ -1816,9 +1816,9 @@ const fi: Dict = {
   pocAssistantLead:
     "Helpoin tapa: pura paketti, avaa kansio koodiavustajassa (Claude Code, Codex tai GitHub Copilot VS Codessa) ja anna sille tämä viesti.",
   pocAssistantMessagePage:
-    "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, että .env-tiedostossa on config.yaml:n tarvitsemat avaimet: kysy puuttuvat minulta äläkä näytä niiden arvoja. Käynnistä sitten testisivu komennolla python app.py ja kerro osoite, jonka avaan selaimessa.",
+    "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, mitkä config.yaml:n tarvitsemat avaimet .env-tiedostosta puuttuvat: katso vain nimet, älä lue tai näytä arvoja äläkä korvaa .env-tiedostoa. Kerro puuttuvat ja mistä kunkin saa; lisään ne itse .env-tiedostoon. Käynnistä sitten testisivu komennolla python app.py ja kerro osoite, jonka avaan selaimessa.",
   pocAssistantMessageRun:
-    "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, että .env-tiedostossa on config.yaml:n tarvitsemat avaimet: kysy puuttuvat minulta äläkä näytä niiden arvoja. Laita sitten syötetiedostoni run_poc.py:n viereen kansioon sample_input (kysy ne minulta), aja python run_poc.py ja kerro, mihin tulokset tallentuivat.",
+    "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, mitkä config.yaml:n tarvitsemat avaimet .env-tiedostosta puuttuvat: katso vain nimet, älä lue tai näytä arvoja äläkä korvaa .env-tiedostoa. Kerro puuttuvat ja mistä kunkin saa; lisään ne itse .env-tiedostoon. Laita sitten syötetiedostoni run_poc.py:n viereen kansioon sample_input (kysy ne minulta), aja python run_poc.py ja kerro, mihin tulokset tallentuivat.",
   pocAssistantCopy: "Kopioi viesti",
   pocAssistantCopied: "Kopioitu",
   pocAssistantSelected: "Viesti on valittuna: kopioi se näppäimillä Ctrl+C (Macissa Cmd+C).",
@@ -2930,9 +2930,9 @@ const en: Dict = {
   pocAssistantLead:
     "The easiest way: unzip the package, open the folder in a coding assistant (Claude Code, Codex or GitHub Copilot in VS Code) and give it this message.",
   pocAssistantMessagePage:
-    "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check that .env has the keys config.yaml needs: ask me for any that are missing and never show their values. Then start the test page with python app.py and tell me the address to open in my browser.",
+    "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check which of the keys config.yaml needs are missing from .env: look at the names only, never read or show a value, and do not overwrite .env. Tell me which are missing and where to get each; I will add them to .env myself. Then start the test page with python app.py and tell me the address to open in my browser.",
   pocAssistantMessageRun:
-    "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check that .env has the keys config.yaml needs: ask me for any that are missing and never show their values. Then put my input files in a folder named sample_input next to run_poc.py (ask me for them), run python run_poc.py and tell me where the results are.",
+    "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check which of the keys config.yaml needs are missing from .env: look at the names only, never read or show a value, and do not overwrite .env. Tell me which are missing and where to get each; I will add them to .env myself. Then put my input files in a folder named sample_input next to run_poc.py (ask me for them), run python run_poc.py and tell me where the results are.",
   pocAssistantCopy: "Copy message",
   pocAssistantCopied: "Copied",
   pocAssistantSelected: "The message is selected: copy it with Ctrl+C (Cmd+C on a Mac).",

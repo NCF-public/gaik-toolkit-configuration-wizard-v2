@@ -168,7 +168,8 @@ def test_readme_starts_with_a_message_for_a_coding_assistant(tmp_path):
     the keys table names where this package's own provider's keys are made."""
     start = _start_section(_load_example("document_extraction_blueprint.json"), tmp_path)
     assert "> Find the folder that holds README.md and config.yaml" in start
-    assert "never show their values" in start
+    # Only the keys' names: no value enters the assistant's context or its chat.
+    assert "never read or show a value, and do not overwrite .env" in start
     # No page in this package: the message runs the PoC on its inputs.
     assert "`python run_poc.py`" in start and "app.py" not in start
     assert "| Azure OpenAI | `AZURE_API_KEY`, `AZURE_ENDPOINT` |" in start
