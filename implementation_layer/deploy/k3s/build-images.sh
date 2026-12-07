@@ -7,12 +7,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."   # implementation_layer
 V="${1:-$(git describe --tags --always)}"
-docker build -q --target production --build-arg APP_VERSION="$V" -t "gaik/wizard-api:$V" -f wizard_api/Dockerfile .
-docker build -q -t "gaik/wizard-poc-runner:$V" deploy/poc-runner
-docker build -q -t "gaik/wizard-scanner:$V" deploy/scanner
+# The images are named under wizard.invalid/, a registry name that never resolves (.invalid is
+# reserved), so a node that lacks one fails to pull it instead of asking a public registry.
+IMG=wizard.invalid/wizard
+docker build -q --target production --build-arg APP_VERSION="$V" -t "$IMG-api:$V" -f wizard_api/Dockerfile .
+docker build -q -t "$IMG-poc-runner:$V" deploy/poc-runner
+docker build -q -t "$IMG-scanner:$V" deploy/scanner
 docker build -q --build-arg NEXT_PUBLIC_DEV_AUTH=true --build-arg NEXT_PUBLIC_APP_VERSION="$V" \
-  -t "gaik/wizard-web:$V" -f solution_wizard_v2/Dockerfile solution_wizard_v2
+  -t "$IMG-web:$V" -f solution_wizard_v2/Dockerfile solution_wizard_v2
 for i in api poc-runner scanner web; do
-  docker save "gaik/wizard-$i:$V" | sudo k3s ctr images import - >/dev/null
+  docker save "$IMG-$i:$V" | sudo k3s ctr images import - >/dev/null
 done
-echo "built and imported: gaik/wizard-{api,poc-runner,scanner,web}:$V"
+echo "built and imported: $IMG-{api,poc-runner,scanner,web}:$V"

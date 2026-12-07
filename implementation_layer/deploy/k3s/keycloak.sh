@@ -78,11 +78,15 @@ PY
   echo "Names optional, sign-in events kept 30 days."
 }
 
-ingress() {  # name host service port
+ingress() {  # name host service port; served on 443 only, never on port 80
   cat <<I | $K apply -f - >/dev/null
 apiVersion: networking.k8s.io/v1
 kind: Ingress
-metadata: {name: $1}
+metadata:
+  name: $1
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
 spec:
   rules:
     - host: $2

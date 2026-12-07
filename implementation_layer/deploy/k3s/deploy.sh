@@ -31,10 +31,17 @@ GUARDRAIL_VERSION="${BEDROCK_GUARDRAIL_VERSION:-DRAFT}"
 KC="sudo k3s kubectl"
 K="$KC -n $NS"
 
-# The OpenShift manifests name the project's internal registry; the images were imported locally.
+# The OpenShift manifests name the project's internal registry; the images were imported locally
+# under wizard.invalid/, a registry name that never resolves (build-images.sh). Every container that
+# runs one of them gets imagePullPolicy Never, so a node that lacks the image says so and pulls
+# nothing. The PoC runs' Job is made by the API without a pull policy; its image name alone keeps
+# a pull from going anywhere.
+IMG=wizard.invalid/wizard
+REG="image-registry.apps.2.rahti.csc.fi/local/$NAME-\([a-z-]*\):latest"
 render() {
   sed -e "s/PROJECT_PLACEHOLDER/local/g" -e "s/NAME_PLACEHOLDER/$NAME/g" -e "s/RETENTION_DAYS_PLACEHOLDER/90/g" \
-      -e "s#image-registry.apps.2.rahti.csc.fi/local/$NAME-\([a-z-]*\):latest#docker.io/gaik/wizard-\1:$V#g" "$1"
+      -e "s#^\( *\)image: $REG\$#\1image: $IMG-\2:$V\n\1imagePullPolicy: Never#" \
+      -e "s#$REG#$IMG-\1:$V#g" "$1"
 }
 
 $KC create namespace "$NS" --dry-run=client -o yaml | $KC apply -f - >/dev/null
@@ -53,7 +60,12 @@ fi
 
 # The PoC test runs speak the Azure OpenAI API (gaik's azure provider) and read AZURE_* from the
 # Secret gaik-demo-api-keys. Here they reach the in-cluster gateway (litellm.yaml), which calls
-# Bedrock with the node's instance role; a run holds only the gateway's key.
+# Bedrock with the node's instance role; a run holds only the gateway's key. The gateway serves the
+# one model POC_MODEL names and no other, so that key reaches that model only. It has no database,
+# so it keeps no keys of its own and no spend limit: the day's cost alarm
+# (aws/token-cost-alarm.json) and wizard-power.sh, which blocks model calls, bound the spend.
+grep -q "^      - model_name: $POC_MODEL\$" "$HERE/litellm.yaml" || {
+  echo "POC_MODEL=$POC_MODEL is not a model in litellm.yaml" >&2; exit 1; }
 $K get secret wizard-litellm >/dev/null 2>&1 || \
   $K create secret generic wizard-litellm --from-literal=master-key="sk-$(openssl rand -hex 24)" >/dev/null
 LK=$($K get secret wizard-litellm -o jsonpath='{.data.master-key}' | base64 -d)
@@ -70,7 +82,12 @@ if [ -n "$GUARDRAIL_ID" ]; then
 else
   GR=(-e "/^#GR /d")
 fi
-sed -e "s/eu-north-1/$REGION/g" "${GR[@]}" "$HERE/litellm.yaml" | $K apply -f - >/dev/null
+# Only POC_MODEL's entry of model_list is kept.
+awk -v keep="$POC_MODEL" '
+  /^      - model_name: / { inlist = 1; on = ($3 == keep) }
+  inlist && !/^      - model_name: / && !/^        / { inlist = 0 }
+  !inlist || on
+' "$HERE/litellm.yaml" | sed -e "s/eu-north-1/$REGION/g" "${GR[@]}" | $K apply -f - >/dev/null
 
 for m in pvc-sessions.yaml postgres.yaml services.yaml rbac.yaml deployment-scanner.yaml \
          deployment-api.yaml deployment-web.yaml networkpolicy-sandbox.yaml cronjob-session-retention.yaml; do
@@ -90,7 +107,7 @@ $K patch cronjob "$NAME-session-retention" --type=merge \
 BEDROCK=(HOME=/tmp CLAUDE_CODE_USE_BEDROCK=1 "AWS_REGION=$REGION"
          "ANTHROPIC_MODEL=$AGENT_MODEL" "ANTHROPIC_DEFAULT_HAIKU_MODEL=$SMALL_MODEL")
 $K set env "deploy/$NAME-api" -c "$NAME-api" "${BEDROCK[@]}" \
-   "WIZARD_POC_RUNNER_IMAGE=docker.io/gaik/wizard-poc-runner:$V" >/dev/null
+   "WIZARD_POC_RUNNER_IMAGE=$IMG-poc-runner:$V" >/dev/null
 $K set env "deploy/$NAME-api" -c agent "${BEDROCK[@]}" >/dev/null
 
 # One small node: the API pod's CPU requests (1 CPU in all for Rahti's shared nodes) would leave no room for the
@@ -103,11 +120,16 @@ $K patch deploy "$NAME-api" --type=strategic -p "{\"spec\":{\"template\":{\"spec
 $K patch deploy "$NAME-api" --type=json \
    -p '[{"op":"replace","path":"/spec/template/spec/containers/0/livenessProbe/initialDelaySeconds","value":90}]' >/dev/null
 
-# k3s serves Ingresses with Traefik on ports 80 and 443 (a self-signed certificate on 443).
+# k3s serves Ingresses with Traefik. The site is served on 443 only (Traefik's self-signed
+# certificate), so the sign-in and the session never travel unencrypted on port 80.
 cat <<I | $K apply -f - >/dev/null
 apiVersion: networking.k8s.io/v1
 kind: Ingress
-metadata: {name: $NAME-web}
+metadata:
+  name: $NAME-web
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
 spec:
   rules:
     - http:

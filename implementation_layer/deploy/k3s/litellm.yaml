@@ -1,5 +1,6 @@
 # Model gateway for the PoC test runs: Azure OpenAI-style API in, Bedrock out.
 # Credentials come from the EC2 instance role; the runs only hold the gateway key.
+# deploy.sh keeps only the model_list entry that POC_MODEL names, so that key reaches one model.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: wizard-litellm}
@@ -55,7 +56,9 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: litellm
-          image: ghcr.io/berriai/litellm:main-stable
+          # LiteLLM's non-root image (uid 65534), pinned by version and digest: this pod holds the
+          # instance role's credentials and carries every PoC model call.
+          image: ghcr.io/berriai/litellm-non_root:v1.83.14-stable@sha256:5bb1d45eefe9b8bdc8d1b34617b8112d03bfc78fc247bea62d7ebd89918c875c
           args: ["--config", "/etc/litellm/config.yaml", "--port", "4000"]
           env:
             - name: LITELLM_MASTER_KEY
@@ -63,7 +66,11 @@ spec:
             - {name: AWS_REGION, value: eu-north-1}
             - {name: LITELLM_LOCAL_MODEL_COST_MAP, value: "True"}
           ports: [{containerPort: 4000}]
-          securityContext: {allowPrivilegeEscalation: false}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
           resources:
             requests: {cpu: 100m, memory: 512Mi}
             limits: {cpu: "1", memory: 2Gi}
