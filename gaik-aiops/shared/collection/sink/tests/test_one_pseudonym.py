@@ -129,7 +129,7 @@ NAMED = (' where IsRootSpan() and span.attributes["mlflow.span%s"] == nil'
 STATUS = 'span.attributes["http.response.status_code"]'
 # What a request did, where it has no text: a name of letters, spaces and commas, and one of three words.
 # None of them copies a span's text, and none writes over text that is there.
-STEP_NAME = [
+SHOWN_REQUEST_NAME = [
     f'set(span.attributes["mlflow.spanInputs"], Concat([{SYSTEM_SAYS}", span.attributes["gaik.request.name"], "{SAID}], ""))'
     + NAMED % "Inputs",
     *(f'set(span.attributes["mlflow.spanOutputs"], {SYSTEM_SAYS}{word}{SAID})' + NAMED % "Outputs"
@@ -148,7 +148,7 @@ def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     assert _text_statements(config) == {
         "transform/text-drop": [TEXT],
         "transform/text-wizard-api": [TEXT + WIZARD_API_SPANS],
-        "transform/session": STEP_NAME,
+        "transform/session": SHOWN_REQUEST_NAME,
     }
     # The traces pipeline takes only what an entry pipeline has been through.
     assert pipelines["traces"]["receivers"] == ["forward/traces"]
