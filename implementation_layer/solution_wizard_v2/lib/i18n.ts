@@ -1117,6 +1117,7 @@ export type Dict = {
     reminder: string;
     perMessage: string;
     sessionFull: string;
+    sessionBytesFull: string;
     missing: string;
     failed: string;
     tooLarge: string;
@@ -2205,6 +2206,7 @@ const fi: Dict = {
     reminder: "Älä liitä henkilötietoja, ellei se ole tarpeen.",
     perMessage: "Viestiin voi liittää enintään {n} tiedostoa.",
     sessionFull: "Sessiossa on jo {n} liitettä, joten uusia ei voi lisätä.",
+    sessionBytesFull: "Session liitteet voivat viedä yhteensä enintään {mb} Mt, joten tätä tiedostoa ei voi lisätä.",
     missing: "Liitettä ei enää löydy. Liitä tiedosto uudelleen.",
     failed: "Tiedostoa ei saatu liitettyä. Yritä uudelleen.",
     tooLarge: "Tiedosto on liian suuri. Enimmäiskoko on {mb} Mt.",
@@ -3320,6 +3322,7 @@ const en: Dict = {
     reminder: "Do not attach personal data unless it is needed.",
     perMessage: "A message can carry at most {n} files.",
     sessionFull: "The session already holds {n} attached files, so no more can be added.",
+    sessionBytesFull: "A session's attached files can take {mb} MB in all, so this file cannot be added.",
     missing: "An attached file is no longer there. Attach it again.",
     failed: "The file could not be attached. Try again.",
     tooLarge: "The file is too large. The limit is {mb} MB.",

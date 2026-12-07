@@ -400,6 +400,19 @@ def test_a_session_holds_a_bounded_number_of_files(tmp_path, monkeypatch) -> Non
     assert refused.value.reason == "attachment_limit"
 
 
+def test_a_session_s_attachments_take_a_bounded_room_in_all(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(chat_attachments, "MAX_TOTAL_BYTES", 10)
+    chat_attachments.save(str(tmp_path), "a.txt", b"x" * 6, "txt")
+    with pytest.raises(chat_attachments.AttachmentBytesError) as refused:
+        chat_attachments.save(str(tmp_path), "b.txt", b"x" * 5, "txt")
+    assert refused.value.reason == "attachment_bytes"
+    assert not (tmp_path / "attachments" / "b.txt").exists()
+    # What still fits is taken; a full room refuses before the file is read.
+    chat_attachments.save(str(tmp_path), "c.txt", b"x" * 4, "txt")
+    with pytest.raises(chat_attachments.AttachmentBytesError):
+        chat_attachments.check_room(str(tmp_path))
+
+
 def test_a_kind_the_agent_cannot_read_is_not_kept(tmp_path) -> None:
     with pytest.raises(input_content.UnsupportedInputError):
         chat_attachments.save(str(tmp_path), "call.mp3", b"ID3", "mp3")
@@ -625,6 +638,16 @@ def test_a_full_session_refuses_a_file_before_reading_it(client, monkeypatch) ->
     res = client.post(f"/sessions/{sid}/attachments", files={"file": ("b.txt", b"b")})
     assert res.status_code == 422 and res.json()["detail"]["reason"] == "attachment_limit"
     assert read == []
+
+
+@requires_postgres
+def test_a_session_whose_attachments_fill_their_room_refuses_one_more(client, monkeypatch) -> None:
+    monkeypatch.setattr(chat_attachments, "MAX_TOTAL_BYTES", 10)
+    sid, out = _session(client)
+    chat_attachments.save(str(out), "a.txt", b"x" * 8, "txt")
+    res = client.post(f"/sessions/{sid}/attachments", files={"file": ("b.txt", b"x" * 3)})
+    assert res.status_code == 422 and res.json()["detail"]["reason"] == "attachment_bytes"
+    assert not (out / "attachments" / "b.txt").exists()
 
 
 def _remove(client, sid: str, name: str):

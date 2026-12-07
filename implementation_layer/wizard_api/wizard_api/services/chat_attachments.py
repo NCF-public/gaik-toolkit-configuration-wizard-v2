@@ -54,6 +54,10 @@ TEXT_SUFFIX = ".txt"
 MAX_BYTES = 20 * 1024 * 1024
 MAX_FILES = 30
 MAX_PER_MESSAGE = 5
+#: What a session's attached files may take in all. They sit on the volume every
+#: session shares, beside the case inputs (``WIZARD_MAX_SESSION_INPUT_MB``), and a
+#: sent one stays: 30 files at the most each could take would be 600 MB.
+MAX_TOTAL_BYTES = 100 * 1024 * 1024
 
 #: The most text kept from one Word document or workbook; the rest is left out
 #: and the text says so.
@@ -102,6 +106,12 @@ class AttachmentLimitError(poc_service.InputRejectedError):
     """The session holds as many attachments as it may (422)."""
 
     reason = "attachment_limit"
+
+
+class AttachmentBytesError(poc_service.InputRejectedError):
+    """The session's attachments would take more than MAX_TOTAL_BYTES (422)."""
+
+    reason = "attachment_bytes"
 
 
 class AttachmentNotFoundError(LookupError):
@@ -183,9 +193,21 @@ def _write_new(path: Path, data: bytes) -> None:
         out.write(data)
 
 
-def _check_room(root: Path) -> None:
-    if len(_stored(root)) >= MAX_FILES:
+def _check_room(root: Path, adding: int = 0) -> None:
+    """Refuse a file a full session cannot take: one more file, ``adding`` bytes more."""
+    stored = _stored(root)
+    if len(stored) >= MAX_FILES:
         raise AttachmentLimitError(f"a session can hold {MAX_FILES} attached files")
+    held = 0
+    for path in stored:
+        try:
+            held += path.stat().st_size
+        except FileNotFoundError:
+            continue
+    if held + max(adding, 1) > MAX_TOTAL_BYTES:
+        raise AttachmentBytesError(
+            f"a session's attached files can take {MAX_TOTAL_BYTES // (1024 * 1024)} MB in all"
+        )
 
 
 def check_room(output_dir: str) -> None:
@@ -203,13 +225,13 @@ def save(output_dir: str, filename: str, data: bytes, kind: str) -> str:
     name = _fit(poc_service.safe_input_name(filename).translate(_PLAIN))
     root = folder(output_dir)
     # A full session says so before a document is read for its text.
-    _check_room(root)
+    _check_room(root, len(data))
     text = extract_text(kind, data) if kind in EXTRACTED else None
     with _lock:
         if root.is_symlink():
             raise poc_service.InputRejectedError("the attachments folder is not usable")
         root.mkdir(parents=True, exist_ok=True)
-        _check_room(root)
+        _check_room(root, len(data))
         name = _free_name(root, name)
         written: Path | None = None
         if text is not None:

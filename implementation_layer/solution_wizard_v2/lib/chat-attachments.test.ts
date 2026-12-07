@@ -14,6 +14,7 @@ import {
 const fi = CASE_STRINGS.fi;
 const labels = {
   sessionFull: "Sessiossa on jo {n} liitettä.",
+  sessionBytesFull: "Liitteet voivat viedä enintään {mb} Mt.",
   failed: "Liitettä ei saatu lähetettyä.",
   unreadable: "Tiedostoa ei voitu lukea.",
 };
@@ -80,6 +81,9 @@ describe("chat attachments", () => {
     expect(
       attachmentRefusalText(422, refusal("input_rejected", "a session can hold 30", "attachment_limit"), fi, labels),
     ).toBe("Sessiossa on jo 30 liitettä.");
+    expect(
+      attachmentRefusalText(422, refusal("input_rejected", "can take 100 MB in all", "attachment_bytes"), fi, labels),
+    ).toBe("Liitteet voivat viedä enintään 100 Mt.");
   });
 
   it("tells a document it could not read from one the malware check refused", () => {

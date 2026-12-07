@@ -10,10 +10,11 @@
 import type { CaseStrings } from "@/lib/case-strings";
 import { caseErrorText, type AcceptedInput } from "@/lib/case-error";
 
-/** wizard_api `chat_attachments.MAX_BYTES`, `MAX_PER_MESSAGE`, `MAX_FILES`. */
+/** wizard_api `chat_attachments.MAX_BYTES`, `MAX_PER_MESSAGE`, `MAX_FILES`, `MAX_TOTAL_BYTES`. */
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
 export const MAX_ATTACHMENTS_PER_SESSION = 30;
+export const MAX_ATTACHMENT_TOTAL_BYTES = 100 * 1024 * 1024;
 
 /** The types the agent can read (wizard_api `chat_attachments.KINDS`). */
 export const CHAT_ATTACHMENT_TYPES: AcceptedInput[] = [
@@ -48,6 +49,8 @@ export type ChatAttachLabels = {
   perMessage: string;
   /** "Sessiossa on jo {n} liitettä. Poista ..." */
   sessionFull: string;
+  /** The session's attachments would take more than {mb} MB in all. */
+  sessionBytesFull: string;
   /** The message named a file the session no longer holds. */
   missing: string;
   /** The upload failed for a reason the api did not name. */
@@ -104,7 +107,7 @@ export function attachmentRefusalText(
   status: number,
   body: unknown,
   s: CaseStrings,
-  labels: Pick<ChatAttachLabels, "sessionFull" | "failed" | "unreadable">,
+  labels: Pick<ChatAttachLabels, "sessionFull" | "sessionBytesFull" | "failed" | "unreadable">,
 ): string {
   const detail = (body as { detail?: unknown } | null)?.detail;
   const fields = detail && typeof detail === "object" ? (detail as { error?: unknown; reason?: unknown }) : {};
@@ -113,6 +116,9 @@ export function attachmentRefusalText(
   }
   if (fields.reason === "attachment_limit") {
     return labels.sessionFull.replace("{n}", String(MAX_ATTACHMENTS_PER_SESSION));
+  }
+  if (fields.reason === "attachment_bytes") {
+    return labels.sessionBytesFull.replace("{mb}", String(MAX_ATTACHMENT_TOTAL_BYTES / (1024 * 1024)));
   }
   if (fields.error === "input_rejected" && fields.reason === "unreadable") return labels.unreadable;
   if (
