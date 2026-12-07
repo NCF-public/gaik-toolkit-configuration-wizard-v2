@@ -164,10 +164,14 @@ def _free_name(root: Path, name: str) -> str:
 
 
 def _write_new(path: Path, data: bytes) -> None:
-    """Write a file that is not there yet, never through a link left in its place."""
+    """Write a file that is not there yet, never through a link left in its place.
+
+    Readable by the api's own user alone: the agent runs as that user, and a
+    file can hold personal data.
+    """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags, 0o666), "wb") as out:
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as out:
         out.write(data)
 
 
@@ -222,9 +226,18 @@ def drafts(output_dir: str, taken: set[str]) -> list[dict[str, Any]]:
     root = folder(output_dir)
     if root.is_symlink():
         return []
-    files = [p for p in _stored(root) if p.name not in taken]
-    files.sort(key=lambda p: p.stat().st_mtime)
-    return [{"name": p.name, "kind": kind_of(p.name), "bytes": p.stat().st_size} for p in files]
+    files: list[tuple[float, str, int]] = []
+    for p in _stored(root):
+        if p.name in taken:
+            continue
+        try:
+            stat = p.stat()
+        except FileNotFoundError:
+            # Taken off in another tab while this listing ran.
+            continue
+        files.append((stat.st_mtime, p.name, stat.st_size))
+    files.sort()
+    return [{"name": name, "kind": kind_of(name), "bytes": size} for _, name, size in files]
 
 
 def remove(output_dir: str, name: str) -> bool:
@@ -241,16 +254,24 @@ def remove(output_dir: str, name: str) -> bool:
     except poc_service.InputRejectedError:
         return False
     root = folder(output_dir)
-    target = root / safe
     if safe != name or kind_of(safe) is None or root.is_symlink():
         return False
+    # The name came with a request: each path is also checked to stay in its
+    # folder as it is built, not only through the name's own check above.
+    base = os.path.normpath(root)
+    path = os.path.normpath(os.path.join(base, safe))
+    if not path.startswith(base + os.sep):
+        return False
+    target = Path(path)
     if not target.is_file() or target.is_symlink():
         return False
     target.unlink(missing_ok=True)
     # A link in the text's place goes as itself; a linked folder is left.
-    texts = root / TEXT_DIR
-    if not texts.is_symlink():
-        (texts / (safe + TEXT_SUFFIX)).unlink(missing_ok=True)
+    texts = os.path.join(base, TEXT_DIR)
+    text = os.path.normpath(os.path.join(texts, safe + TEXT_SUFFIX))
+    if not os.path.islink(texts):
+        if text.startswith(texts + os.sep):
+            Path(text).unlink(missing_ok=True)
     return True
 
 
