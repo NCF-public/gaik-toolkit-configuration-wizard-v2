@@ -3,12 +3,19 @@
 With them on, `mlflow server` starts a job runner and seven queue consumers next to its workers, for
 jobs this stack never submits: sessions are scored by the stack's own CronJob. On Rahti those eight
 processes took the container over its memory limit, and every restart left a job queue behind in the
-pod's /dev/shm until it was full. The setting test always runs.
+pod's /dev/shm until it was full. The setting test always runs; the stack test is skipped when MLflow
+is not running.
 """
 
+import json
+import urllib.error
+import urllib.request
 from pathlib import Path
 
+import pytest
 import yaml
+
+MLFLOW = "http://127.0.0.1:5000"
 
 DEPLOY = Path(__file__).resolve().parents[4] / "deploy"
 SETTING = "MLFLOW_SERVER_ENABLE_JOB_EXECUTION"
@@ -31,3 +38,24 @@ def test_server_side_jobs_are_switched_off_in_compose_and_on_kubernetes():
     # the word.
     assert _compose_environment().get(SETTING) == "false"
     assert _kubernetes_environment().get(SETTING) == "false"
+
+
+def _mlflow_up() -> bool:
+    try:
+        urllib.request.urlopen(f"{MLFLOW}/health", timeout=3)
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+@pytest.mark.skipif(not _mlflow_up(), reason="MLflow not running")
+def test_the_running_mlflow_refuses_a_job():
+    # No parameters, so a server that has jobs on answers with the missing ones (a 400) and starts
+    # nothing either.
+    job = {"job_name": "invoke_scorer", "params": {}}
+    request = urllib.request.Request(
+        f"{MLFLOW}/ajax-api/3.0/jobs/", data=json.dumps(job).encode(), headers={"Content-Type": "application/json"}
+    )
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(request, timeout=10)
+    assert "job execution feature is not enabled" in json.load(refused.value)["detail"]
