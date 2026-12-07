@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   composeEnv,
@@ -69,7 +71,8 @@ const GENERATED = `# Environment variables for Invoice extraction
 
 # --- Native Google Vertex AI ---
 # GOOGLE_PROJECT_ID=your-gcp-project-id
-# Unset: the EU multi-region first, the global endpoint as its fallback.
+# Unset: the EU multi-region, and requests stay there. A fallback location
+# (for example global) only when GOOGLE_CLOUD_LOCATION_FALLBACK names one.
 # A location set here is used as given, without a fallback.
 # GOOGLE_CLOUD_LOCATION=eu
 # GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/to/credentials.json
@@ -113,6 +116,21 @@ const CONFIG = (provider: string, stage?: string) =>
   ].join("\n");
 
 const names = (variables: { name: string }[]) => variables.map((v) => v.name);
+
+describe("the scaffolder's own .env.example", () => {
+  it("gives each Vertex AI location variable the help that is about it", () => {
+    // The form shows the comments above a variable as its help, so the guidance for
+    // the location must not sit above the fallback.
+    const shipped = readFileSync(
+      path.resolve(__dirname, "../../solution_wizard/templates/poc/_common/env.example.tmpl"),
+      "utf8",
+    );
+    const help = Object.fromEntries(parseEnvExample(shipped).map((v) => [v.name, v.help]));
+    expect(help.GOOGLE_CLOUD_LOCATION).toContain("A location set here is used as given");
+    expect(help.GOOGLE_CLOUD_LOCATION_FALLBACK).toContain("Only with GOOGLE_CLOUD_LOCATION unset");
+    expect(help.GOOGLE_CLOUD_LOCATION_FALLBACK).not.toContain("used as given");
+  });
+});
 
 describe("parseEnvExample", () => {
   it("lists each variable once, in the file's order, with the comments above it as help", () => {
@@ -175,7 +193,7 @@ describe("parseEnvSections", () => {
     expect(of("AITTA_API_KEY", "CSC Aitta")?.help).toBe("AITTA_API_TOKEN and AITTA_TOKEN are also accepted.");
     expect(of("AITTA_MODEL", "CSC Aitta")?.help).toBe("");
     expect(of("GOOGLE_CLOUD_LOCATION", "Native Google Vertex AI")?.help).toBe(
-      "Unset: the EU multi-region first, the global endpoint as its fallback. A location set here is used as given, without a fallback.",
+      "Unset: the EU multi-region, and requests stay there. A fallback location (for example global) only when GOOGLE_CLOUD_LOCATION_FALLBACK names one. A location set here is used as given, without a fallback.",
     );
     expect(of("OPENAI_API_KEY", "Explicit OpenAI-compatible endpoint")?.help).toBe(
       "Shares OPENAI_* with the OpenAI section, so one PoC cannot use both providers.",

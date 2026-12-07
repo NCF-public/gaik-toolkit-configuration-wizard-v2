@@ -1,0 +1,64 @@
+# Run: promtool test rules prometheus/tests/toolkit-dashboard-counts.test.yml
+# The Toolkit modules dashboard counts runs from the collector's span counters. Those begin again
+# from 0 when the collector restarts, and a module's series begins with its first run.
+rule_files:
+  - toolkit-dashboard-counts.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: runs are counted through a collector restart and from a module's first run
+    interval: 1m
+    input_series:
+      # Steady: a run a minute for ten hours, the collector restarted two hours before the end.
+      - series: 'traces_span_metrics_calls_total{service_name="gaik-toolkit", span_kind="SPAN_KIND_INTERNAL", gaik_module_name="Steady", status_code="STATUS_CODE_UNSET"}'
+        values: '0+1x480 0+1x120'
+      # New: begins an hour before the end with its first run, three runs in all.
+      - series: 'traces_span_metrics_calls_total{service_name="gaik-toolkit", span_kind="SPAN_KIND_INTERNAL", gaik_module_name="New", status_code="STATUS_CODE_UNSET"}'
+        values: '_x540 1 1 1 2 2 2 3x54'
+      # Quiet: ran before the view, not in it.
+      - series: 'traces_span_metrics_calls_total{service_name="gaik-toolkit", span_kind="SPAN_KIND_INTERNAL", gaik_module_name="Quiet", status_code="STATUS_CODE_UNSET"}'
+        values: '7x600'
+      # Failing: begins after the restart, 5 runs that passed and 20 that failed.
+      - series: 'traces_span_metrics_calls_total{service_name="gaik-toolkit", span_kind="SPAN_KIND_INTERNAL", gaik_module_name="Failing", status_code="STATUS_CODE_UNSET"}'
+        values: '_x480 1+1x4 5x115'
+      - series: 'traces_span_metrics_calls_total{service_name="gaik-toolkit", span_kind="SPAN_KIND_INTERNAL", gaik_module_name="Failing", status_code="STATUS_CODE_ERROR"}'
+        values: '_x480 1+1x19 20x100'
+      # A component used by itself: model calls that name no module, from their first on.
+      - series: 'traces_span_metrics_calls_total{service_name="gaik-toolkit", span_kind="SPAN_KIND_CLIENT", status_code="STATUS_CODE_UNSET"}'
+        values: '_x570 1+1x3 4x26'
+      # Another service's spans, and the toolkit's model calls, are no module runs.
+      - series: 'traces_span_metrics_calls_total{service_name="wizard-v2-api", span_kind="SPAN_KIND_INTERNAL", gaik_module_name="Steady", status_code="STATUS_CODE_UNSET"}'
+        values: '0+5x600'
+      - series: 'traces_span_metrics_calls_total{service_name="gaik-toolkit", span_kind="SPAN_KIND_CLIENT", gaik_module_name="Steady", status_code="STATUS_CODE_UNSET"}'
+        values: '0+3x600'
+
+    promql_expr_test:
+      - expr: dashboard:toolkit_runs:6h
+        eval_time: 10h
+        exp_samples:
+          # 360 runs; the one whose count the restart took is the one lost.
+          - labels: 'dashboard:toolkit_runs:6h{gaik_module_name="Steady"}'
+            value: 359
+          - labels: 'dashboard:toolkit_runs:6h{gaik_module_name="New"}'
+            value: 3
+          - labels: 'dashboard:toolkit_runs:6h{gaik_module_name="Quiet"}'
+            value: 0
+          - labels: 'dashboard:toolkit_runs:6h{gaik_module_name="Failing"}'
+            value: 25
+      - expr: dashboard:toolkit_failed_runs:6h
+        eval_time: 10h
+        exp_samples:
+          - labels: 'dashboard:toolkit_failed_runs:6h{gaik_module_name="Failing"}'
+            value: 20
+      - expr: dashboard:toolkit_calls_outside_a_module:6h
+        eval_time: 10h
+        exp_samples:
+          - labels: 'dashboard:toolkit_calls_outside_a_module:6h'
+            value: 4
+      # Five minutes after the restart the runs before it are still in the view.
+      - expr: dashboard:toolkit_runs:6h{gaik_module_name="Steady"}
+        eval_time: 8h5m
+        exp_samples:
+          - labels: 'dashboard:toolkit_runs:6h{gaik_module_name="Steady"}'
+            value: 359

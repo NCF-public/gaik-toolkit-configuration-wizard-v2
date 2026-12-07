@@ -41,8 +41,8 @@ from the model menu; see the README for the list and who may use the team-only m
 | RAG | Embeddings `text-embedding-3-large` (the bundled example index is built with it) and plain chat |
 | Video search | Embeddings `text-embedding-3-small`, 1536 dimensions, stored in pgvector. No chat |
 | Postgres agent, Table agent | Structured output. They use Azure or OpenAI directly |
-| LLM judge | Structured output. The panel uses `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-terra`. Page validation uses vision |
-| Report Writer v1 | Speech to text, vision, chat, structured review. UI defaults: `gpt-4o-transcribe`, `gpt-6-luna`, review model `gpt-5.5-deployment` |
+| LLM judge | Structured output. The panel uses `gpt-6-luna`, `gpt-6-sol`, `gpt-6.2-sol`. Page validation uses vision |
+| Report Writer v1 | Speech to text, vision, chat, structured review. UI defaults: `gpt-4o-transcribe`, `gpt-6-luna`; the writer model also reviews unless a review model is set |
 | Source normalizer | Speech to text and vision |
 | Knowledge curator / synthesis | Structured output (curator, reviewer) and plain chat (writer) |
 | Report Writer v2 | Five steps, each with its own model setting: vision, transcription, curator, writer, reviewer. All default to the server model |
@@ -197,6 +197,33 @@ on the receipt; a tip as an extra item is accepted.
 - CSC Aitta answered the scanned PDF's page image with HTTP 413 and the other receipts in
   5 to 15 minutes, one past the request timeout. The Vision Extractor therefore refuses
   an Aitta model with a message; the other demos still take one.
+
+## Slow and busy server models, tested 2026-12-02
+
+A model matrix on the deployed demo (schema generation, extraction, classification, LLM
+judge and vision on twelve server models) found two limits:
+
+- Slow models: Bun's own fetch timeout ended the proxy's wait for the API after about six
+  minutes. An Extractor run with source tracing on Gemma 4 31B on CSC Aitta answered after
+  500 s and its result was lost; a schema generation on Gemma took 387 s. The proxy now
+  waits up to 14 minutes for the answer to begin (`lib/backend-fetch.ts`, just under the
+  Route's 15), and then names the model it waited for.
+- Gemini 3.8 Flash on Vertex AI `eu`: after two answers, every call got HTTP 429
+  `RESOURCE_EXHAUSTED` ("Resource exhausted. Please try again later."), and a single call
+  more than an hour and a half later still did; later one got 504 `DEADLINE_EXCEEDED`.
+  The same model on the same project answered at once on `global`, and Gemini 4 Argon
+  and Carbon kept answering on `eu`, though Carbon too got a 429 with three calls at
+  once. The message is the one Vertex AI gives when its shared capacity runs out; an
+  exceeded project quota names its quota metric instead. So the likely cause is the
+  capacity of the `eu` multi-region, not the project's quota (the project's Quotas page
+  in the Google Cloud console confirms it).
+- Gemini stays in the EU: the demo runs it in `eu` only, with no fallback to `global`,
+  which gives no data-residency guarantee. No single EU region serves these models
+  (`europe-north1`, `europe-west1` and `europe-west4` answered 404 for all three), so
+  `eu` is the only EU location. Gemini 3.8 Flash is therefore left out of the server
+  models and the Vision Extractor's menu; Argon and Carbon stay. The demo answers a
+  provider's refusal (429, 503 or 529 from any provider) with HTTP 503 and a message
+  that names the model, also where the Classifier used to answer `unknown`.
 
 ## Models listed in the UI today
 

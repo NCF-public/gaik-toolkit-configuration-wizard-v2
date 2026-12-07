@@ -3,7 +3,8 @@
 # Secret. The collector reads this file after the shared configuration and the generated MLflow routes.
 # Maps merge, lists are replaced, so each pipeline's receiver list and the extension list are given in
 # full: the base configuration's receivers (otlp, and otlp/wizard-api, the wizard API's own way in) and
-# its extension stay, and everything from this receiver goes through the same privacy processors.
+# its extensions stay, and everything from this receiver goes through the same privacy processors. The
+# toolkit's own way in (otlp/toolkit) has a pipeline of its own in the base, which this file leaves alone.
 extensions:
   bearertokenauth/ingress:
     scheme: Bearer
@@ -20,7 +21,7 @@ receivers:
           authenticator: bearertokenauth/ingress
 
 service:
-  extensions: [bearertokenauth/wizard-api, bearertokenauth/ingress]
+  extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit, bearertokenauth/ingress]
   pipelines:
     logs:
       receivers: [otlp, otlp/wizard-api, otlp/ingress]
