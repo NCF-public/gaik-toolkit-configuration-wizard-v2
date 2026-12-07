@@ -1608,27 +1608,27 @@ def test_the_api_has_requests_for_a_session_to_name():
     assert ("POST", "/sessions/{session_id}/chat") in _session_routes()
 
 
-def test_every_request_of_a_session_has_a_step_name():
+def test_every_request_of_a_session_has_a_request_name():
     # A route added without one would be a blank row in MLflow's list of a
     # session's requests.
-    assert _session_routes() - set(telemetry.STEP_LABELS) == set()
+    assert _session_routes() - set(telemetry.REQUEST_NAMES) == set()
 
 
-def test_no_step_name_is_left_for_a_route_that_is_gone():
-    assert set(telemetry.STEP_LABELS) - _session_routes() == set()
+def test_no_request_name_is_left_for_a_route_that_is_gone():
+    assert set(telemetry.REQUEST_NAMES) - _session_routes() == set()
 
 
-def test_every_step_name_has_the_shape_the_collector_accepts():
-    # The collector shows a step's name only in this shape (transform/session in
+def test_every_request_name_has_the_shape_the_collector_accepts():
+    # The collector shows a request's name only in this shape (transform/session in
     # gaik-aiops/deploy/compose/otel-collector.yaml); any other is left out there.
     names = [
-        *telemetry.STEP_LABELS.values(),
+        *telemetry.REQUEST_NAMES.values(),
         telemetry.STEP_APPROVAL_REQUESTED,
         telemetry.STEP_APPROVED,
         telemetry.STEP_STATUS_CHANGED,
         telemetry.CHAT_WITHOUT_TEXT,
     ]
-    assert [name for name in names if not telemetry.STEP_SHAPE.fullmatch(name)] == []
+    assert [name for name in names if not telemetry.REQUEST_NAME_SHAPE.fullmatch(name)] == []
 
 
 @pytest.mark.parametrize(
@@ -1643,7 +1643,7 @@ def test_every_step_name_has_the_shape_the_collector_accepts():
     ],
 )
 def test_a_gate_change_is_named_by_whether_it_asks_for_an_approval(changes, name):
-    assert telemetry.gate_step(changes) == name
+    assert telemetry.gate_request_name(changes) == name
 
 
 def _stored_session(client, user: str = "step-user", **session) -> tuple[str, dict]:
@@ -1676,7 +1676,7 @@ def test_a_request_of_a_stored_session_is_named_by_what_it_does(client, spans):
 
 
 @requires_postgres
-def test_a_request_that_names_no_user_gets_no_step_name(client, monkeypatch, spans):
+def test_a_request_that_names_no_user_gets_no_request_name(client, monkeypatch, spans):
     # Like its session id: nobody checked whose request this is.
     monkeypatch.delenv("WIZARD_REQUIRE_USER_HEADER", raising=False)
     sid, _ = _stored_session(client)
@@ -1689,7 +1689,7 @@ def test_a_request_that_names_no_user_gets_no_step_name(client, monkeypatch, spa
 
 
 @requires_postgres
-def test_a_request_of_another_users_session_gets_no_step_name(client, spans):
+def test_a_request_of_another_users_session_gets_no_request_name(client, spans):
     sid, _ = _stored_session(client)
 
     refused = client.get(f"/sessions/{sid}", headers={"X-Wizard-User-Id": "someone-else"})

@@ -1335,9 +1335,9 @@ def _gate_span(session, payload: SessionUpdate, named_user: bool = False) -> Ite
         yield
         return
     # The request's name says it sets a gate, in place of the route's own name.
-    step = telemetry.gate_step(changes) if named_user else None
-    if step is not None:
-        telemetry.record_on_request({telemetry.STEP: step})
+    name = telemetry.gate_request_name(changes) if named_user else None
+    if name is not None:
+        telemetry.record_on_request({telemetry.REQUEST_NAME: name})
     # A refused approval is an answer, not a failure of the API: no error status.
     with telemetry.tracer.start_as_current_span(
         "wizard.gate", record_exception=False, set_status_on_exception=False
@@ -1354,8 +1354,8 @@ def _gate_span(session, payload: SessionUpdate, named_user: bool = False) -> Ite
             raise
         ops_metrics.record_gate_changes(session, changes)
     # Only now is the approval known to have gone through.
-    if step == telemetry.STEP_APPROVAL_REQUESTED:
-        telemetry.record_on_request({telemetry.STEP: telemetry.STEP_APPROVED})
+    if name == telemetry.STEP_APPROVAL_REQUESTED:
+        telemetry.record_on_request({telemetry.REQUEST_NAME: telemetry.STEP_APPROVED})
 
 
 def _gate_reopened_by_turn(db: Session, session) -> str | None:
@@ -1874,7 +1874,7 @@ async def chat(
             telemetry.record_on_request(said)
         elif requester is not None:
             # No text on this turn: its row in MLflow says so instead of being blank.
-            telemetry.record_on_request({telemetry.STEP: telemetry.CHAT_WITHOUT_TEXT})
+            telemetry.record_on_request({telemetry.REQUEST_NAME: telemetry.CHAT_WITHOUT_TEXT})
         # This request's own database session is not needed while the reply
         # streams: ending its transaction gives its connection back to the
         # pool. Before the turn's task exists, which opens a session of its own.

@@ -8,7 +8,7 @@ statuses and the session id, and never who the user is (no e-mail address, no
 answered is on a turn's spans only where the deployment switched it on and the
 session's user allowed storing under the notice that names the text
 (``text_recorded``); nothing else anyone wrote is recorded. A request's span also
-carries a fixed name of what the request did (``STEP``), chosen by its route.
+carries a fixed name of what the request did (``REQUEST_NAME``), chosen by its route.
 
 Without an endpoint ``setup()`` installs nothing and every span is a no-op, so
 tests and deployments that have not been pointed at a collector behave as before.
@@ -732,13 +732,13 @@ def record_on_request(attributes: dict) -> None:
 #: A short fixed name for what a request did ("Test file uploaded"), on the
 #: request's own span. Only a chat turn has text, so MLflow's list of a session's
 #: requests shows every other one blank; the collector shows this name there
-#: instead. Never anything a person wrote: a value is one of ``STEP_LABELS`` or of
+#: instead. Never anything a person wrote: a value is one of ``REQUEST_NAMES`` or of
 #: the constants below, chosen by the request's method and route, or by which
 #: gate status it set.
-STEP = "gaik.request.name"
-#: The shape the collector accepts as a step's name, so the shape of every name
+REQUEST_NAME = "gaik.request.name"
+#: The shape the collector accepts as a request's name, so the shape of every name
 #: here: letters, spaces and commas, at most 60 characters.
-STEP_SHAPE = re.compile(r"[A-Za-z][A-Za-z ,]{1,59}")
+REQUEST_NAME_SHAPE = re.compile(r"[A-Za-z][A-Za-z ,]{1,59}")
 #: A request that approves a gate is named for the approval it asks for, and
 #: renamed ``STEP_APPROVED`` once the approval has gone through: a refused one
 #: (Gate 3 without a successful run, 409) keeps the first name.
@@ -755,7 +755,7 @@ _RUN = _SESSION + "/runs/{run_id}"
 #: The name of each request that is made for one session, by method and route.
 #: ``tests/test_telemetry.py`` fails when a route under ``/sessions/{session_id}``
 #: has none.
-STEP_LABELS: dict[tuple[str, str], str] = {
+REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _SESSION): "Session opened",
     ("PATCH", _SESSION): "Session details saved",
     ("DELETE", _SESSION): "Session deleted",
@@ -811,15 +811,15 @@ STEP_LABELS: dict[tuple[str, str], str] = {
 }
 
 
-def name_step(method: str, route: str | None) -> None:
+def name_request(method: str, route: str | None) -> None:
     """Put the name of what this request does on its own span, by its method and
-    route template. A request with no name in ``STEP_LABELS`` gets none."""
-    label = STEP_LABELS.get((method.upper(), route or ""))
+    route template. A request with no name in ``REQUEST_NAMES`` gets none."""
+    label = REQUEST_NAMES.get((method.upper(), route or ""))
     if label is not None:
-        record_on_request({STEP: label})
+        record_on_request({REQUEST_NAME: label})
 
 
-def gate_step(changes: dict[str, tuple[str, str]]) -> str:
+def gate_request_name(changes: dict[str, tuple[str, str]]) -> str:
     """The name of a request that sets gate statuses (gate -> (before, after)),
     before it is known whether an approval among them goes through."""
     approves = any(after == "approved" for _, after in changes.values())
