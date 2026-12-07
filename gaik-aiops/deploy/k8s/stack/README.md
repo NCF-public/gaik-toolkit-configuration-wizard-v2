@@ -54,8 +54,8 @@ Always pass `--context` explicitly; never apply with whatever context happens to
   container over its memory limit, and each restart left a job queue in the pod's 64 MiB `/dev/shm`,
   which outlives the container, until it was full and the consumers failed in a loop (issue 461). A
   stack deployed before this gets it with
-  `oc set env deployment/mlflow MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`: the new pod starts with an
-  empty `/dev/shm`. Size the memory limit for the eight processes before turning the jobs on.
+  `oc -n gaik-aiops set env deployment/mlflow MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`: the new pod
+  starts with an empty `/dev/shm`. Size the memory limit for the eight processes before turning the jobs on.
 
 ## Not yet covered
 
