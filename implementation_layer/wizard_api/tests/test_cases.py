@@ -1518,8 +1518,24 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     )
     started = {}
 
-    def create_run(self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None):
-        started.update(session_id=session_id, case_id=case_id, user_id=user_id)
+    def create_run(
+        self,
+        session_id,
+        *,
+        run_id=None,
+        kind=None,
+        case_id=None,
+        user_id=None,
+        monitored=False,
+        blueprint_version=None,
+    ):
+        started.update(
+            session_id=session_id,
+            case_id=case_id,
+            user_id=user_id,
+            monitored=monitored,
+            blueprint_version=blueprint_version,
+        )
         return "run-9"
 
     monkeypatch.setattr(SandboxRunner, "create_run", create_run)
@@ -1530,6 +1546,9 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     assert res.json()["status"] == "running"
     assert started["session_id"] == sid and started["case_id"] == case["id"]
     assert started["user_id"]  # the run fetches the package as the session's owner
+    # The session was not asked whether its data may be stored: the run sends nothing.
+    assert started["monitored"] is False
+    assert started["blueprint_version"] == "1"
 
 
 @requires_postgres
@@ -1596,7 +1615,9 @@ def test_a_job_made_after_its_claim_went_stale_is_removed(client, db_session, mo
     out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
     deleted = []
 
-    def slow_create(self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None):
+    def slow_create(
+        self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None, **_monitoring
+    ):
         # Meanwhile the claim goes stale and another submit takes the case.
         case_service.release_submission(out, case_id)
         case_service.claim_submission(out, case_id)

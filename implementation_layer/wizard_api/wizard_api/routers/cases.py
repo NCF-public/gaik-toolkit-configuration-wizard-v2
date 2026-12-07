@@ -646,8 +646,14 @@ def submit_case(
     runner = sandbox_runner.SandboxRunner()
     run_id = sandbox_runner.new_run_id(str(session_id))
     try:
+        from wizard_api.routers.sessions import _run_monitoring
+
         run_id = runner.create_run(
-            str(session_id), run_id=run_id, case_id=case_id, user_id=session.user_id
+            str(session_id),
+            run_id=run_id,
+            case_id=case_id,
+            user_id=session.user_id,
+            **_run_monitoring(session),
         )
     except sandbox_runner.RunLimitError as exc:
         from wizard_api.routers.sessions import _busy
