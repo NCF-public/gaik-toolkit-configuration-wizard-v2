@@ -150,7 +150,7 @@ function parsePromptMetadata(markdown: string, fieldNames: string[]): Map<string
         const candidate = humanLabel(afterKey[1].trim());
         if (
           candidate &&
-          !/^(?:str|int|float|bool|date|decimal|list|optional|required|pakollinen|valinnainen|null|string|number)/i.test(
+          !/^(?:str|int|float|bool|date|decimal|list|optional|required|pakollinen|valinnainen|null|string|number)\b/i.test(
             candidate,
           )
         ) {

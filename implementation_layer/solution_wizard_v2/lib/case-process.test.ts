@@ -10,6 +10,7 @@ import {
   isDocument,
   isLastInput,
   isTable,
+  packageNotMade,
   parseInput,
   problemCount,
   reusablePocInputsForTask,
@@ -401,5 +402,15 @@ describe("reusablePocInputsForTask", () => {
         { name: "report.pdf", bytes: 8192, task: "T_audio" },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("packageNotMade", () => {
+  it("tells a package not made yet from one made with something to fix", () => {
+    expect(packageNotMade(["no PoC package"])).toBe(true);
+    // Test files added before the package: its folder is there, its entrypoint not.
+    expect(packageNotMade(["run_poc.py is missing", "requirements.txt is missing", "README.md is missing"])).toBe(true);
+    expect(packageNotMade(["schema.json cannot be loaded by gaik"])).toBe(false);
+    expect(packageNotMade(["README.md is missing"])).toBe(false);
   });
 });

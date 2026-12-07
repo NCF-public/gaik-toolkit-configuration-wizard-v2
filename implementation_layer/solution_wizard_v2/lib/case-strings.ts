@@ -24,6 +24,8 @@ const fi = {
   pickCase: "Valitse tapaus listasta.",
     noTask: "Tässä tapauksessa ei ole juuri nyt tehtävää ihmiselle.",
   notReady: "Testipaketti tehdään ensin sessiossa, kun ratkaisun rakenne on hyväksytty.",
+  /** A package that was made but does not pass its check yet. */
+  notReadyFix: "Testipaketissa on vielä korjattavaa sessiossa.",
   notReadyLink: "Takaisin sessioon",
   loadError: "Ratkaisun mallia ei saatu ladattua:",
   steps: "Vaiheet",
@@ -191,6 +193,7 @@ const en: CaseStrings = {
   pickCase: "Pick a case from the list.",
     noTask: "This case has no task for a person right now.",
   notReady: "The test package is made in the session first, once the solution structure is approved.",
+  notReadyFix: "The test package still has something to fix in the session.",
   notReadyLink: "Back to the session",
   loadError: "Could not load the solution's model:",
   steps: "Steps",

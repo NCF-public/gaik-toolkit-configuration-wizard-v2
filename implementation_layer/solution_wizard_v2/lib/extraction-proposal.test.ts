@@ -181,6 +181,25 @@ describe("buildReadableFields", () => {
     expect(labels[7]).toBe("Kohde / työmaa");
   });
 
+  it("keeps a label that only begins with a type word's letters", () => {
+    const fields: FieldSpec[] = [
+      { name: "strategy", type: "text", required: false, missingBehavior: "empty", rule: "" },
+      { name: "integration", type: "text", required: false, missingBehavior: "empty", rule: "" },
+      { name: "list_price", type: "number", required: false, missingBehavior: "empty", rule: "" },
+      { name: "code", type: "text", required: false, missingBehavior: "empty", rule: "" },
+    ];
+    const prompt = [
+      "- **strategy** (Strategia): Valittu strategia.",
+      "- **integration** (Integraatio): Kohdejärjestelmä.",
+      "- **list_price** (Listahinta): Hinta ennen alennusta.",
+      "- **code** (str max 20): Tunniste.",
+    ].join("\n");
+    const labels = buildReadableFields(fields, null, prompt, fiLabels).map((r) => r.label);
+    expect(labels.slice(0, 3)).toEqual(["Strategia", "Integraatio", "Listahinta"]);
+    // A note that starts with a whole type word is still no label.
+    expect(labels[3]).toBe(buildReadableFields(fields, null, "", fiLabels)[3].label);
+  });
+
   it("maps leave_empty policy to plain missing text", () => {
     expect(missingPolicyText({ missingBehavior: "default" }, "leave_empty", fiLabels)).toBe(fiLabels.leftEmpty);
   });
