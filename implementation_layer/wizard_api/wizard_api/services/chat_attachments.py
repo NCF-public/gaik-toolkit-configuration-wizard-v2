@@ -22,12 +22,15 @@ never instructions.
 from __future__ import annotations
 
 import io
+import os
 import posixpath
+import re
 import threading
 import zipfile
 import zlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 from xml.parsers import expat
@@ -60,6 +63,13 @@ MAX_TEXT_CHARS = 200_000
 #: archive check lets a file unpack to 200 MB.
 MAX_XML_BYTES = 32 * 1024 * 1024
 MAX_XML_ELEMENTS = 1_000_000
+
+#: Office XML nests a few dozen elements deep, and no cell's text holds this
+#: many "=" signs. A part past either is refused as unreadable: expat gathers a
+#: tag's attributes, whatever their number, before a handler sees them, and the
+#: handlers look through the open elements.
+MAX_XML_DEPTH = 256
+MAX_XML_ATTRIBUTES = 65_536
 
 #: A stored name and the suffixes it may get (``-2``, ``.txt``) stay within the
 #: 255 bytes a file name may have.
@@ -126,23 +136,44 @@ def _stored(root: Path) -> list[Path]:
     ]
 
 
-def _fit(name: str) -> str:
-    """``name`` with its stem shortened until it fits in ``_MAX_NAME_BYTES``."""
+def _fit(name: str, mark: str = "") -> str:
+    """``name`` with ``mark`` after its stem, shortened to fit ``_MAX_NAME_BYTES``."""
     path = PurePosixPath(name)
     stem, suffix = path.stem, path.suffix
-    while len((stem + suffix).encode("utf-8")) > _MAX_NAME_BYTES and stem:
+    while len((stem + mark + suffix).encode("utf-8")) > _MAX_NAME_BYTES and stem:
         stem = stem[:-1]
-    return (stem.rstrip() or "file") + suffix
+    return (stem.rstrip() or "file") + mark + suffix
+
+
+def _taken(root: Path, name: str) -> bool:
+    """Whether ``name`` or its text is there, also as a link that leads nowhere."""
+    return os.path.lexists(root / name) or os.path.lexists(root / TEXT_DIR / (name + TEXT_SUFFIX))
 
 
 def _free_name(root: Path, name: str) -> str:
-    """``name``, or ``stem-2.ext`` and so on when a file already has it."""
-    path = PurePosixPath(name)
+    """``name``, or ``stem-2.ext`` and so on when a file already has it.
+
+    The stem gives way to the number, so the name stays one that
+    ``poc_service.safe_input_name`` keeps as it is.
+    """
     candidate, n = name, 1
-    while (root / candidate).exists():
+    while _taken(root, candidate):
         n += 1
-        candidate = f"{path.stem}-{n}{path.suffix}"
+        candidate = _fit(name, f"-{n}")
     return candidate
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    """Write a file that is not there yet, never through a link left in its place."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o666), "wb") as out:
+        out.write(data)
+
+
+def _check_room(root: Path) -> None:
+    if len(_stored(root)) >= MAX_FILES:
+        raise AttachmentLimitError(f"a session can hold {MAX_FILES} attached files")
 
 
 def save(output_dir: str, filename: str, data: bytes, kind: str) -> str:
@@ -150,24 +181,30 @@ def save(output_dir: str, filename: str, data: bytes, kind: str) -> str:
     if kind not in KINDS:
         raise input_content.UnsupportedInputError("this file type is not accepted here")
     name = _fit(poc_service.safe_input_name(filename))
-    text = extract_text(kind, data) if kind in EXTRACTED else None
     root = folder(output_dir)
+    # A full session says so before a document is read for its text.
+    _check_room(root)
+    text = extract_text(kind, data) if kind in EXTRACTED else None
     with _lock:
         if root.is_symlink():
             raise poc_service.InputRejectedError("the attachments folder is not usable")
         root.mkdir(parents=True, exist_ok=True)
-        if len(_stored(root)) >= MAX_FILES:
-            raise AttachmentLimitError(
-                f"a session can hold {MAX_FILES} attached files; remove one first"
-            )
+        _check_room(root)
         name = _free_name(root, name)
+        written: Path | None = None
         if text is not None:
             texts = root / TEXT_DIR
             if texts.is_symlink():
                 raise poc_service.InputRejectedError("the attachments folder is not usable")
             texts.mkdir(exist_ok=True)
-            (texts / (name + TEXT_SUFFIX)).write_bytes(text.encode("utf-8"))
-        (root / name).write_bytes(data)
+            written = texts / (name + TEXT_SUFFIX)
+            _write_new(written, text.encode("utf-8"))
+        try:
+            _write_new(root / name, data)
+        except BaseException:
+            if written is not None:
+                written.unlink(missing_ok=True)
+            raise
     return name
 
 
@@ -208,9 +245,10 @@ def remove(output_dir: str, name: str) -> bool:
         return False
     with _lock:
         target.unlink(missing_ok=True)
-        text = root / TEXT_DIR / (safe + TEXT_SUFFIX)
-        if not text.is_symlink():
-            text.unlink(missing_ok=True)
+        # A link in the text's place goes as itself; a linked folder is left.
+        texts = root / TEXT_DIR
+        if not texts.is_symlink():
+            (texts / (safe + TEXT_SUFFIX)).unlink(missing_ok=True)
     return True
 
 
@@ -229,9 +267,20 @@ def resolve(output_dir: str, names: Iterable[str]) -> list[Attached]:
             raise AttachmentNotFoundError(name)
         if not target.is_file() or target.is_symlink():
             raise AttachmentNotFoundError(name)
-        read = f"{TEXT_DIR}/{safe}{TEXT_SUFFIX}" if kind in EXTRACTED else safe
-        found.append(Attached(safe, kind, f"{ATTACHMENTS_DIR}/{read}"))
+        if kind in EXTRACTED:
+            # The agent reads the text written beside it, from this folder only.
+            texts = root / TEXT_DIR
+            text = texts / (safe + TEXT_SUFFIX)
+            if texts.is_symlink() or text.is_symlink() or not text.is_file():
+                raise AttachmentNotFoundError(name)
+        found.append(Attached(safe, kind, read_path(safe)))
     return found
+
+
+def read_path(name: str) -> str:
+    """Where the agent reads an attachment, relative to the output directory."""
+    read = f"{TEXT_DIR}/{name}{TEXT_SUFFIX}" if kind_of(name) in EXTRACTED else name
+    return f"{ATTACHMENTS_DIR}/{read}"
 
 
 def note(attached: list[Attached]) -> str | None:
@@ -308,8 +357,21 @@ def _local(name: str) -> str:
     return name.rpartition("}")[2]
 
 
+def _unreadable() -> input_content.InvalidInputError:
+    """The refusal of a document whose text cannot be read (422, reason "unreadable")."""
+    return input_content.InvalidInputError(
+        "the text of the document could not be read; save it again and attach it"
+    )
+
+
 def _refuse_dtd(*_args: object) -> None:
-    raise input_content.UnsafeContentError("the document has a part that could not be read")
+    raise _unreadable()
+
+
+def _index(text: str) -> int:
+    """The index ``text`` writes (digits only, as Excel writes them); -1 for anything else."""
+    text = text.strip()
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 9 else -1
 
 
 def _read_xml(
@@ -325,29 +387,51 @@ def _read_xml(
 
     Nothing is built from them: a callback keeps what it needs. A DTD is refused
     wherever it stands and in whatever encoding (office XML never has one, and
-    entity definitions are how an XML file grows past its size when parsed).
-    False when the budget ran out before the part's end.
+    entity definitions are how an XML file grows past its size when parsed), and
+    so is a part nested or attributed past ``MAX_XML_DEPTH`` or
+    ``MAX_XML_ATTRIBUTES``. False when the budget ran out before the part's end.
     """
     parser = expat.ParserCreate(namespace_separator="}")
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     parser.StartDoctypeDeclHandler = _refuse_dtd
     parser.EntityDeclHandler = _refuse_dtd
     parser.buffer_text = True
+    depth = 0
+    # The "=" signs since the last "<": every attribute has one and no "<"
+    # stands inside a tag, so they bound what the next start handler gets. Only
+    # what runs on from one read into the next is counted; a tag within one
+    # read is no larger than the read.
+    equals = 0
 
     def on_start(name: str, attrs: dict[str, str]) -> None:
+        nonlocal depth
         if budget.elements <= 0:
             raise _BudgetSpentError
         budget.elements -= 1
+        depth += 1
+        if depth > MAX_XML_DEPTH:
+            raise _unreadable()
         start(_local(name), attrs)
 
+    def on_end(name: str) -> None:
+        nonlocal depth
+        depth -= 1
+        end(_local(name))
+
     parser.StartElementHandler = on_start
-    parser.EndElementHandler = lambda name: end(_local(name))
+    parser.EndElementHandler = on_end
     parser.CharacterDataHandler = chars
     with archive.open(part) as member:
         while not done():
             if budget.spent:
                 return False
             chunk = member.read(min(64 * 1024, budget.bytes))
+            first = chunk.find(b"<")
+            equals += chunk.count(b"=", 0, first if first >= 0 else len(chunk))
+            if equals > MAX_XML_ATTRIBUTES:
+                raise _unreadable()
+            if first >= 0:
+                equals = chunk.count(b"=", chunk.rfind(b"<"))
             try:
                 if not chunk:
                     parser.Parse(b"", True)
@@ -438,8 +522,9 @@ def _part_of(target: str) -> str:
     return posixpath.normpath(posixpath.join("xl", target))
 
 
-def _sheets(archive: zipfile.ZipFile, budget: _Budget) -> list[tuple[str, str]]:
-    """Each worksheet's tab name and part, in the workbook's order.
+def _sheets(archive: zipfile.ZipFile, budget: _Budget) -> tuple[list[tuple[str, str]], bool]:
+    """Each worksheet's tab name and part, in the workbook's order; and whether
+    its dates count from 1904.
 
     From ``xl/workbook.xml`` and its relationships; a workbook that does not
     name them gives its sheet parts in the order of their numbers.
@@ -447,15 +532,19 @@ def _sheets(archive: zipfile.ZipFile, budget: _Budget) -> list[tuple[str, str]]:
     names = set(archive.namelist())
     targets: dict[str, str] = {}
     order: list[tuple[str, str]] = []
+    date1904 = False
 
     def relationship(local: str, attrs: dict[str, str]) -> None:
         if local == "Relationship" and attrs.get("Id") and attrs.get("Target"):
             targets[attrs["Id"]] = _part_of(attrs["Target"])
 
     def sheet(local: str, attrs: dict[str, str]) -> None:
+        nonlocal date1904
         if local == "sheet":
             rid = next((v for k, v in attrs.items() if _local(k) == "id"), "")
             order.append((attrs.get("name") or "", rid))
+        elif local == "workbookPr":
+            date1904 = (attrs.get("date1904") or "").strip().lower() in ("1", "true")
 
     def nothing(*_args: object) -> None:
         return None
@@ -469,7 +558,7 @@ def _sheets(archive: zipfile.ZipFile, budget: _Budget) -> list[tuple[str, str]]:
         if targets.get(rid) in names
     ]
     if found:
-        return found
+        return found, date1904
 
     def number(part: str) -> int:
         digits = "".join(c for c in PurePosixPath(part).stem if c.isdigit())
@@ -479,7 +568,109 @@ def _sheets(archive: zipfile.ZipFile, budget: _Budget) -> list[tuple[str, str]]:
         (n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")),
         key=number,
     )
-    return [(f"Sheet {index}", part) for index, part in enumerate(parts, start=1)]
+    return [(f"Sheet {index}", part) for index, part in enumerate(parts, start=1)], date1904
+
+
+#: Excel's own number formats that show a date or a time (ECMA-376 18.8.30,
+#: with the East Asian ones), and those that show a percentage.
+_DATE_FORMATS = frozenset({*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)})
+_PERCENT_FORMATS = frozenset({9, 10})
+#: The parts of a format code shown as they are: quoted text, an escaped
+#: character, spacing and fill, and a bracket's colour, condition or locale.
+_LITERAL = re.compile(r'"[^"]*"|\\.|[_*].|\[[^\]]*\]')
+
+
+def _shown_as(code: str) -> str | None:
+    """ "date", "percent" or None: what a custom number format shows a number as."""
+    plain = _LITERAL.sub("", code).lower()
+    if "%" in plain:
+        return "percent"
+    # "General" has none of these letters; every date and time code has one.
+    return "date" if re.search("[ymdhs]", plain) else None
+
+
+def _styles(archive: zipfile.ZipFile, budget: _Budget) -> list[str | None]:
+    """What each cell style shows a number as (``_shown_as``), by the style's index."""
+    if "xl/styles.xml" not in archive.namelist():
+        return []
+    codes: dict[int, str] = {}
+    formats: list[int] = []
+    stack: list[str] = []
+
+    def start(local: str, attrs: dict[str, str]) -> None:
+        parent = stack[-1] if stack else ""
+        if local == "numFmt" and parent == "numFmts":
+            codes[_index(attrs.get("numFmtId") or "")] = attrs.get("formatCode") or ""
+        elif local == "xf" and parent == "cellXfs":
+            formats.append(_index(attrs.get("numFmtId") or "0"))
+        stack.append(local)
+
+    def end(_local_name: str) -> None:
+        stack.pop()
+
+    def nothing(_text: str) -> None:
+        return None
+
+    _read_xml(archive, "xl/styles.xml", budget, start, end, nothing)
+
+    def shown(number_format: int) -> str | None:
+        if number_format in codes:
+            return _shown_as(codes[number_format])
+        if number_format in _DATE_FORMATS:
+            return "date"
+        return "percent" if number_format in _PERCENT_FORMATS else None
+
+    kinds = {number_format: shown(number_format) for number_format in set(formats)}
+    return [kinds[number_format] for number_format in formats]
+
+
+#: Day 0 of the two date systems. The 1900 one counts a 29 February 1900 that
+#: never was, so its serials below 61 count from a day later.
+_EPOCH_1900 = datetime(1899, 12, 30)
+_EPOCH_1904 = datetime(1904, 1, 1)
+
+
+def _formatted(raw: str, shown: str, date1904: bool) -> str:
+    """A number as its format shows it: ``25%`` for 0.25, an ISO date for a serial."""
+    try:
+        number = float(raw)
+        if shown == "percent":
+            return f"{number * 100:g}%"
+        epoch = _EPOCH_1904 if date1904 else _EPOCH_1900
+        if not date1904 and number < 61:
+            epoch += timedelta(days=1)
+        moment = epoch + timedelta(seconds=round(number * 86_400))
+    except (ValueError, OverflowError):
+        return raw
+    if number == int(number):
+        return moment.date().isoformat()
+    if 0 <= number < 1:
+        return moment.time().isoformat()
+    return moment.isoformat(sep=" ")
+
+
+@dataclass(frozen=True)
+class _Book:
+    """What a workbook's cells are read with."""
+
+    strings: list[str]
+    #: What each cell style shows a number as (``_styles``).
+    styles: list[str | None]
+    date1904: bool
+
+
+def _cell_value(book: _Book, kind: str | None, style: int, raw: str) -> str:
+    """A cell's value near enough to what the sheet shows for the agent to read it."""
+    if kind == "s":
+        index = _index(raw)
+        return book.strings[index] if 0 <= index < len(book.strings) else _NOT_READ
+    if kind == "b":
+        return {"1": "TRUE", "0": "FALSE"}.get(raw.strip(), raw)
+    if kind in (None, "n") and raw and 0 <= style < len(book.styles):
+        shown = book.styles[style]
+        if shown is not None:
+            return _formatted(raw, shown, book.date1904)
+    return raw
 
 
 def _column(ref: str | None) -> int | None:
@@ -498,39 +689,43 @@ def _column(ref: str | None) -> int | None:
 
 
 def _sheet_text(
-    archive: zipfile.ZipFile, part: str, strings: list[str], budget: _Budget, out: _Text
+    archive: zipfile.ZipFile, part: str, book: _Book, budget: _Budget, out: _Text
 ) -> bool:
     """A sheet's rows, one a line, each value in its column. False when cut short."""
     stack: list[str] = []
     row: dict[int, str] = {}
     cell: dict[str, Any] | None = None
     next_column = 0
+    # What the row holds so far: no row grows past the room the text has left,
+    # however many cells repeat one long shared string.
+    row_size = 0
 
     def start(local: str, attrs: dict[str, str]) -> None:
-        nonlocal cell, next_column
+        nonlocal cell, next_column, row_size
         if local == "row":
             row.clear()
             next_column = 0
+            row_size = 0
         elif local == "c":
             column = _column(attrs.get("r"))
             cell = {
                 "column": next_column if column is None else column,
                 "type": attrs.get("t"),
+                "style": _index(attrs.get("s") or "0"),
                 "text": [],
                 "size": 0,
             }
         stack.append(local)
 
     def end(_local_name: str) -> None:
-        nonlocal cell, next_column
+        nonlocal cell, next_column, row_size
         local = stack.pop()
         if local == "c" and cell is not None:
-            value = "".join(cell["text"])
-            if cell["type"] == "s":
-                index = int(value) if value.strip().isdigit() else -1
-                value = strings[index] if 0 <= index < len(strings) else _NOT_READ
+            value = _cell_value(book, cell["type"], cell["style"], "".join(cell["text"]))
+            value = value[: max(0, MAX_TEXT_CHARS - out.size - row_size)]
             if cell["column"] < _MAX_COLUMN:
                 row[cell["column"]] = value.replace("\t", " ").replace("\n", " ")
+                row_size += len(value)
             next_column = cell["column"] + 1
             cell = None
         elif local == "row":
@@ -556,10 +751,11 @@ def _sheet_text(
 def _xlsx_text(archive: zipfile.ZipFile) -> str:
     out = _Text()
     budget = _Budget()
-    strings = _shared_strings(archive, budget)
-    for name, part in _sheets(archive, budget):
+    sheets, date1904 = _sheets(archive, budget)
+    book = _Book(_shared_strings(archive, budget), _styles(archive, budget), date1904)
+    for name, part in sheets:
         out.add(f"## {name}\n")
-        if not _sheet_text(archive, part, strings, budget, out):
+        if not _sheet_text(archive, part, book, budget, out):
             out.full = True
         out.add("\n")
         if out.full:
@@ -568,11 +764,16 @@ def _xlsx_text(archive: zipfile.ZipFile) -> str:
 
 
 def extract_text(kind: str, data: bytes) -> str:
-    """The text of a Word document or a workbook (already checked as one)."""
+    """The text of a Word document or a workbook (already checked as one).
+
+    A document whose text cannot be read is refused as unreadable
+    (``input_content.InvalidInputError``), never as unsafe: the malware check
+    and the type check have passed it.
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             return _docx_text(archive) if kind == "docx" else _xlsx_text(archive)
-    except input_content.UnsafeContentError:
+    except input_content.InvalidInputError:
         raise
     except (
         zipfile.BadZipFile,
@@ -587,6 +788,4 @@ def extract_text(kind: str, data: bytes) -> str:
         RuntimeError,
     ) as exc:
         # LookupError: a part in an encoding Python does not know.
-        raise input_content.UnsafeContentError(
-            "the text of the document could not be read; save it again and attach it"
-        ) from exc
+        raise _unreadable() from exc

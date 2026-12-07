@@ -180,7 +180,8 @@ export type WizardSession = {
   reachedStep?: number | null;
 };
 
-export type PendingTurn = { userMessage: string; startedAt: string };
+/** A message the wizard is answering; `attachments` are the files it carries. */
+export type PendingTurn = { userMessage: string; startedAt: string; attachments?: string[] };
 
 /** A gate whose approval was taken back for a change; set until it is approved again. */
 export type GateReopened = {

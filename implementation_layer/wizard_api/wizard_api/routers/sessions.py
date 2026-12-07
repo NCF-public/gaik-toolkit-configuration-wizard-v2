@@ -1702,14 +1702,7 @@ async def chat(
         raise HTTPException(status_code=404, detail="session not found")
     # Before anything is counted or started: a message that names a file the
     # session does not hold is refused, so the agent is never told of one.
-    try:
-        attached = chat_attachments.resolve(session.output_dir or "", payload.attachments)
-    except chat_attachments.AttachmentNotFoundError as exc:
-        raise api_error(
-            422,
-            "attachment_not_found",
-            "an attached file is no longer in this session; attach it again",
-        ) from exc
+    attached = _attachments(session.output_dir, payload.attachments)
 
     # Limits count per session owner: the ownership dependency has already
     # checked that the requesting user (X-Wizard-User-Id) is this owner.
@@ -1768,6 +1761,10 @@ async def chat(
 
         if agent["lock"].locked() or agent_service.running_turn(str(session_id)) is not None:
             raise HTTPException(status_code=409, detail="The wizard is still responding.")
+        # Again where nothing awaits until the turn holds the files: one taken
+        # off in another tab while the agent started is not told of. The
+        # removal runs on this loop too (``delete_chat_attachment``).
+        attached = _attachments(session.output_dir, payload.attachments)
         agent_service.record_chat_turn(owner)
         # Registered before the next await, so a second message that arrives while
         # this one is being prepared is refused instead of starting beside it.
@@ -3431,6 +3428,22 @@ async def upload_chat_attachment(
     return {"name": name, "bytes": len(data), "kind": kind, "metadata_removed": list(removed)}
 
 
+def _attachments(output_dir: str | None, names: list[str]) -> list[chat_attachments.Attached]:
+    """The files a message names, each one the session holds; 422 otherwise."""
+    if not names:
+        return []
+    try:
+        if not output_dir:
+            raise chat_attachments.AttachmentNotFoundError(names[0])
+        return chat_attachments.resolve(output_dir, names)
+    except chat_attachments.AttachmentNotFoundError as exc:
+        raise api_error(
+            422,
+            "attachment_not_found",
+            "an attached file is no longer in this session; attach it again",
+        ) from exc
+
+
 def _sent_attachments(session: WizardSession) -> set[str]:
     """The attachments a message took: stored, or in the turn that runs."""
     turn = agent_service.running_turn(str(session.id))
@@ -3456,13 +3469,14 @@ class AttachmentRemoval(BaseModel):
 
 
 @router.delete("/{session_id}/attachments", status_code=204)
-def delete_chat_attachment(
+async def delete_chat_attachment(
     session_id: uuid.UUID, payload: AttachmentRemoval, db: Session = Depends(get_db)
 ) -> Response:
     """Remove an attached file that was not sent (the user took it off the message).
 
     A file a message took stays (409): the transcript names it, and a later file
-    could otherwise be kept under its name.
+    could otherwise be kept under its name. On the event loop and with no await,
+    so a message's turn takes its files (``chat``) wholly before or after this.
     """
     session = session_service.get_session(db, session_id)
     if session is None:

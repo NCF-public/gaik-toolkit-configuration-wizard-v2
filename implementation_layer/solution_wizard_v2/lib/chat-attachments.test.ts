@@ -12,7 +12,11 @@ import {
 } from "./chat-attachments";
 
 const fi = CASE_STRINGS.fi;
-const labels = { sessionFull: "Sessiossa on jo {n} liitettä.", failed: "Liitettä ei saatu lähetettyä." };
+const labels = {
+  sessionFull: "Sessiossa on jo {n} liitettä.",
+  failed: "Liitettä ei saatu lähetettyä.",
+  unreadable: "Tiedostoa ei voitu lukea.",
+};
 const refusal = (error: string, message = "the api's own words", reason?: string) => ({
   detail: { error, message, ...(reason ? { reason } : {}) },
 });
@@ -76,6 +80,15 @@ describe("chat attachments", () => {
     expect(
       attachmentRefusalText(422, refusal("input_rejected", "a session can hold 30", "attachment_limit"), fi, labels),
     ).toBe("Sessiossa on jo 30 liitettä.");
+  });
+
+  it("tells a document it could not read from one the malware check refused", () => {
+    expect(
+      attachmentRefusalText(422, refusal("input_rejected", "the text could not be read", "unreadable"), fi, labels),
+    ).toBe(labels.unreadable);
+    expect(attachmentRefusalText(422, refusal("input_unsafe", "malware was found"), fi, labels)).not.toBe(
+      labels.unreadable,
+    );
   });
 
   it("never shows the api's English words for a refusal it does not name", () => {

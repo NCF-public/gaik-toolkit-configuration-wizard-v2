@@ -706,13 +706,27 @@ export function ChatPanel({
   const attachmentUrl = `/api/sessions/${encodeURIComponent(sessionId)}/attachments`;
   const markAttachment = (key: number, patch: Partial<PendingAttachment>) =>
     setAttached((prev) => prev.map((a) => (a.key === key ? { ...a, ...patch } : a)));
-  // The name goes in the body: a request's path is logged.
-  const dropAttachment = (name: string) =>
-    void fetch(attachmentUrl, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    }).catch(() => {});
+  // The name goes in the body: a request's path is logged. True once the
+  // session no longer holds the file.
+  const dropAttachment = async (name: string): Promise<boolean> => {
+    try {
+      const res = await fetch(attachmentUrl, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      return res.ok || res.status === 404;
+    } catch {
+      return false;
+    }
+  };
+  // A file taken off that the session still holds would come back with the
+  // next message's drafts, so its chip comes back now, with the reason.
+  async function takeOff(item: PendingAttachment, name: string) {
+    if (await dropAttachment(name)) return;
+    setAttached((prev) => (prev.some((a) => a.key === item.key) ? prev : [...prev, { ...item, state: "ready", name }]));
+    if (attachLabels) setAttachNote(attachLabels.removeFailed);
+  }
 
   const canAttach = Boolean(attachLabels);
   const restoreAttachments = useCallback(async () => {
@@ -751,10 +765,14 @@ export function ChatPanel({
       const body = (await res.json().catch(() => null)) as { name?: unknown; message?: unknown } | null;
       const name = res.ok && typeof body?.name === "string" ? body.name : null;
       if (droppedUploads.current.delete(key)) {
-        if (name) dropAttachment(name);
+        if (name) void takeOff({ key, label: file.name, state: "ready" }, name);
         return;
       }
-      if (name) markAttachment(key, { state: "ready", name });
+      // A restore that landed meanwhile may show the same file already: one chip stays.
+      if (name)
+        setAttached((prev) =>
+          prev.flatMap((a) => (a.key === key ? [{ ...a, state: "ready" as const, name }] : a.name === name ? [] : [a])),
+        );
       else markAttachment(key, { state: "failed", error: typeof body?.message === "string" ? body.message : labels.failed });
     } catch {
       droppedUploads.current.delete(key);
@@ -779,7 +797,7 @@ export function ChatPanel({
     setAttached((prev) => prev.filter((a) => a.key !== item.key));
     setAttachNote(null);
     if (item.state === "uploading") droppedUploads.current.add(item.key);
-    if (item.state === "ready" && item.name) dropAttachment(item.name);
+    if (item.state === "ready" && item.name) void takeOff(item, item.name);
     focusInput();
   }
   useEffect(() => {
@@ -1303,7 +1321,7 @@ export function ChatPanel({
   // reloaded mid-reply (the reply used to be lost, and the next message was
   // refused as "still finishing"), or another tab sent it. The message and
   // the reply so far are shown, and the rest arrives as it would have.
-  async function joinTurn(userMessage: string) {
+  async function joinTurn(userMessage: string, attachments: string[] = []) {
     const ts = new Date().toISOString();
     const userId = newMessageId();
     const asstId = newMessageId();
@@ -1313,7 +1331,7 @@ export function ChatPanel({
     setLanguageOffer(null);
     setMessages((prev) => [
       ...prev,
-      { id: userId, role: "user", content: userMessage, createdAt: ts },
+      { id: userId, role: "user", content: userMessage, createdAt: ts, ...(attachments.length ? { attachments } : {}) },
       { id: asstId, role: "assistant", content: "", createdAt: ts },
     ]);
     setTurnSteps([]);
@@ -1345,7 +1363,7 @@ export function ChatPanel({
     if (!pendingTurn || joinedTurn.current === pendingTurn.startedAt) return;
     joinedTurn.current = pendingTurn.startedAt;
     if (streamingRef.current) return;
-    void joinTurn(pendingTurn.userMessage);
+    void joinTurn(pendingTurn.userMessage, pendingTurn.attachments);
     // joinTurn reads only refs, props and setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingTurn]);

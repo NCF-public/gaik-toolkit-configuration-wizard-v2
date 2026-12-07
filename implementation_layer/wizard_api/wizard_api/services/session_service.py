@@ -465,6 +465,7 @@ def _pending_turn(session: WizardSession) -> PendingTurn | None:
     return PendingTurn(
         user_message=turn.user_message,
         started_at=datetime.fromtimestamp(turn.started_at, UTC),
+        attachments=list(turn.attachments),
     )
 
 

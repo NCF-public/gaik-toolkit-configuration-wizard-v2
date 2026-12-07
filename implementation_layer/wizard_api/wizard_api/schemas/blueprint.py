@@ -81,6 +81,8 @@ class PendingTurn(BaseModel):
 
     user_message: str
     started_at: datetime
+    #: The files attached to the message (``chat_attachments``), by stored name.
+    attachments: list[str] = Field(default_factory=list)
 
 
 class SessionDetailResponse(BaseModel):

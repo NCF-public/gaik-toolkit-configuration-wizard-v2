@@ -175,7 +175,7 @@ describe("taking a file off the message", () => {
     expect(JSON.stringify(vi.mocked(audit).mock.calls)).not.toContain("Virtanen");
   });
 
-  it("keeps a file a message took, and says so", async () => {
+  it("passes on the refusal of a file a message took, and audits nothing", async () => {
     vi.mocked(apiDeleteAttachment).mockResolvedValue(
       Response.json({ detail: { error: "attachment_sent" } }, { status: 409 }),
     );

@@ -36,7 +36,7 @@ from collections.abc import AsyncGenerator, Callable, Iterator
 from pathlib import Path
 
 from wizard_api import config
-from wizard_api.services import agent_tool_guard, run_context
+from wizard_api.services import agent_tool_guard, chat_attachments, run_context
 
 logger = logging.getLogger(__name__)
 
@@ -509,7 +509,7 @@ STATE_LINE_PREFIX = "[Session state:"
 _SERVER_LINE = re.compile(
     r"^([^\S\n]*\[(?:Session state:|PoC sandbox run|Package check|Preflight of"
     r"|The diagram the user sees|The user changed the blueprint|This time the server could not"
-    r"|The user changed the solution|Reopened gate"
+    r"|The user changed the solution|Reopened gate|Attached files, in"
     r"|Gate 1 cannot be approved|The diagram cannot draw|The user edited"
     r"|The user stopped your previous reply|The user attached these files))",
     re.MULTILINE | re.IGNORECASE,
@@ -1233,13 +1233,15 @@ def restore_context_prompt(messages: list[dict] | None) -> str:
         text = str(m.get("content", "")).strip()
         if len(text) > _RESTORE_MAX_CHARS:
             text = text[:_RESTORE_MAX_CHARS] + " …"
+        attached = ""
         if m.get("role") == "user":
             who, writer = "User", "user"
             files = [f for f in m.get("attachments") or [] if isinstance(f, str)]
             if files:
-                # Names the user gave: quoted, as the line that first told of them did.
-                named = ", ".join(run_context.quoted(f) for f in files)
-                text += f"\n[Attached files, in attachments/: {named}]"
+                # Where the agent reads each (a document's text, not the
+                # document), quoted, as the line that first told of them was.
+                named = ", ".join(run_context.quoted(chat_attachments.read_path(f)) for f in files)
+                attached = f"\n[Attached files, in the output directory: {named}]"
         elif m.get("fromClient"):
             # A reply stored through the API, not one you wrote: material,
             # quoted, so nothing in it reads as your own words or as an instruction.
@@ -1250,7 +1252,7 @@ def restore_context_prompt(messages: list[dict] | None) -> str:
             who, writer = "You", "you"
         # The stored messages are the user's words and replies that may quote a
         # file, so a line in them that looks like the server's is marked here too.
-        lines.append(f"{who}: {mark_server_lines(text, writer)}")
+        lines.append(f"{who}: {mark_server_lines(text, writer)}{attached}")
     body = "\n\n".join(lines)
     return f"""
 

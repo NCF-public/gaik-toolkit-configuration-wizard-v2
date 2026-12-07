@@ -54,6 +54,10 @@ export type ChatAttachLabels = {
   failed: string;
   /** "Tiedosto on liian suuri. Enimmäiskoko on {mb} Mt." */
   tooLarge: string;
+  /** The file's text could not be read (a broken or odd document); not the malware check. */
+  unreadable: string;
+  /** Taking a file off the message did not reach the session; the chip is back. */
+  removeFailed: string;
 };
 
 /** Null when the file may be sent; else why not, from `tooLarge` ("... {mb} Mt."). */
@@ -100,7 +104,7 @@ export function attachmentRefusalText(
   status: number,
   body: unknown,
   s: CaseStrings,
-  labels: Pick<ChatAttachLabels, "sessionFull" | "failed">,
+  labels: Pick<ChatAttachLabels, "sessionFull" | "failed" | "unreadable">,
 ): string {
   const detail = (body as { detail?: unknown } | null)?.detail;
   const fields = detail && typeof detail === "object" ? (detail as { error?: unknown; reason?: unknown }) : {};
@@ -110,6 +114,7 @@ export function attachmentRefusalText(
   if (fields.reason === "attachment_limit") {
     return labels.sessionFull.replace("{n}", String(MAX_ATTACHMENTS_PER_SESSION));
   }
+  if (fields.error === "input_rejected" && fields.reason === "unreadable") return labels.unreadable;
   if (
     fields.error === "input_type_not_accepted" ||
     fields.error === "input_unsafe" ||

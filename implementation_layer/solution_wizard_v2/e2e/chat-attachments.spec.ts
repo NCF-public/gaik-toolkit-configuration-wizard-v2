@@ -29,7 +29,7 @@ const file = (name: string) => ({
   buffer: Buffer.from("not a real document"),
 });
 /** The session's files no message took yet, and the removals the field asks for. */
-async function fakeDrafts(page: Page, files: { name: string; bytes: number }[]) {
+async function fakeDrafts(page: Page, files: { name: string; bytes: number }[], removeStatus = 204) {
   const removed: { url: string; body: unknown }[] = [];
   await page.route("**/api/sessions/*/attachments", (route) => {
     const req = route.request();
@@ -38,7 +38,7 @@ async function fakeDrafts(page: Page, files: { name: string; bytes: number }[]) 
     }
     if (req.method() === "DELETE") {
       removed.push({ url: req.url(), body: req.postDataJSON() });
-      return route.fulfill({ status: 204 });
+      return route.fulfill({ status: removeStatus });
     }
     return route.continue();
   });
@@ -112,6 +112,19 @@ test.describe("files attached to a chat message", () => {
     // A request's path is logged: the name is never in it.
     expect(removed[0].url).toMatch(/\/attachments$/);
     expect(removed[0].body).toEqual({ name: "muistio.pdf" });
+  });
+
+  test("a file the session could not take off comes back, with the reason", async ({ page }) => {
+    const removed = await fakeDrafts(page, [{ name: "muistio.pdf", bytes: 3 }], 502);
+    await page.reload();
+    await expect(chips(page)).toHaveCount(1);
+
+    await page.getByRole("button", { name: "Poista liite: muistio.pdf" }).click();
+    await expect.poll(() => removed.length).toBe(1);
+    // Still the session's, so still the next message's: the field says so.
+    await expect(chips(page)).toHaveCount(1);
+    await expect(chips(page).first()).toContainText("muistio.pdf");
+    await expect(page.getByText("Liitettä ei saatu poistettua. Yritä uudelleen.")).toBeVisible();
   });
 
   test("a message's files keep their places until the wizard takes them, and come back if it never does", async ({

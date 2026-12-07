@@ -1120,6 +1120,8 @@ export type Dict = {
     missing: string;
     failed: string;
     tooLarge: string;
+    unreadable: string;
+    removeFailed: string;
   };
   chatErrors: {
     tooLong: string;
@@ -2206,6 +2208,8 @@ const fi: Dict = {
     missing: "Liitettä ei enää löydy. Liitä tiedosto uudelleen.",
     failed: "Tiedostoa ei saatu liitettyä. Yritä uudelleen.",
     tooLarge: "Tiedosto on liian suuri. Enimmäiskoko on {mb} Mt.",
+    unreadable: "Tiedostoa ei voitu lukea. Tallenna se uudelleen ja liitä sitten.",
+    removeFailed: "Liitettä ei saatu poistettua. Yritä uudelleen.",
   },
   chatErrors: {
     tooLong: "Viesti on liian pitkä. Lyhennä viestiä tai lataa aineisto PoC-välilehdellä.",
@@ -3319,6 +3323,8 @@ const en: Dict = {
     missing: "An attached file is no longer there. Attach it again.",
     failed: "The file could not be attached. Try again.",
     tooLarge: "The file is too large. The limit is {mb} MB.",
+    unreadable: "The file could not be read. Save it again, then attach it.",
+    removeFailed: "The attachment could not be removed. Try again.",
   },
   chatErrors: {
     tooLong: "The message is too long. Shorten it or upload the material on the PoC tab.",
