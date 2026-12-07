@@ -739,6 +739,10 @@ STEP = "gaik.step"
 #: The shape the collector accepts as a step's name, so the shape of every name
 #: here: letters, spaces and commas, at most 60 characters.
 STEP_SHAPE = re.compile(r"[A-Za-z][A-Za-z ,]{1,59}")
+#: A request that approves a gate is named for the approval it asks for, and
+#: renamed ``STEP_APPROVED`` once the approval has gone through: a refused one
+#: (Gate 3 without a successful run, 409) keeps the first name.
+STEP_APPROVAL_REQUESTED = "Step approval requested"
 STEP_APPROVED = "Step approved"
 STEP_STATUS_CHANGED = "Step status changed"
 #: A chat turn whose text is not recorded (``text_recorded``), so its row says why
@@ -816,9 +820,10 @@ def name_step(method: str, route: str | None) -> None:
 
 
 def gate_step(changes: dict[str, tuple[str, str]]) -> str:
-    """The name of a request that set gate statuses (gate -> (before, after))."""
-    approved = any(after == "approved" for _, after in changes.values())
-    return STEP_APPROVED if approved else STEP_STATUS_CHANGED
+    """The name of a request that sets gate statuses (gate -> (before, after)),
+    before it is known whether an approval among them goes through."""
+    approves = any(after == "approved" for _, after in changes.values())
+    return STEP_APPROVAL_REQUESTED if approves else STEP_STATUS_CHANGED
 
 
 def gate_attributes(session_id: Any, changes: dict[str, tuple[str, str]]) -> dict:

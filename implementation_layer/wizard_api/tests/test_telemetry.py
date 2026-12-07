@@ -1633,12 +1633,12 @@ def test_every_step_name_has_the_shape_the_collector_accepts():
 @pytest.mark.parametrize(
     "changes, name",
     [
-        ({"gate_1": ("pending", "approved")}, "Step approved"),
+        ({"gate_1": ("pending", "approved")}, "Step approval requested"),
         ({"gate_1": ("approved", "pending")}, "Step status changed"),
-        ({"gate_1": ("approved", "pending"), "gate_2": ("pending", "approved")}, "Step approved"),
+        ({"gate_1": ("approved", "pending"), "gate_2": ("pending", "approved")}, "Step approval requested"),
     ],
 )
-def test_a_gate_change_is_named_by_whether_it_approves(changes, name):
+def test_a_gate_change_is_named_by_whether_it_asks_for_an_approval(changes, name):
     assert telemetry.gate_step(changes) == name
 
 
