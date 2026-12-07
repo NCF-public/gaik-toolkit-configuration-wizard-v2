@@ -258,7 +258,11 @@ export default function TextToSpeechPage() {
       );
       if (failed < chosen.length && !controller.signal.aborted)
         toast.success(
-          chosen.length === 1 ? "Audio generated" : "Takes generated",
+          failed > 0
+            ? `${chosen.length - failed} of ${chosen.length} takes generated`
+            : chosen.length === 1
+              ? "Audio generated"
+              : "Takes generated",
         );
     } finally {
       // A run that a newer one replaced leaves the newer one's state alone.
@@ -379,7 +383,7 @@ export default function TextToSpeechPage() {
           </div>
         </section>
 
-        <div className="grid items-start gap-6 md:gap-8 lg:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
           <Card>
             <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
               <div>

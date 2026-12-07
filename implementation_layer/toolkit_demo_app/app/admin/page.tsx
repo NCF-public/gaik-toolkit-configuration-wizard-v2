@@ -14,11 +14,8 @@ import {
   LogOut,
   Wand2,
   RotateCcw,
-  Users,
-  Clock,
-  FileText,
-  Coins,
   Search,
+  Mail,
 } from "lucide-react";
 import {
   verifyAdminPassword,
@@ -28,6 +25,10 @@ import {
   resetReportUsage,
   setReportLimitOverride,
   getReportWriterMaxReports,
+  getWizardTotalCost,
+  resetWizardDay,
+  resendApprovalEmail,
+  approvalEmailEnabled,
   type AdminResult,
 } from "./actions";
 import { AuthShell } from "../(auth)/components/auth-shell";
@@ -73,6 +74,7 @@ export type AccessRequest = {
   wizard_use: {
     sessions: number;
     messages: number;
+    costUsd: number;
     lastAt: string | null;
   } | null;
 };
@@ -159,29 +161,22 @@ function StatusBadge({ status }: { status: AccessRequest["status"] }) {
   return <Badge variant={variant}>{label}</Badge>;
 }
 
-function StatCard({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: typeof Users;
-  label: string;
-  value: string | number;
-}) {
+function Stat({ label, value }: { label: string; value: string | number }) {
   return (
-    <Card>
-      <CardContent className="flex items-center gap-3 p-4">
-        <div className="bg-muted rounded-md p-2">
-          <Icon className="text-muted-foreground h-5 w-5" />
-        </div>
-        <div>
-          <p className="text-2xl leading-none font-semibold">{value}</p>
-          <p className="text-muted-foreground mt-1 text-xs">{label}</p>
-        </div>
-      </CardContent>
-    </Card>
+    <div className="px-4 py-3">
+      <p className="text-2xl leading-none font-semibold tabular-nums">
+        {value}
+      </p>
+      <p className="text-muted-foreground mt-1.5 text-xs">{label}</p>
+    </div>
   );
 }
+
+const EMAIL_NOTE: Record<NonNullable<AdminResult["email"]>, string> = {
+  sent: "Welcome e-mail sent.",
+  "not-configured": "No e-mail sent: MAIL_FROM is not set.",
+  failed: "The welcome e-mail failed.",
+};
 
 function WizardAccessButton({
   request,
@@ -237,13 +232,18 @@ function WizardAccessButton({
 
 function AccessRequestRow({
   request,
+  emailOn,
   onUpdate,
 }: {
   request: AccessRequest;
+  /** Approval e-mails are configured (MAIL_FROM set). */
+  emailOn: boolean;
   onUpdate: () => void;
 }) {
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  // What happened to the welcome e-mail on this row's last approval.
+  const [email, setEmail] = useState<AdminResult["email"]>();
 
   function handleAction(status: "approved" | "rejected"): void {
     setError(null);
@@ -252,8 +252,18 @@ function AccessRequestRow({
       if (result.error) {
         setError(result.error);
       } else {
+        setEmail(result.email);
         onUpdate();
       }
+    });
+  }
+
+  function resend(): void {
+    setError(null);
+    startTransition(async () => {
+      const result = await resendApprovalEmail(request.user_id);
+      if (result.error) setError(result.error);
+      else setEmail(result.email);
     });
   }
 
@@ -261,19 +271,10 @@ function AccessRequestRow({
     <tr className="border-border/50 border-b">
       <td className="px-4 py-3 text-sm">{request.email}</td>
       <td className="px-4 py-3 text-sm">{request.full_name}</td>
-      <td className="px-4 py-3 text-sm">{request.company || "-"}</td>
-      <td className="max-w-xs truncate px-4 py-3 text-sm">
-        {request.use_case || "-"}
-      </td>
       <td className="px-4 py-3">
         <StatusBadge status={request.status} />
       </td>
-      <td className="px-4 py-3">
-        <WizardAccessButton request={request} onUpdate={onUpdate} />
-      </td>
-      <td className="text-muted-foreground px-4 py-3 text-sm">
-        {new Date(request.created_at).toLocaleDateString()}
-      </td>
+      {/* The decision sits next to the status, so it stays in view when the table scrolls. */}
       <td className="px-4 py-3">
         {request.status === "pending" && (
           <div className="flex gap-2">
@@ -283,6 +284,7 @@ function AccessRequestRow({
               onClick={() => handleAction("approved")}
               disabled={isPending}
               title="Approve"
+              aria-label={`Approve ${request.email}`}
             >
               {isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -296,6 +298,7 @@ function AccessRequestRow({
               onClick={() => handleAction("rejected")}
               disabled={isPending}
               title="Reject"
+              aria-label={`Reject ${request.email}`}
             >
               {isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -305,7 +308,59 @@ function AccessRequestRow({
             </Button>
           </div>
         )}
+        {request.status === "approved" && emailOn && !email && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (
+                window.confirm(`Send the welcome e-mail to ${request.email}?`)
+              )
+                resend();
+            }}
+            disabled={isPending}
+            title="Send the welcome e-mail again"
+            aria-label={`Send the welcome e-mail to ${request.email}`}
+          >
+            {isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Mail className="h-4 w-4" />
+            )}
+          </Button>
+        )}
+        {email && (
+          <p
+            className={`mt-1 flex items-center gap-1.5 text-xs whitespace-nowrap ${email === "sent" ? "text-muted-foreground" : "text-destructive"}`}
+          >
+            <Mail className="h-3.5 w-3.5" aria-hidden />
+            {EMAIL_NOTE[email]}
+            {email === "failed" && (
+              <button
+                type="button"
+                className="underline underline-offset-2"
+                onClick={resend}
+                disabled={isPending}
+              >
+                Send again
+              </button>
+            )}
+          </p>
+        )}
         {error && <p className="text-destructive mt-1 text-xs">{error}</p>}
+      </td>
+      <td className="px-4 py-3 text-sm">{request.company || "-"}</td>
+      <td
+        className="max-w-xs truncate px-4 py-3 text-sm"
+        title={request.use_case ?? undefined}
+      >
+        {request.use_case || "-"}
+      </td>
+      <td className="px-4 py-3">
+        <WizardAccessButton request={request} onUpdate={onUpdate} />
+      </td>
+      <td className="text-muted-foreground px-4 py-3 text-sm">
+        {new Date(request.created_at).toLocaleDateString()}
       </td>
     </tr>
   );
@@ -355,7 +410,9 @@ function LimitSelect({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="default">Default ({maxReports})</SelectItem>
+        <SelectItem value="default">
+          Default ({maxReports >= UNLIMITED ? "∞" : maxReports})
+        </SelectItem>
         <SelectItem value="25">25</SelectItem>
         <SelectItem value="100">100</SelectItem>
         <SelectItem value="unlimited">Unlimited</SelectItem>
@@ -446,6 +503,17 @@ function WizardUseRow({
   onUpdate: () => void;
 }) {
   const use = request.wizard_use;
+  const [isPending, startTransition] = useTransition();
+  const [note, setNote] = useState<string | null>(null);
+
+  function resetDay(): void {
+    setNote(null);
+    startTransition(async () => {
+      const result = await resetWizardDay(request.user_id);
+      setNote(result.error ?? "Reset.");
+    });
+  }
+
   return (
     <tr className="border-border/50 border-b">
       <td className="px-4 py-3 text-sm">{request.email}</td>
@@ -456,10 +524,34 @@ function WizardUseRow({
       <td className="px-4 py-3 text-sm tabular-nums">
         {use ? use.messages.toLocaleString("en-US") : "-"}
       </td>
+      <td className="px-4 py-3 text-sm tabular-nums">
+        {use ? `$${use.costUsd.toFixed(2)}` : "-"}
+      </td>
       <td className="text-muted-foreground px-4 py-3 text-sm">
         {use?.lastAt
           ? new Date(use.lastAt).toLocaleString("en-US")
           : "Not used"}
+      </td>
+      <td className="px-4 py-3">
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={resetDay}
+            disabled={isPending}
+            title="Give this user today's messages back"
+            aria-label={`Reset today's messages of ${request.email}`}
+          >
+            {isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RotateCcw className="h-4 w-4" />
+            )}
+          </Button>
+          <span role="status" className="text-muted-foreground text-xs">
+            {note}
+          </span>
+        </div>
       </td>
       <td className="px-4 py-3">
         <WizardAccessButton request={request} onUpdate={onUpdate} />
@@ -503,13 +595,15 @@ function TableSection({
 
 function Dashboard() {
   const [requests, setRequests] = useState<AccessRequest[]>([]);
+  // True until the first load only: a refresh after an action keeps the rows in place.
   const [loading, setLoading] = useState(true);
   const [maxReports, setMaxReports] = useState(5);
+  const [wizardCost, setWizardCost] = useState<number | null>(null);
+  const [emailOn, setEmailOn] = useState<boolean | null>(null);
   const [query, setQuery] = useState("");
   const [loggingOut, startLogout] = useTransition();
 
   async function loadRequests(): Promise<void> {
-    setLoading(true);
     try {
       const data = await getAccessRequests();
       setRequests(data);
@@ -524,6 +618,8 @@ function Dashboard() {
 
   useEffect(() => {
     getReportWriterMaxReports().then(setMaxReports);
+    getWizardTotalCost().then(setWizardCost);
+    approvalEmailEnabled().then(setEmailOn);
   }, []);
 
   function handleLogout(): void {
@@ -551,6 +647,17 @@ function Dashboard() {
         (r.full_name || "").toLowerCase().includes(q),
     );
   }, [requests, query]);
+
+  // Requests waiting for a decision first, then the newest.
+  const byDecision = useMemo(
+    () =>
+      [...filtered].sort(
+        (a, b) =>
+          Number(b.status === "pending") - Number(a.status === "pending") ||
+          b.created_at.localeCompare(a.created_at),
+      ),
+    [filtered],
+  );
 
   // The users who hold the first wizard's grant, most recently active first.
   const wizardUsers = useMemo(
@@ -595,20 +702,15 @@ function Dashboard() {
 
       <main className="container mx-auto px-4 py-8">
         {/* Summary stats */}
-        <div className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-4">
-          <StatCard icon={Users} label="Users" value={stats.total} />
-          <StatCard icon={Clock} label="Pending" value={stats.pending} />
-          <StatCard
-            icon={FileText}
-            label="Reports generated"
-            value={stats.reports}
-          />
-          <StatCard
-            icon={Coins}
-            label="Tokens used"
+        <Card className="mb-6 grid grid-cols-2 gap-0 divide-x divide-y py-0 md:grid-cols-4 md:divide-y-0">
+          <Stat label="Users" value={stats.total} />
+          <Stat label="Pending" value={stats.pending} />
+          <Stat label="Reports written" value={stats.reports} />
+          <Stat
+            label="Report tokens"
             value={stats.tokens.toLocaleString("en-US")}
           />
-        </div>
+        </Card>
 
         {/* Search */}
         <div className="relative mb-4 max-w-sm">
@@ -622,7 +724,7 @@ function Dashboard() {
         </div>
 
         <Tabs defaultValue="requests">
-          <TabsList className="mb-4">
+          <TabsList className="mb-4 max-w-full justify-start overflow-x-auto">
             <TabsTrigger value="requests">Access Requests</TabsTrigger>
             <TabsTrigger value="usage">Report Writer Usage</TabsTrigger>
             <TabsTrigger value="wizard">
@@ -639,8 +741,12 @@ function Dashboard() {
                 <CardTitle>Access Requests</CardTitle>
                 <CardDescription>
                   {stats.pending > 0
-                    ? `${stats.pending} pending request${stats.pending > 1 ? "s" : ""}`
-                    : "No pending requests"}
+                    ? `${stats.pending} pending request${stats.pending > 1 ? "s" : ""}.`
+                    : "No pending requests."}
+                  {emailOn === true &&
+                    " Approving a request e-mails the user that the account is active."}
+                  {emailOn === false &&
+                    " Approval e-mails are off: MAIL_FROM is not set."}
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -658,9 +764,10 @@ function Dashboard() {
                       <tr className="border-b">
                         <th className={TH}>Email</th>
                         <th className={TH}>Name</th>
+                        <th className={TH}>Status</th>
+                        <th className={TH}>Actions</th>
                         <th className={TH}>Company</th>
                         <th className={TH}>Use Case</th>
-                        <th className={TH}>Status</th>
                         <th
                           className={TH}
                           title="Runs the first Solution Wizard in the browser. Its agent has shell tools on the demo API server."
@@ -668,14 +775,14 @@ function Dashboard() {
                           First wizard
                         </th>
                         <th className={TH}>Created</th>
-                        <th className={TH}>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filtered.map((request) => (
+                      {byDecision.map((request) => (
                         <AccessRequestRow
                           key={request.id}
                           request={request}
+                          emailOn={emailOn === true}
                           onUpdate={loadRequests}
                         />
                       ))}
@@ -691,9 +798,8 @@ function Dashboard() {
               <CardHeader>
                 <CardTitle>Report Writer Usage</CardTitle>
                 <CardDescription>
-                  Per-user report counts and token spend. Raise a user&apos;s
-                  Limit (e.g. for demo/team accounts) or Reset their counter to
-                  give the allowance back.
+                  Reports and tokens per user. Reset a counter to give reports
+                  back.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -738,12 +844,13 @@ function Dashboard() {
               <CardHeader>
                 <CardTitle>First wizard</CardTitle>
                 <CardDescription>
-                  The accounts that may run the first Solution Wizard in the
-                  browser, and how much each has used it. Its agent has shell
-                  tools on the demo API server, so this list should stay short.
-                  {wizardCounted
+                  Its agent has shell tools on the demo API server: grant it
+                  only to people you trust.
+                  {wizardCounted || wizardCost !== null
                     ? " Sessions and messages are counted from 16 Nov 2026."
                     : " Use is not counted: the counter store did not answer."}
+                  {wizardCost !== null &&
+                    ` Estimated cost of all users from 30 Nov 2026: $${wizardCost.toFixed(2)}.`}
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -763,7 +870,9 @@ function Dashboard() {
                         <th className={TH}>Name</th>
                         <th className={TH}>Sessions</th>
                         <th className={TH}>Messages</th>
+                        <th className={TH}>Est. cost</th>
                         <th className={TH}>Last used</th>
+                        <th className={TH}>Daily limit</th>
                         <th className={TH}>Grant</th>
                       </tr>
                     </thead>

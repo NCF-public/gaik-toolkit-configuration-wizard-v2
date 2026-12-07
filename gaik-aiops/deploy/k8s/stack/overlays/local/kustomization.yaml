@@ -26,6 +26,8 @@ secretGenerator:
     literals: [key=local-dev-key]
   - name: aiops-otlp-wizard-api
     literals: [token=wizard-api-local-only]
+  - name: aiops-otlp-toolkit
+    literals: [token=toolkit-local-only]
   - name: aiops-grafana
     literals: [admin-password=admin-local-only]
 
