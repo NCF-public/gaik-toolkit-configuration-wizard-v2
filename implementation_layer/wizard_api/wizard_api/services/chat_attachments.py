@@ -232,6 +232,9 @@ def remove(output_dir: str, name: str) -> bool:
 
     The caller refuses a name a message took (:func:`sent`): the transcript
     names it, and a later file could otherwise be kept under the same name.
+    Not under the upload lock: the caller runs on the event loop, and an upload
+    never picks a name that is there (:func:`_free_name` looks for the file and
+    its text alike).
     """
     try:
         safe = poc_service.safe_input_name(name)
@@ -243,12 +246,11 @@ def remove(output_dir: str, name: str) -> bool:
         return False
     if not target.is_file() or target.is_symlink():
         return False
-    with _lock:
-        target.unlink(missing_ok=True)
-        # A link in the text's place goes as itself; a linked folder is left.
-        texts = root / TEXT_DIR
-        if not texts.is_symlink():
-            (texts / (safe + TEXT_SUFFIX)).unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    # A link in the text's place goes as itself; a linked folder is left.
+    texts = root / TEXT_DIR
+    if not texts.is_symlink():
+        (texts / (safe + TEXT_SUFFIX)).unlink(missing_ok=True)
     return True
 
 
@@ -391,7 +393,10 @@ def _read_xml(
     so is a part nested or attributed past ``MAX_XML_DEPTH`` or
     ``MAX_XML_ATTRIBUTES``. False when the budget ran out before the part's end.
     """
-    parser = expat.ParserCreate(namespace_separator="}")
+    # Read as UTF-8 whatever the part declares, as every office suite writes
+    # it: the byte checks below hold only for UTF-8. A part in UTF-16 (whose
+    # byte order mark expat would still follow) has NUL bytes, and is refused.
+    parser = expat.ParserCreate(encoding="UTF-8", namespace_separator="}")
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     parser.StartDoctypeDeclHandler = _refuse_dtd
     parser.EntityDeclHandler = _refuse_dtd
@@ -426,6 +431,8 @@ def _read_xml(
             if budget.spent:
                 return False
             chunk = member.read(min(64 * 1024, budget.bytes))
+            if b"\x00" in chunk:
+                raise _unreadable()
             first = chunk.find(b"<")
             equals += chunk.count(b"=", 0, first if first >= 0 else len(chunk))
             if equals > MAX_XML_ATTRIBUTES:
@@ -571,22 +578,44 @@ def _sheets(archive: zipfile.ZipFile, budget: _Budget) -> tuple[list[tuple[str, 
     return [(f"Sheet {index}", part) for index, part in enumerate(parts, start=1)], date1904
 
 
-#: Excel's own number formats that show a date or a time (ECMA-376 18.8.30,
-#: with the East Asian ones), and those that show a percentage.
-_DATE_FORMATS = frozenset({*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)})
-_PERCENT_FORMATS = frozenset({9, 10})
-#: The parts of a format code shown as they are: quoted text, an escaped
-#: character, spacing and fill, and a bracket's colour, condition or locale.
-_LITERAL = re.compile(r'"[^"]*"|\\.|[_*].|\[[^\]]*\]')
+#: What Excel's own number formats show a number as (ECMA-376 18.8.30): a
+#: date, a time of day, both, a duration, a percentage, or, for the East Asian
+#: ones, a date or a time by locale.
+_BUILT_IN_SHOWN = {
+    **dict.fromkeys(range(14, 18), "date"),
+    **dict.fromkeys((18, 19, 20, 21, 45, 47), "time"),
+    22: "datetime",
+    46: "elapsed",
+    **dict.fromkeys((*range(27, 37), *range(50, 59)), "date or time"),
+    9: "percent",
+    10: "percent",
+}
+#: Quoted text and an escaped character in a format code, shown as they are.
+_QUOTED = re.compile(r'"[^"]*"|\\.')
+#: A duration's hours, minutes or seconds: ``[h]:mm:ss``, ``[mm]:ss``.
+_ELAPSED = re.compile(r"\[(?:h+|m+|s+)\]", re.IGNORECASE)
+#: What else a format code shows as it is: spacing and fill, and a bracket's
+#: colour, condition or locale.
+_LITERAL = re.compile(r"[_*].|\[[^\]]*\]")
 
 
 def _shown_as(code: str) -> str | None:
-    """ "date", "percent" or None: what a custom number format shows a number as."""
-    plain = _LITERAL.sub("", code).lower()
+    """What a custom number format shows a number as (``_BUILT_IN_SHOWN``'s words)."""
+    unquoted = _QUOTED.sub("", code)
+    if _ELAPSED.search(unquoted):
+        return "elapsed"
+    plain = _LITERAL.sub("", unquoted).lower()
     if "%" in plain:
         return "percent"
-    # "General" has none of these letters; every date and time code has one.
-    return "date" if re.search("[ymdhs]", plain) else None
+    # "General" has none of these letters. "m" is a month unless an hour or a
+    # second stands with it.
+    has_date = re.search("[yd]", plain) is not None
+    has_time = re.search("[hs]", plain) is not None
+    if has_date and has_time:
+        return "datetime"
+    if has_time:
+        return "time"
+    return "date" if has_date or "m" in plain else None
 
 
 def _styles(archive: zipfile.ZipFile, budget: _Budget) -> list[str | None]:
@@ -616,9 +645,7 @@ def _styles(archive: zipfile.ZipFile, budget: _Budget) -> list[str | None]:
     def shown(number_format: int) -> str | None:
         if number_format in codes:
             return _shown_as(codes[number_format])
-        if number_format in _DATE_FORMATS:
-            return "date"
-        return "percent" if number_format in _PERCENT_FORMATS else None
+        return _BUILT_IN_SHOWN.get(number_format)
 
     kinds = {number_format: shown(number_format) for number_format in set(formats)}
     return [kinds[number_format] for number_format in formats]
@@ -631,21 +658,29 @@ _EPOCH_1904 = datetime(1904, 1, 1)
 
 
 def _formatted(raw: str, shown: str, date1904: bool) -> str:
-    """A number as its format shows it: ``25%`` for 0.25, an ISO date for a serial."""
+    """A number as its format shows it: ``25%`` for 0.25, ISO for a date or a
+    time, ``36:00:00`` for a duration of a day and a half."""
     try:
         number = float(raw)
         if shown == "percent":
             return f"{number * 100:g}%"
+        seconds = round(number * 86_400)
+        if shown == "elapsed":
+            sign, seconds = ("-" if seconds < 0 else ""), abs(seconds)
+            return f"{sign}{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+        if number < 0:
+            # Excel shows no date or time for a negative number either.
+            return raw
         epoch = _EPOCH_1904 if date1904 else _EPOCH_1900
         if not date1904 and number < 61:
             epoch += timedelta(days=1)
-        moment = epoch + timedelta(seconds=round(number * 86_400))
+        moment = epoch + timedelta(seconds=seconds)
     except (ValueError, OverflowError):
         return raw
-    if number == int(number):
-        return moment.date().isoformat()
-    if 0 <= number < 1:
+    if shown == "time" or (shown == "date or time" and number < 1):
         return moment.time().isoformat()
+    if shown == "date" or (shown == "date or time" and number == int(number)):
+        return moment.date().isoformat()
     return moment.isoformat(sep=" ")
 
 

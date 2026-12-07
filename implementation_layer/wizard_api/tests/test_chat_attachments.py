@@ -105,13 +105,16 @@ def test_a_declaration_in_another_encoding_is_refused_too() -> None:
     _refused_as_unreadable("docx", data)
 
 
-def test_a_part_in_an_encoding_python_lacks_is_refused_not_an_error() -> None:
-    odd = (
-        '<?xml version="1.0" encoding="x-no-such-encoding"?>'
-        f"<w:document {_W}><w:body/></w:document>"
-    )
+def test_a_part_is_read_as_utf8_whatever_it_declares() -> None:
+    body = "<w:body><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:body>"
+    odd = f'<?xml version="1.0" encoding="x-no-such-encoding"?><w:document {_W}>{body}</w:document>'
     data = _zip({"[Content_Types].xml": _TYPES, "word/document.xml": odd.encode()})
-    _refused_as_unreadable("docx", data)
+    assert chat_attachments.extract_text("docx", data) == "ok\n"
+    # A part in UTF-16, with or without its byte order mark, is not read.
+    plain = f'<?xml version="1.0" encoding="UTF-16"?><w:document {_W}>{body}</w:document>'
+    for encoded in (plain.encode("utf-16"), plain.encode("utf-16-le")):
+        part = {"[Content_Types].xml": _TYPES, "word/document.xml": encoded}
+        _refused_as_unreadable("docx", _zip(part))
 
 
 def test_a_document_of_countless_elements_stops_at_its_budget(monkeypatch) -> None:
@@ -220,10 +223,12 @@ def _styled_xlsx(rows: str, workbook_pr: str = "") -> bytes:
     styles = (
         f"<styleSheet {_S}>"
         '<numFmts count="2"><numFmt numFmtId="164" formatCode="d.m.yyyy h:mm"/>'
-        '<numFmt numFmtId="165" formatCode="0.0&quot; %&quot;"/></numFmts>'
+        '<numFmt numFmtId="165" formatCode="0.0&quot; %&quot;"/>'
+        '<numFmt numFmtId="166" formatCode="[mm]:ss"/></numFmts>'
         '<cellStyleXfs count="1"><xf numFmtId="14"/></cellStyleXfs>'
-        '<cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="9"/>'
-        '<xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="20"/></cellXfs>'
+        '<cellXfs count="8"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="9"/>'
+        '<xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="20"/><xf numFmtId="46"/>'
+        '<xf numFmtId="166"/></cellXfs>'
         "</styleSheet>"
     )
     return _zip(
@@ -254,6 +259,29 @@ def test_a_workbook_shows_dates_percentages_and_truths_as_the_sheet_does() -> No
         "TRUE",
         "0.5",
         "3",
+    ]
+
+
+def test_a_workbook_shows_times_and_durations_by_their_format_not_their_value() -> None:
+    row = (
+        '<row><c s="5"><v>0</v></c><c s="5"><v>1.25</v></c><c s="6"><v>1.5</v></c>'
+        '<c s="7"><v>0.0625</v></c><c s="1"><v>45658.75</v></c><c s="3"><v>45658</v></c>'
+        '<c s="1"><v>-3</v></c><c s="6"><v>-0.5</v></c></row>'
+    )
+    text = chat_attachments.extract_text("xlsx", _styled_xlsx(row))
+    assert text.splitlines()[1].split("\t") == [
+        # A time of day, also at midnight and on a later day.
+        "00:00:00",
+        "06:00:00",
+        # A duration counts its hours past a day.
+        "36:00:00",
+        "1:30:00",
+        # A date format shows the date alone, a date and time format both.
+        "2025-01-01",
+        "2025-01-01 00:00:00",
+        # Excel shows no date for a negative number; a duration may be negative.
+        "-3",
+        "-12:00:00",
     ]
 
 

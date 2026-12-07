@@ -706,8 +706,9 @@ export function ChatPanel({
   const attachmentUrl = `/api/sessions/${encodeURIComponent(sessionId)}/attachments`;
   const markAttachment = (key: number, patch: Partial<PendingAttachment>) =>
     setAttached((prev) => prev.map((a) => (a.key === key ? { ...a, ...patch } : a)));
-  // The name goes in the body: a request's path is logged. True once the
-  // session no longer holds the file.
+  // The name goes in the body: a request's path is logged. True once the file
+  // is no draft of the session's: removed, already gone, or taken by a message
+  // another tab sent (409), which this field must not send again.
   const dropAttachment = async (name: string): Promise<boolean> => {
     try {
       const res = await fetch(attachmentUrl, {
@@ -715,7 +716,7 @@ export function ChatPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
       });
-      return res.ok || res.status === 404;
+      return res.ok || res.status === 404 || res.status === 409;
     } catch {
       return false;
     }

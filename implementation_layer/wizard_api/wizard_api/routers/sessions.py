@@ -3476,7 +3476,8 @@ async def delete_chat_attachment(
 
     A file a message took stays (409): the transcript names it, and a later file
     could otherwise be kept under its name. On the event loop and with no await,
-    so a message's turn takes its files (``chat``) wholly before or after this.
+    so a message's turn takes its files (``chat``) wholly before or after this;
+    the removal waits on no upload (``chat_attachments.remove``).
     """
     session = session_service.get_session(db, session_id)
     if session is None:

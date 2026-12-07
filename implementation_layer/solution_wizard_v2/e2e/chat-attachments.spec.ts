@@ -127,6 +127,18 @@ test.describe("files attached to a chat message", () => {
     await expect(page.getByText("Liitettä ei saatu poistettua. Yritä uudelleen.")).toBeVisible();
   });
 
+  test("a file another tab sent leaves the field when taken off here", async ({ page }) => {
+    const removed = await fakeDrafts(page, [{ name: "muistio.pdf", bytes: 3 }], 409);
+    await page.reload();
+    await expect(chips(page)).toHaveCount(1);
+
+    await page.getByRole("button", { name: "Poista liite: muistio.pdf" }).click();
+    await expect.poll(() => removed.length).toBe(1);
+    // A message took it: this field must not send it again, and there is nothing to retry.
+    await expect(chips(page)).toHaveCount(0);
+    await expect(page.getByText("Liitettä ei saatu poistettua. Yritä uudelleen.")).toHaveCount(0);
+  });
+
   test("a message's files keep their places until the wizard takes them, and come back if it never does", async ({
     page,
   }) => {
