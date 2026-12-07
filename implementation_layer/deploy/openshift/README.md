@@ -62,6 +62,27 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > editor: user-written code (`.py`, `requirements.txt`) and `config.yaml` run
 > only with a separate runner key, so with the shared Secret those files stay
 > read-only.
+>
+> **Test runs in the monitoring stack.** A test run can send gaik's spans (which
+> module and component ran, the model, tokens, cost and duration, never text) to
+> the AIOps stack's toolkit way in, where they show in MLflow's `gaik-toolkit`
+> experiment under the sender name `wizard-poc-run`, with the run id and the
+> blueprint version. It does so only for a session whose user allowed storing its
+> data, and never for the preflight. To turn it on, copy the toolkit's token into a
+> Secret of this project and set two variables on the api Deployment:
+>
+> ```bash
+> oc create secret generic aiops-otlp-toolkit --from-literal=token=<the toolkit's token>
+> oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_ENDPOINT=https://otlp-toolkit-gaik-aiops.2.rahtiapp.fi
+> # Only if the Secret has another name:
+> oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_SECRET=<secret name>
+> ```
+>
+> Unset, runs send nothing. A missing Secret does not stop a run; the stack refuses
+> its spans. The run reads the token from its environment like the model keys, and
+> the toolkit's way in keeps only gaik's own names and values of a fixed shape from
+> any sender. The run's environment name comes from the api's own
+> `OTEL_RESOURCE_ATTRIBUTES`. The runner needs gaik 0.14 or later with `gaik[otel]`.
 
 ## Deploy
 
