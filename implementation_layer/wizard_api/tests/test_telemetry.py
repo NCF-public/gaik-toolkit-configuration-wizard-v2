@@ -1623,6 +1623,7 @@ def test_every_step_name_has_the_shape_the_collector_accepts():
     # gaik-aiops/deploy/compose/otel-collector.yaml); any other is left out there.
     names = [
         *telemetry.STEP_LABELS.values(),
+        telemetry.STEP_APPROVAL_REQUESTED,
         telemetry.STEP_APPROVED,
         telemetry.STEP_STATUS_CHANGED,
         telemetry.CHAT_WITHOUT_TEXT,
@@ -1711,6 +1712,20 @@ def test_a_request_that_approves_a_gate_is_named_step_approved(client, db_sessio
     assert approved.status_code == 200
     root = _request_root(spans, "PATCH /sessions/{session_id}")
     assert root.attributes["gaik.step"] == "Step approved"
+
+
+@requires_postgres
+def test_a_refused_approval_is_not_named_step_approved(client, spans):
+    sid, headers = _stored_session(client)
+
+    # No gate files yet, so the approval is refused.
+    refused = client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=headers
+    )
+
+    assert refused.status_code == 409
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.step"] == "Step approval requested"
 
 
 @requires_postgres
