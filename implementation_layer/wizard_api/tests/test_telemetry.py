@@ -1718,6 +1718,26 @@ def test_a_request_that_approves_a_gate_is_named_step_approved(client, db_sessio
 
 
 @requires_postgres
+def test_a_gate_change_that_names_no_user_gets_no_request_name(
+    client, db_session, monkeypatch, spans
+):
+    from helpers import write_gate_artifacts
+    from wizard_api.services import session_service
+
+    # The service token alone: nobody checked whose request this is.
+    monkeypatch.delenv("WIZARD_REQUIRE_USER_HEADER", raising=False)
+    sid, _ = _stored_session(client)
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    write_gate_artifacts(session.output_dir, through="gate_1")
+
+    approved = client.patch(f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}})
+
+    assert approved.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert "gaik.request.name" not in root.attributes
+
+
+@requires_postgres
 def test_a_refused_approval_is_not_named_step_approved(client, spans):
     sid, headers = _stored_session(client)
 
