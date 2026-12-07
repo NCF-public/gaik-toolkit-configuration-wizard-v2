@@ -17,7 +17,8 @@ const PAGE_COMMANDS = "pip install -r requirements.txt\npython app.py";
  */
 export function PocStartGuide({ hasTestPage, t }: { hasTestPage: boolean; t: Dict }) {
   const message = hasTestPage ? t.pocAssistantMessagePage : t.pocAssistantMessageRun;
-  const [copied, setCopied] = useState(false);
+  // "copied" for a moment after a copy; "selected" when there was no clipboard.
+  const [state, setState] = useState<"idle" | "copied" | "selected">("idle");
   const timer = useRef<number | null>(null);
   const text = useRef<HTMLParagraphElement>(null);
   useEffect(
@@ -35,37 +36,44 @@ export function PocStartGuide({ hasTestPage, t }: { hasTestPage: boolean; t: Dic
       // is selected instead, for Ctrl+C.
       const node = text.current;
       if (node) window.getSelection()?.selectAllChildren(node);
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      setState("selected");
       return;
     }
-    setCopied(true);
+    setState("copied");
     if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setCopied(false), 2000);
+    timer.current = window.setTimeout(() => setState("idle"), 2000);
   }
+  const copied = state === "copied";
 
   return (
     <div className="flex flex-col gap-2 text-xs text-text-muted" data-testid="poc-start-guide">
       <p>{t.pocAssistantLead}</p>
-      <div className="relative rounded-md border border-border bg-surface-muted">
+      <div className="rounded-md border border-border bg-surface-muted">
         <p
           ref={text}
-          className="py-2 pl-2.5 pr-10 text-[11px] leading-relaxed text-text"
+          className="px-2.5 pt-2 text-[11px] leading-relaxed text-text"
           data-testid="poc-assistant-message"
         >
           {message}
         </p>
-        <button
-          type="button"
-          onClick={() => void copy()}
-          className="icon-btn absolute right-1 top-1"
-          aria-label={t.pocAssistantCopy}
-          title={t.pocAssistantCopy}
-          data-testid="poc-assistant-copy"
-        >
-          <Icon name={copied ? "check" : "copy"} size={14} />
-        </button>
-        <span className="sr-only" aria-live="polite">
-          {copied ? t.pocAssistantCopied : ""}
-        </span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1.5 pb-1.5 pt-1">
+          <button
+            type="button"
+            onClick={() => void copy()}
+            className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 font-medium text-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-surface hover:text-text active:scale-95"
+            data-testid="poc-assistant-copy"
+          >
+            <Icon name={copied ? "check" : "copy"} size={14} className={copied ? "text-success-text" : undefined} />
+            {/* The label swaps with the state; the swap is read out. */}
+            <span aria-live="polite">{copied ? t.pocAssistantCopied : t.pocAssistantCopy}</span>
+          </button>
+          {state === "selected" && (
+            <span className="text-text-secondary" data-testid="poc-assistant-selected">
+              {t.pocAssistantSelected}
+            </span>
+          )}
+        </div>
       </div>
       {hasTestPage ? (
         <details className="group" data-testid="poc-test-page-hint">

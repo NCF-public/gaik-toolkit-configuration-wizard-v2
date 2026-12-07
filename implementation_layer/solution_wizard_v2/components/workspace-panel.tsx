@@ -3403,13 +3403,13 @@ export function WorkspacePanel({
     </div>
   );
 
-  // How to start the package on one's own computer: under "try it" before the
-  // run, and in the finished run's card after it, where the package is taken.
+  // How to start the package on one's own computer, under its download: it
+  // starts with unzipping the package, so it waits for the download to open.
   // A coding assistant first, with the message the package README's "Start
   // here" quotes; the README's commands behind a disclosure. A package the
   // agent built without the test page has no app.py to start.
   const hasTestPage = pocFiles.includes("poc/app.py");
-  const testPageHint = pocReady && <PocStartGuide hasTestPage={hasTestPage} t={t} />;
+  const testPageHint = pocReady && deployableOpen && <PocStartGuide hasTestPage={hasTestPage} t={t} />;
   // Two ways to try the package, said apart (#338): here, a case at a time in
   // the sandbox, and on one's own computer from the download, with what goes
   // into it (the Next.js starter, the keys under it).
@@ -3554,7 +3554,8 @@ export function WorkspacePanel({
           workspace, and the screen's one primary action. Once the solution is
           finished its banner has both. As in the last step's card and the
           banner, trying it on one's own cases leads only after a run that
-          left something to check. */}
+          left something to check. The download comes after what goes into
+          it (the Next.js starter, the keys), as in the last step's card. */}
       {!handoverInBanner && (
         <div className="flex flex-wrap gap-2 border-t border-border px-4 py-3">
           <a
@@ -3568,10 +3569,9 @@ export function WorkspacePanel({
             <Icon name="users" size={16} />
             {t.pocOpenCases}
           </a>
-          {deployableButton}
         </div>
       )}
-      {runLocal(null, false)}
+      {runLocal(!handoverInBanner && <div>{deployableButton}</div>, false)}
       {packageShortcuts}
       <div className="border-t border-border px-2.5 py-1.5">
         <button

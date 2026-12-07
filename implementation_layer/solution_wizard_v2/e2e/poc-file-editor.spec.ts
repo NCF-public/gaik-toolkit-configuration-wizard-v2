@@ -494,6 +494,10 @@ test.describe("The .env form beside the deployable package", () => {
     await expect(key).toHaveAttribute("type", "password");
     await expect(key).toHaveAttribute("autocomplete", "off");
     await expect(key).not.toHaveAttribute("name");
+    // An endpoint is no credential: it is typed in the clear, with no eye.
+    const endpoint = form.locator('[data-testid="poc-env-value"][data-name="AZURE_ENDPOINT"]');
+    await expect(endpoint).toHaveAttribute("type", "text");
+    await expect(form.getByTestId("poc-env-toggle")).toHaveCount(2);
 
     await key.fill(TYPED);
     await form.getByTestId("poc-env-toggle").first().click();

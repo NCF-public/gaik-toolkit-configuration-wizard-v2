@@ -67,8 +67,11 @@ async function fakePoc(
     inputs = true,
     solution,
     testPage = false,
+    recordRun = false,
   }: {
     record?: unknown;
+    /** A run that passed is on record, as wizard_api keeps it: the download opens. */
+    recordRun?: boolean;
     check?: Check;
     /** Test material is in the package. */ inputs?: boolean;
     /** The package has its test page (app.py and ui/), as the scaffolder writes it. */ testPage?: boolean;
@@ -86,6 +89,7 @@ async function fakePoc(
         files: testPage ? [...FILES, "app.py", "ui/index.html", "ui/solution.json"] : FILES,
         version: fake.version,
         ...(solution ? { solution_files: solution } : {}),
+        ...(recordRun && fake.runs > 0 ? { recordedRun: "run-1" } : {}),
       },
     }),
   );
@@ -1368,9 +1372,11 @@ test.describe("PoC tab", () => {
 
   test("a run that succeeded reads as finished while the package check is still going", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await fakePoc(page, { record: RECORDS[1], check: "pending", testPage: true });
+    await fakePoc(page, { record: RECORDS[1], check: "pending", testPage: true, recordRun: true });
     await openPoc(page);
     await expect(page.locator('[data-testid="poc-check"][data-phase="running"]')).toBeVisible();
+    // The way to start the package begins with unzipping it: not before it can be downloaded.
+    await expect(page.getByTestId("poc-start-guide")).toHaveCount(0);
     await runTest(page);
 
     // One card: what was run and that it passed, then what to do with it.
@@ -1387,6 +1393,10 @@ test.describe("PoC tab", () => {
     // Where the package is taken, the way to try it on one's own computer: a
     // message for a coding assistant first, the commands behind a disclosure.
     await expect(done.getByTestId("poc-assistant-message")).toContainText("python app.py");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await done.getByRole("button", { name: "Kopioi viesti" }).click();
+    await expect(done.getByTestId("poc-assistant-copy")).toHaveText("Kopioitu");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("python app.py");
     await expect(done.getByRole("button", { name: "Kopioi viesti" })).toBeVisible();
     await expect(done.getByTestId("poc-test-page-hint")).toContainText("python app.py");
     await expect(done.getByTestId("poc-test-page-hint").getByText("pip install -r requirements.txt")).toBeHidden();
@@ -1404,7 +1414,7 @@ test.describe("PoC tab", () => {
   });
 
   test("a package without the test page points to its README, not to commands that start nothing", async ({ page }) => {
-    await fakePoc(page);
+    await fakePoc(page, { recordRun: true });
     await openPoc(page);
     await runTest(page);
 

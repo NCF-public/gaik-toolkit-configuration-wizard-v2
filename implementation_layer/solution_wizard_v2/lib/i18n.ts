@@ -783,10 +783,14 @@ export type Dict = {
   pocAssistantMessageRun: string;
   pocAssistantCopy: string;
   pocAssistantCopied: string;
+  /** No clipboard: the message is selected instead, for the user to copy. */
+  pocAssistantSelected: string;
   /** The disclosure of the commands, for starting the package by hand. */
   pocStartYourself: string;
   /** Beside a provider's section in the .env form: the page where its key is made. */
   pocEnvGetKey: string;
+  /** That link's name for a screen reader: whose page it is, and that it opens a new tab. */
+  pocEnvGetKeyFrom: string;
   /** Step 4's two ways to try the package: in the wizard, and on one's own computer. */
   pocTryHereTitle: string;
   pocRunLocalTitle: string;
@@ -1807,7 +1811,7 @@ const fi: Dict = {
   pocUseReady: "Testiajo onnistui.",
   pocUseCheck: "Testiajossa jäi tarkistettavaa: katso tulos ja kokeile sitten ratkaisua omilla tapauksilla tai aja testi uudelleen.",
   pocTestPageHint:
-    "Tarvitset Python 3.11:n tai uudemman. Pura paketti, aja nämä komennot kansiossa poc ja avaa sitten selaimessa http://127.0.0.1:8000.",
+    "Tarvitset Python 3.11:n tai uudemman. Pura paketti ja avaa sen kansio poc. Jos siinä ei ole .env-tiedostoa, kopioi .env.example nimelle .env ja kirjoita avaimet siihen. Aja sitten nämä komennot ja avaa selaimessa http://127.0.0.1:8000.",
   pocRunLocalReadme: "Itse käynnistäessäsi seuraa paketin README-ohjetta (kansiossa poc).",
   pocAssistantLead:
     "Helpoin tapa: pura paketti, avaa kansio koodiavustajassa (Claude Code, Codex tai GitHub Copilot VS Codessa) ja anna sille tämä viesti.",
@@ -1816,9 +1820,11 @@ const fi: Dict = {
   pocAssistantMessageRun:
     "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, että .env-tiedostossa on config.yaml:n tarvitsemat avaimet: kysy puuttuvat minulta äläkä näytä niiden arvoja. Laita sitten syötetiedostoni run_poc.py:n viereen kansioon sample_input (kysy ne minulta), aja python run_poc.py ja kerro, mihin tulokset tallentuivat.",
   pocAssistantCopy: "Kopioi viesti",
-  pocAssistantCopied: "Viesti kopioitu",
+  pocAssistantCopied: "Kopioitu",
+  pocAssistantSelected: "Viesti on valittuna: kopioi se näppäimillä Ctrl+C (Macissa Cmd+C).",
   pocStartYourself: "Käynnistä itse",
   pocEnvGetKey: "Hae avain",
+  pocEnvGetKeyFrom: "Hae avain: {provider} (avautuu uuteen välilehteen)",
   pocTryHereTitle: "Täällä wizardissa",
   pocRunLocalTitle: "Omalla koneella",
   pocDownloadHint: "Paketti esimerkkisyötteineen omalle koneelle ajettavaksi.",
@@ -2919,7 +2925,7 @@ const en: Dict = {
   pocUseReady: "The test run succeeded.",
   pocUseCheck: "The test run left things to check: look at the result, then try the solution on your own cases or run the test again.",
   pocTestPageHint:
-    "You need Python 3.11 or newer. Unzip the package, run these commands in its poc folder, then open http://127.0.0.1:8000 in a browser.",
+    "You need Python 3.11 or newer. Unzip the package and open its poc folder. If it has no .env file, copy .env.example to .env and write the keys in it. Then run these commands and open http://127.0.0.1:8000 in a browser.",
   pocRunLocalReadme: "To start it yourself, follow the package README (in the poc folder).",
   pocAssistantLead:
     "The easiest way: unzip the package, open the folder in a coding assistant (Claude Code, Codex or GitHub Copilot in VS Code) and give it this message.",
@@ -2928,9 +2934,11 @@ const en: Dict = {
   pocAssistantMessageRun:
     "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check that .env has the keys config.yaml needs: ask me for any that are missing and never show their values. Then put my input files in a folder named sample_input next to run_poc.py (ask me for them), run python run_poc.py and tell me where the results are.",
   pocAssistantCopy: "Copy message",
-  pocAssistantCopied: "Message copied",
+  pocAssistantCopied: "Copied",
+  pocAssistantSelected: "The message is selected: copy it with Ctrl+C (Cmd+C on a Mac).",
   pocStartYourself: "Start it yourself",
   pocEnvGetKey: "Get a key",
+  pocEnvGetKeyFrom: "Get a key: {provider} (opens in a new tab)",
   pocTryHereTitle: "Here in the wizard",
   pocRunLocalTitle: "On your own computer",
   pocDownloadHint: "The package with its sample input, to run on your own machine.",

@@ -6,7 +6,7 @@ import {
   envLayout,
   envValue,
   hasEnvValues,
-  keyPage,
+  keyPages,
   layoutVariables,
   parseEnvExample,
   parseEnvSections,
@@ -267,18 +267,24 @@ describe("envLayout", () => {
     const pageOf = (heading: RegExp) => {
       const section = sections.find((s) => heading.test(s.title ?? ""));
       if (!section) throw new Error(`no section ${heading}`);
-      return keyPage(section);
+      return keyPages(section).map((page) => page.url);
     };
-    expect(pageOf(/^Azure OpenAI/)).toBe("https://portal.azure.com");
-    expect(pageOf(/^OpenAI$/)).toBe("https://platform.openai.com/api-keys");
-    expect(pageOf(/compatible/)).toBeNull();
+    expect(pageOf(/^Azure OpenAI/)).toEqual(["https://portal.azure.com"]);
+    expect(pageOf(/^OpenAI$/)).toEqual(["https://platform.openai.com/api-keys"]);
+    expect(pageOf(/compatible/)).toEqual([]);
+    // The whole Anthropic section, as the disclosure of the rest shows it:
+    // a page for each of its two providers.
+    expect(keyPages(sections.find((s) => /anthropic/i.test(s.title ?? ""))!)).toEqual([
+      { provider: "Anthropic", url: "https://platform.claude.com/settings/keys" },
+      { provider: "Microsoft Foundry", url: "https://portal.azure.com" },
+    ]);
     // The shared Anthropic section: as the form shows it for each provider.
     const direct = envLayout(GENERATED, CONFIG("anthropic"));
     const foundry = envLayout(GENERATED, CONFIG("anthropic_foundry"));
     if (direct.kind !== "grouped" || foundry.kind !== "grouped") throw new Error("expected grouped layouts");
-    expect(keyPage(direct.shown[0])).toBe("https://platform.claude.com/settings/keys");
-    expect(keyPage(foundry.shown[0])).toBe("https://portal.azure.com");
-    expect(keyPage({ title: null, variables: [] })).toBeNull();
+    expect(keyPages(direct.shown[0]).map((page) => page.provider)).toEqual(["Anthropic"]);
+    expect(keyPages(foundry.shown[0]).map((page) => page.provider)).toEqual(["Microsoft Foundry"]);
+    expect(keyPages({ title: null, variables: [] })).toEqual([]);
   });
 
   it("shows every provider the stages use, and the OpenAI key on the line of the section in use", () => {
