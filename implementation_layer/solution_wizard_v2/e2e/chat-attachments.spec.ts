@@ -28,6 +28,23 @@ const file = (name: string) => ({
   mimeType: "application/octet-stream",
   buffer: Buffer.from("not a real document"),
 });
+/** The session's files no message took yet, and the removals the field asks for. */
+async function fakeDrafts(page: Page, files: { name: string; bytes: number }[]) {
+  const removed: { url: string; body: unknown }[] = [];
+  await page.route("**/api/sessions/*/attachments", (route) => {
+    const req = route.request();
+    if (req.method() === "GET") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ files }) });
+    }
+    if (req.method() === "DELETE") {
+      removed.push({ url: req.url(), body: req.postDataJSON() });
+      return route.fulfill({ status: 204 });
+    }
+    return route.continue();
+  });
+  return removed;
+}
+
 const picker = (page: Page) => page.getByTestId("chat-attach-input");
 const chips = (page: Page) => page.getByTestId("chat-attachment");
 const field = (page: Page) => page.locator('textarea[name="message"]');
@@ -78,6 +95,70 @@ test.describe("files attached to a chat message", () => {
     await expect(chips(page)).toHaveCount(1);
     await page.getByRole("button", { name: "Poista liite: ohjelma.exe" }).click();
     await expect(chips(page)).toHaveCount(0);
+  });
+
+  test("the files no message took come back after a reload, and one taken off is named in the body", async ({
+    page,
+  }) => {
+    const removed = await fakeDrafts(page, [{ name: "muistio.pdf", bytes: 3 }]);
+    await page.reload();
+    await expect(chips(page)).toHaveCount(1);
+    await expect(chips(page).first()).toHaveAttribute("data-state", "ready");
+    await expect(chips(page).first()).toContainText("muistio.pdf");
+
+    await page.getByRole("button", { name: "Poista liite: muistio.pdf" }).click();
+    await expect(chips(page)).toHaveCount(0);
+    await expect.poll(() => removed.length).toBe(1);
+    // A request's path is logged: the name is never in it.
+    expect(removed[0].url).toMatch(/\/attachments$/);
+    expect(removed[0].body).toEqual({ name: "muistio.pdf" });
+  });
+
+  test("a message's files keep their places until the wizard takes them, and come back if it never does", async ({
+    page,
+  }) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/api/sessions/*/chat", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await held;
+      // The wizard is answering a message sent elsewhere.
+      return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "busy" }) });
+    });
+    await picker(page).setInputFiles(["a", "b", "c", "d", "e"].map((n) => file(`${n}.txt`)));
+    await expect(page.locator('[data-testid="chat-attachment"][data-state="ready"]')).toHaveCount(5);
+
+    await field(page).fill("Katso nämä");
+    await field(page).press("Enter");
+    await expect(chips(page)).toHaveCount(0);
+    // The five on their way still fill the message: no sixth meanwhile.
+    await expect(page.getByTestId("chat-attach")).toBeDisabled();
+
+    release();
+    await expect(chips(page)).toHaveCount(5);
+    await expect(page.getByTestId("chat-attach")).toBeDisabled();
+  });
+
+  test("a file the session no longer holds stays out, and the others come back", async ({ page }) => {
+    const drafts: { name: string; bytes: number }[] = [];
+    await fakeDrafts(page, drafts);
+    await page.route("**/api/sessions/*/chat", (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      return route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "attachment_missing" }),
+      });
+    });
+    await picker(page).setInputFiles([file("a.txt"), file("b.txt")]);
+    await expect(page.locator('[data-testid="chat-attachment"][data-state="ready"]')).toHaveCount(2);
+    // a.txt is gone from the session; b.txt is still there.
+    drafts.push({ name: "b.txt", bytes: 19 });
+
+    await field(page).fill("Katso nämä");
+    await field(page).press("Enter");
+    await expect(chips(page)).toHaveCount(1);
+    await expect(chips(page).first()).toContainText("b.txt");
   });
 
   test("a message takes at most five files", async ({ page }) => {

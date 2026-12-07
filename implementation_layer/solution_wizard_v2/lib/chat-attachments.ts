@@ -56,10 +56,33 @@ export type ChatAttachLabels = {
   tooLarge: string;
 };
 
-/** Null when the file may be sent; else why not, in the page's language. */
-export function attachmentSizeProblem(size: number, s: CaseStrings): string | null {
+/** Null when the file may be sent; else why not, from `tooLarge` ("... {mb} Mt."). */
+export function attachmentSizeProblem(size: number, tooLarge: string): string | null {
   if (size <= MAX_ATTACHMENT_BYTES) return null;
-  return s.errors.tooLarge.replace("{mb}", String(MAX_ATTACHMENT_BYTES / (1024 * 1024)));
+  return tooLarge.replace("{mb}", String(MAX_ATTACHMENT_BYTES / (1024 * 1024)));
+}
+
+/** A file the session holds that no message took yet (GET .../attachments). */
+export type DraftAttachment = { name: string; bytes: number };
+
+/** The files of a drafts listing; anything malformed is left out. */
+export function parseDrafts(body: unknown): DraftAttachment[] {
+  const files = (body as { files?: unknown } | null)?.files;
+  if (!Array.isArray(files)) return [];
+  return files.flatMap((f) => {
+    const { name, bytes } = (f ?? {}) as { name?: unknown; bytes?: unknown };
+    return typeof name === "string" && name ? [{ name, bytes: typeof bytes === "number" ? bytes : 0 }] : [];
+  });
+}
+
+/**
+ * The drafts to show beside the chips already in the field: those not shown
+ * yet, as many as the message has room for (`held` counts the chips that are
+ * not refused ones).
+ */
+export function draftsToRestore(drafts: DraftAttachment[], shown: Set<string>, held: number): DraftAttachment[] {
+  const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - held);
+  return drafts.filter((d) => !shown.has(d.name)).slice(0, room);
 }
 
 /** Whether the file's name is one of the types the agent can read. */

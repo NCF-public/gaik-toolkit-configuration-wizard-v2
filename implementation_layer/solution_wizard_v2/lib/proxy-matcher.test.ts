@@ -21,7 +21,6 @@ describe("which requests the proxy sees", () => {
   it("still guards pages and every other API route", () => {
     expect(runs("/sessions/abc/cases")).toBe(true);
     expect(runs("/api/sessions/abc/poc/input/report.pdf")).toBe(true);
-    expect(runs("/api/sessions/abc/attachments/report.pdf")).toBe(true);
     expect(runs("/api/sessions/abc/cases/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/inputs/a.wav")).toBe(true);
     expect(runs("/api/sessions/abc/cases/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/submit")).toBe(true);
   });

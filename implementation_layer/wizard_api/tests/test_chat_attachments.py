@@ -30,23 +30,25 @@ def _docx(body: str) -> bytes:
     return _zip({"[Content_Types].xml": _TYPES, "word/document.xml": document.encode()})
 
 
-def _xlsx() -> bytes:
+def _sheet(rows: str) -> bytes:
+    return f"<worksheet {_S}><sheetData>{rows}</sheetData></worksheet>".encode()
+
+
+def _xlsx(sheets: dict[str, bytes] | None = None, workbook: bytes | None = None) -> bytes:
     strings = (
         f"<sst {_S}><si><t>Supplier</t></si><si><t>Amount</t></si><si><t>Acme Oy</t></si></sst>"
     )
-    sheet = (
-        f"<worksheet {_S}><sheetData>"
+    sheet = _sheet(
         '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
         '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>120.5</v></c></row>'
         '<row r="3"><c r="A3" t="inlineStr"><is><t>Beta Ab</t></is></c><c r="B3"><v>7</v></c></row>'
-        "</sheetData></worksheet>"
     )
     return _zip(
         {
             "[Content_Types].xml": _TYPES,
-            "xl/workbook.xml": f"<workbook {_S}/>".encode(),
+            "xl/workbook.xml": workbook or f"<workbook {_S}/>".encode(),
             "xl/sharedStrings.xml": strings.encode(),
-            "xl/worksheets/sheet1.xml": sheet.encode(),
+            **(sheets or {"xl/worksheets/sheet1.xml": sheet}),
         }
     )
 
@@ -87,6 +89,77 @@ def test_a_part_that_declares_entities_is_not_parsed() -> None:
         chat_attachments.extract_text("docx", data)
 
 
+def test_a_declaration_in_another_encoding_is_refused_too() -> None:
+    bomb = (
+        '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE d [<!ENTITY a "aaaaaaaa">]>'
+        f"<w:document {_W}><w:body><w:p><w:r><w:t>&a;</w:t></w:r></w:p></w:body></w:document>"
+    )
+    data = _zip({"[Content_Types].xml": _TYPES, "word/document.xml": bomb.encode("utf-16")})
+    with pytest.raises(input_content.UnsafeContentError):
+        chat_attachments.extract_text("docx", data)
+
+
+def test_a_part_in_an_encoding_python_lacks_is_refused_not_an_error() -> None:
+    odd = (
+        '<?xml version="1.0" encoding="x-no-such-encoding"?>'
+        f"<w:document {_W}><w:body/></w:document>"
+    )
+    data = _zip({"[Content_Types].xml": _TYPES, "word/document.xml": odd.encode()})
+    with pytest.raises(input_content.UnsafeContentError):
+        chat_attachments.extract_text("docx", data)
+
+
+def test_a_document_of_countless_elements_stops_at_its_budget(monkeypatch) -> None:
+    monkeypatch.setattr(chat_attachments, "MAX_XML_ELEMENTS", 60)
+    many = "".join(f"<w:p><w:r><w:t>line {n}</w:t></w:r></w:p>" for n in range(500))
+    text = chat_attachments.extract_text("docx", _docx(many))
+    assert text.startswith("line 0\nline 1\n")
+    assert "line 499" not in text
+    assert "The rest is left out" in text
+
+
+def test_a_workbook_keeps_each_value_in_its_column() -> None:
+    sparse = _sheet(
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c>'
+        '<c r="C1" t="inlineStr"><is><t>c</t></is></c></row>'
+        '<row r="2"><c r="B2"><f>SUM(A1:A9)</f><v>3</v></c><c r="D2" t="s"><v>99</v></c></row>'
+    )
+    text = chat_attachments.extract_text("xlsx", _xlsx({"xl/worksheets/sheet1.xml": sparse}))
+    # A formula gives its value, and a shared string beyond those read says so.
+    assert text.splitlines()[1:] == ["a\t\tc", "\t3\t\t[not read]"]
+
+
+def test_a_workbook_names_its_sheets_in_its_own_order() -> None:
+    rels = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>'
+    )
+    workbook = (
+        f'<workbook {_S} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Kulut" r:id="rId2"/><sheet name="Tulot" r:id="rId1"/></sheets>'
+        "</workbook>"
+    )
+    one = _sheet('<row r="1"><c r="A1"><v>1</v></c></row>')
+    two = _sheet('<row r="1"><c r="A1"><v>2</v></c></row>')
+    data = _xlsx(
+        {
+            "xl/_rels/workbook.xml.rels": rels.encode(),
+            "xl/worksheets/sheet1.xml": one,
+            "xl/worksheets/sheet2.xml": two,
+        },
+        workbook=workbook.encode(),
+    )
+    assert chat_attachments.extract_text("xlsx", data).split() == [
+        "##",
+        "Kulut",
+        "2",
+        "##",
+        "Tulot",
+        "1",
+    ]
+
+
 def test_a_long_document_is_cut_and_says_so(monkeypatch) -> None:
     monkeypatch.setattr(chat_attachments, "MAX_TEXT_CHARS", 30)
     long = "".join(f"<w:p><w:r><w:t>line {n} of the document</w:t></w:r></w:p>" for n in range(50))
@@ -122,6 +195,27 @@ def test_a_second_file_of_the_same_name_gets_a_name_of_its_own(tmp_path) -> None
     first = chat_attachments.save(str(tmp_path), "lasku.pdf", b"%PDF-1.7", "pdf")
     second = chat_attachments.save(str(tmp_path), "lasku.pdf", b"%PDF-1.7 b", "pdf")
     assert (first, second) == ("lasku.pdf", "lasku-2.pdf")
+
+
+def test_a_long_name_is_shortened_to_fit_and_keeps_its_type(tmp_path) -> None:
+    name = chat_attachments.save(str(tmp_path), "ä" * 190 + ".txt", b"x", "txt")
+    assert name.endswith(".txt") and len(name.encode("utf-8")) <= 200
+    assert (tmp_path / "attachments" / name).read_bytes() == b"x"
+
+
+def test_the_composer_holds_the_files_no_message_took(tmp_path) -> None:
+    for name in ("a.txt", "b.txt"):
+        chat_attachments.save(str(tmp_path), name, b"x", "txt")
+    messages = [
+        {"role": "user", "content": "hei", "attachments": ["a.txt"]},
+        {"role": "assistant", "content": "moi", "attachments": ["b.txt"]},
+    ]
+    assert chat_attachments.sent(messages) == {"a.txt"}
+    assert chat_attachments.sent(messages, ["b.txt"]) == {"a.txt", "b.txt"}
+    assert chat_attachments.drafts(str(tmp_path), {"a.txt"}) == [
+        {"name": "b.txt", "kind": "txt", "bytes": 1}
+    ]
+    assert chat_attachments.drafts(str(tmp_path / "none"), set()) == []
 
 
 def test_a_name_that_leaves_the_folder_is_refused(tmp_path) -> None:
@@ -253,13 +347,36 @@ def test_a_file_over_the_limit_is_refused(client, monkeypatch) -> None:
     assert res.status_code == 413
 
 
+def _remove(client, sid: str, name: str):
+    return client.request("DELETE", f"/sessions/{sid}/attachments", json={"name": name})
+
+
 @requires_postgres
 def test_a_removed_attachment_is_gone(client) -> None:
     sid, output = _session(client)
     client.post(f"/sessions/{sid}/attachments", files={"file": ("notes.txt", b"hello")})
-    assert client.delete(f"/sessions/{sid}/attachments/notes.txt").status_code == 204
+    assert _remove(client, sid, "notes.txt").status_code == 204
     assert not (output / "attachments" / "notes.txt").exists()
-    assert client.delete(f"/sessions/{sid}/attachments/notes.txt").status_code == 404
+    assert _remove(client, sid, "notes.txt").status_code == 404
+    # The name goes in the body, which is not logged; never in the path.
+    assert client.delete(f"/sessions/{sid}/attachments/notes.txt").status_code in (404, 405)
+
+
+@requires_postgres
+def test_a_file_of_a_running_turn_stays(client) -> None:
+    sid, output = _session(client)
+    client.post(f"/sessions/{sid}/attachments", files={"file": ("notes.txt", b"hello")})
+    turn = agent_service.begin_turn(sid, "Katso")
+    turn.attachments = ["notes.txt"]
+    try:
+        refused = _remove(client, sid, "notes.txt")
+        listed = client.get(f"/sessions/{sid}/attachments").json()
+    finally:
+        agent_service.TURNS.pop(sid, None)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error"] == "attachment_sent"
+    assert listed == {"files": []}
+    assert (output / "attachments" / "notes.txt").exists()
 
 
 def _fake_agent(monkeypatch, said: list[str]) -> list[str]:
@@ -304,6 +421,24 @@ def test_the_agent_is_told_of_the_attached_files_and_the_transcript_keeps_them(
     assert stored[0]["content"] == "Tässä vaatimukset"
     assert stored[0]["attachments"] == ["spec.docx"]
     assert "attachments" not in stored[1]
+    # A sent file stays with its message, and the composer no longer holds it.
+    refused = _remove(client, sid, "spec.docx")
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error"] == "attachment_sent"
+    assert client.get(f"/sessions/{sid}/attachments").json() == {"files": []}
+
+
+@requires_postgres
+def test_files_not_yet_sent_are_listed_for_the_composer(client, monkeypatch) -> None:
+    _fake_agent(monkeypatch, [])
+    sid, _ = _session(client)
+    assert client.get(f"/sessions/{sid}/attachments").json() == {"files": []}
+    for name in ("first.txt", "second.txt"):
+        client.post(f"/sessions/{sid}/attachments", files={"file": (name, b"hello")})
+    client.post(f"/sessions/{sid}/chat", json={"message": "Eka", "attachments": ["first.txt"]})
+
+    listed = client.get(f"/sessions/{sid}/attachments").json()
+    assert listed == {"files": [{"name": "second.txt", "kind": "txt", "bytes": 5}]}
 
 
 @requires_postgres
@@ -328,6 +463,12 @@ def test_a_message_naming_a_file_the_session_lacks_never_wakes_the_agent(
 def test_a_message_names_a_bounded_number_of_files(client, monkeypatch) -> None:
     _fake_agent(monkeypatch, [])
     sid, _ = _session(client)
+    for n in range(chat_attachments.MAX_PER_MESSAGE + 1):
+        client.post(f"/sessions/{sid}/attachments", files={"file": (f"f{n}.txt", b"x")})
     names = [f"f{n}.txt" for n in range(chat_attachments.MAX_PER_MESSAGE + 1)]
     res = client.post(f"/sessions/{sid}/chat", json={"message": "Hei", "attachments": names})
     assert res.status_code == 422
+    detail = res.json()["detail"]
+    # Refused for the count, though the session holds every file named.
+    assert detail["error"] == "invalid_request"
+    assert [e["loc"][-1] for e in detail["errors"]] == ["attachments"]

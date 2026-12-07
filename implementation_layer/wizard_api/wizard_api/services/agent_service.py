@@ -511,7 +511,7 @@ _SERVER_LINE = re.compile(
     r"|The diagram the user sees|The user changed the blueprint|This time the server could not"
     r"|The user changed the solution|Reopened gate"
     r"|Gate 1 cannot be approved|The diagram cannot draw|The user edited"
-    r"|The user stopped your previous reply))",
+    r"|The user stopped your previous reply|The user attached these files))",
     re.MULTILINE | re.IGNORECASE,
 )
 
@@ -1640,6 +1640,9 @@ class Turn:
 
     def __init__(self, user_message: str) -> None:
         self.user_message = user_message
+        #: The files attached to the message (``chat_attachments``): taken by it
+        #: while it runs, before the stored message names them.
+        self.attachments: list[str] = []
         #: Tells one turn from the next (the review_bpmn tool's cycle limit).
         self.id = uuid.uuid4().hex
         #: The digest of the workflow the turn's diagram was drawn from when it

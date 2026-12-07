@@ -626,12 +626,27 @@ export async function apiUploadAttachment(id: string, form: FormData): Promise<R
   });
 }
 
+/** The attached files no message took yet: the next message's, after a reload. */
+export async function apiListAttachments(id: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
+/**
+ * Take an attached file off before it is sent. The name goes in the body, not
+ * the path: request paths are logged, and a file's name can carry personal data.
+ */
 export async function apiDeleteAttachment(id: string, name: string): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
-  return fetch(
-    `${base}/sessions/${encodeURIComponent(id)}/attachments/${encodeURIComponent(name)}`,
-    { method: "DELETE", headers: await outgoingHeaders(), cache: "no-store" },
-  );
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    method: "DELETE",
+    headers: { ...(await outgoingHeaders()), "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+    cache: "no-store",
+  });
 }
 
 export async function apiDeletePocInput(id: string, name: string): Promise<Response> {

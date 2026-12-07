@@ -3,9 +3,12 @@ import { CASE_STRINGS } from "./case-strings";
 import {
   CHAT_ATTACHMENT_ACCEPT,
   MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_MESSAGE,
   attachmentRefusalText,
   attachmentSizeProblem,
   attachmentTypeAccepted,
+  draftsToRestore,
+  parseDrafts,
 } from "./chat-attachments";
 
 const fi = CASE_STRINGS.fi;
@@ -27,10 +30,30 @@ describe("chat attachments", () => {
   });
 
   it("refuses a file over the limit before it is sent, naming the limit", () => {
-    expect(attachmentSizeProblem(MAX_ATTACHMENT_BYTES, fi)).toBeNull();
-    expect(attachmentSizeProblem(MAX_ATTACHMENT_BYTES + 1, fi)).toBe(
+    const tooLarge = "Tiedosto on liian suuri. Enimmäiskoko on {mb} Mt.";
+    expect(attachmentSizeProblem(MAX_ATTACHMENT_BYTES, tooLarge)).toBeNull();
+    expect(attachmentSizeProblem(MAX_ATTACHMENT_BYTES + 1, tooLarge)).toBe(
       "Tiedosto on liian suuri. Enimmäiskoko on 20 Mt.",
     );
+  });
+
+  it("brings back the files no message took, as many as a message holds", () => {
+    const drafts = parseDrafts({
+      files: [{ name: "a.pdf", kind: "pdf", bytes: 3 }, { name: "" }, null, { bytes: 1 }, { name: "b.txt" }],
+    });
+    expect(drafts).toEqual([
+      { name: "a.pdf", bytes: 3 },
+      { name: "b.txt", bytes: 0 },
+    ]);
+    expect(parseDrafts(null)).toEqual([]);
+    expect(parseDrafts({ files: "nope" })).toEqual([]);
+
+    // One already in the field is not shown twice.
+    expect(draftsToRestore(drafts, new Set(["a.pdf"]), 1)).toEqual([{ name: "b.txt", bytes: 0 }]);
+    // A full message takes none.
+    expect(draftsToRestore(drafts, new Set(), MAX_ATTACHMENTS_PER_MESSAGE)).toEqual([]);
+    const many = Array.from({ length: 9 }, (_, n) => ({ name: `f${n}.txt`, bytes: 1 }));
+    expect(draftsToRestore(many, new Set(), 0)).toHaveLength(MAX_ATTACHMENTS_PER_MESSAGE);
   });
 
   it("says the api's refusals in the page's language", () => {

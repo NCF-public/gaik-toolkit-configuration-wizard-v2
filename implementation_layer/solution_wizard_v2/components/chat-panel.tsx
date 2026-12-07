@@ -39,8 +39,10 @@ import { approvedGateIn, referenceMessage } from "@/lib/chat-reference";
 import { STARTING_AFTER_MS, startingLineDelay } from "@/lib/wizard-start";
 import {
   CHAT_ATTACHMENT_ACCEPT,
-  MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS_PER_MESSAGE,
+  attachmentSizeProblem,
+  draftsToRestore,
+  parseDrafts,
   type ChatAttachLabels,
 } from "@/lib/chat-attachments";
 import { questionsIn } from "@/lib/chat-questions";
@@ -689,34 +691,67 @@ export function ChatPanel({
   // Files attached to the next message (lib/chat-attachments). Each goes to
   // the session as it is picked, so a refused one is said at once; the message
   // names the ones that arrived. One taken off before its upload ended is
-  // removed from the session as the upload ends.
+  // removed from the session as the upload ends. The session keeps the ones no
+  // message took, so a reload, or the chat closed and opened, shows them again.
   const [attached, setAttached] = useState<PendingAttachment[]>([]);
   const [attachNote, setAttachNote] = useState<string | null>(null);
+  // Files of a message on its way: out of the field, still the message's until
+  // the wizard starts on it (or back in the field if it never does).
+  const [sendingFiles, setSendingFiles] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentKey = useRef(0);
   const droppedUploads = useRef(new Set<number>());
   const attaching = attached.some((a) => a.state === "uploading");
-  const attachmentUrl = (name?: string) =>
-    `/api/sessions/${encodeURIComponent(sessionId)}/attachments${name ? `/${encodeURIComponent(name)}` : ""}`;
+  const attachmentsHeld = attached.filter((a) => a.state !== "failed").length + sendingFiles;
+  const attachmentUrl = `/api/sessions/${encodeURIComponent(sessionId)}/attachments`;
   const markAttachment = (key: number, patch: Partial<PendingAttachment>) =>
     setAttached((prev) => prev.map((a) => (a.key === key ? { ...a, ...patch } : a)));
+  // The name goes in the body: a request's path is logged.
+  const dropAttachment = (name: string) =>
+    void fetch(attachmentUrl, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }).catch(() => {});
+
+  const canAttach = Boolean(attachLabels);
+  const restoreAttachments = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { cache: "no-store" });
+      if (!res.ok) return;
+      const drafts = parseDrafts(await res.json().catch(() => null));
+      if (!drafts.length) return;
+      setAttached((prev) => {
+        const shown = new Set(prev.flatMap((a) => (a.name ? [a.name] : [])));
+        const back = draftsToRestore(drafts, shown, prev.filter((a) => a.state !== "failed").length);
+        if (!back.length) return prev;
+        return [
+          ...prev,
+          ...back.map((d) => ({ key: ++attachmentKey.current, label: d.name, state: "ready" as const, name: d.name })),
+        ];
+      });
+    } catch {
+      // The field stays as it is; the files wait in the session.
+    }
+  }, [sessionId]);
+  useEffect(() => {
+    if (canAttach) void restoreAttachments();
+  }, [canAttach, restoreAttachments]);
 
   async function uploadAttachment(file: File, key: number, labels: ChatAttachLabels) {
-    if (file.size > MAX_ATTACHMENT_BYTES) {
-      markAttachment(key, {
-        state: "failed",
-        error: labels.tooLarge.replace("{mb}", String(MAX_ATTACHMENT_BYTES / (1024 * 1024))),
-      });
+    const tooLarge = attachmentSizeProblem(file.size, labels.tooLarge);
+    if (tooLarge) {
+      markAttachment(key, { state: "failed", error: tooLarge });
       return;
     }
     const form = new FormData();
     form.append("file", file, file.name);
     try {
-      const res = await fetch(attachmentUrl(), { method: "POST", body: form });
+      const res = await fetch(attachmentUrl, { method: "POST", body: form });
       const body = (await res.json().catch(() => null)) as { name?: unknown; message?: unknown } | null;
       const name = res.ok && typeof body?.name === "string" ? body.name : null;
       if (droppedUploads.current.delete(key)) {
-        if (name) void fetch(attachmentUrl(name), { method: "DELETE" }).catch(() => {});
+        if (name) dropAttachment(name);
         return;
       }
       if (name) markAttachment(key, { state: "ready", name });
@@ -729,7 +764,7 @@ export function ChatPanel({
 
   function pickFiles(files: FileList | null) {
     if (!files?.length || !attachLabels) return;
-    const room = MAX_ATTACHMENTS_PER_MESSAGE - attached.filter((a) => a.state !== "failed").length;
+    const room = MAX_ATTACHMENTS_PER_MESSAGE - attachmentsHeld;
     const picked = Array.from(files);
     const taken = picked.slice(0, Math.max(0, room));
     setAttachNote(
@@ -744,7 +779,7 @@ export function ChatPanel({
     setAttached((prev) => prev.filter((a) => a.key !== item.key));
     setAttachNote(null);
     if (item.state === "uploading") droppedUploads.current.add(item.key);
-    if (item.state === "ready" && item.name) void fetch(attachmentUrl(item.name), { method: "DELETE" }).catch(() => {});
+    if (item.state === "ready" && item.name) dropAttachment(item.name);
     focusInput();
   }
   useEffect(() => {
@@ -837,12 +872,19 @@ export function ChatPanel({
     const attachments = files.map((a) => a.name!);
     const takeFiles = () => {
       if (!files.length) return;
+      setSendingFiles(files.length);
       setAttached((prev) => prev.filter((a) => !files.includes(a)));
       setAttachNote(null);
     };
+    // The wizard has the files: their places in the field are free again.
+    const filesTaken = () => setSendingFiles(0);
     const filesBack = () => {
-      if (!files.length || attachmentsMissing.current) return;
-      setAttached((prev) => [...files, ...prev.filter((a) => !files.includes(a))]);
+      setSendingFiles(0);
+      if (!files.length) return;
+      // A file the session no longer holds stays out; the session says which
+      // of the message's files it still has.
+      if (attachmentsMissing.current) void restoreAttachments();
+      else setAttached((prev) => [...files, ...prev.filter((a) => !files.includes(a))]);
     };
     // Files alone are a message too: it says to look at them.
     const typed = inputValue;
@@ -857,7 +899,7 @@ export function ChatPanel({
       // An answer that never reached the agent (the wizard was busy, the
       // message was refused) comes back with its chip, to send again. What
       // the user wrote or picked in the meantime stays as it is.
-      if (!(await sendText(message, { first: true, attachments }))) {
+      if (!(await sendText(message, { first: true, attachments, onStarted: filesTaken }))) {
         const wroteMore = latestInput.current.trim() !== "";
         if (!wroteMore && !latestReference.current) onReferenceChange?.(about);
         if (!wroteMore) onInputChange(typed);
@@ -866,7 +908,7 @@ export function ChatPanel({
       return;
     }
     takeFiles();
-    if (!(await sendText(words, { first: true, attachments }))) {
+    if (!(await sendText(words, { first: true, attachments, onStarted: filesTaken }))) {
       filesBack();
       // Refused because another reply is on its way: the words come back.
       if (busyRefused.current && !latestInput.current.trim()) onInputChange(typed);
@@ -1077,7 +1119,8 @@ export function ChatPanel({
       if (res.status === 422 && typedHere && attachLabels) {
         const refused = (await res.json().catch(() => null)) as { error?: unknown } | null;
         if (refused?.error === "attachment_missing") {
-          // A file the message named is gone from the session: it is not put back.
+          // A file the message named is gone from the session: only the ones
+          // it still holds come back.
           attachmentsMissing.current = true;
           refuseTyped(attachLabels.missing);
           return false;
@@ -1726,7 +1769,7 @@ export function ChatPanel({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={needsAnswer || attached.filter((a) => a.state !== "failed").length >= MAX_ATTACHMENTS_PER_MESSAGE}
+                  disabled={needsAnswer || attachmentsHeld >= MAX_ATTACHMENTS_PER_MESSAGE}
                   aria-label={attachLabels.attach}
                   title={attachLabels.attach}
                   data-testid="chat-attach"

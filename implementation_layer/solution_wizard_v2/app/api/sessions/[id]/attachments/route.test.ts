@@ -7,6 +7,8 @@ vi.mock("@/lib/session-access", () => ({
 vi.mock("@/lib/wizard-api-client", () => ({
   wizardAgentChatEnabled: vi.fn(() => true),
   apiUploadAttachment: vi.fn(),
+  apiListAttachments: vi.fn(),
+  apiDeleteAttachment: vi.fn(),
 }));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
 vi.mock("@/lib/i18n", async (importOriginal) => {
@@ -14,9 +16,14 @@ vi.mock("@/lib/i18n", async (importOriginal) => {
   return { ...actual, getI18n: async () => ({ locale: "en", t: actual.dictionary("en") }) };
 });
 
-import { POST } from "@/app/api/sessions/[id]/attachments/route";
+import { DELETE, GET, POST } from "@/app/api/sessions/[id]/attachments/route";
 import { requireOwnedSession } from "@/lib/session-access";
-import { apiUploadAttachment, wizardAgentChatEnabled } from "@/lib/wizard-api-client";
+import {
+  apiDeleteAttachment,
+  apiListAttachments,
+  apiUploadAttachment,
+  wizardAgentChatEnabled,
+} from "@/lib/wizard-api-client";
 import { audit } from "@/lib/audit";
 import { dictionary } from "@/lib/i18n";
 
@@ -119,5 +126,70 @@ describe("chat attachment upload", () => {
     expect((await upload("minutes.docx")).status).toBe(201);
     expect((await upload("tool.exe")).status).toBe(415);
     expect(apiUploadAttachment).not.toHaveBeenCalled();
+  });
+});
+
+const params = { params: Promise.resolve({ id: "s1" }) };
+
+function remove(body: unknown, headers: Record<string, string> = {}) {
+  const req = new NextRequest("http://localhost/api/sessions/s1/attachments", {
+    method: "DELETE",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+  return DELETE(req, params);
+}
+
+describe("the files no message took yet", () => {
+  it("lists them for the field, in the api's order", async () => {
+    vi.mocked(apiListAttachments).mockResolvedValue(
+      Response.json({ files: [{ name: "spec.docx", kind: "docx", bytes: 9 }, { name: "kuva.png", bytes: 3 }] }),
+    );
+    const res = await GET(new NextRequest("http://localhost/api/sessions/s1/attachments"), params);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      files: [
+        { name: "spec.docx", bytes: 9 },
+        { name: "kuva.png", bytes: 3 },
+      ],
+    });
+  });
+
+  it("lists none for a session that is not the user's, or without wizard_api", async () => {
+    vi.mocked(requireOwnedSession).mockResolvedValueOnce(null);
+    expect((await GET(new NextRequest("http://localhost/api/sessions/s1/attachments"), params)).status).toBe(404);
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(false);
+    const res = await GET(new NextRequest("http://localhost/api/sessions/s1/attachments"), params);
+    expect(await res.json()).toEqual({ files: [] });
+    expect(apiListAttachments).not.toHaveBeenCalled();
+  });
+});
+
+describe("taking a file off the message", () => {
+  it("names the file in the body, and the audit line does not name it", async () => {
+    vi.mocked(apiDeleteAttachment).mockResolvedValue(new Response(null, { status: 204 }));
+    const res = await remove({ name: "Potilas Virtanen.pdf" });
+    expect(res.status).toBe(204);
+    expect(apiDeleteAttachment).toHaveBeenCalledWith("s1", "Potilas Virtanen.pdf");
+    expect(audit).toHaveBeenCalledWith("chat.attachment.delete", expect.anything());
+    expect(JSON.stringify(vi.mocked(audit).mock.calls)).not.toContain("Virtanen");
+  });
+
+  it("keeps a file a message took, and says so", async () => {
+    vi.mocked(apiDeleteAttachment).mockResolvedValue(
+      Response.json({ detail: { error: "attachment_sent" } }, { status: 409 }),
+    );
+    expect((await remove({ name: "spec.docx" })).status).toBe(409);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("refuses a write from another site, another's session and a body without a name", async () => {
+    expect((await remove({ name: "a.txt" }, { origin: "https://elsewhere.example" })).status).toBe(403);
+    expect(requireOwnedSession).not.toHaveBeenCalled();
+    vi.mocked(requireOwnedSession).mockResolvedValueOnce(null);
+    expect((await remove({ name: "a.txt" })).status).toBe(404);
+    expect((await remove({})).status).toBe(400);
+    expect((await remove({ name: "x".repeat(256) })).status).toBe(400);
+    expect(apiDeleteAttachment).not.toHaveBeenCalled();
   });
 });

@@ -37,6 +37,7 @@ from wizard_api.errors import (
     public_run_message,
     stream_error,
 )
+from wizard_api.models.wizard_session import WizardSession
 from wizard_api.owner_id import is_owner_id
 from wizard_api.ownership import (
     requesting_user,
@@ -1771,6 +1772,7 @@ async def chat(
         # Registered before the next await, so a second message that arrives while
         # this one is being prepared is refused instead of starting beside it.
         turn = agent_service.begin_turn(str(session_id), payload.message)
+        turn.attachments = [item.name for item in attached]
     except BaseException:
         # Refused before its turn began: the budget goes back.
         reservation.release()
@@ -3429,15 +3431,45 @@ async def upload_chat_attachment(
     return {"name": name, "bytes": len(data), "kind": kind, "metadata_removed": list(removed)}
 
 
-@router.delete("/{session_id}/attachments/{name}", status_code=204)
-def delete_chat_attachment(
-    session_id: uuid.UUID, name: str, db: Session = Depends(get_db)
-) -> Response:
-    """Remove an attached file that was not sent (the user took it off the message)."""
+def _sent_attachments(session: WizardSession) -> set[str]:
+    """The attachments a message took: stored, or in the turn that runs."""
+    turn = agent_service.running_turn(str(session.id))
+    messages = (session.session_metadata or {}).get("messages") or []
+    return chat_attachments.sent(messages, turn.attachments if turn is not None else ())
+
+
+@router.get("/{session_id}/attachments")
+def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+    """The attached files no message took yet: the next message's, after a reload."""
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    if not session.output_dir or not chat_attachments.remove(session.output_dir, name):
+    if not session.output_dir:
+        return {"files": []}
+    return {"files": chat_attachments.drafts(session.output_dir, _sent_attachments(session))}
+
+
+class AttachmentRemoval(BaseModel):
+    #: In the body, not the path: a request's path is logged, and a file's name
+    #: can carry personal data.
+    name: str = Field(min_length=1, max_length=255)
+
+
+@router.delete("/{session_id}/attachments", status_code=204)
+def delete_chat_attachment(
+    session_id: uuid.UUID, payload: AttachmentRemoval, db: Session = Depends(get_db)
+) -> Response:
+    """Remove an attached file that was not sent (the user took it off the message).
+
+    A file a message took stays (409): the transcript names it, and a later file
+    could otherwise be kept under its name.
+    """
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if payload.name in _sent_attachments(session):
+        raise api_error(409, "attachment_sent", "the file went with a message and stays with it")
+    if not session.output_dir or not chat_attachments.remove(session.output_dir, payload.name):
         raise HTTPException(status_code=404, detail="no such attachment")
     return Response(status_code=204)
 
