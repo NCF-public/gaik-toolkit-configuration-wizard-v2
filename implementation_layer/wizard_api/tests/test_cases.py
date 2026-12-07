@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shutil
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -1378,6 +1379,23 @@ def test_the_model_carries_the_process_and_the_output_fields(client, db_session)
         "GenAI",
         "Supervisor",
     ]
+
+
+@requires_postgres
+def test_the_model_names_a_package_not_made_in_the_words_the_cases_page_reads(client, db_session):
+    # The cases page tells "no package yet" from "something to fix in it" by these
+    # two problems, word for word (solution_wizard_v2 lib/case-process.ts packageNotMade).
+    sid = _session_with_package(client, db_session)
+    poc = os.path.join(session_service.get_session(db_session, uuid.UUID(sid)).output_dir, "poc")
+
+    def problems() -> list[str]:
+        return client.get(f"/sessions/{sid}/cases/model").json()["package_problems"]
+
+    os.remove(os.path.join(poc, "run_poc.py"))
+    assert "run_poc.py is missing" in problems()
+
+    shutil.rmtree(poc)
+    assert problems() == ["no PoC package"]
 
 
 @requires_postgres

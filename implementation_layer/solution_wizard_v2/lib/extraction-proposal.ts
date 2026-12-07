@@ -100,17 +100,34 @@ function isTypeOrRequirementList(text: string): boolean {
   return tokens.length > 0 && tokens.every((t) => TYPE_WORDS.has(t));
 }
 
+/** Type words that never begin a label. Finnish words that can (Numero, Lista) are left out. */
+const LEADING_TYPE_WORDS = new Set(
+  [...TYPE_WORDS].filter((w) => !["luku", "numero", "lista", "valinta", "kyllä", "ei", "päivämäärä"].includes(w)),
+);
+
+/** True for "str max 20" or "enum: low / high"; false for "Strategia" or "Strömmen nimi". */
+function startsWithTypeWord(text: string): boolean {
+  const word = /^[\p{L}\p{N}_]+/u.exec(text)?.[0];
+  return !!word && LEADING_TYPE_WORDS.has(word.toLowerCase());
+}
+
 /**
- * The human label in a note after the field key: its comma-separated parts that
- * are neither a type or requirement nor an example. "Toimittajan nimi, pakollinen"
- * gives "Toimittajan nimi"; "text, pakollinen, esim. ACME" gives none.
+ * The human label in a note after the field key. An example ("esim. ...",
+ * "e.g., ...", "example: ...") goes with all that follows it, since its own
+ * commas separate examples. A note that begins with a type is no label, whatever
+ * follows ("date, YYYY-MM-DD", "str, max 20"). Otherwise the label is its parts
+ * that are not a type or requirement: "Toimittajan nimi, pakollinen" gives
+ * "Toimittajan nimi".
  */
 function humanLabel(text: string): string | null {
   const parts = text
+    .replace(/(?:^|[,;])\s*(?:esim\.?|esimerkiksi|esimerkki|e\.g\.?|example)(?=[\s,:.]|$).*$/is, "")
     .split(/[,;]/)
     .map((p) => p.trim())
-    .filter((p) => p && !isTypeOrRequirementList(p) && !/^(?:esim\.?|e\.g\.?|example)(?:\s|$)/i.test(p));
-  return parts.length ? parts.join(", ") : null;
+    .filter(Boolean);
+  if (!parts.length || isTypeOrRequirementList(parts[0])) return null;
+  const label = parts.filter((p) => !isTypeOrRequirementList(p)).join(", ");
+  return startsWithTypeWord(label) ? null : label;
 }
 
 /**
@@ -148,14 +165,7 @@ function parsePromptMetadata(markdown: string, fieldNames: string[]): Map<string
       ).exec(line);
       if (afterKey) {
         const candidate = humanLabel(afterKey[1].trim());
-        if (
-          candidate &&
-          !/^(?:str|int|float|bool|date|decimal|list|optional|required|pakollinen|valinnainen|null|string|number)\b/i.test(
-            candidate,
-          )
-        ) {
-          meta.label = candidate;
-        }
+        if (candidate) meta.label = candidate;
       }
     }
 
