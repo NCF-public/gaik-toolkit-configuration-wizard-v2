@@ -39,6 +39,8 @@ def test_the_openbao_overlay_differs_from_the_base_only_in_the_key_source():
 
 
 TEXT = r'delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$")'
+REQUEST_NAME = r'delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$")'
+WIZARD_API = ' where resource.attributes["service.name"] != "wizard-v2-api"'
 WIZARD_API_SPANS = (' where resource.attributes["service.name"] != "wizard-v2-api"'
                     ' or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")')
 
@@ -56,10 +58,11 @@ def test_content_is_dropped_for_every_producer_but_the_wizard_apis_span_inputs_a
     # comes in: dropped by the shared ways in, kept by the wizard API's own on its two chat spans.
     assert [s for s in content if " where " in s] == []
     processors = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())["processors"]
-    for name, statement in (("transform/text-drop", TEXT), ("transform/text-wizard-api", TEXT + WIZARD_API_SPANS)):
+    for name, statements in (("transform/text-drop", [TEXT, REQUEST_NAME]),
+                             ("transform/text-wizard-api", [TEXT + WIZARD_API_SPANS, REQUEST_NAME + WIZARD_API])):
         assert processors[name] == {
             "error_mode": "propagate",
-            "trace_statements": [{"context": "span", "statements": [statement]}],
+            "trace_statements": [{"context": "span", "statements": statements}],
         }, name
 
 

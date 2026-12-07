@@ -681,11 +681,10 @@ def _named_request(step: str, status_code: int = 201) -> tuple[str, list[dict]]:
     return trace_id, spans
 
 
-@pytest.mark.parametrize("own_way_in", [True, False], ids=["the wizard API's own way in", "the shared way in"])
 @pytest.mark.parametrize("step", ["Test file uploaded", "Chat message, text not stored"])
-def test_a_request_without_text_is_listed_by_the_name_of_what_it_did(step, own_way_in):
+def test_a_request_without_text_is_listed_by_the_name_of_what_it_did(step):
     trace_id, spans = _named_request(step)
-    _post_spans("wizard-v2-api", spans, own_way_in=own_way_in)
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     # MLflow lists a session's requests by these two, which were blank for every request but a chat turn.
     assert trace["trace_info"]["request_preview"] == step
