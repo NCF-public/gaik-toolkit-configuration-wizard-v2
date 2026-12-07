@@ -1663,9 +1663,9 @@ def test_a_request_of_a_stored_session_is_named_by_what_it_does(client, spans):
     client.get(f"/sessions/{sid}/refinements", headers=headers)
 
     opened = _request_root(spans, "GET /sessions/{session_id}")
-    assert opened.attributes["gaik.step"] == "Session opened"
+    assert opened.attributes["gaik.request.name"] == "Session opened"
     listed = _request_root(spans, "GET /sessions/{session_id}/refinements")
-    assert listed.attributes["gaik.step"] == "Refinements listed"
+    assert listed.attributes["gaik.request.name"] == "Refinements listed"
     # A name and nothing else: the row shows no text of anyone's.
     for root in (opened, listed):
         assert "mlflow.spanInputs" not in root.attributes
@@ -1682,7 +1682,7 @@ def test_a_request_that_names_no_user_gets_no_step_name(client, monkeypatch, spa
 
     root = _request_root(spans, "GET /sessions/{session_id}")
     assert "gaik.session.id" not in root.attributes
-    assert "gaik.step" not in root.attributes
+    assert "gaik.request.name" not in root.attributes
 
 
 @requires_postgres
@@ -1693,7 +1693,7 @@ def test_a_request_of_another_users_session_gets_no_step_name(client, spans):
 
     assert refused.status_code == 404
     root = _request_root(spans, "GET /sessions/{session_id}")
-    assert "gaik.step" not in root.attributes
+    assert "gaik.request.name" not in root.attributes
 
 
 @requires_postgres
@@ -1711,7 +1711,7 @@ def test_a_request_that_approves_a_gate_is_named_step_approved(client, db_sessio
 
     assert approved.status_code == 200
     root = _request_root(spans, "PATCH /sessions/{session_id}")
-    assert root.attributes["gaik.step"] == "Step approved"
+    assert root.attributes["gaik.request.name"] == "Step approved"
 
 
 @requires_postgres
@@ -1725,7 +1725,7 @@ def test_a_refused_approval_is_not_named_step_approved(client, spans):
 
     assert refused.status_code == 409
     root = _request_root(spans, "PATCH /sessions/{session_id}")
-    assert root.attributes["gaik.step"] == "Step approval requested"
+    assert root.attributes["gaik.request.name"] == "Step approval requested"
 
 
 @requires_postgres
@@ -1736,7 +1736,7 @@ def test_a_request_that_changes_no_gate_keeps_its_routes_name(client, spans):
 
     assert renamed.status_code == 200
     root = _request_root(spans, "PATCH /sessions/{session_id}")
-    assert root.attributes["gaik.step"] == "Session details saved"
+    assert root.attributes["gaik.request.name"] == "Session details saved"
 
 
 @requires_postgres
@@ -1747,7 +1747,7 @@ def test_a_chat_turn_without_its_text_says_the_text_is_not_stored(client, monkey
     _chat(client, "step-user", "Salainen liiketoimintaongelma", aiops_recording="stored")
 
     root = _request_root(spans, "POST /sessions/{session_id}/chat")
-    assert root.attributes["gaik.step"] == "Chat message, text not stored"
+    assert root.attributes["gaik.request.name"] == "Chat message, text not stored"
     assert "mlflow.spanInputs" not in root.attributes
 
 
@@ -1765,5 +1765,5 @@ def test_a_chat_turn_with_its_text_keeps_the_text_and_the_plain_name(client, mon
     )
 
     root = _request_root(spans, "POST /sessions/{session_id}/chat")
-    assert root.attributes["gaik.step"] == "Chat message"
+    assert root.attributes["gaik.request.name"] == "Chat message"
     assert "Salainen" in root.attributes["mlflow.spanInputs"]

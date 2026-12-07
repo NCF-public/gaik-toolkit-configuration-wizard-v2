@@ -735,7 +735,7 @@ def record_on_request(attributes: dict) -> None:
 #: instead. Never anything a person wrote: a value is one of ``STEP_LABELS`` or of
 #: the constants below, chosen by the request's method and route, or by which
 #: gate status it set.
-STEP = "gaik.step"
+STEP = "gaik.request.name"
 #: The shape the collector accepts as a step's name, so the shape of every name
 #: here: letters, spaces and commas, at most 60 characters.
 STEP_SHAPE = re.compile(r"[A-Za-z][A-Za-z ,]{1,59}")
