@@ -1105,3 +1105,86 @@ def test_the_token_comes_from_the_toolkit_secret_unless_another_is_named(monkeyp
 def test_a_run_is_filed_under_the_apis_own_environment(monkeypatch, attributes, expected):
     monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", attributes)
     assert sandbox_runner.deployment_environment() == expected
+
+
+def _run_env(manifest):
+    for container in manifest["spec"]["template"]["spec"]["containers"]:
+        if container["name"] == RUN_CONTAINER:
+            return {e["name"]: e for e in container.get("env") or []}
+    raise AssertionError("no run container")
+
+
+@pytest.fixture
+def toolkit_way_in(monkeypatch):
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", "https://otlp-toolkit.example.org")
+    monkeypatch.delenv("WIZARD_POC_OTLP_SECRET", raising=False)
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=s4")
+
+
+def test_a_monitored_run_sends_gaiks_spans_to_the_toolkit_way_in(toolkit_way_in):
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="3"))
+
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"]["value"] == "https://otlp-toolkit.example.org"
+    assert env["OTEL_SERVICE_NAME"]["value"] == "wizard-poc-run"
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
+        "gaik.run.id=r1,gaik.config.blueprint_version=3,deployment.environment.name=s4"
+    )
+
+
+def test_the_token_reaches_the_run_as_a_secret_reference_and_never_as_a_value(toolkit_way_in):
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert env["GAIK_OTLP_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": "aiops-otlp-toolkit",
+        "key": "token",
+        # Without the Secret the run still starts; the stack refuses its spans.
+        "optional": True,
+    }
+    assert "value" not in env["GAIK_OTLP_TOKEN"]
+    # Kubernetes builds the header from the variable above, which comes first.
+    names = list(env)
+    assert names.index("GAIK_OTLP_TOKEN") < names.index("OTEL_EXPORTER_OTLP_HEADERS")
+    assert env["OTEL_EXPORTER_OTLP_HEADERS"]["value"] == "Authorization=Bearer%20$(GAIK_OTLP_TOKEN)"
+
+
+def test_a_run_of_a_session_that_is_not_stored_sends_nothing(toolkit_way_in):
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE))
+
+    assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+
+
+def test_no_run_sends_anything_while_no_way_in_is_set(monkeypatch):
+    monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT", raising=False)
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+
+
+def test_a_preflight_is_never_monitored(toolkit_way_in):
+    env = _run_env(render_job_manifest(SESSION, "r1-chk", IMAGE, kind=CHECK_KIND, monitored=True))
+
+    assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+
+
+def test_a_case_run_is_monitored_like_a_run(toolkit_way_in):
+    case = "6f1c1f0e-3b5a-4c47-9a39-1c2b8f7e9d10"
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, case_id=case, monitored=True))
+
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith("gaik.run.id=r1")
+
+
+def test_a_blueprint_version_of_another_shape_is_left_out(toolkit_way_in):
+    env = _run_env(
+        render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="v 3,x=y")
+    )
+
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
+        "gaik.run.id=r1,deployment.environment.name=s4"
+    )
+
+
+def test_the_run_keeps_its_model_settings_beside_the_monitoring(toolkit_way_in):
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert env["AZURE_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "gaik-demo-api-keys"
+    assert env["WIZARD_RUN_ID"]["value"] == "r1"

@@ -352,11 +352,17 @@ def render_job_manifest(
     case_id: str | None = None,
     user_id: str | None = None,
     version: str | None = None,
+    monitored: bool = False,
+    blueprint_version: str | None = None,
 ) -> dict[str, Any]:
     """The Job for one run, rendered from the manifest the reviewer approved.
 
     Substitution is textual and identical to the shell script's `sed`, so the
     two paths cannot drift into producing different Jobs from the same file.
+
+    ``monitored`` sends gaik's spans of the run to the toolkit's way in, when
+    one is configured: for a session whose user allowed storing its data. A
+    preflight calls no model and is never monitored.
     """
     path = template or resolve_manifest()
     if path is None or not path.is_file():
@@ -395,7 +401,51 @@ def render_job_manifest(
     if user_id:
         _set_user(manifest, user_id)
     _use_runner_secret(manifest, runner_secret())
+    if monitored and kind != CHECK_KIND:
+        _send_spans(manifest, run_id, blueprint_version)
     return manifest
+
+
+def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | None) -> None:
+    """Point gaik in the run container at the toolkit's way in, with its token.
+
+    gaik (0.14 with ``gaik[otel]``) then sends one trace per module run and a
+    span per model call: names, models, tokens, cost and duration, never text.
+    The token reaches the container as a Secret reference, and the header is
+    built from it by Kubernetes (``$(GAIK_OTLP_TOKEN)``), so the value is in no
+    manifest. The Secret is optional: without it the stack refuses the spans
+    and the run goes on as before. The run id and the blueprint version go as
+    resource attributes, the two the toolkit's way in keeps besides the
+    environment and the version, so a run is found by them in MLflow.
+    """
+    endpoint = poc_otlp_endpoint()
+    if endpoint is None:
+        return
+    secret = poc_otlp_secret()
+    attributes = [f"gaik.run.id={run_id}"]
+    if blueprint_version and _OTLP_WORD.match(blueprint_version):
+        attributes.append(f"gaik.config.blueprint_version={blueprint_version}")
+    environment = deployment_environment()
+    if environment:
+        attributes.append(f"deployment.environment.name={environment}")
+    added = [
+        {
+            "name": "GAIK_OTLP_TOKEN",
+            "valueFrom": {"secretKeyRef": {"name": secret, "key": "token", "optional": True}},
+        },
+        {"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": endpoint},
+        {
+            "name": "OTEL_EXPORTER_OTLP_HEADERS",
+            "value": "Authorization=Bearer%20$(GAIK_OTLP_TOKEN)",
+        },
+        {"name": "OTEL_SERVICE_NAME", "value": POC_SERVICE_NAME},
+        {"name": "OTEL_RESOURCE_ATTRIBUTES", "value": ",".join(attributes)},
+    ]
+    names = {entry["name"] for entry in added}
+    for container in manifest["spec"]["template"]["spec"].get("containers") or []:
+        if container.get("name") == RUN_CONTAINER:
+            env = [e for e in container.get("env") or [] if e.get("name") not in names]
+            container["env"] = env + added
 
 
 def _use_runner_secret(manifest: dict[str, Any], secret: str) -> None:
