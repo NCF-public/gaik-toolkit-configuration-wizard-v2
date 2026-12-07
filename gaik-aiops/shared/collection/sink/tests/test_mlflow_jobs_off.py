@@ -4,10 +4,12 @@ With them on, `mlflow server` starts a job runner and seven queue consumers next
 jobs this stack never submits: sessions are scored by the stack's own CronJob. On Rahti those eight
 processes took the container over its memory limit, and every restart left a job queue behind in the
 pod's /dev/shm until it was full. The setting test always runs; the stack test is skipped when MLflow
-is not running.
+is not running, and the overlay test without a tool to render with.
 """
 
 import json
+import shutil
+import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -38,6 +40,24 @@ def test_server_side_jobs_are_switched_off_in_compose_and_on_kubernetes():
     # the word.
     assert _compose_environment().get(SETTING) == "false"
     assert _kubernetes_environment().get(SETTING) == "false"
+
+
+RENDER_TOOL = shutil.which("kubectl") or shutil.which("oc")
+
+
+@pytest.mark.skipif(not RENDER_TOOL, reason="neither kubectl nor oc to render the overlays with")
+@pytest.mark.parametrize("overlay", ["local", "rahti"])
+def test_the_setting_is_still_there_in_the_rendered_overlay(overlay):
+    # The base is not what runs: an overlay's patch could replace the container's env.
+    rendered = subprocess.run(
+        [RENDER_TOOL, "kustomize", "--load-restrictor", "LoadRestrictionsNone", str(DEPLOY / "k8s" / "stack" / "overlays" / overlay)],
+        check=True, capture_output=True, text=True,
+    ).stdout  # fmt: skip
+    (deployment,) = [
+        d for d in yaml.safe_load_all(rendered) if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "mlflow"
+    ]
+    (container,) = [c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "mlflow"]
+    assert {"name": SETTING, "value": "false"} in container["env"]
 
 
 def _mlflow_up() -> bool:
