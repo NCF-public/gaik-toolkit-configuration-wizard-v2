@@ -156,6 +156,9 @@ describe("buildReadableFields", () => {
       { name: "is_paid", type: "boolean", required: false, missingBehavior: "empty", rule: "" },
       { name: "equipment_id", type: "text", required: true, missingBehavior: "empty", rule: "" },
       { name: "supplier", type: "text", required: true, missingBehavior: "empty", rule: "" },
+      { name: "due_date", type: "date", required: true, missingBehavior: "empty", rule: "" },
+      { name: "buyer", type: "text", required: false, missingBehavior: "empty", rule: "" },
+      { name: "site", type: "text", required: false, missingBehavior: "empty", rule: "" },
     ];
     const prompt = [
       "- **vendor_name** (text, required): Supplier name.",
@@ -163,13 +166,19 @@ describe("buildReadableFields", () => {
       "- is_paid (boolean, optional): Onko maksettu.",
       "- **equipment_id** (Laitteen tunnus): Laitteen nimi.",
       "- **supplier** (Toimittajan nimi, pakollinen): Toimittaja.",
+      "- **due_date** (date required): Eräpäivä.",
+      "- **buyer** (text, pakollinen, esim. ACME Oy): Ostaja.",
+      "- **site** (Kohde / työmaa): Missä työ tehtiin.",
     ].join("\n");
-    const rows = buildReadableFields(fields, null, prompt, fiLabels);
-    expect(rows[0].label).not.toMatch(/text|required/i);
-    expect(rows[1].label).not.toMatch(/teksti|pakollinen/i);
-    expect(rows[2].label).not.toMatch(/boolean|optional/i);
-    expect(rows[3].label).toBe("Laitteen tunnus");
-    expect(rows[4].label).toBe("Toimittajan nimi, pakollinen");
+    const labels = buildReadableFields(fields, null, prompt, fiLabels).map((r) => r.label);
+    const unlabelled = buildReadableFields(fields, null, "", fiLabels).map((r) => r.label);
+    // A type note gives no label: the field keeps the one it has without a prompt.
+    for (const i of [0, 1, 2, 5, 6]) expect(labels[i], fields[i].name).toBe(unlabelled[i]);
+    expect(unlabelled[0]).not.toMatch(/text|required/i);
+    expect(labels[3]).toBe("Laitteen tunnus");
+    // The requirement after a label is not part of it.
+    expect(labels[4]).toBe("Toimittajan nimi");
+    expect(labels[7]).toBe("Kohde / työmaa");
   });
 
   it("maps leave_empty policy to plain missing text", () => {

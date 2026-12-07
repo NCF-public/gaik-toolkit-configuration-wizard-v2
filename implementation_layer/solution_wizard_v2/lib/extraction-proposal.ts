@@ -91,14 +91,26 @@ const TYPE_WORDS = new Set(
   ).split(" "),
 );
 
-/** True for "(text, required)" or "(str / optional)": a type note, not a human label. */
+/** True for "text, required", "str / optional" or "text required": a type note, not a human label. */
 function isTypeOrRequirementList(text: string): boolean {
   const tokens = text
     .toLowerCase()
-    .split(/[,/;]+/)
-    .map((t) => t.trim())
+    .split(/[\s,/;|]+/)
     .filter(Boolean);
   return tokens.length > 0 && tokens.every((t) => TYPE_WORDS.has(t));
+}
+
+/**
+ * The human label in a note after the field key: its comma-separated parts that
+ * are neither a type or requirement nor an example. "Toimittajan nimi, pakollinen"
+ * gives "Toimittajan nimi"; "text, pakollinen, esim. ACME" gives none.
+ */
+function humanLabel(text: string): string | null {
+  const parts = text
+    .split(/[,;]/)
+    .map((p) => p.trim())
+    .filter((p) => p && !isTypeOrRequirementList(p) && !/^(?:esim\.?|e\.g\.?|example)(?:\s|$)/i.test(p));
+  return parts.length ? parts.join(", ") : null;
 }
 
 /**
@@ -135,14 +147,12 @@ function parsePromptMetadata(markdown: string, fieldNames: string[]): Map<string
         `\`?${escapeRegExp(name)}\`?(?:\\*\\*)?\\s*\\(\\s*([^)\\n\`]{2,60}?)\\s*\\)`,
       ).exec(line);
       if (afterKey) {
-        const candidate = afterKey[1].trim();
+        const candidate = humanLabel(afterKey[1].trim());
         if (
           candidate &&
-          !isTypeOrRequirementList(candidate) &&
           !/^(?:str|int|float|bool|date|decimal|list|optional|required|pakollinen|valinnainen|null|string|number)/i.test(
             candidate,
-          ) &&
-          !/^(?:esim\.?|e\.g\.?|example)/i.test(candidate)
+          )
         ) {
           meta.label = candidate;
         }
