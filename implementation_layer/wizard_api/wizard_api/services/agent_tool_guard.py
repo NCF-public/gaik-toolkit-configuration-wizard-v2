@@ -59,6 +59,12 @@ _WIZARD_TOOLS = {
     "mcp__wizard__review_bpmn",
 }
 
+#: The session folder of what the user attached to the chat (chat_attachments),
+#: with the text read from each document: the agent reads it and never writes
+#: there, or a file of its own would sit in the composer as if the user had
+#: attached it.
+ATTACHMENTS_DIR = "attachments"
+
 _PATH, _VALUE, _URL, _FLAG = "path", "value", "url", "flag"
 _RENDER = {"--blueprint": _PATH, "--output-dir": _PATH, "--skip-validation": _FLAG}
 #: The scripts SKILL.md tells the agent to run and every option each one takes.
@@ -345,6 +351,7 @@ class ToolGuard:
         self.output = Path(os.path.realpath(output_dir))
         self.readable = [self.output, self.cwd]
         self.writable = [self.output]
+        self.read_only = [self.output / ATTACHMENTS_DIR]
         self.user_id = user_id
         #: Metered calls let run since the chat message began.
         self.turn_calls = 0
@@ -352,6 +359,11 @@ class ToolGuard:
     def start_turn(self) -> None:
         """A new chat message: its metered calls are counted from zero."""
         self.turn_calls = 0
+
+    def _writable(self, path: str) -> bool:
+        return _inside(path, self.writable, self.cwd) and not _inside(
+            path, self.read_only, self.cwd
+        )
 
     async def hook(self, input_data: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
         tool = ""
@@ -410,8 +422,11 @@ class ToolGuard:
             return None
         if tool in _WRITE_TOOLS:
             path = tool_input.get(_WRITE_TOOLS[tool]) or ""
-            if not path or not _inside(path, self.writable, self.cwd):
-                return f"Files can be written only in the session directory {self.output}."
+            if not path or not self._writable(path):
+                return (
+                    f"Files can be written only in the session directory {self.output}, "
+                    f"and not in its {ATTACHMENTS_DIR}/ folder: those are the user's files."
+                )
             return None
         if tool in _READ_TOOLS:
             paths = [tool_input.get(_READ_TOOLS[tool]) or str(self.cwd)]
@@ -464,8 +479,11 @@ class ToolGuard:
             return f"{given} {Path(script).name} takes {', '.join(options)}. " + allowed
         for option, value in given.items():
             kind = options[option]
-            if kind == _PATH and not _inside(value, self.writable, self.cwd):
-                return f"{option} must be in the session directory {self.output}. " + allowed
+            if kind == _PATH and not self._writable(value):
+                return (
+                    f"{option} must be in the session directory {self.output}, "
+                    f"outside its {ATTACHMENTS_DIR}/ folder. " + allowed
+                )
             if kind == _URL and not scaffold_guard.configured_endpoint(value):
                 return (
                     f"{option} must be an endpoint this wizard is configured with; leave it "
@@ -529,7 +547,7 @@ class ToolGuard:
             # Without --output-dir the scaffolder writes where the blueprint says.
             package = blueprint.get("package")
             output_dir = package.get("output_dir") if isinstance(package, dict) else None
-            if output_dir and not _inside(str(output_dir), self.writable, self.cwd):
+            if output_dir and not self._writable(str(output_dir)):
                 return (
                     f"The blueprint's package.output_dir is outside the session; pass "
                     f"--output-dir {self.output} or fix package.output_dir."

@@ -3419,6 +3419,7 @@ async def upload_chat_attachment(
         raise HTTPException(status_code=409, detail="the session has no folder yet")
 
     try:
+        await asyncio.to_thread(chat_attachments.check_room, session.output_dir)
         data = await poc_service.read_upload(file, chat_attachments.MAX_BYTES)
         kind = await input_content.check_in_pool(file.filename or "", data, chat_attachments.KINDS)
         # A file the scanner reports, or one it could not check, is never written.

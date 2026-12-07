@@ -81,6 +81,7 @@ export function ComposerCard({
   leading,
   sendLabel,
   sendDisabled = false,
+  sendReady = false,
   sendBusy = false,
   stop,
 }: {
@@ -105,6 +106,8 @@ export function ComposerCard({
   leading?: ReactNode;
   sendLabel: string;
   sendDisabled?: boolean;
+  /** Something besides the text is ready to send (an attached file). */
+  sendReady?: boolean;
   /** The message is on its way: the button turns. */
   sendBusy?: boolean;
   /** A reply is being written: the button stops it. `busy` once it is pressed. */
@@ -114,7 +117,7 @@ export function ComposerCard({
   // longer one (a gate's change request) may wrap.
   useGrowingField(fieldRef, FIELD_MAX, [value, large, placeholder]);
 
-  const empty = value.trim() === "";
+  const empty = !sendReady && value.trim() === "";
   const round = `inline-flex shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-150 ease-out active:scale-90 disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 ${
     large ? "h-9 w-9" : "h-8 w-8"
   }`;

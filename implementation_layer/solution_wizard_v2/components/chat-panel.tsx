@@ -772,7 +772,11 @@ export function ChatPanel({
       // A restore that landed meanwhile may show the same file already: one chip stays.
       if (name)
         setAttached((prev) =>
-          prev.flatMap((a) => (a.key === key ? [{ ...a, state: "ready" as const, name }] : a.name === name ? [] : [a])),
+          prev.flatMap((a) =>
+            // Named as the session keeps it ("minutes-2.docx" beside "minutes.docx"),
+            // as a reload and the wizard name it.
+            a.key === key ? [{ ...a, state: "ready" as const, name, label: name }] : a.name === name ? [] : [a],
+          ),
         );
       else markAttachment(key, { state: "failed", error: typeof body?.message === "string" ? body.message : labels.failed });
     } catch {
@@ -1662,44 +1666,48 @@ export function ChatPanel({
             </button>
           </div>
         )}
-        {attachLabels && (attached.length > 0 || attachNote) && (
-          <div className="mb-2" data-testid="chat-attachments">
-            <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-              {attached.map((a) => (
-                <li
-                  key={a.key}
-                  data-testid="chat-attachment"
-                  data-state={a.state}
-                  className={`chat-chip-in m-0 flex max-w-full items-center gap-1.5 rounded-md border py-0.5 pl-2 pr-0.5 text-xs ${
-                    a.state === "failed"
-                      ? "border-danger-border bg-danger-bg text-danger-text"
-                      : "border-border bg-surface-muted text-text"
-                  }`}
-                >
-                  {a.state === "uploading" ? (
-                    <Icon name="loaderCircle" size={13} className="shrink-0 animate-spin motion-reduce:animate-none" />
-                  ) : (
-                    <FileIcon name={a.label} size={13} />
-                  )}
-                  <span className="min-w-0 truncate" title={a.label}>
-                    {a.label}
-                  </span>
-                  {a.state === "uploading" && <span className="sr-only">{attachLabels.uploading}</span>}
-                  <button
-                    type="button"
-                    onClick={() => removeAttachment(a)}
-                    aria-label={`${attachLabels.remove}: ${a.label}`}
-                    title={attachLabels.remove}
-                    data-testid="chat-attachment-remove"
-                    className="hit-area inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors duration-150 hover:bg-text/10 active:bg-text/20"
+        {/* In the page while files can be attached, even with none: a live region
+            put in with its text already there is often not read out. */}
+        {attachLabels && (
+          <div className={attached.length > 0 || attachNote ? "mb-2" : undefined} data-testid="chat-attachments">
+            {attached.length > 0 && (
+              <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+                {attached.map((a) => (
+                  <li
+                    key={a.key}
+                    data-testid="chat-attachment"
+                    data-state={a.state}
+                    className={`chat-chip-in m-0 flex max-w-full items-center gap-1.5 rounded-md border py-0.5 pl-2 pr-0.5 text-xs ${
+                      a.state === "failed"
+                        ? "border-danger-border bg-danger-bg text-danger-text"
+                        : "border-border bg-surface-muted text-text"
+                    }`}
                   >
-                    <Icon name="x" size={13} />
-                  </button>
-                </li>
-              ))}
-            </ul>
+                    {a.state === "uploading" ? (
+                      <Icon name="loaderCircle" size={13} className="shrink-0 animate-spin motion-reduce:animate-none" />
+                    ) : (
+                      <FileIcon name={a.label} size={13} />
+                    )}
+                    <span className="min-w-0 truncate" title={a.label}>
+                      {a.label}
+                    </span>
+                    {a.state === "uploading" && <span className="sr-only">{attachLabels.uploading}</span>}
+                    <button
+                      type="button"
+                      onClick={() => removeAttachment(a)}
+                      aria-label={`${attachLabels.remove}: ${a.label}`}
+                      title={attachLabels.remove}
+                      data-testid="chat-attachment-remove"
+                      className="hit-area inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors duration-150 hover:bg-text/10 active:bg-text/20"
+                    >
+                      <Icon name="x" size={13} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             {/* Why a file was refused, and what not to attach: read out as they come. */}
-            <div role="status" className="mt-1 space-y-0.5 px-1 text-xs">
+            <div role="status" className="space-y-0.5 px-1 text-xs [&:not(:empty)]:mt-1">
               {attached
                 .filter((a) => a.state === "failed" && a.error)
                 .map((a) => (
@@ -1816,6 +1824,8 @@ export function ChatPanel({
           }
           sendLabel={sendLabel}
           sendDisabled={streaming || needsAnswer || attaching}
+          // Files alone are a message too (send): the button fills for them.
+          sendReady={attached.some((a) => a.state === "ready" && a.name)}
           // While a reply is being written, the button stops it.
           stop={
             streaming && panel

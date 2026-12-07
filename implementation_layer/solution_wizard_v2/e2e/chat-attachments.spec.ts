@@ -186,6 +186,41 @@ test.describe("files attached to a chat message", () => {
     await expect(chips(page).first()).toContainText("b.txt");
   });
 
+  test("files alone fill the send button, and the reason a file was refused is read out", async ({ page }) => {
+    const send = page.locator('form:has(textarea[name="message"]) button[type="submit"]');
+    await expect(send).toHaveAttribute("data-empty", "true");
+    // The live region is there before anything is attached: one put in with its
+    // text already in it is often not read out.
+    const status = page.getByTestId("chat-attachments").getByRole("status");
+    await expect(status).toHaveCount(1);
+    await expect(status).toBeEmpty();
+
+    await picker(page).setInputFiles([file("ohjelma.exe")]);
+    await expect(status).toContainText("ohjelma.exe");
+    // A refused file is nothing to send.
+    await expect(send).toHaveAttribute("data-empty", "true");
+
+    await picker(page).setInputFiles([file("raportti.docx")]);
+    await expect(page.locator('[data-testid="chat-attachment"][data-state="ready"]')).toHaveCount(1);
+    await expect(send).not.toHaveAttribute("data-empty", /.*/);
+  });
+
+  test("a chip shows the name the session keeps the file under", async ({ page }) => {
+    await page.route("**/api/sessions/*/attachments", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({
+            status: 201,
+            contentType: "application/json",
+            body: JSON.stringify({ name: "budjetti (v2)-2.docx", bytes: 19, kind: "docx", metadata_removed: [] }),
+          })
+        : route.continue(),
+    );
+    await picker(page).setInputFiles([file("budjetti [v2].docx")]);
+    await expect(chips(page).first()).toHaveAttribute("data-state", "ready");
+    await expect(chips(page).first()).toContainText("budjetti (v2)-2.docx");
+    await expect(page.getByRole("button", { name: "Poista liite: budjetti (v2)-2.docx" })).toBeVisible();
+  });
+
   test("a message takes at most five files", async ({ page }) => {
     await picker(page).setInputFiles(["a", "b", "c", "d", "e", "f"].map((n) => file(`${n}.txt`)));
     await expect(chips(page)).toHaveCount(5);

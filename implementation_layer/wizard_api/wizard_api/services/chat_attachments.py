@@ -35,9 +35,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from xml.parsers import expat
 
-from wizard_api.services import input_content, poc_service, run_context
+from wizard_api.services import agent_tool_guard, input_content, poc_service, run_context
 
-ATTACHMENTS_DIR = "attachments"
+#: The agent reads this folder and never writes in it (agent_tool_guard).
+ATTACHMENTS_DIR = agent_tool_guard.ATTACHMENTS_DIR
 
 #: The kinds a chat attachment may be (``input_content.KINDS`` keys). No audio
 #: and no TIFF: the agent's Read tool cannot show them.
@@ -136,6 +137,13 @@ def _stored(root: Path) -> list[Path]:
     ]
 
 
+#: Characters a stored name does without, each for one a reader keeps as it is.
+#: The line that names the files quotes "[" and "]" as "(" and ")" and escapes
+#: '"' (``run_context.quoted``), and the tool guard refuses a path with "$", which
+#: a shell would expand: the path the agent is given must be the file's own.
+_PLAIN = str.maketrans({"[": "(", "]": ")", '"': "'", "$": "_"})
+
+
 def _fit(name: str, mark: str = "") -> str:
     """``name`` with ``mark`` after its stem, shortened to fit ``_MAX_NAME_BYTES``."""
     path = PurePosixPath(name)
@@ -180,11 +188,19 @@ def _check_room(root: Path) -> None:
         raise AttachmentLimitError(f"a session can hold {MAX_FILES} attached files")
 
 
+def check_room(output_dir: str) -> None:
+    """Refuse a file a full session cannot take, before it is read and scanned.
+
+    :func:`save` asks again under its lock, where it counts.
+    """
+    _check_room(folder(output_dir))
+
+
 def save(output_dir: str, filename: str, data: bytes, kind: str) -> str:
     """Write a checked attachment and, for a document, its text. Its stored name."""
     if kind not in KINDS:
         raise input_content.UnsupportedInputError("this file type is not accepted here")
-    name = _fit(poc_service.safe_input_name(filename))
+    name = _fit(poc_service.safe_input_name(filename).translate(_PLAIN))
     root = folder(output_dir)
     # A full session says so before a document is read for its text.
     _check_room(root)
@@ -779,7 +795,9 @@ def _sheet_text(
         if local == "c" and cell is not None:
             value = _cell_value(book, cell["type"], cell["style"], "".join(cell["text"]))
             value = value[: max(0, MAX_TEXT_CHARS - out.size - row_size)]
-            if cell["column"] < _MAX_COLUMN:
+            # An empty cell is kept out: Excel writes formatted empty ones up to the
+            # sheet's last column, and the row would be that wide in tabs.
+            if value and cell["column"] < _MAX_COLUMN:
                 row[cell["column"]] = value.replace("\t", " ").replace("\n", " ")
                 row_size += len(value)
             next_column = cell["column"] + 1
