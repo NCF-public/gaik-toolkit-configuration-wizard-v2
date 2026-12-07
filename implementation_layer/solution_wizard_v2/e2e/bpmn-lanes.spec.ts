@@ -175,8 +175,10 @@ test.describe("BPMN lanes", () => {
 
     // Renamed in place: rename_lane with the lane's participant. The refusal above draws the
     // server's diagram again, and the canvas is busy until it has: an edit started on the
-    // diagram it replaces would go with it.
+    // diagram it replaces would go with it. (Another lane first: a click on the lane still
+    // selected would unselect it.)
     await expect(page.locator(".bpmn-editable")).toHaveAttribute("aria-busy", "false");
+    await clickLane(page, lanes[0].id);
     await clickLane(page, lane.id);
     await expect(page.locator(`.bpmn-editable .djs-shape[data-element-id="${lane.id}"]`)).toHaveClass(/selected/);
     await expect(pad.locator(".entry")).toHaveCount(2);
@@ -189,6 +191,64 @@ test.describe("BPMN lanes", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => operations(sent).length).toBe(3);
     expect(operations(sent)[2]).toEqual([
+      { op: "rename_lane", lane_id: lane.id.replace(/^Lane_/, ""), name: "Tarkastajat" },
+    ]);
+  });
+
+  test("while a refusal reads the server's diagram again no edit starts: no pad tools, no typing in place", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const { sent, lanes } = await openEditable(page, refused("lane_in_use"));
+    const canvas = page.locator(".bpmn-editable");
+    const pad = page.locator(".djs-context-pad");
+    const editor = page.locator(".djs-direct-editing-parent");
+
+    // The diagram read after the refusal is held until the edits below have been tried.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === "/api/sessions/ses_laskut/bpmn",
+      async (route) => {
+        held += 1;
+        await released;
+        await route.continue();
+      },
+    );
+
+    const lane = lanes[1];
+    await clickLane(page, lane.id);
+    await pad.locator('.entry[data-action="gaik-lane-remove"]').click();
+    await expect(page.getByTestId("bpmn-status")).toContainText("Kaistaa ei poistettu: siinä on vaiheita.");
+    await expect.poll(() => held).toBeGreaterThan(0);
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
+
+    // The lane picked again: its pad has no Rename. A double-click on it or on a step types nothing.
+    await clickLane(page, lanes[0].id);
+    await clickLane(page, lane.id);
+    await expect(page.locator(`.bpmn-editable .djs-shape[data-element-id="${lane.id}"]`)).toHaveClass(/selected/);
+    await expect(pad.locator('.entry[data-action="gaik-lane-rename"]')).toHaveCount(0);
+    const box = (await page.locator(`.bpmn-editable [data-element-id="${lane.id}"]`).first().boundingBox())!;
+    await page.mouse.dblclick(box.x + 12, box.y + box.height / 2);
+    await expect(editor).toBeHidden();
+    await page.locator('.bpmn-editable [data-element-id="Activity_classify"]').dblclick();
+    await expect(editor).toBeHidden();
+    await expect(canvas).toHaveAttribute("aria-busy", "true");
+    expect(operations(sent)).toHaveLength(1);
+
+    // Once the diagram is drawn, the same rename works.
+    release();
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
+    await clickLane(page, lanes[0].id);
+    await clickLane(page, lane.id);
+    await pad.locator('.entry[data-action="gaik-lane-rename"]').click();
+    await expect(editor).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Tarkastajat");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => operations(sent).length).toBe(2);
+    expect(operations(sent)[1]).toEqual([
       { op: "rename_lane", lane_id: lane.id.replace(/^Lane_/, ""), name: "Tarkastajat" },
     ]);
   });
