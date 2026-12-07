@@ -97,6 +97,7 @@ def test_dashboards_are_provisioned_in_their_folders():
         (1, "gaik-service-health"): "Monitoring",
         (1, "gaik-wizard-operations"): "Monitoring",
         (1, "gaik-hackathon-live"): "Monitoring",
+        (1, "gaik-toolkit-modules"): "Monitoring",
         (2, "gaik-audit-trail"): "Security",
     }
 
@@ -112,7 +113,7 @@ def test_dashboard_queries_return_data_shape():
     # Every Prometheus expression in every monitoring dashboard must parse, also in one added later.
     search = get(f"{GRAFANA}/api/search?type=dash-db", GRAFANA_AUTH, 1)
     uids = [d["uid"] for d in search if d["folderTitle"] == "Monitoring"]
-    assert len(uids) >= 3
+    assert len(uids) >= 4
     exprs = []
     for uid in uids:
         dash = get(f"{GRAFANA}/api/dashboards/uid/{uid}", GRAFANA_AUTH)["dashboard"]

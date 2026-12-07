@@ -45,6 +45,12 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 - **Network policies:** ingress is denied unless allowed. Pods in the namespace talk to each other.
   Other namespaces reach only the collector's OTLP ports (4317, 4318, and 4321, the wizard API's own
   way in, which asks for its token on top), and only when labelled `gaik-aiops/producer=true`.
+  Port 4322, the toolkit's own way in, is left out on purpose: toolkit runs come from outside the
+  cluster, so on Rahti only the router reaches it (`overlays/rahti/otlp-toolkit.yaml`).
+- **A Secret for each token, made first:** the collector reads the wizard API's token from the Secret
+  `aiops-otlp-wizard-api` and the toolkit's from `aiops-otlp-toolkit`, and its pod does not start
+  while either is missing. Create a new one (`overlays/rahti/create-secrets.sh`) before applying a
+  collector that asks for it.
 - **No public endpoints in the base:** MLflow has no sign-in of its own and gets no Route there.
   Routes, TLS and the sign-in in front of MLflow belong in the environment overlay (`overlays/rahti`).
 - **MLflow without its server-side jobs:** `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`, in compose
