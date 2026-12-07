@@ -572,6 +572,18 @@ def _canvas_step_changes(
     )
 
 
+def _run_monitoring(session: Any) -> dict[str, Any]:
+    """Whether a test run of this session sends gaik's spans, and its blueprint version.
+
+    Only for a session whose user allowed storing its data, as for the session's
+    own traces: a run's spans hold names, models, tokens and cost, never text.
+    """
+    return {
+        "monitored": session.aiops_recording == RECORDING_STORED,
+        "blueprint_version": str(session.active_version),
+    }
+
+
 def _busy(exc: Exception) -> HTTPException:
     """429 for a run the sandbox has no room for yet, with when to try again."""
     from wizard_api.services import sandbox_runner
@@ -2835,7 +2847,9 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
     try:
         runner = sandbox_runner.SandboxRunner()
-        run_id = runner.create_run(str(session_id), user_id=session.user_id)
+        run_id = runner.create_run(
+            str(session_id), user_id=session.user_id, **_run_monitoring(session)
+        )
     except sandbox_runner.RunLimitError as exc:
         raise _busy(exc) from exc
     except sandbox_runner.SandboxNotConfiguredError as exc:

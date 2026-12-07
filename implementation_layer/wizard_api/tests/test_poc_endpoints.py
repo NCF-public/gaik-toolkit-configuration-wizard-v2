@@ -622,7 +622,7 @@ def test_a_started_run_is_remembered_for_the_agent(client, db_session, monkeypat
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             return "run-42"
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
@@ -631,6 +631,36 @@ def test_a_started_run_is_remembered_for_the_agent(client, db_session, monkeypat
 
     assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
     assert client.get(f"/sessions/{created['id']}").json()["metadata"]["latest_run"] == "run-42"
+
+
+@requires_postgres
+@pytest.mark.parametrize(("answer", "monitored"), [("stored", True), ("not_stored", False)])
+def test_a_run_sends_its_spans_only_for_a_session_whose_data_may_be_stored(
+    client, db_session, monkeypatch, answer, monitored
+) -> None:
+    """The run's gaik spans go to the monitoring stack on the user's yes alone."""
+    from wizard_api.services import sandbox_runner
+
+    asked = {}
+
+    class _Starts:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def create_run(self, session_id, user_id=None, **monitoring):
+            asked.update(monitoring)
+            return "run-44"
+
+    monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
+    created = client.post(
+        "/sessions", json={"user_id": "poc-user", "title": "Run", "aiops_recording": answer}
+    ).json()
+    write_gate_artifacts(created["output_dir"], "gate_2")
+    client.patch(f"/sessions/{created['id']}", json={"gate_statuses": {"gate_2": "approved"}})
+    _write_poc(_session_output_dir(db_session, created["id"]))
+
+    assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
+    assert asked == {"monitored": monitored, "blueprint_version": "1"}
 
 
 @requires_postgres
@@ -645,7 +675,7 @@ def test_a_started_run_keeps_the_names_of_the_inputs_it_ran_on(
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             return "run-43"
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
@@ -758,7 +788,7 @@ def test_a_run_the_sandbox_has_no_room_for_is_told_to_try_again(
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             raise sandbox_runner.RunLimitError("the sandbox is busy")
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Full)
