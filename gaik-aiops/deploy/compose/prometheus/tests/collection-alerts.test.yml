@@ -187,7 +187,11 @@ tests:
       - eval_time: 3m
         alertname: TraceDeliveryFailing
         exp_alerts: []
-      - eval_time: 8m
+      # The first spans are dropped at 4m: still pending a minute later, firing after two.
+      - eval_time: 5m
+        alertname: TraceDeliveryFailing
+        exp_alerts: []
+      - eval_time: 6m
         alertname: TraceDeliveryFailing
         exp_alerts:
           - exp_labels: {exporter: otlphttp/mlflow-wizard-v2-api, severity: warning}
