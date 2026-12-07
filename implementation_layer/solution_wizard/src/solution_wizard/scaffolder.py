@@ -1543,10 +1543,16 @@ _KEY_SOURCES: dict[str, tuple[str, str, str]] = {
 }
 
 
-def _used_providers(variables: dict[str, Any]) -> list[str]:
-    """The providers config.yaml names, the top-level one first, each once."""
-    named = [variables.get("provider")]
-    named += [s.get("provider") for s in (variables.get("stage_settings") or {}).values()]
+def _used_providers(variables: dict[str, Any], needed: set[str]) -> list[str]:
+    """The providers of the stages the PoC runs, the top-level one first, each once.
+
+    config.yaml names a provider for every stage, and without models.provider a
+    stage the PoC never runs gets the default one: its keys are not asked for.
+    """
+    stages = variables.get("stage_settings") or {}
+    named = [stages[s].get("provider") for s in _STAGES if s in needed and s in stages]
+    if variables.get("provider") in named:
+        named.insert(0, variables["provider"])
     found: list[str] = []
     for provider in named:
         if provider in _KEY_SOURCES and provider not in found:
@@ -1554,13 +1560,13 @@ def _used_providers(variables: dict[str, Any]) -> list[str]:
     return found
 
 
-def _start_here(variables: dict[str, Any], with_page: bool) -> str:
+def _start_here(variables: dict[str, Any], with_page: bool, needed: set[str]) -> str:
     """The README's first steps for someone who does not program.
 
     The same message the wizard's download step offers to copy: a coding
     assistant opened on the unzipped package finds this README, sets the package
-    up and asks for the keys it lacks. The keys table names only the providers
-    config.yaml uses.
+    up and asks for the keys it lacks. The keys table names only the providers of
+    the ``needed`` stages (``_needed_stages``).
     """
     if with_page:
         finish = (
@@ -1574,7 +1580,7 @@ def _start_here(variables: dict[str, Any], with_page: bool) -> str:
         )
     rows = [
         f"| {name} | {names} | {source} |"
-        for name, names, source in (_KEY_SOURCES[p] for p in _used_providers(variables))
+        for name, names, source in (_KEY_SOURCES[p] for p in _used_providers(variables, needed))
     ]
     keys = (
         "\n\nThis package uses:\n\n| Provider | In `.env` | Where to get it |\n"
@@ -1763,7 +1769,9 @@ def _write_eval_script(variables: dict[str, Any], poc_dir: Path) -> None:
     (evals_dir / "ground_truth" / ".gitkeep").touch()
 
 
-def _write_readme(variables: dict[str, Any], poc_dir: Path, with_page: bool = True) -> None:
+def _write_readme(
+    variables: dict[str, Any], poc_dir: Path, needed: set[str], with_page: bool = True
+) -> None:
     tmpl = _read_template("_common", "README.md.tmpl") or ""
     # Markdown: the use case's own words are shown as text, not read as markup.
     shown = {**variables, **{k: md_text(variables[k]) for k in _CODE_TEXT_KEYS if k in variables}}
@@ -1771,7 +1779,7 @@ def _write_readme(variables: dict[str, Any], poc_dir: Path, with_page: bool = Tr
     # The browser section only when the package has the page (the user said yes).
     page_section = (_read_template("_common", "README_page.md.tmpl") or "") if with_page else ""
     shown["page_section"] = _fill(page_section, shown)
-    shown["start_here"] = _start_here(variables, with_page)
+    shown["start_here"] = _start_here(variables, with_page, needed)
     (poc_dir / "README.md").write_text(_fill(tmpl, shown), encoding="utf-8")
 
 
@@ -2232,7 +2240,7 @@ def scaffold_poc(
     files_created.append(poc_dir / "evals" / "run_basic_eval.py")
 
     # README
-    _write_readme(variables, poc_dir, with_page=plan.include)
+    _write_readme(variables, poc_dir, _needed_stages(blueprint, pattern), with_page=plan.include)
     files_created.append(poc_dir / "README.md")
 
     # The test page, when the user asked for one: a fixed server and page, and the

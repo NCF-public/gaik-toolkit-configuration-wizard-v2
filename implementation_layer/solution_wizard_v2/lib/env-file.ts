@@ -157,9 +157,17 @@ export function isCredentialName(name: string): boolean {
   return upper.split("_").some((part) => part !== "" && CREDENTIAL_WORDS.some((word) => part.endsWith(word)));
 }
 
-// A part of a name ending in one of these names a setting that is no secret:
-// AZURE_OPENAI_ENDPOINT, OPENAI_MODEL, AZURE_API_VERSION, GOOGLE_CLOUD_LOCATION.
+// The last part of a name ending in one of these names a setting that is no
+// secret: AZURE_OPENAI_ENDPOINT, OPENAI_MODEL, AZURE_API_VERSION. Only the last
+// part: PROJECT_PASS and MODEL_API_KEYS hold a secret.
 const PLAIN_WORDS = ["ENDPOINT", "MODEL", "DEPLOYMENT", "VERSION", "LOCATION", "REGION", "PROJECT"];
+// The generated `.env.example`'s other settings that hold no secret.
+const PLAIN_NAMES = new Set([
+  "ANTHROPIC_FOUNDRY_RESOURCE",
+  "GOOGLE_PROJECT_ID",
+  "GOOGLE_CLOUD_LOCATION_FALLBACK",
+  "GAIK_ALLOWED_ENDPOINT_HOSTS",
+]);
 
 /**
  * A setting that may be typed in the clear. Only names known to hold no secret
@@ -169,8 +177,9 @@ const PLAIN_WORDS = ["ENDPOINT", "MODEL", "DEPLOYMENT", "VERSION", "LOCATION", "
 export function isPlainSetting(name: string): boolean {
   if (isCredentialName(name)) return false;
   const upper = name.toUpperCase();
-  if (upper === "BASE_URL" || upper.endsWith("_BASE_URL")) return true;
-  return upper.split("_").some((part) => part !== "" && PLAIN_WORDS.some((word) => part.endsWith(word)));
+  if (PLAIN_NAMES.has(upper) || /(^|_)(BASE_URL|API_BASE)$/.test(upper)) return true;
+  const last = upper.slice(upper.lastIndexOf("_") + 1);
+  return PLAIN_WORDS.some((word) => last.endsWith(word));
 }
 
 /** A value that is plainly no key: empty, `<your key>`, `your-key-here`, `xxxx`. */

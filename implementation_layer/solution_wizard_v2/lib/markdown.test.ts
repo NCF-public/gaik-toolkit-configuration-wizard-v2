@@ -271,4 +271,14 @@ describe("renderMarkdown — formatting", () => {
     expect(renderMarkdown("")).toBe("");
     expect(renderMarkdown("\n\n")).toBe("");
   });
+
+  it("quotes the lines that start with >, as the package README quotes its message", () => {
+    expect(renderMarkdown("Give it this:\n> Find the folder\n> and **start** it.\n\nThen")).toBe(
+      "<p>Give it this:</p><blockquote><p>Find the folder<br>and <strong>start</strong> it.</p></blockquote><p>Then</p>",
+    );
+    // Still escaped: a quote is no way to put markup on the page.
+    expect(renderMarkdown("> <b>x</b>")).toBe("<blockquote><p>&lt;b&gt;x&lt;/b&gt;</p></blockquote>");
+    // A > inside a line is text.
+    expect(renderMarkdown("a > b")).toBe("<p>a &gt; b</p>");
+  });
 });

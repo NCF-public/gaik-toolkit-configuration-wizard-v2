@@ -1396,6 +1396,9 @@ test.describe("PoC tab", () => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await done.getByRole("button", { name: "Kopioi viesti" }).click();
     await expect(done.getByTestId("poc-assistant-copy")).toHaveText("Kopioitu");
+    // Read out once, by the status beside the button, not by the label's swap.
+    await expect(done.getByRole("status").filter({ hasText: "Kopioitu" })).toHaveCount(1);
+    await expect(done.getByTestId("poc-assistant-copy").locator("[aria-live]")).toHaveCount(0);
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("python app.py");
     await expect(done.getByRole("button", { name: "Kopioi viesti" })).toBeVisible();
     await expect(done.getByTestId("poc-test-page-hint")).toContainText("python app.py");
@@ -1420,6 +1423,17 @@ test.describe("PoC tab", () => {
 
     const done = page.getByTestId("poc-setup-summary");
     await expect(done.getByTestId("poc-assistant-message")).toContainText("python run_poc.py");
+    // No clipboard (an insecure origin, a refused permission): the message is
+    // selected for Ctrl+C, and the status says so.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: () => Promise.reject(new Error("denied")) },
+      });
+    });
+    await done.getByTestId("poc-assistant-copy").click();
+    await expect(done.getByTestId("poc-assistant-status").getByTestId("poc-assistant-selected")).toBeVisible();
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toContain("python run_poc.py");
     await expect(done.getByTestId("poc-run-local-readme")).toBeVisible();
     await expect(page.getByTestId("poc-test-page-hint")).toHaveCount(0);
     await expect(page.getByText("python app.py")).toHaveCount(0);

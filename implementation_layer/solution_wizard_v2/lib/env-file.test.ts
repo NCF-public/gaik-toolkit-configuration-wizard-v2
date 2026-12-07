@@ -290,7 +290,15 @@ describe("envLayout", () => {
     };
     expect(pageOf(/^Azure OpenAI/)).toEqual(["https://portal.azure.com"]);
     expect(pageOf(/^OpenAI$/)).toEqual(["https://platform.openai.com/api-keys"]);
+    expect(pageOf(/Aitta/)).toEqual(["https://aitta-auth.csc.fi/myToken"]);
+    expect(pageOf(/Gemini/)).toEqual(["https://aistudio.google.com/apikey"]);
+    expect(pageOf(/Vertex/)).toEqual(["https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth"]);
+    // No provider's page: a server of one's own, LiteLLM's backends, Docling,
+    // and the services outside GAIK.
     expect(pageOf(/compatible/)).toEqual([]);
+    expect(pageOf(/LiteLLM/)).toEqual([]);
+    expect(pageOf(/Docling/)).toEqual([]);
+    expect(pageOf(/External services/)).toEqual([]);
     // The whole Anthropic section, as the disclosure of the rest shows it:
     // a page for each of its two providers.
     expect(keyPages(sections.find((s) => /anthropic/i.test(s.title ?? ""))!)).toEqual([
@@ -456,6 +464,13 @@ describe("isPlainSetting", () => {
       "GOOGLE_CLOUD_PROJECT",
       "GOOGLE_CLOUD_LOCATION",
       "OPENAI_BASE_URL",
+      // The rest of the generated `.env.example`'s settings that hold no secret.
+      "ANTHROPIC_FOUNDRY_RESOURCE",
+      "DOCLING_API_BASE",
+      "LOCAL_TRANSCRIBER_API_BASE",
+      "GOOGLE_PROJECT_ID",
+      "GOOGLE_CLOUD_LOCATION_FALLBACK",
+      "GAIK_ALLOWED_ENDPOINT_HOSTS",
     ]) {
       expect(isPlainSetting(name), name).toBe(true);
     }
@@ -472,6 +487,14 @@ describe("isPlainSetting", () => {
       "SAS_URL",
       "PROJECT_SECRET",
       "MAX_TOKENS",
+      // A plain word before the last part does not make the name plain.
+      "PROJECT_PASS",
+      "PROJECT_PASSWD",
+      "PROJECT_CREDENTIALS",
+      "ENDPOINT_AUTH",
+      "ENDPOINT_CONNECTION_STRING",
+      "MODEL_API_KEYS",
+      "GOOGLE_APPLICATION_CREDENTIALS",
     ]) {
       expect(isPlainSetting(name), name).toBe(false);
     }

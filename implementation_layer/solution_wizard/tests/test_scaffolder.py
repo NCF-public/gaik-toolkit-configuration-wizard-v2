@@ -194,7 +194,38 @@ def test_readme_keys_cover_every_provider_once():
         "answer": {"provider": "openai"},
     }
     variables = {"provider": "azure", "stage_settings": stages}
-    assert scaffolder._used_providers(variables) == ["azure", "openai"]
+    assert scaffolder._used_providers(variables, {"extraction", "embedding", "answer"}) == [
+        "azure",
+        "openai",
+    ]
+
+
+LOCAL_STAGE = {
+    "provider": "openai_compatible",
+    "base_url": "http://localhost:8000/v1",
+    "model": "m",
+}
+
+
+@pytest.mark.parametrize(
+    ("stage", "local", "listed"),
+    [
+        ({"provider": "openai"}, False, "| OpenAI | `OPENAI_API_KEY` |"),
+        (LOCAL_STAGE, True, "| OpenAI-compatible server |"),
+    ],
+)
+def test_readme_keys_name_only_the_providers_the_poc_calls(tmp_path, stage, local, listed):
+    """Without models.provider, the stages this PoC never runs default to Azure:
+    the keys table leaves them out, so nobody is sent for a key the package does
+    not use, or one its governance flags forbid."""
+    bp = _load_example("document_extraction_blueprint.json")
+    bp.models = {"parser_config": dict(stage), "extraction_config": dict(stage)}
+    handling = bp.governance.data_handling
+    handling.local_processing_required = local
+    handling.external_model_api_allowed = not local
+    start = _start_section(bp, tmp_path)
+    assert listed in start
+    assert "Azure" not in start
 
 
 # ---------------------------------------------------------------------------

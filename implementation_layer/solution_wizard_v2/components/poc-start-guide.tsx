@@ -65,14 +65,18 @@ export function PocStartGuide({ hasTestPage, t }: { hasTestPage: boolean; t: Dic
             data-testid="poc-assistant-copy"
           >
             <Icon name={copied ? "check" : "copy"} size={14} className={copied ? "text-success-text" : undefined} />
-            {/* The label swaps with the state; the swap is read out. */}
-            <span aria-live="polite">{copied ? t.pocAssistantCopied : t.pocAssistantCopy}</span>
+            {copied ? t.pocAssistantCopied : t.pocAssistantCopy}
           </button>
-          {state === "selected" && (
-            <span className="text-text-secondary" data-testid="poc-assistant-selected">
-              {t.pocAssistantSelected}
-            </span>
-          )}
+          {/* Always there, so what it gains is read out: the copy, or the
+              selection made when there was no clipboard; the label's return
+              to "Copy" is not. */}
+          <span role="status" className="text-text-secondary" data-testid="poc-assistant-status">
+            {state === "selected" ? (
+              <span data-testid="poc-assistant-selected">{t.pocAssistantSelected}</span>
+            ) : copied ? (
+              <span className="sr-only">{t.pocAssistantCopied}</span>
+            ) : null}
+          </span>
         </div>
       </div>
       {hasTestPage ? (

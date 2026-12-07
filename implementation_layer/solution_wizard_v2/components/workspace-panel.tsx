@@ -3451,10 +3451,11 @@ export function WorkspacePanel({
     </button>
   );
 
-  // In the finished run's card the download is one of its rows, so the part
-  // under them has no heading of its own (a heading with no download under it
-  // read as the download's missing).
-  const runLocal = (download: ReactNode, heading: boolean) =>
+  // Taking the package home: what goes into it, its download (where the
+  // finished solution's banner does not have it) and how to start it. The last
+  // step's card gives the part a heading; the finished run's card has it under
+  // the run's own rows without one.
+  const runLocal =(download: ReactNode, heading: boolean) =>
     pocReady && (
       <div className="flex flex-col gap-2.5 border-t border-border px-4 py-3" data-testid="poc-run-local">
         {heading && <h4 className="text-xs font-semibold text-text-strong">{t.pocRunLocalTitle}</h4>}
