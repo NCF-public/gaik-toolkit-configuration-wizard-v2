@@ -642,8 +642,15 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
       {head}
 
       {!model.package_ready && (
-        <p className="rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-sm text-warning-text">
-          {s.notReady} {model.package_problems.join("; ")}
+        <p
+          className="rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-sm text-warning-text"
+          title={model.package_problems.join("; ") || undefined}
+          data-testid="case-not-ready"
+        >
+          {s.notReady}{" "}
+          <Link href={`/sessions/${sessionId}`} className="underline">
+            {s.notReadyLink}
+          </Link>
         </p>
       )}
       {error && (
@@ -741,11 +748,11 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
               await loadCases();
             }}
           />
-        ) : (
+        ) : cases.length > 0 || model.package_ready ? (
           <div className="rounded-lg border border-dashed border-border-strong p-8 text-center text-sm text-text-muted">
             {cases.length > 0 ? s.pickCase : s.noCases}
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

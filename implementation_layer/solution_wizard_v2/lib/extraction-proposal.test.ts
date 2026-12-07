@@ -149,6 +149,29 @@ describe("buildReadableFields", () => {
     expect(rows[1].description).not.toContain("null");
   });
 
+  it("never takes a type or requirement note after the field key as its label", () => {
+    const fields: FieldSpec[] = [
+      { name: "vendor_name", type: "text", required: true, missingBehavior: "empty", rule: "" },
+      { name: "invoice_number", type: "text", required: true, missingBehavior: "empty", rule: "" },
+      { name: "is_paid", type: "boolean", required: false, missingBehavior: "empty", rule: "" },
+      { name: "equipment_id", type: "text", required: true, missingBehavior: "empty", rule: "" },
+      { name: "supplier", type: "text", required: true, missingBehavior: "empty", rule: "" },
+    ];
+    const prompt = [
+      "- **vendor_name** (text, required): Supplier name.",
+      "- `invoice_number` (teksti / pakollinen): Laskun numero.",
+      "- is_paid (boolean, optional): Onko maksettu.",
+      "- **equipment_id** (Laitteen tunnus): Laitteen nimi.",
+      "- **supplier** (Toimittajan nimi, pakollinen): Toimittaja.",
+    ].join("\n");
+    const rows = buildReadableFields(fields, null, prompt, fiLabels);
+    expect(rows[0].label).not.toMatch(/text|required/i);
+    expect(rows[1].label).not.toMatch(/teksti|pakollinen/i);
+    expect(rows[2].label).not.toMatch(/boolean|optional/i);
+    expect(rows[3].label).toBe("Laitteen tunnus");
+    expect(rows[4].label).toBe("Toimittajan nimi, pakollinen");
+  });
+
   it("maps leave_empty policy to plain missing text", () => {
     expect(missingPolicyText({ missingBehavior: "default" }, "leave_empty", fiLabels)).toBe(fiLabels.leftEmpty);
   });

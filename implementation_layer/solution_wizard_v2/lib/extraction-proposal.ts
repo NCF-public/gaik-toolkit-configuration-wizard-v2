@@ -83,6 +83,24 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const TYPE_WORDS = new Set(
+  (
+    "str string text int integer float number bool boolean date datetime decimal list array enum object " +
+    "optional required nullable null pakollinen valinnainen teksti luku numero kokonaisluku desimaaliluku " +
+    "päivämäärä totuusarvo kyllä ei valinta lista"
+  ).split(" "),
+);
+
+/** True for "(text, required)" or "(str / optional)": a type note, not a human label. */
+function isTypeOrRequirementList(text: string): boolean {
+  const tokens = text
+    .toLowerCase()
+    .split(/[,/;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  return tokens.length > 0 && tokens.every((t) => TYPE_WORDS.has(t));
+}
+
 /**
  * Best-effort read of human labels and examples per field key from
  * `extraction_requirements.md`. Recognises common bullet/heading patterns such as:
@@ -120,6 +138,7 @@ function parsePromptMetadata(markdown: string, fieldNames: string[]): Map<string
         const candidate = afterKey[1].trim();
         if (
           candidate &&
+          !isTypeOrRequirementList(candidate) &&
           !/^(?:str|int|float|bool|date|decimal|list|optional|required|pakollinen|valinnainen|null|string|number)/i.test(
             candidate,
           ) &&
