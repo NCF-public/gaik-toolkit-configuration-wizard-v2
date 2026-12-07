@@ -1384,8 +1384,14 @@ test.describe("PoC tab", () => {
       "Lataa käyttöönottopaketti",
     ]);
     await expect(done.getByTestId("poc-run-sandbox")).toHaveAccessibleName("Aja testi uudelleen");
-    // Where the package is taken, the way to try it on one's own computer.
+    // Where the package is taken, the way to try it on one's own computer: a
+    // message for a coding assistant first, the commands behind a disclosure.
+    await expect(done.getByTestId("poc-assistant-message")).toContainText("python app.py");
+    await expect(done.getByRole("button", { name: "Kopioi viesti" })).toBeVisible();
     await expect(done.getByTestId("poc-test-page-hint")).toContainText("python app.py");
+    await expect(done.getByTestId("poc-test-page-hint").getByText("pip install -r requirements.txt")).toBeHidden();
+    await done.getByText("Käynnistä itse").click();
+    await expect(done.getByTestId("poc-test-page-hint").getByText("pip install -r requirements.txt")).toBeVisible();
     await expect(page.getByTestId("poc-test-page-hint")).toHaveCount(1);
     await expect(page.getByTestId("poc-run-local-readme")).toHaveCount(0);
     await expect(page.getByTestId("poc-package-status")).toHaveCount(0);
@@ -1403,6 +1409,7 @@ test.describe("PoC tab", () => {
     await runTest(page);
 
     const done = page.getByTestId("poc-setup-summary");
+    await expect(done.getByTestId("poc-assistant-message")).toContainText("python run_poc.py");
     await expect(done.getByTestId("poc-run-local-readme")).toBeVisible();
     await expect(page.getByTestId("poc-test-page-hint")).toHaveCount(0);
     await expect(page.getByText("python app.py")).toHaveCount(0);

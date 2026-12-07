@@ -482,7 +482,7 @@ test.describe("The .env form beside the deployable package", () => {
     await openPoc(page);
 
     const form = page.getByTestId("poc-env-form");
-    await expect(page.getByTestId("poc-env").locator("summary")).toHaveText("Ympäristömuuttujat (.env)");
+    await expect(page.getByTestId("poc-env").locator("summary")).toHaveText("Avaimet ja asetukset (.env)");
     await expect(form.getByTestId("poc-env-note")).toContainText("Avaimet pysyvät omalla koneellasi");
     // From the package's .env.example, with the comment above each as its help.
     await expect(form.locator("label")).toHaveText([

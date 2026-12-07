@@ -3,7 +3,14 @@
 import { useId, useState, type ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import type { Dict } from "@/lib/i18n";
-import { ENV_NAME_RE, type EnvLayout, type EnvSection, type EnvVariable, type ExtraVariable } from "@/lib/env-file";
+import {
+  ENV_NAME_RE,
+  keyPage,
+  type EnvLayout,
+  type EnvSection,
+  type EnvVariable,
+  type ExtraVariable,
+} from "@/lib/env-file";
 
 /**
  * The values for the package's `.env`, asked where the deployable package is
@@ -112,16 +119,35 @@ export function PocEnvForm({
         })}
       </ul>
     );
-  const sectionOf = (section: EnvSection, mark: (variable: EnvVariable) => string) => (
-    <section
-      key={`${section.title ?? ""}:${section.variables[0]?.line}`}
-      className="flex flex-col gap-2"
-      data-testid="poc-env-section"
-    >
-      {section.title && <h4 className="text-xs font-semibold text-text">{section.title}</h4>}
-      {rows(section.variables, mark)}
-    </section>
-  );
+  const sectionOf = (section: EnvSection, mark: (variable: EnvVariable) => string) => {
+    const page = keyPage(section);
+    return (
+      <section
+        key={`${section.title ?? ""}:${section.variables[0]?.line}`}
+        className="flex flex-col gap-2"
+        data-testid="poc-env-section"
+      >
+        {section.title && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            <h4 className="text-xs font-semibold text-text">{section.title}</h4>
+            {page && (
+              <a
+                href={page}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-text-secondary underline-offset-2 transition-colors hover:text-text hover:underline"
+                data-testid="poc-env-key-page"
+              >
+                {t.pocEnvGetKey}
+                <Icon name="externalLink" size={12} />
+              </a>
+            )}
+          </div>
+        )}
+        {rows(section.variables, mark)}
+      </section>
+    );
+  };
 
   return (
     <div className="flex flex-col gap-3" data-testid="poc-env-form">

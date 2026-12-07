@@ -151,6 +151,52 @@ def test_eval_script_compares_output_with_ground_truth(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# README.md: the first steps
+# ---------------------------------------------------------------------------
+
+
+def _start_section(blueprint: Blueprint, tmp_path) -> str:
+    readme = (scaffold_poc(blueprint, tmp_path)["poc_dir"] / "README.md").read_text(
+        encoding="utf-8"
+    )
+    assert readme.index("## Start here") < readme.index("## Setup")
+    return readme[readme.index("## Start here") : readme.index("## Prerequisites")]
+
+
+def test_readme_starts_with_a_message_for_a_coding_assistant(tmp_path):
+    """Someone who does not program gives the quoted message to a coding assistant;
+    the keys table names where this package's own provider's keys are made."""
+    start = _start_section(_load_example("document_extraction_blueprint.json"), tmp_path)
+    assert "> Find the folder that holds README.md and config.yaml" in start
+    assert "never show their values" in start
+    # No page in this package: the message runs the PoC on its inputs.
+    assert "`python run_poc.py`" in start and "app.py" not in start
+    assert "| Azure OpenAI | `AZURE_API_KEY`, `AZURE_ENDPOINT` |" in start
+    # Only the providers config.yaml names.
+    assert "platform.openai.com" not in start and "Aitta" not in start
+
+
+def test_readme_start_message_opens_the_page_when_the_package_has_one(tmp_path):
+    bp = _load_example("document_extraction_blueprint.json")
+    bp = bp.model_copy(update={"technical_spec": {**bp.technical_spec, "ui": {"include": True}}})
+    start = _start_section(bp, tmp_path)
+    assert "`python app.py`" in start and "run_poc.py" not in start
+
+
+def test_readme_keys_cover_every_provider_once():
+    from solution_wizard import scaffolder
+
+    assert set(scaffolder._KEY_SOURCES) == scaffolder._PROVIDERS
+    stages = {
+        "extraction": {"provider": "azure"},
+        "embedding": {"provider": "openai"},
+        "answer": {"provider": "openai"},
+    }
+    variables = {"provider": "azure", "stage_settings": stages}
+    assert scaffolder._used_providers(variables) == ["azure", "openai"]
+
+
+# ---------------------------------------------------------------------------
 # requirements.txt
 # ---------------------------------------------------------------------------
 

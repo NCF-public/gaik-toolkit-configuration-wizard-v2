@@ -225,6 +225,41 @@ const PROVIDER_RULES: Record<string, ProviderRule> = {
 };
 const EXTERNAL_SERVICES = /external services/i;
 
+// Where each provider's key is made, by the section headings the scaffolder
+// writes; the package README's "Start here" names the same pages. Checked
+// 7 Dec 2026 (Anthropic's console moved to platform.claude.com).
+const AZURE_PORTAL = "https://portal.azure.com";
+const KEY_PAGES: { heading: RegExp; page: (names: readonly string[]) => string }[] = [
+  // The shared Anthropic section: a Foundry resource's key is in the Azure portal.
+  {
+    heading: /\banthropic\b/i,
+    page: (names) =>
+      names.some((name) => /FOUNDRY/.test(name)) && !names.includes("ANTHROPIC_API_KEY")
+        ? AZURE_PORTAL
+        : "https://platform.claude.com/settings/keys",
+  },
+  { heading: /\bazure\b/i, page: () => AZURE_PORTAL },
+  { heading: /^openai\b(?!.*compatible)/i, page: () => "https://platform.openai.com/api-keys" },
+  { heading: /\baitta\b/i, page: () => "https://aitta-auth.csc.fi/myToken" },
+  { heading: /\bgemini\b/i, page: () => "https://aistudio.google.com/apikey" },
+  {
+    heading: /\bvertex\b/i,
+    page: () => "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth",
+  },
+];
+
+/**
+ * The page where the key of a provider's section is made, for the variables of
+ * it the form shows; null for a section with no provider's page (an
+ * OpenAI-compatible server, LiteLLM, the external services, none at all).
+ */
+export function keyPage(section: EnvSection): string | null {
+  const title = section.title ?? "";
+  if (EXTERNAL_SERVICES.test(title)) return null;
+  const found = KEY_PAGES.find((entry) => entry.heading.test(title));
+  return found ? found.page(section.variables.map((variable) => variable.name)) : null;
+}
+
 /** A name that holds a credential, or an example that is a placeholder to replace. */
 function isNeeded(variable: EnvVariable): boolean {
   if (/(_KEY|_TOKEN|_PASSWORD|_SECRET)$/.test(variable.name)) return true;

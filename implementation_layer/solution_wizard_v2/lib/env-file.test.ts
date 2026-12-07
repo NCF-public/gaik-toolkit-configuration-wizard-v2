@@ -6,6 +6,7 @@ import {
   envLayout,
   envValue,
   hasEnvValues,
+  keyPage,
   layoutVariables,
   parseEnvExample,
   parseEnvSections,
@@ -259,6 +260,25 @@ describe("envLayout", () => {
     expect(names(direct.shown[0].variables)).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"]);
     expect(names(foundry.shown[0].variables)).toEqual(["ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_RESOURCE"]);
     expect(direct.rest.flatMap((s) => names(s.variables))).toContain("ANTHROPIC_FOUNDRY_API_KEY");
+  });
+
+  it("links each provider's section to the page where its key is made", () => {
+    const sections = parseEnvSections(GENERATED);
+    const pageOf = (heading: RegExp) => {
+      const section = sections.find((s) => heading.test(s.title ?? ""));
+      if (!section) throw new Error(`no section ${heading}`);
+      return keyPage(section);
+    };
+    expect(pageOf(/^Azure OpenAI/)).toBe("https://portal.azure.com");
+    expect(pageOf(/^OpenAI$/)).toBe("https://platform.openai.com/api-keys");
+    expect(pageOf(/compatible/)).toBeNull();
+    // The shared Anthropic section: as the form shows it for each provider.
+    const direct = envLayout(GENERATED, CONFIG("anthropic"));
+    const foundry = envLayout(GENERATED, CONFIG("anthropic_foundry"));
+    if (direct.kind !== "grouped" || foundry.kind !== "grouped") throw new Error("expected grouped layouts");
+    expect(keyPage(direct.shown[0])).toBe("https://platform.claude.com/settings/keys");
+    expect(keyPage(foundry.shown[0])).toBe("https://portal.azure.com");
+    expect(keyPage({ title: null, variables: [] })).toBeNull();
   });
 
   it("shows every provider the stages use, and the OpenAI key on the line of the section in use", () => {

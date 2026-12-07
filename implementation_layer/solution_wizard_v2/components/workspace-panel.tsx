@@ -120,6 +120,7 @@ import { FileIcon } from "@/components/file-icon";
 import { FileTree } from "@/components/file-tree";
 import { PocFileEditor } from "@/components/poc-file-editor";
 import { PocEnvForm } from "@/components/poc-env-form";
+import { PocStartGuide } from "@/components/poc-start-guide";
 import { composeEnv, envLayout, hasEnvValues, layoutVariables, type ExtraVariable } from "@/lib/env-file";
 import { ENV_EXAMPLE_NAME, pocFileFrom, pocPathOf, type PocFileSaved } from "@/lib/poc-file";
 import { BlueprintModeBar } from "@/components/blueprint-mode-bar";
@@ -732,8 +733,6 @@ function WorkflowFlowTab({
 }
 
 type Tab = WorkspaceTab;
-/** Starting the package's test page, as poc/README.md says it. */
-const TEST_PAGE_COMMANDS = "pip install -r requirements.txt\npython app.py";
 const NO_FIELDS: FieldSpec[] = [];
 /** The step of Gate 3 (PoC validation): a session past it has that gate approved. */
 const GATE_3_STEP = 11;
@@ -3404,25 +3403,13 @@ export function WorkspacePanel({
     </div>
   );
 
-  // How to try the package on one's own computer: under "try it" before the
+  // How to start the package on one's own computer: under "try it" before the
   // run, and in the finished run's card after it, where the package is taken.
-  // The commands are the package README's own (poc/README.md, "Test page").
-  // A package the agent built without the test page has no app.py to start.
+  // A coding assistant first, with the message the package README's "Start
+  // here" quotes; the README's commands behind a disclosure. A package the
+  // agent built without the test page has no app.py to start.
   const hasTestPage = pocFiles.includes("poc/app.py");
-  const testPageHint =
-    pocReady &&
-    (hasTestPage ? (
-      <div className="text-xs text-text-muted" data-testid="poc-test-page-hint">
-        <p>{t.pocTestPageHint}</p>
-        <pre className="mt-1.5 overflow-x-auto rounded-md border border-border bg-surface-muted px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-text">
-          <code>{TEST_PAGE_COMMANDS}</code>
-        </pre>
-      </div>
-    ) : (
-      <p className="text-xs text-text-muted" data-testid="poc-run-local-readme">
-        {t.pocRunLocalReadme}
-      </p>
-    ));
+  const testPageHint = pocReady && <PocStartGuide hasTestPage={hasTestPage} t={t} />;
   // Two ways to try the package, said apart (#338): here, a case at a time in
   // the sandbox, and on one's own computer from the download, with what goes
   // into it (the Next.js starter, the keys under it).
