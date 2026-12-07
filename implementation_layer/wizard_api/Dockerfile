@@ -2,6 +2,13 @@ FROM python:3.11-slim AS base
 
 WORKDIR /app
 
+# The agent's Read tool reads a PDF of more than 10 pages in page ranges, which it
+# renders with pdftoppm; without it a longer PDF attached to the chat goes unread.
+# The agent container runs this image too.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN pip install --no-cache-dir --upgrade pip
 
 COPY wizard_api/pyproject.toml ./
@@ -75,6 +82,9 @@ for module in (
     "dotenv",
 ):
     importlib.import_module(module)
+import shutil
+
+assert shutil.which("pdftoppm"), "pdftoppm is missing: the agent cannot read a long PDF"
 print("import smoke test ok")
 PY
 
