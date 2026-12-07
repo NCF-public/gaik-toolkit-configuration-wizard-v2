@@ -1049,3 +1049,59 @@ def test_a_runner_image_named_by_tag_is_reported_once(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger=sandbox_runner.__name__):
         assert sandbox_runner.runner_image() == pinned
     assert not caplog.records
+
+
+# ---------------------------------------------------------------------------
+# Where a run sends gaik's spans
+# ---------------------------------------------------------------------------
+
+
+def test_runs_send_nothing_while_no_address_is_set(monkeypatch):
+    monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT", raising=False)
+    assert sandbox_runner.poc_otlp_endpoint() is None
+
+
+def test_the_address_runs_send_to_is_read_without_its_trailing_slash(monkeypatch):
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", "https://otlp-toolkit.example.org/")
+    assert sandbox_runner.poc_otlp_endpoint() == "https://otlp-toolkit.example.org"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://otlp-toolkit.example.org",  # a run sends its token there: TLS only
+        "https://otlp.example.org/v1/traces",  # gaik adds the path itself
+        "https://otlp.example.org,OTEL_X=y",
+        "https://otlp.example.org\nOTEL_X=y",
+        "otlp.example.org",
+    ],
+)
+def test_an_address_that_is_not_a_plain_https_host_is_refused(monkeypatch, value):
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", value)
+    with pytest.raises(SandboxNotConfiguredError, match="WIZARD_POC_OTLP_ENDPOINT"):
+        sandbox_runner.poc_otlp_endpoint()
+
+
+def test_the_token_comes_from_the_toolkit_secret_unless_another_is_named(monkeypatch):
+    monkeypatch.delenv("WIZARD_POC_OTLP_SECRET", raising=False)
+    assert sandbox_runner.poc_otlp_secret() == "aiops-otlp-toolkit"
+    monkeypatch.setenv("WIZARD_POC_OTLP_SECRET", "wizard-v2-otlp-toolkit")
+    assert sandbox_runner.poc_otlp_secret() == "wizard-v2-otlp-toolkit"
+    monkeypatch.setenv("WIZARD_POC_OTLP_SECRET", "Not_A_Secret")
+    with pytest.raises(SandboxNotConfiguredError, match="WIZARD_POC_OTLP_SECRET"):
+        sandbox_runner.poc_otlp_secret()
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        ("deployment.environment.name=s4", "s4"),
+        ("service.version=1.2, deployment.environment.name = staging ", "staging"),
+        ("service.version=1.2", None),
+        ("deployment.environment.name=two words", None),
+        ("", None),
+    ],
+)
+def test_a_run_is_filed_under_the_apis_own_environment(monkeypatch, attributes, expected):
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", attributes)
+    assert sandbox_runner.deployment_environment() == expected

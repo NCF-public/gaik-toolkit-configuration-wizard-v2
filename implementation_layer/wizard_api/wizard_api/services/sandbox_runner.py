@@ -215,6 +215,58 @@ def runs_use_shared_key() -> bool:
         return True
 
 
+#: Where a run sends gaik's spans: the monitoring stack's toolkit way in
+#: (``gaik-aiops``, port 4322 behind its Route). Unset, a run sends nothing.
+POC_OTLP_ENDPOINT_ENV = "WIZARD_POC_OTLP_ENDPOINT"
+#: The Secret, in the runs' namespace, whose ``token`` key holds the toolkit's token.
+POC_OTLP_SECRET_ENV = "WIZARD_POC_OTLP_SECRET"
+DEFAULT_POC_OTLP_SECRET = "aiops-otlp-toolkit"
+#: The name a run sends as its own. The toolkit's way in stores every run as
+#: ``gaik-toolkit`` and keeps this beside it (``gaik.producer.service_name``),
+#: so the wizard's test runs can be told apart from other toolkit runs.
+POC_SERVICE_NAME = "wizard-poc-run"
+_OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
+#: The shape the toolkit's way in keeps a resource attribute's value in.
+_OTLP_WORD = re.compile(r"^[A-Za-z0-9._:/+-]{1,100}$")
+
+
+def poc_otlp_endpoint() -> str | None:
+    """The toolkit's way in that a run sends to, or None when runs send nothing.
+
+    Only an ``https://`` address with a host and at most a port: the value goes
+    into the run's environment as it is, and a run sends its token there.
+    """
+    value = os.getenv(POC_OTLP_ENDPOINT_ENV, "").strip()
+    if not value:
+        return None
+    if not _OTLP_ENDPOINT.match(value):
+        raise SandboxNotConfiguredError(f"{POC_OTLP_ENDPOINT_ENV} is not an https:// address")
+    return value.rstrip("/")
+
+
+def poc_otlp_secret() -> str:
+    """The Secret a run reads the toolkit's token from (key ``token``)."""
+    name = os.getenv(POC_OTLP_SECRET_ENV, "").strip()
+    if not name:
+        return DEFAULT_POC_OTLP_SECRET
+    if not _SECRET_NAME.match(name):
+        raise SandboxNotConfiguredError(f"{POC_OTLP_SECRET_ENV} is not a Secret name")
+    return name
+
+
+def deployment_environment() -> str | None:
+    """``deployment.environment.name`` from the api's own ``OTEL_RESOURCE_ATTRIBUTES``.
+
+    A run is then filed under the same environment (s4, staging) as the session
+    that started it.
+    """
+    for item in os.getenv("OTEL_RESOURCE_ATTRIBUTES", "").split(","):
+        key, _, value = item.partition("=")
+        if key.strip() == "deployment.environment.name" and _OTLP_WORD.match(value.strip()):
+            return value.strip()
+    return None
+
+
 def instance_name() -> str:
     """Resource-name prefix of this stack (``wizard-v2`` or ``wizard-v2-<instance>``).
 
