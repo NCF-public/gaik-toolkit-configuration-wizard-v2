@@ -122,12 +122,12 @@ def _text_statements(config: dict) -> dict[str, list[str]]:
 SYSTEM_SAYS = r'"{\"messages\":[{\"role\":\"system\",\"content\":\"'
 SAID = r'\"}]}"'
 NAMED = (' where IsRootSpan() and span.attributes["mlflow.span%s"] == nil'
-         ' and IsMatch(span.attributes["gaik.step"], "^[A-Za-z][A-Za-z ,]{1,59}$$")')
+         ' and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$")')
 STATUS = 'span.attributes["http.response.status_code"]'
 # What a request did, where it has no text: a name of letters, spaces and commas, and one of three words.
 # None of them copies a span's text, and none writes over text that is there.
 STEP_NAME = [
-    f'set(span.attributes["mlflow.spanInputs"], Concat([{SYSTEM_SAYS}", span.attributes["gaik.step"], "{SAID}], ""))'
+    f'set(span.attributes["mlflow.spanInputs"], Concat([{SYSTEM_SAYS}", span.attributes["gaik.request.name"], "{SAID}], ""))'
     + NAMED % "Inputs",
     *(f'set(span.attributes["mlflow.spanOutputs"], {SYSTEM_SAYS}{word}{SAID})' + NAMED % "Outputs"
       + f" and {STATUS} != nil and {ended}"

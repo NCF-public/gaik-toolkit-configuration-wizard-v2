@@ -675,9 +675,9 @@ UPLOAD = ("POST /sessions/{session_id}/poc/input", "/sessions/{session_id}/poc/i
 
 
 def _named_request(step: str, status_code: int = 201) -> tuple[str, list[dict]]:
-    """A request of the wizard API that carries no text, named by what it did (gaik.step)."""
+    """A request of the wizard API that carries no text, named by what it did (gaik.request.name)."""
     trace_id, spans = _request_trace(*UPLOAD)
-    spans[0]["attributes"] += [_attr("gaik.step", step), _attr("http.response.status_code", status_code)]
+    spans[0]["attributes"] += [_attr("gaik.request.name", step), _attr("http.response.status_code", status_code)]
     return trace_id, spans
 
 
@@ -691,7 +691,7 @@ def test_a_request_without_text_is_listed_by_the_name_of_what_it_did(step, own_w
     assert trace["trace_info"]["request_preview"] == step
     assert trace["trace_info"]["response_preview"] == "Done"
     attributes = _span_attributes(trace, UPLOAD[0])
-    assert attributes["gaik.step"] == step
+    assert attributes["gaik.request.name"] == step
     # Kept as a message of the system: nobody wrote it, so it is not one of the user or the assistant.
     # MLflow hands the message back as a structure, not as the string the collector wrote.
     said = json.dumps(attributes["mlflow.spanInputs"])
@@ -722,7 +722,7 @@ def test_text_that_is_not_in_the_shape_of_a_name_is_not_listed(step):
 
 
 def test_a_chat_turn_that_carries_its_text_keeps_it_over_its_name():
-    trace_id, spans = _wizard_chat_trace(_attr("gaik.step", "Chat message"))
+    trace_id, spans = _wizard_chat_trace(_attr("gaik.request.name", "Chat message"))
     _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     assert trace["trace_info"]["request_preview"] == "What is on the café’s invoice?\nThanks."
@@ -733,7 +733,7 @@ def test_a_name_on_a_span_inside_a_request_is_not_made_its_text():
     # MLflow reads a trace's request and response on its root span only.
     trace_id, spans = _request_trace(*UPLOAD)
     [endpoint] = [s for s in spans if s["name"] == "fastapi.endpoint"]
-    endpoint["attributes"] += [_attr("gaik.step", "Test file uploaded"), _attr("http.response.status_code", 201)]
+    endpoint["attributes"] += [_attr("gaik.request.name", "Test file uploaded"), _attr("http.response.status_code", 201)]
     _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     assert "request_preview" not in trace["trace_info"]

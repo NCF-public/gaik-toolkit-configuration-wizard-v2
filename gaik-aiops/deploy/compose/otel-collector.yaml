@@ -139,16 +139,16 @@ processors:
           - set(span.attributes["mlflow.traceTag.gaik.agent.reasoning"], span.attributes["gaik.agent.reasoning"]) where span.attributes["gaik.agent.reasoning"] != nil and IsRootSpan()
           # MLflow lists a session's requests by their text, the root span's mlflow.spanInputs/Outputs, and
           # only a chat turn has text: every other request showed blank. A producer may name what a request
-          # did in gaik.step (the wizard API: "Test file uploaded"), and that name is shown as the trace's
-          # request, with how the request ended as its response. Only a name: letters, spaces and commas,
+          # did in gaik.request.name (the wizard API: "Test file uploaded"), and that name is shown as the
+          # trace's request, with how the request ended as its response. Only a name: letters, spaces and commas,
           # at most 60 characters, so a sentence someone wrote is not shown by this rule. Never over text
           # that is there: a chat turn that carries its message keeps it. This runs after the text rules
           # at the ways in, so it is the same for both of them. Written as a message of the system, the
           # form MLflow shows as plain text, and not as one of the user or the assistant: nobody wrote it.
-          - set(span.attributes["mlflow.spanInputs"], Concat(["{\"messages\":[{\"role\":\"system\",\"content\":\"", span.attributes["gaik.step"], "\"}]}"], "")) where IsRootSpan() and span.attributes["mlflow.spanInputs"] == nil and IsMatch(span.attributes["gaik.step"], "^[A-Za-z][A-Za-z ,]{1,59}$$")
-          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Done\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.step"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] < 400
-          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Refused\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.step"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] >= 400 and span.attributes["http.response.status_code"] < 500
-          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Failed\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.step"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] >= 500
+          - set(span.attributes["mlflow.spanInputs"], Concat(["{\"messages\":[{\"role\":\"system\",\"content\":\"", span.attributes["gaik.request.name"], "\"}]}"], "")) where IsRootSpan() and span.attributes["mlflow.spanInputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$")
+          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Done\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] < 400
+          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Refused\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] >= 400 and span.attributes["http.response.status_code"] < 500
+          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Failed\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] >= 500
 
 connectors:
   # Joins the two ways in for traces (traces/in, traces/in-wizard-api) into the one traces pipeline.
