@@ -39,6 +39,8 @@ def test_the_openbao_overlay_differs_from_the_base_only_in_the_key_source():
 
 
 TEXT = r'delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$")'
+REQUEST_NAME = r'delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$")'
+WIZARD_API = ' where resource.attributes["service.name"] != "wizard-v2-api"'
 WIZARD_API_SPANS = (' where resource.attributes["service.name"] != "wizard-v2-api"'
                     ' or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")')
 
@@ -56,10 +58,11 @@ def test_content_is_dropped_for_every_producer_but_the_wizard_apis_span_inputs_a
     # comes in: dropped by the shared ways in, kept by the wizard API's own on its two chat spans.
     assert [s for s in content if " where " in s] == []
     processors = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())["processors"]
-    for name, statement in (("transform/text-drop", TEXT), ("transform/text-wizard-api", TEXT + WIZARD_API_SPANS)):
+    for name, statements in (("transform/text-drop", [TEXT, REQUEST_NAME]),
+                             ("transform/text-wizard-api", [TEXT + WIZARD_API_SPANS, REQUEST_NAME + WIZARD_API])):
         assert processors[name] == {
             "error_mode": "propagate",
-            "trace_statements": [{"context": "span", "statements": [statement]}],
+            "trace_statements": [{"context": "span", "statements": statements}],
         }, name
 
 
@@ -118,13 +121,34 @@ def _text_statements(config: dict) -> dict[str, list[str]]:
     return found
 
 
+# A message of the system as a statement writes it, a string of JSON: before and after its content.
+SYSTEM_SAYS = r'"{\"messages\":[{\"role\":\"system\",\"content\":\"'
+SAID = r'\"}]}"'
+NAMED = (' where IsRootSpan() and span.attributes["mlflow.span%s"] == nil'
+         ' and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$")')
+STATUS = 'span.attributes["http.response.status_code"]'
+# What a request did, where it has no text: a name of letters, spaces and commas, and one of three words.
+# None of them copies a span's text, and none writes over text that is there.
+SHOWN_REQUEST_NAME = [
+    f'set(span.attributes["mlflow.spanInputs"], Concat([{SYSTEM_SAYS}", span.attributes["gaik.request.name"], "{SAID}], ""))'
+    + NAMED % "Inputs",
+    *(f'set(span.attributes["mlflow.spanOutputs"], {SYSTEM_SAYS}{word}{SAID})' + NAMED % "Outputs"
+      + f" and {STATUS} != nil and {ended}"
+      for word, ended in (("Done", f"{STATUS} < 400"),
+                          ("Refused", f"{STATUS} >= 400 and {STATUS} < 500"),
+                          ("Failed", f"{STATUS} >= 500"))),
+]
+
+
 @pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
 def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     pipelines = config["service"]["pipelines"]
-    # Two processors touch a span's inputs and outputs, and one of them has an exception.
+    # Two processors take text off a span's inputs and outputs, and one of them has an exception. A third
+    # writes there, only where there is nothing, and only the name of what the request did.
     assert _text_statements(config) == {
         "transform/text-drop": [TEXT],
         "transform/text-wizard-api": [TEXT + WIZARD_API_SPANS],
+        "transform/session": SHOWN_REQUEST_NAME,
     }
     # The traces pipeline takes only what an entry pipeline has been through.
     assert pipelines["traces"]["receivers"] == ["forward/traces"]

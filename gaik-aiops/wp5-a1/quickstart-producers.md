@@ -187,6 +187,18 @@ build from `develop`.
 MLflow makes every resource attribute a trace tag by itself; the two `gaik.agent.*` attributes have a
 rule in `transform/session`, like the blueprint version.
 
+MLflow lists the requests of a session by their text, the root span's `mlflow.spanInputs` and
+`mlflow.spanOutputs`, and only a chat turn of the wizard has text: every other request would be a
+blank row. A root span that comes in by the wizard API's own way in, under its own service name, can
+name what its request did in `gaik.request.name`, a short fixed name such as
+`Test file uploaded`, and `transform/session` shows it as the trace's request, with `Done`, `Refused`
+(a 4xx answer) or `Failed` (5xx) as its response, both as a message of the system, since nobody wrote
+them. Only a name is shown: letters, spaces and commas, at
+most 60 characters. Anything else in `gaik.request.name` stays an ordinary attribute, and a span that has
+text keeps its text. The name is chosen in code from what the request is (the wizard API: its method
+and route), never from what someone wrote, uploaded or named. From any other way in, or under another
+service name, `gaik.request.name` is removed where the trace comes in, like a chat message's text.
+
 The `gaik.*` names are a **draft** until the event schema v1 is agreed; the example and this list change
 with it.
 

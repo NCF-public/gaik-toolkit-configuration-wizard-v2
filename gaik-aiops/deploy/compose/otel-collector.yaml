@@ -122,18 +122,23 @@ processors:
   # and dropped on any other span and under any other service name. The wizard API sends it only for a
   # session whose user allowed storing it. Every occurrence of the attribute goes, and a failed
   # statement refuses the data instead of passing it on unchecked.
+  # The name of what a request did (gaik.request.name), which transform/session shows in MLflow where a
+  # request has no text, goes the same way: kept from the wizard API's own way in under its own service
+  # name, and dropped from every other, so no other producer sets the text shown for its request.
   transform/text-drop:
     error_mode: propagate
     trace_statements:
       - context: span
         statements:
           - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$")
+          - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$")
   transform/text-wizard-api:
     error_mode: propagate
     trace_statements:
       - context: span
         statements:
           - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")
+          - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$") where resource.attributes["service.name"] != "wizard-v2-api"
   # What comes in by the toolkit's own way in is a toolkit run, whatever it calls itself: a service name
   # is the sender's own word, and the people who hold the toolkit's token run it from their own
   # machines under any name, or none. So the name is set here, to gaik-toolkit, which is what MLflow's
@@ -264,6 +269,18 @@ processors:
           - set(span.attributes["mlflow.traceTag.gaik.config.blueprint_version"], span.attributes["gaik.config.blueprint_version"]) where span.attributes["gaik.config.blueprint_version"] != nil and IsRootSpan()
           - set(span.attributes["mlflow.traceTag.gaik.agent.model"], span.attributes["gaik.agent.model"]) where span.attributes["gaik.agent.model"] != nil and IsRootSpan()
           - set(span.attributes["mlflow.traceTag.gaik.agent.reasoning"], span.attributes["gaik.agent.reasoning"]) where span.attributes["gaik.agent.reasoning"] != nil and IsRootSpan()
+          # MLflow lists a session's requests by their text, the root span's mlflow.spanInputs/Outputs, and
+          # only a chat turn has text: every other request showed blank. A producer may name what a request
+          # did in gaik.request.name (the wizard API: "Test file uploaded"), and that name is shown as the
+          # trace's request, with how the request ended as its response. Only a name: letters, spaces and commas,
+          # at most 60 characters, so a sentence someone wrote is not shown by this rule. Never over text
+          # that is there: a chat turn that carries its message keeps it. This runs after the rules at the
+          # ways in, which keep gaik.request.name from the wizard API's own way in alone. Written as a message of the system, the
+          # form MLflow shows as plain text, and not as one of the user or the assistant: nobody wrote it.
+          - set(span.attributes["mlflow.spanInputs"], Concat(["{\"messages\":[{\"role\":\"system\",\"content\":\"", span.attributes["gaik.request.name"], "\"}]}"], "")) where IsRootSpan() and span.attributes["mlflow.spanInputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$")
+          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Done\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] < 400
+          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Refused\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] >= 400 and span.attributes["http.response.status_code"] < 500
+          - set(span.attributes["mlflow.spanOutputs"], "{\"messages\":[{\"role\":\"system\",\"content\":\"Failed\"}]}") where IsRootSpan() and span.attributes["mlflow.spanOutputs"] == nil and IsMatch(span.attributes["gaik.request.name"], "^[A-Za-z][A-Za-z ,]{1,59}$$") and span.attributes["http.response.status_code"] != nil and span.attributes["http.response.status_code"] >= 500
           - set(span.attributes["mlflow.traceTag.gaik.module.name"], span.attributes["gaik.module.name"]) where span.attributes["gaik.module.name"] != nil and IsRootSpan()
           - set(span.attributes["mlflow.traceTag.gaik.component.name"], span.attributes["gaik.component.name"]) where span.attributes["gaik.component.name"] != nil and IsRootSpan()
 
