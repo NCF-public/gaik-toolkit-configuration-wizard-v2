@@ -234,8 +234,10 @@ _NO_TOKEN_NO_SPANS = (
     "unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS\n"
 )
 _OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
-#: The shape the toolkit's way in keeps a resource attribute's value in.
-_OTLP_WORD = re.compile(r"^[A-Za-z0-9._:/+-]{1,100}$")
+#: The shape the toolkit's way in keeps a resource attribute's value in
+#: (``transform/toolkit`` in gaik-aiops' collector): a value of another shape is
+#: removed there, so it is not sent.
+_OTLP_WORD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$")
 
 
 def poc_otlp_endpoint() -> str | None:

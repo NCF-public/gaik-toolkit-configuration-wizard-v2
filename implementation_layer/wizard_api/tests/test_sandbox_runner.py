@@ -1099,6 +1099,10 @@ def test_the_token_comes_from_the_toolkit_secret_unless_another_is_named(monkeyp
         ("service.version=1.2, deployment.environment.name = staging ", "staging"),
         ("service.version=1.2", None),
         ("deployment.environment.name=two words", None),
+        # The collector keeps a value only when it starts with a letter or a digit.
+        ("deployment.environment.name=-test", None),
+        ("deployment.environment.name=" + "a" * 100, "a" * 100),
+        ("deployment.environment.name=" + "a" * 101, None),
         ("", None),
     ],
 )
@@ -1251,9 +1255,10 @@ def test_a_case_run_is_monitored_like_a_run(toolkit_way_in):
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith("gaik.run.id=r1")
 
 
-def test_a_blueprint_version_of_another_shape_is_left_out(toolkit_way_in):
+@pytest.mark.parametrize("version", ["v 3,x=y", ".3", "-3"])
+def test_a_blueprint_version_of_another_shape_is_left_out(toolkit_way_in, version):
     env = _run_env(
-        render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="v 3,x=y")
+        render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version=version)
     )
 
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
