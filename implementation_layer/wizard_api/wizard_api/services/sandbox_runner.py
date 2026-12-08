@@ -225,6 +225,14 @@ DEFAULT_POC_OTLP_SECRET = "aiops-otlp-toolkit"
 #: ``gaik-toolkit`` and keeps this beside it (``gaik.producer.service_name``),
 #: so the wizard's test runs can be told apart from other toolkit runs.
 POC_SERVICE_NAME = "wizard-poc-run"
+#: First line of a monitored run's script. The token's Secret is optional, so
+#: a run without it would send the text ``$(GAIK_OTLP_TOKEN)`` as its token: the
+#: stack refuses that, and the exporter's errors land in the user's run log.
+#: Without the token the address goes too, and gaik's tracing stays off.
+_NO_TOKEN_NO_SPANS = (
+    '[ -n "${GAIK_OTLP_TOKEN:-}" ] || '
+    "unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS\n"
+)
 _OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
 #: The shape the toolkit's way in keeps a resource attribute's value in.
 _OTLP_WORD = re.compile(r"^[A-Za-z0-9._:/+-]{1,100}$")
@@ -413,8 +421,8 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
     span per model call: names, models, tokens, cost and duration, never text.
     The token reaches the container as a Secret reference, and the header is
     built from it by Kubernetes (``$(GAIK_OTLP_TOKEN)``), so the value is in no
-    manifest. The Secret is optional: without it the stack refuses the spans
-    and the run goes on as before. The run id and the blueprint version go as
+    manifest. The Secret is optional: without it the run starts and sends
+    nothing (``_NO_TOKEN_NO_SPANS``). The run id and the blueprint version go as
     resource attributes, the two the toolkit's way in keeps besides the
     environment and the version, so a run is found by them in MLflow.
     """
@@ -450,6 +458,12 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
     names = {entry["name"] for entry in added}
     for container in manifest["spec"]["template"]["spec"].get("containers") or []:
         if container.get("name") == RUN_CONTAINER:
+            command, args = container.get("command") or [], container.get("args") or []
+            if command[:2] != ["sh", "-c"] or not args:
+                # No script to put the check in: the run stays unmonitored.
+                logger.warning("run %s starts unmonitored: its command is not a script", run_id)
+                continue
+            container["args"] = [_NO_TOKEN_NO_SPANS + args[0], *args[1:]]
             env = [e for e in container.get("env") or [] if e.get("name") not in names]
             container["env"] = env + added
 

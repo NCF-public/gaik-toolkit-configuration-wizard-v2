@@ -1182,6 +1182,62 @@ def test_a_mistyped_monitoring_setting_starts_the_run_unmonitored(
     assert variable in caplog.text and "r1" in caplog.text
 
 
+def _run_script(manifest):
+    for container in manifest["spec"]["template"]["spec"]["containers"]:
+        if container["name"] == RUN_CONTAINER:
+            return container["args"][0]
+    raise AssertionError("no run container")
+
+
+@pytest.mark.parametrize(
+    ("token", "address"),
+    [("a-token", "https://otlp-toolkit.example.org"), ("", "none"), (None, "none")],
+)
+def test_a_monitored_run_without_its_token_sends_nothing(toolkit_way_in, token, address):
+    """The Secret is optional: a run that did not get the token drops the address too.
+
+    The first line of the run's script decides, so it is run here as the container
+    runs it, with and without the token in the environment.
+    """
+    import os
+    import subprocess
+
+    script = _run_script(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+    first_line = script.splitlines()[0]
+    assert script.splitlines()[1].strip() == "python run_poc.py"
+
+    env = {
+        "PATH": os.environ["PATH"],
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp-toolkit.example.org",
+        "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20$(GAIK_OTLP_TOKEN)",
+    }
+    if token is not None:
+        env["GAIK_OTLP_TOKEN"] = token
+    seen = subprocess.run(
+        [
+            "sh",
+            "-c",
+            first_line
+            + '\necho "${OTEL_EXPORTER_OTLP_ENDPOINT:-none} ${OTEL_EXPORTER_OTLP_HEADERS:+header}"',
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+
+    assert seen[0] == address
+    assert (seen[1:] == ["header"]) is (address != "none")
+
+
+def test_an_unmonitored_run_keeps_the_script_as_the_manifest_has_it(toolkit_way_in):
+    plain = _run_script(render_job_manifest(SESSION, "r1", IMAGE))
+    monitored = _run_script(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert plain.lstrip().startswith("python run_poc.py")
+    assert monitored.endswith(plain) and monitored != plain
+
+
 def test_a_preflight_is_never_monitored(toolkit_way_in):
     env = _run_env(render_job_manifest(SESSION, "r1-chk", IMAGE, kind=CHECK_KIND, monitored=True))
 
