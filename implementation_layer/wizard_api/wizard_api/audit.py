@@ -16,14 +16,17 @@ Each record is one line on the ``wizard_api.audit`` logger at INFO, whatever
 log attribute. With a collector configured, ``telemetry._setup_logs`` exports
 these records at INFO whatever ``WIZARD_OTEL_LOG_LEVEL`` is; the collector's
 privacy step turns ``enduser.id`` and ``gaik.session.id`` into keyed hashes.
+``gaik.trace_id`` (the web app's random ``x-trace-id``, which ties the web
+app's record of a request to the API's) is stored unhashed: it names no one.
 
 Who: ``enduser.id`` is the requesting user's owner id (``X-Wizard-User-Id``,
 an ``o_`` id), never an e-mail address or another value. A call with the
 service token and no user names no one and says ``gaik.audit.caller:
 service``. An action the agent or the API takes in a user's session (a gate
-reopened by the agent or by a change in the chat) names no actor either: it
-says who acted (``agent`` or ``system``) and the session owner it acted for
-(``gaik.audit.on_behalf_of``). A record carries identifiers, statuses, counts,
+reopened by the agent or by a change in the chat) or an operator's import
+names no actor either: it says who acted (``agent``, ``system`` or
+``operator``), and the pseudonymised session id ties it to the session's
+owner. A record carries identifiers, statuses, counts,
 the file's kind and the refusal's code, never a file name, free text the user
 wrote or anything read from a file.
 """
@@ -62,12 +65,10 @@ class Caller:
 
     ``kind``: "user" (a request naming its user), "service" (the service token
     without a user), "agent", "system" (the API itself) or "operator" (an
-    operator command). ``actor`` is the acting user's owner id, ``on_behalf_of``
-    the session owner an agent or the API acted for."""
+    operator command). ``actor`` is the acting user's owner id, set for "user" only."""
 
     kind: str
     actor: str | None = None
-    on_behalf_of: str | None = None
 
 
 def owner_or_none(value: str | None) -> str | None:
@@ -81,11 +82,6 @@ def from_request(requester: str | None) -> Caller:
     if requester is None:
         return Caller("service")
     return Caller("user", actor=owner_or_none(requester))
-
-
-def acting_for(kind: str, owner: str | None) -> Caller:
-    """The agent or the API acting in a session of ``owner``."""
-    return Caller(kind, on_behalf_of=owner_or_none(owner))
 
 
 def refusal(exc: HTTPException) -> tuple[str, str]:
@@ -123,7 +119,6 @@ def write(
             "gaik.trace_id": current_trace_id(),
             "gaik.session.id": str(session_id),
             "enduser.id": caller.actor,
-            "gaik.audit.on_behalf_of": caller.on_behalf_of,
             **fields,
         }
         extra = {key: value for key, value in attributes.items() if value is not None}

@@ -664,7 +664,7 @@ def update_session(
     if payload.gate_statuses is not None:
         # Each gate this request changed, once it is stored: an approval, a
         # rejection, or an approval taken back here rather than by reopen_gate.
-        who = caller or audit.acting_for("system", session.user_id)
+        who = caller or audit.Caller("system")
         for key in GATE_KEYS:
             was, now = before.get(key, "pending"), effective_gates.get(key, "pending")
             if was != now:
@@ -825,7 +825,7 @@ def reopen_gate(
     db.commit()
     db.refresh(session)
     # The reason is the user's own text: the session keeps it, the record does not.
-    who = caller or audit.acting_for("agent" if by == "agent" else "system", session.user_id)
+    who = caller or audit.Caller("agent" if by == "agent" else "system")
     audit.gate_changed(
         session.id,
         who,

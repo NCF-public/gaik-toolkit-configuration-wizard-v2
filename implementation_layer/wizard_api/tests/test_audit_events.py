@@ -194,7 +194,8 @@ def test_a_reopening_by_the_agent_or_a_change_is_not_put_on_the_user(records, by
     [record] = records()
     assert "enduser.id" not in record
     assert record["gaik.audit.caller"] == kind
-    assert record["gaik.audit.on_behalf_of"] == OWNER
+    # The pseudonymised session id ties it to its owner; the owner id is not repeated.
+    assert OWNER not in repr(record)
 
 
 @pytest.mark.parametrize("user_id", ["person@example.org", "case-user", "u_0123456789abcdef"])
@@ -519,7 +520,7 @@ def test_an_import_records_the_gates_it_copied(client, db_session, records, tmp_
     assert record["gaik.session.id"] == str(copy.id)
     assert "enduser.id" not in record
     assert record["gaik.audit.caller"] == "operator"
-    assert record["gaik.audit.on_behalf_of"] == OWNER
+    assert OWNER not in repr(record)
     assert record["gaik.gate.statuses"] == [
         "gate_1=approved",
         "gate_2=pending",
