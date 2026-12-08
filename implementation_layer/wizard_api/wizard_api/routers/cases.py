@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from wizard_api import telemetry
+from wizard_api import audit, telemetry
 from wizard_api.db import get_db
 from wizard_api.errors import api_error, internal_error, public_run_message
 from wizard_api.ownership import requesting_user, session_belongs_to_requester
@@ -457,6 +457,9 @@ async def upload_case_input(
         raise api_error(422, "input_rejected", str(exc)) from exc
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc
+    audit.input_uploaded(
+        session, audit.CASE_INPUT_UPLOAD, kind=kind, size=len(data), case_id=case_id
+    )
     return {"name": name, "bytes": len(data), "task": task, "metadata_removed": list(removed)}
 
 
@@ -533,6 +536,9 @@ async def reuse_poc_input(
         raise api_error(422, "input_rejected", str(exc)) from exc
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc
+    audit.input_uploaded(
+        session, audit.CASE_INPUT_UPLOAD, kind=kind, size=len(data), case_id=case_id, source="poc"
+    )
     return {"name": name, "bytes": len(data), "task": payload.task}
 
 

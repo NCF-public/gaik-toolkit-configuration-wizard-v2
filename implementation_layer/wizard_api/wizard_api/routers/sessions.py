@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError
 from starlette.background import BackgroundTask
 
-from wizard_api import config, ops_metrics, telemetry
+from wizard_api import audit, config, ops_metrics, telemetry
 from wizard_api.db import get_db
 from wizard_api.errors import (
     api_error,
@@ -3289,6 +3289,7 @@ async def upload_poc_input(
     except poc_service.InputRejectedError as exc:
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
+    audit.input_uploaded(session, audit.POC_INPUT_UPLOAD, kind=kind, size=len(data))
     return {
         "name": name,
         "bytes": len(data),

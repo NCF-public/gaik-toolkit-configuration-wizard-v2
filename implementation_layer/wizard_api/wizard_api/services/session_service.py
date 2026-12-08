@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from wizard_api import telemetry
+from wizard_api import audit, telemetry
 from wizard_api.config import build_session_output_dir
 from wizard_api.models import BlueprintVersion, WizardSession
 from wizard_api.schemas.blueprint import (
@@ -624,6 +624,7 @@ def lock_fresh(db: Session, session: WizardSession) -> WizardSession:
 
 def update_session(db: Session, session: WizardSession, payload: SessionUpdate) -> WizardSession:
     lock_fresh(db, session)
+    before = dict(session.gate_statuses or {})
     # Gates are checked against what the session looks like *after* this patch,
     # so a request that approves a gate and advances in one go is allowed, while
     # one that only advances is not. Raises GateNotApprovedError, which the
@@ -652,6 +653,11 @@ def update_session(db: Session, session: WizardSession, payload: SessionUpdate) 
     session.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(session)
+    if payload.gate_statuses is not None:
+        # Each gate this request approved, once it is stored.
+        for key in GATE_KEYS:
+            if effective_gates.get(key) == "approved" and before.get(key) != "approved":
+                audit.gate_approved(session, key)
     return session
 
 
@@ -803,6 +809,7 @@ def reopen_gate(
     session.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(session)
+    audit.gate_reopened(session, gate_key, by, list(taken_back))
     try:
         telemetry.record_gates_reopened(session.id, taken_back, by, session.active_version)
     except Exception:  # noqa: BLE001 - the gate is reopened; a span must not undo that
