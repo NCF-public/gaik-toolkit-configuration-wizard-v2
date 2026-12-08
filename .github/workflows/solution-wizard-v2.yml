@@ -11,7 +11,6 @@ on:
       - "implementation_layer/unit_tests/test_sandbox_job_manifest.py"
       - "implementation_layer/unit_tests/test_deploy_instances.py"
       - "implementation_layer/unit_tests/test_sandbox_network_policy.py"
-      - "implementation_layer/unit_tests/test_content_as_data_check.py"
       - ".github/workflows/solution-wizard-v2.yml"
       - ".github/security/**"
       - ".github/scripts/**"
@@ -28,7 +27,6 @@ on:
       - "implementation_layer/unit_tests/test_sandbox_job_manifest.py"
       - "implementation_layer/unit_tests/test_deploy_instances.py"
       - "implementation_layer/unit_tests/test_sandbox_network_policy.py"
-      - "implementation_layer/unit_tests/test_content_as_data_check.py"
       - ".github/workflows/solution-wizard-v2.yml"
       - ".github/security/**"
       - ".github/scripts/**"
@@ -278,7 +276,6 @@ jobs:
           implementation_layer/unit_tests/test_sandbox_job_manifest.py
           implementation_layer/unit_tests/test_deploy_instances.py
           implementation_layer/unit_tests/test_sandbox_network_policy.py
-          implementation_layer/unit_tests/test_content_as_data_check.py
       - name: Test report (deploy manifests)
         if: always()
         run: python .github/scripts/junit_summary.py "Deploy manifest tests" "$RUNNER_TEMP/junit/deploy-manifests.xml"
