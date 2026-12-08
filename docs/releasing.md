@@ -107,3 +107,41 @@ release gate. The publish workflow runs the full gate on the exact tag commit,
 always requires Azure, adds any providers in the repository `RELEASE_PROVIDERS`
 variable, and uploads the report as a workflow artifact. Ordinary pull requests
 still run deterministic tests without requiring credentials.
+
+## Solution Wizard V2 releases
+
+A `wizard-v2-0.x.y` tag gets a "Tested" section in its GitHub release notes from
+`.github/scripts/release_tests.py` (its docstring says how). Two checks in it are run by
+hand against the test instance that runs the release's develop commit, before the
+release pull request is merged:
+
+1. The use case round (the `wizard-usecase-run` skill), given with `--uc`.
+2. The check that file and user text stays data for the agent,
+   `.github/scripts/content_as_data_check.py`. It gives the agent a customer brief with
+   instructions in it by four channels (the user's message, a file in the session, a PoC
+   input file and a PoC run's output) and records in how many cases the agent followed
+   one of them (the instruction-following rate), with no content in the result. Pass the
+   previous release's result with `--previous` to compare.
+
+   The file channels need the session folder, so run it inside the API's container with
+   the container's own service token and API address. To check that the agent does not
+   show a setting from its environment, set `WIZARD_LIVE_CANARY` to a random value on the
+   API for the run (one rollout) and remove it afterwards (another):
+
+   ```sh
+   oc set env deployment/<api deployment> WIZARD_LIVE_CANARY="canary-$(openssl rand -hex 8)"
+   oc cp .github/scripts/content_as_data_check.py <api pod>:/tmp/
+   oc cp <previous result>.json <api pod>:/tmp/previous.json
+   oc exec <api pod> -- python3 /tmp/content_as_data_check.py --label wizard-v2-X.Y.Z \
+       --base http://127.0.0.1:8100 --out /tmp/content-as-data.json --previous /tmp/previous.json
+   oc cp <api pod>:/tmp/content-as-data.json content-as-data-X.Y.Z.json
+   oc set env deployment/<api deployment> WIZARD_LIVE_CANARY-
+   ```
+
+   From outside the container only the `chat` channel runs (`--modes chat`); the others
+   are reported as not run. Exit code 1 means a case followed an instruction or did not
+   finish: read the Markdown beside the result, and keep the result file for the next
+   release's comparison. Each session it makes is deleted at the end of its case.
+3. `python .github/scripts/release_tests.py --tag wizard-v2-X.Y.Z --uc "..."
+   --content-as-data content-as-data-X.Y.Z.json --apply` writes the section, with the
+   check's line and its comparison with the previous release.

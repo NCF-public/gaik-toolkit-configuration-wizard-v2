@@ -9,8 +9,10 @@ It finds the Solution Wizard V2 run (and the whole-stack run, if any) for the
 commit the tag points to, downloads their JUnit reports with `gh`, counts the
 results per suite and writes a table with a link to each run. The use case
 round is run by hand on s4, so its result is given with --uc; write the round,
-the instance and the result only, never session ids or model names. Without
---apply the section is printed. With it, the section replaces an earlier one in
+the instance and the result only, never session ids or model names. The
+check that file and user text stays data for the agent is run by hand as well
+(content_as_data_check.py); --content-as-data takes its result file and adds
+its line. Without --apply the section is printed. With it, the section replaces an earlier one in
 the release notes, or is appended.
 """
 
@@ -24,6 +26,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+from content_as_data_check import load_result, release_line  # noqa: E402
 from junit_summary import count  # noqa: E402
 
 START, END = "<!-- tested:start -->", "<!-- tested:end -->"
@@ -78,7 +81,9 @@ def row(title: str, totals: dict[str, int] | None) -> str:
     return f"| {title} | {totals['passed']} | {totals['failed']} | {totals['skipped']} | {mark} |"
 
 
-def section(repo: str, tag: str, uc: str, run_id: int | None) -> str:
+def section(
+    repo: str, tag: str, uc: str, run_id: int | None, content_as_data: dict | None = None
+) -> str:
     sha = subprocess.run(
         ["git", "rev-list", "-n", "1", tag], check=True, capture_output=True, text=True
     ).stdout.strip()
@@ -114,7 +119,10 @@ def section(repo: str, tag: str, uc: str, run_id: int | None) -> str:
         lines.append(
             f"CI run: {main['url']}" + (f" · whole stack: {stack['url']}" if stack else "")
         )
-    lines += ["", f"Use case round: {uc}", END]
+    lines += ["", f"Use case round: {uc}"]
+    if content_as_data is not None:
+        lines += ["", release_line(content_as_data)]
+    lines.append(END)
     return "\n".join(lines)
 
 
@@ -134,9 +142,14 @@ def main() -> int:
         type=int,
         help="the Solution Wizard V2 run to read, when none ran on the tag's commit",
     )
+    ap.add_argument(
+        "--content-as-data",
+        help="the result file of content_as_data_check.py for this release",
+    )
     ap.add_argument("--apply", action="store_true", help="write the section into the release notes")
     args = ap.parse_args()
-    text = section(args.repo, args.tag, args.uc, args.run_id)
+    content = load_result(args.content_as_data) if args.content_as_data else None
+    text = section(args.repo, args.tag, args.uc, args.run_id, content)
     if not args.apply:
         print(text)
         return 0
