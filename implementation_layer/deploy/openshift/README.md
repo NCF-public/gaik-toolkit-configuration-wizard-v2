@@ -78,8 +78,10 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_SECRET=<secret name>
 > ```
 >
-> Unset, runs send nothing. A missing Secret does not stop a run; the stack refuses
-> its spans. The run reads the token from its environment like the model keys, and
+> Unset, runs send nothing. Monitoring never stops a run: with the Secret missing,
+> or the address or the Secret's name mistyped, the run starts and sends nothing,
+> and for a mistyped setting the api's log says which (`starts unmonitored`).
+> The run reads the token from its environment like the model keys, and
 > the toolkit's way in keeps only gaik's own names and values of a fixed shape from
 > any sender. The run's environment name comes from the api's own
 > `OTEL_RESOURCE_ATTRIBUTES`. The runner needs gaik 0.14 or later with `gaik[otel]`.
