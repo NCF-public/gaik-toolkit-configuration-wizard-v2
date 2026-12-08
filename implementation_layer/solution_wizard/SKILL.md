@@ -977,7 +977,10 @@ The page is the same fixed code in every package that has one:
    the code as the change table in Gate 3 says, and edit `ui/solution.json` (its `inputs`
    and `steps`) to match, leaving the rest of the page as it is. Mark a lookup that only
    goes beside the file the run works on `"reference": true` (the page refuses it alone),
-   and keep the key off an input the run can work on by itself. Do not generate the whole
+   and keep the key off an input the run can work on by itself. Add no such input to a
+   package whose `run_poc.py` is fixed (`template_wired=True`): its run reads no lookup.
+   Keep each input's `multiple` in step with the run: `false` where it reads one file
+   (`find_input(..., pick_first=True)` takes the first), `true` only where it reads them all. Do not generate the whole
    package again only to bring the page up to date: that writes `run_poc.py`, `README.md`
    and `config.yaml` anew over what you wired (Gate 3: regenerate only the affected
    files). A value the run needs besides the files (a client account, a period, a

@@ -151,6 +151,22 @@ def test_a_question_without_documents_runs_when_the_solution_takes_none(tmp_path
         served.close()
 
 
+def test_a_question_without_documents_is_refused_when_the_blueprint_uploads_some(tmp_path):
+    # input_types says text, but the blueprint has the user upload a recording and a
+    # PDF: the page takes them, so a question alone has nothing to be asked of.
+    from test_package_test_page import _hybrid_blueprint, _with_page
+
+    bp = _hybrid_blueprint()
+    bp.technical_spec["input_types"] = ["text"]
+    served = Page(_scaffold(tmp_path, _with_page(bp, view="access")))
+    (served.poc / "run_poc.py").write_text(FAKE_ECHO_RUN_POC, encoding="utf-8")
+    try:
+        status, refused = served.run(question="How many orders last week?")
+        assert status == 400 and refused["error"]["code"] == "no_documents", refused
+    finally:
+        served.close()
+
+
 def test_an_output_file_in_a_folder_named_inputs_still_downloads(page):
     # Review finding 5: the preview route took every path with "/inputs/" in it.
     page.server.solution.package_dir.joinpath("run_poc.py").write_text(

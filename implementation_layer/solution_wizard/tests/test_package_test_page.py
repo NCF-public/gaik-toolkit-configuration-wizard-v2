@@ -107,8 +107,9 @@ def _hybrid_taking(*input_types: str) -> Blueprint:
     """
     bp = _hybrid_blueprint()
     bp.technical_spec["input_types"] = list(input_types)
+    taken = {t.lower() for t in input_types}
     for artifact in bp.artifacts.values():
-        if artifact.source == ArtifactSource.USER_UPLOAD and artifact.type not in input_types:
+        if artifact.source == ArtifactSource.USER_UPLOAD and artifact.type.lower() not in taken:
             artifact.source = ArtifactSource.EXTERNAL_SYSTEM
     return bp
 
@@ -240,18 +241,14 @@ def test_an_access_view_always_asks_a_question_in_place_of_a_text_input(tmp_path
     # The question box is the typed text; the text input stays as the .txt and .md
     # files the solution reads, so the page and the server take them.
     assert [(i["kind"], i["label"], i["extensions"]) for i in data["inputs"]] == [
-        (
-            "document",
-            "A document",
-            [".pdf", ".docx", ".doc", ".jpg", ".jpeg", ".png", ".tiff", ".tif"],
-        ),
+        # The PDF the blueprint has the user upload: the run's loader looks for .pdf.
+        ("document", "A document", [".pdf"]),
         ("text", "A text file", [".txt", ".md"]),
     ]
 
 
 def test_the_question_view_takes_the_text_files_the_solution_reads(tmp_path):
-    documents_and_text = _hybrid_blueprint()
-    documents_and_text.technical_spec["input_types"] = ["pdf", "text"]
+    documents_and_text = _hybrid_taking("pdf", "text")
     served = Page(_scaffold(tmp_path, _with_page(documents_and_text, view="access")))
     try:
         for name in ("notes.txt", "notes.md"):
@@ -279,9 +276,10 @@ def test_a_pipeline_the_agent_wires_gets_the_test_page_too(tmp_path):
     for name in PAGE_FILES:
         assert (poc / name).is_file(), name
     described = json.loads((poc / "ui" / "solution.json").read_text(encoding="utf-8"))
-    # audio + pdf: one input of each kind, each with the endings its kind takes.
+    # audio + pdf: one input of each upload, each with the endings its loader reads,
+    # and one file each, as the loader reads the first of several.
     assert {i["kind"] for i in described["inputs"]} == {"audio", "document"}
-    assert all(i["multiple"] for i in described["inputs"])
+    assert not any(i["multiple"] for i in described["inputs"])
     assert [f["key"] for f in described["output_fields"]] == ["field_alpha", "field_beta"]
 
 
@@ -598,8 +596,7 @@ def _text_only_blueprint() -> Blueprint:
 def test_a_typed_question_keeps_its_name_beside_a_file_called_the_same(tmp_path):
     # From the review of #401 (Akseli, b33efab4): a question.txt the user added replaced
     # the typed question, as the entrypoint reads the question from that name.
-    bp = _hybrid_blueprint()
-    bp.technical_spec["input_types"] = ["pdf", "text"]
+    bp = _hybrid_taking("pdf", "text")
     served = Page(_scaffold(tmp_path, _with_page(bp, view="access")))
     try:
         status, answer = served.run(

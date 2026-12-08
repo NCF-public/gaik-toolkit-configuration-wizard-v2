@@ -949,20 +949,25 @@ def _build_input_loaders(blueprint: Blueprint) -> str:
     """Build input-loading code for each user_upload artifact, by type."""
     from .blueprint import ArtifactSource
 
-    audio_exts = '(".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm", ".mp4")'
     doc_exts = '(".pdf", ".docx", ".doc", ".jpg", ".jpeg", ".png", ".tiff", ".tif", ".txt", ".md")'
 
     lines: list[str] = []
     for art_id, art in blueprint.artifacts.items():
         if art.source != ArtifactSource.USER_UPLOAD:
             continue
-        atype = art.type.lower()
-        if atype in ("audio", "video"):
-            exts = audio_exts
-        elif atype in ("pdf", "docx", "document", "image", "text"):
+        # The endings the test page takes for this artifact (_upload_kind), so the
+        # page and the run agree; a type that names no known kind keeps the
+        # document endings.
+        known = _upload_kind(art.type)
+        if known is None:
             exts = doc_exts
         else:
-            exts = doc_exts
+            exts = (
+                "("
+                + ", ".join(f'"{e}"' for e in known[1])
+                + ("," if len(known[1]) == 1 else "")
+                + ")"
+            )
         lines.append(f"    # Load user-upload artifact: {art_id} (type={art.type})")
         # The id's words pick between several inputs. A file type ("pdf" in agenda_pdf)
         # is in every file name of that type, so it would pick none.
@@ -1685,6 +1690,34 @@ _INPUT_KINDS = {
     "tabular": ("table", [".csv", ".xlsx"]),
     "json": ("data", [".json"]),
 }
+_IMAGE_SUFFIXES = [".jpg", ".jpeg", ".png", ".tiff", ".tif"]
+#: An upload artifact's type -> (input kind, the endings its loader looks for). The
+#: generic run's loaders (``_build_input_loaders``) and the test page both read this,
+#: so the page takes the files the run reads for that artifact and no others.
+_UPLOAD_KINDS = {
+    "audio": ("audio", _AUDIO_SUFFIXES),
+    "video": ("audio", _AUDIO_SUFFIXES),
+    "pdf": ("document", [".pdf"]),
+    "docx": ("document", [".docx"]),
+    "image": ("document", _IMAGE_SUFFIXES),
+    "document": ("document", _DOCUMENT_SUFFIXES),
+    "document_collection": ("document", [".pdf"]),
+    "text": ("text", [".txt", ".md"]),
+    "csv": ("table", [".csv"]),
+    "xlsx": ("table", [".xlsx"]),
+    "excel": ("table", [".xlsx"]),
+    "spreadsheet": ("table", [".csv", ".xlsx"]),
+    "tabular": ("table", [".csv", ".xlsx"]),
+    "json": ("data", [".json"]),
+}
+#: A promoted template's fixed run, as the page offers it: what each input is, the
+#: endings the run looks for and whether it reads more than one.
+_PROMOTED_PAGE_INPUTS = {
+    "hybrid_dataextractor_pymupdfparser_transcriber_831947a5": (
+        ("audio", _AUDIO_SUFFIXES, False),
+        ("document", [".pdf"], False),
+    ),
+}
 _INPUT_LABELS = {
     "en": {
         "audio": "A recording",
@@ -1736,9 +1769,29 @@ def _spec_list(spec: Any, key: str) -> list:
     return value if isinstance(value, list) else []
 
 
+def _upload_kind(artifact_type: Any) -> tuple[str, list[str], bool] | None:
+    """An upload artifact's (input kind, endings, several files) by its type, as
+    ``input_content._kinds_for_word`` reads a word: the whole type, else its parts
+    (``structured_json`` is JSON). None for a type that names no known kind: it
+    adds nothing to what the page takes, never "any file"."""
+    if not isinstance(artifact_type, str):
+        return None
+    norm = artifact_type.strip().lower().lstrip(".").replace("-", "_").replace(" ", "_")
+    parts = norm.split("_")
+    words = [norm] if norm in _UPLOAD_KINDS else [w for w in parts if w in _UPLOAD_KINDS]
+    kinds = {_UPLOAD_KINDS[w][0] for w in words}
+    if len(kinds) != 1:
+        return None
+    endings: list[str] = []
+    for word in words:
+        endings.extend(e for e in _UPLOAD_KINDS[word][1] if e not in endings)
+    return kinds.pop(), endings, "collection" in parts
+
+
 def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[dict[str, Any]]:
-    """A wired pattern's primary input, or a generic package's declared inputs
-    (with every file its blueprint has the user upload)."""
+    """A wired pattern's primary input, a promoted template's inputs, or a generic
+    package's inputs: the files its blueprint has the user upload, as its run's
+    loaders read them, and the declared input types no upload covers."""
     labels = _INPUT_LABELS[ui_language]
 
     def entry(kind: str, suffixes: list[str], multiple: bool, label: str | None = None) -> dict:
@@ -1756,6 +1809,9 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
         found["document"] = entry("document", _DOCUMENT_SUFFIXES, False)
     elif pattern == "rag":
         found["document"] = entry("document", [".pdf"], True, "documents")
+    elif pattern in _PROMOTED_PAGE_INPUTS:
+        for kind, suffixes, multiple in _PROMOTED_PAGE_INPUTS[pattern]:
+            found[kind] = entry(kind, suffixes, multiple)
     if found:
         # A wired pattern's fixed run_poc.py reads its primary input and nothing
         # else, so the page offers no lookup file beside it: one would be taken
@@ -1764,22 +1820,34 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
         return list(found.values())
     reference_kinds = {"table", "data"}
     input_types = list(_spec_list(blueprint.technical_spec, "input_types"))
-    # A lookup may be declared as an upload artifact rather than an input type.
     # Generated outputs and packaged/static resources do not invite an upload.
-    uploads = [a.type for a in blueprint.artifacts.values() if a.source == "user_upload"]
-    lookups = [t for t in uploads if _INPUT_KINDS.get(t.lower(), ("",))[0] in reference_kinds]
-    if input_types:
-        # Every file the blueprint has the user upload is one the page takes, also a
-        # document or recording that input_types leaves out: the page must not refuse
-        # the package's own primary input (#411). A type the page does not know takes
-        # any file, as one in input_types does.
-        input_types.extend(uploads)
-    elif len(lookups) == len(uploads):
+    upload_types = [a.type for a in blueprint.artifacts.values() if a.source == "user_upload"]
+    uploads = [k for k in map(_upload_kind, upload_types) if k is not None]
+    lookups = [k for k in uploads if k[0] in reference_kinds]
+    if not input_types and len(lookups) != len(upload_types):
         # A generic package that declares no input type takes any file: a lookup
         # beside its other uploads must not narrow that to lookup files.
-        input_types.extend(lookups)
+        uploads = []
+    # Each upload artifact is one file the run's loader finds with the endings of its
+    # type, and only the first if there are several (find_input(pick_first=True)):
+    # an input that one artifact gives takes one file, and only those endings. Every
+    # upload is offered, also one input_types leaves out (#411).
+    count: dict[str, int] = {}
+    for kind, suffixes, collection in uploads:
+        count[kind] = count.get(kind, 0) + (2 if collection else 1)
+        if kind in found:
+            merged = found[kind]["extensions"]
+            merged.extend(s for s in suffixes if s not in merged)
+        else:
+            found[kind] = entry(kind, suffixes, False)
+    for kind, n in count.items():
+        found[kind]["multiple"] = n > 1
+    # A declared input type that no upload covers: its kind's endings, or any file
+    # for a type the page does not know.
     for input_type in input_types:
         kind, suffixes = _INPUT_KINDS.get(str(input_type).lower(), ("file", []))
+        if kind in count:
+            continue
         if kind in found:
             merged = found[kind]["extensions"]
             merged.extend(s for s in suffixes if s not in merged)
