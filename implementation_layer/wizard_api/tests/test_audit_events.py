@@ -1,28 +1,35 @@
-"""The API writes an audit line when a gate is approved or reopened and when an input is added.
+"""The API writes an audit record for each gate decision, each stored input file and an import.
 
-Each line names who (the session's owner id, never an e-mail address), when,
-the session and the gate or the step, and never a file name or anything read
-from a file. The first tests run the services on a stand-in database; the ones
-marked ``requires_postgres`` go through the routes.
+A record names who acted (the requesting user's owner id, never an e-mail
+address or another value; no one for a call with the service token alone, or
+for the agent and the API acting for the session's owner), the session, the
+gate or the step, and the outcome with a refusal's code; never a file name,
+the user's own text or anything read from a file. Records are written at INFO
+and reach the collector whatever the API's log levels are, with their fields
+as attributes that survive the export's text scrubbing.
+
+The first tests run the services on a stand-in database; the ones marked
+``requires_postgres`` go through the routes.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
-from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 from helpers import requires_postgres, write_gate_artifacts
-from wizard_api import audit
+from wizard_api import audit, telemetry
+from wizard_api.ownership import USER_HEADER
 from wizard_api.schemas.session import SessionUpdate
 from wizard_api.services import session_service
 
 OWNER = "o_" + "5e" * 16
+AS_OWNER = {USER_HEADER: OWNER}
 FILE_NAME = "toimittajan_lasku_2026.pdf"
 FILE_BYTES = b"%PDF-1.7 secret invoice line"
+ALL_PENDING = {key: "pending" for key in ("gate_1", "gate_2", "gate_3", "gate_4")}
 
 
 class _Db:
@@ -40,72 +47,113 @@ def _session(gates: dict[str, str] | None = None, step: int = 4, user_id: str = 
         id=uuid.uuid4(),
         user_id=user_id,
         step=step,
-        gate_statuses={
-            "gate_1": "pending",
-            "gate_2": "pending",
-            "gate_3": "pending",
-            "gate_4": "pending",
-        }
-        | (gates or {}),
+        gate_statuses=ALL_PENDING | (gates or {}),
         session_metadata={"status": "active"},
         updated_at=None,
         active_version=None,
     )
 
 
-def _lines(caplog) -> list[dict]:
-    lines = []
-    for record in caplog.records:
-        if record.name != "wizard_api.audit":
-            continue
-        head, _, body = record.getMessage().partition(" ")
-        line = json.loads(body)
-        assert head == f"audit.{line['event']}"
-        lines.append(line)
-    return lines
+def _fields(record: logging.LogRecord) -> dict:
+    return {
+        key: value
+        for key, value in vars(record).items()
+        if key.startswith("gaik.") or key.startswith("enduser.")
+    }
 
 
 @pytest.fixture
-def lines(caplog):
-    caplog.set_level(logging.INFO, logger="wizard_api.audit")
-    return lambda: _lines(caplog)
+def records(caplog):
+    caplog.set_level(logging.INFO, logger=audit.logger.name)
+
+    def read(event: str | None = None) -> list[dict]:
+        out = []
+        for record in caplog.records:
+            if record.name != audit.logger.name or record.levelno != logging.INFO:
+                continue
+            fields = _fields(record)
+            assert record.getMessage() == f"audit.{fields['gaik.audit.event']}"
+            fields["created"] = record.created
+            if event is None or fields["gaik.audit.event"] == event:
+                out.append(fields)
+        return out
+
+    return read
 
 
-def _assert_who_when_where(line: dict, session_id) -> None:
-    assert line["type"] == "audit"
-    assert line["actor"] == OWNER
-    assert line["resource"] == {"type": "session", "id": str(session_id)}
-    assert line["outcome"] == "success"
-    assert datetime.fromisoformat(line["at"]).tzinfo is not None
-    assert line["traceId"]
+def _no_file_in(record: dict) -> None:
+    text = repr(record)
+    assert FILE_NAME not in text
+    assert "toimittajan" not in text
+    assert "secret invoice" not in text
 
 
-def test_approving_a_gate_writes_who_when_the_session_and_the_gate(lines) -> None:
+def _as_user(record: dict, session_id) -> None:
+    assert record["enduser.id"] == OWNER
+    assert record["gaik.audit.caller"] == "user"
+    assert record["gaik.session.id"] == str(session_id)
+    assert record["gaik.trace_id"]
+    assert record["created"] > 0
+
+
+# ---------------------------------------------------------------------------
+# Services, on a stand-in database
+# ---------------------------------------------------------------------------
+
+
+def test_approving_a_gate_names_the_caller_the_session_and_the_gate(records) -> None:
     session = _session()
-
-    session_service.update_session(
-        _Db(), session, SessionUpdate(gate_statuses={"gate_1": "approved"})
-    )
-
-    [line] = lines()
-    assert line["event"] == "gate.approve"
-    assert line["gate"] == "gate_1"
-    _assert_who_when_where(line, session.id)
-
-
-def test_each_gate_a_request_approves_gets_its_line_and_an_approved_one_none(lines) -> None:
-    session = _session({"gate_1": "approved"}, step=9)
 
     session_service.update_session(
         _Db(),
         session,
-        SessionUpdate(gate_statuses={"gate_1": "approved", "gate_2": "approved"}),
+        SessionUpdate(gate_statuses={"gate_1": "approved"}),
+        caller=audit.from_request(OWNER),
     )
 
-    assert [(line["event"], line["gate"]) for line in lines()] == [("gate.approve", "gate_2")]
+    [record] = records()
+    assert record["gaik.audit.event"] == "gate.approve"
+    assert record["gaik.audit.outcome"] == "success"
+    assert (record["gaik.gate"], record["gaik.gate.from"], record["gaik.gate.to"]) == (
+        "gate_1",
+        "pending",
+        "approved",
+    )
+    _as_user(record, session.id)
 
 
-def test_a_change_that_approves_nothing_writes_no_line(lines) -> None:
+def test_every_gate_status_a_request_changes_is_recorded(records) -> None:
+    session = _session({"gate_1": "approved", "gate_2": "approved"}, step=9)
+
+    session_service.update_session(
+        _Db(),
+        session,
+        SessionUpdate(
+            gate_statuses={"gate_1": "approved", "gate_2": "rejected", "gate_3": "approved"}
+        ),
+        caller=audit.from_request(OWNER),
+    )
+    session_service.update_session(
+        _Db(),
+        session,
+        SessionUpdate(gate_statuses={"gate_3": "pending"}),
+        caller=audit.from_request(OWNER),
+    )
+
+    seen = [
+        (r["gaik.audit.event"], r["gaik.gate"], r["gaik.gate.from"], r["gaik.gate.to"])
+        for r in records()
+    ]
+    # gate_1 stayed approved: nothing about it.
+    assert seen == [
+        ("gate.reject", "gate_2", "approved", "rejected"),
+        ("gate.approve", "gate_3", "pending", "approved"),
+        ("gate.reopen", "gate_3", "approved", "pending"),
+    ]
+    assert records("gate.reopen")[0]["gaik.gate.by"] == "patch"
+
+
+def test_a_change_that_touches_no_gate_writes_nothing(records) -> None:
     session = _session()
 
     session_service.update_session(_Db(), session, SessionUpdate(metadata={"title": "x"}))
@@ -113,53 +161,153 @@ def test_a_change_that_approves_nothing_writes_no_line(lines) -> None:
         _Db(), session, SessionUpdate(gate_statuses={"gate_1": "pending"})
     )
 
-    assert lines() == []
+    assert records() == []
 
 
-def test_reopening_a_gate_writes_who_started_it_and_the_gates_taken_back(lines) -> None:
+def test_a_reopening_by_the_user_names_them_and_the_gates_taken_back(records) -> None:
     session = _session({"gate_1": "approved", "gate_2": "approved"}, step=10)
 
     session_service.reopen_gate(
-        _Db(), session, "gate_1", reason="Lisää kenttä: toimittaja", by="agent"
+        _Db(),
+        session,
+        "gate_1",
+        reason="Lisää kenttä: toimittaja",
+        by="user",
+        caller=audit.from_request(OWNER),
     )
 
-    [line] = lines()
-    assert line["event"] == "gate.reopen"
-    assert line["gate"] == "gate_1"
-    assert line["by"] == "agent"
-    assert line["gates"] == ["gate_1", "gate_2"]
-    _assert_who_when_where(line, session.id)
-    # The reason is the user's own text: the session keeps it, the line does not.
-    assert "toimittaja" not in json.dumps(line)
+    [record] = records()
+    assert record["gaik.audit.event"] == "gate.reopen"
+    assert (record["gaik.gate"], record["gaik.gate.by"]) == ("gate_1", "user")
+    assert record["gaik.gate.taken_back"] == ["gate_1", "gate_2"]
+    _as_user(record, session.id)
+    # The reason is the user's own text: the session keeps it, the record does not.
+    assert "toimittaja" not in repr(record)
 
 
-def test_a_session_owned_by_an_address_is_named_by_no_one(lines) -> None:
-    session = _session(user_id="person@example.org")
+@pytest.mark.parametrize(("by", "kind"), [("agent", "agent"), ("change", "system")])
+def test_a_reopening_by_the_agent_or_a_change_is_not_put_on_the_user(records, by, kind) -> None:
+    session = _session({"gate_1": "approved"}, step=9)
+
+    session_service.reopen_gate(_Db(), session, "gate_1", by=by)
+
+    [record] = records()
+    assert "enduser.id" not in record
+    assert record["gaik.audit.caller"] == kind
+    assert record["gaik.audit.on_behalf_of"] == OWNER
+
+
+@pytest.mark.parametrize("user_id", ["person@example.org", "case-user", "u_0123456789abcdef"])
+def test_only_an_owner_id_is_named(records, user_id) -> None:
+    session = _session(user_id=user_id)
+
+    session_service.update_session(
+        _Db(),
+        session,
+        SessionUpdate(gate_statuses={"gate_1": "approved"}),
+        caller=audit.from_request(user_id),
+    )
+
+    [record] = records()
+    assert "enduser.id" not in record
+    assert record["gaik.audit.caller"] == "user"
+    assert user_id not in repr(record)
+
+
+def test_a_stored_input_record_has_its_kind_and_size_and_not_its_name(records) -> None:
+    session = _session(step=10)
+
+    # The name and the content are what a careless caller would add; the
+    # record's fields are fixed, so neither can reach it.
+    audit.input_stored(
+        audit.CASE_INPUT_STORED,
+        session,
+        audit.from_request(OWNER),
+        kind="pdf",
+        size=len(FILE_BYTES),
+        case_id="c-1",
+    )
+
+    [record] = records()
+    assert record["gaik.audit.event"] == "case.input.stored"
+    assert record["gaik.case.id"] == "c-1"
+    assert record["gaik.step"] == 10
+    assert record["gaik.input.kind"] == "pdf"
+    assert record["gaik.input.bytes"] == len(FILE_BYTES)
+    assert record["gaik.input.source"] == "upload"
+    _as_user(record, session.id)
+    _no_file_in(record)
+    with pytest.raises(TypeError):
+        audit.input_stored(  # type: ignore[call-arg]
+            audit.CASE_INPUT_STORED,
+            session,
+            audit.from_request(OWNER),
+            kind="pdf",
+            size=1,
+            name=FILE_NAME,
+        )
+
+
+def test_a_record_that_cannot_be_written_does_not_fail_the_action(records, monkeypatch) -> None:
+    def broken() -> str:
+        raise RuntimeError("no trace id")
+
+    monkeypatch.setattr(audit, "current_trace_id", broken)
+    session = _session()
 
     session_service.update_session(
         _Db(), session, SessionUpdate(gate_statuses={"gate_1": "approved"})
     )
 
-    [line] = lines()
-    assert line["actor"] is None
-    assert "example.org" not in json.dumps(line)
+    assert session.gate_statuses["gate_1"] == "approved"
 
 
-def test_an_input_line_carries_the_kind_and_size_but_not_the_name_or_content(lines) -> None:
-    session = _session(step=10)
+def test_the_fields_survive_the_exports_text_scrubbing(records, caplog) -> None:
+    session = _session()
+    audit.write(audit.GATE_APPROVE, session.id, audit.from_request(OWNER), **{"gaik.gate": "x"})
+    [record] = [r for r in caplog.records if r.name == audit.logger.name]
 
-    audit.input_uploaded(
-        session, audit.CASE_INPUT_UPLOAD, kind="pdf", size=len(FILE_BYTES), case_id="c-1"
-    )
+    out = telemetry.exportable_record(record)
 
-    [line] = lines()
-    assert line["event"] == "case.input.upload"
-    assert line["case"] == "c-1"
-    assert line["step"] == 10
-    assert line["kind"] == "pdf"
-    assert line["bytes"] == len(FILE_BYTES)
-    assert line["source"] == "upload"
-    _assert_who_when_where(line, session.id)
+    # Ids in a message are replaced by <id>; the record's are attributes, which
+    # the collector pseudonymises, so they stay.
+    assert out.getMessage() == "audit.gate.approve"
+    assert getattr(out, "gaik.session.id") == str(session.id)
+    assert getattr(out, "enduser.id") == OWNER
+    assert getattr(out, "gaik.trace_id") == getattr(record, "gaik.trace_id")
+
+
+def test_audit_records_reach_the_collector_at_the_default_level(monkeypatch) -> None:
+    """WIZARD_OTEL_LOG_LEVEL unset sends WARNING and above; audit records go too, once."""
+    from opentelemetry.exporter.otlp.proto.http import _log_exporter
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+    from opentelemetry.sdk.resources import Resource
+
+    memory = InMemoryLogRecordExporter()
+    monkeypatch.setattr(_log_exporter, "OTLPLogExporter", lambda **kwargs: memory)
+    monkeypatch.delenv("WIZARD_OTEL_LOG_LEVEL", raising=False)
+    monkeypatch.setattr(telemetry, "_log_provider", None)
+    root, audit_logger = logging.getLogger(), logging.getLogger(telemetry.AUDIT_LOGGER)
+    before = (list(root.handlers), list(audit_logger.handlers))
+    try:
+        telemetry._setup_logs(Resource.create({}))
+        session_id = uuid.uuid4()
+        audit.write(audit.GATE_APPROVE, session_id, audit.from_request(OWNER))
+        logging.getLogger("wizard_api.other").info("an ordinary INFO line")
+        telemetry._log_provider.force_flush()
+
+        exported = memory.get_finished_logs()
+        bodies = [log.log_record.body for log in exported]
+        assert bodies == ["audit.gate.approve"]
+        attributes = dict(exported[0].log_record.attributes)
+        assert attributes["gaik.session.id"] == str(session_id)
+        assert attributes["enduser.id"] == OWNER
+    finally:
+        provider = telemetry._log_provider
+        root.handlers[:] = before[0]
+        audit_logger.handlers[:] = before[1]
+        if provider is not None:
+            provider.shutdown()
 
 
 # ---------------------------------------------------------------------------
@@ -167,101 +315,214 @@ def test_an_input_line_carries_the_kind_and_size_but_not_the_name_or_content(lin
 # ---------------------------------------------------------------------------
 
 
-def _no_file_in(line: dict) -> None:
-    text = json.dumps(line)
-    assert FILE_NAME not in text
-    assert "toimittajan" not in text
-    assert "secret invoice" not in text
-
-
 def _created(client) -> dict:
-    return client.post("/sessions", json={"user_id": OWNER, "title": "Audit"}).json()
+    res = client.post("/sessions", json={"user_id": OWNER, "title": "Audit"}, headers=AS_OWNER)
+    assert res.status_code == 201, res.text
+    return res.json()
 
 
-@requires_postgres
-def test_the_gate_route_writes_the_approval(client, lines) -> None:
+def _at_gate_1(client) -> dict:
     created = _created(client)
     write_gate_artifacts(created["output_dir"], "gate_1")
-    client.patch(f"/sessions/{created['id']}", json={"step": 4})
+    client.patch(f"/sessions/{created['id']}", json={"step": 4}, headers=AS_OWNER)
+    return created
 
-    res = client.patch(f"/sessions/{created['id']}", json={"gate_statuses": {"gate_1": "approved"}})
+
+@requires_postgres
+def test_the_gate_route_records_the_approval_with_the_callers_trace_id(client, records) -> None:
+    sid = _at_gate_1(client)["id"]
+
+    res = client.patch(
+        f"/sessions/{sid}",
+        json={"gate_statuses": {"gate_1": "approved"}},
+        headers={**AS_OWNER, "x-trace-id": "trace-audit-0001"},
+    )
 
     assert res.status_code == 200
-    approvals = [line for line in lines() if line["event"] == "gate.approve"]
-    assert [line["gate"] for line in approvals] == ["gate_1"]
-    _assert_who_when_where(approvals[0], created["id"])
+    [record] = records("gate.approve")
+    _as_user(record, sid)
+    assert record["gaik.trace_id"] == "trace-audit-0001"
 
 
 @requires_postgres
-def test_a_refused_approval_writes_no_line(client, lines) -> None:
-    created = _created(client)
+def test_an_approval_with_the_service_token_alone_names_no_one(client, records) -> None:
+    sid = _at_gate_1(client)["id"]
 
-    res = client.patch(f"/sessions/{created['id']}", json={"gate_statuses": {"gate_1": "approved"}})
-
-    assert res.status_code >= 400
-    assert [line for line in lines() if line["event"] == "gate.approve"] == []
-
-
-@requires_postgres
-def test_the_reopen_route_writes_the_reopening(client, lines) -> None:
-    created = _created(client)
-    sid = created["id"]
-    write_gate_artifacts(created["output_dir"], "gate_1")
-    client.patch(f"/sessions/{sid}", json={"step": 4})
-    client.patch(f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}})
-
-    res = client.post(f"/sessions/{sid}/gates/1/reopen", json={"reason": "Lisää kenttä"})
+    res = client.patch(f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}})
 
     assert res.status_code == 200
-    [line] = [line for line in lines() if line["event"] == "gate.reopen"]
-    assert (line["gate"], line["by"]) == ("gate_1", "user")
-    _assert_who_when_where(line, sid)
-    assert "Lisää" not in json.dumps(line)
+    [record] = records("gate.approve")
+    assert "enduser.id" not in record
+    assert record["gaik.audit.caller"] == "service"
 
 
 @requires_postgres
-def test_a_poc_test_file_upload_writes_a_line_without_its_name(client, db_session, lines) -> None:
+def test_a_refused_approval_is_recorded_with_its_code(client, records) -> None:
+    sid = _created(client)["id"]
+
+    res = client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=AS_OWNER
+    )
+
+    assert res.status_code == 409
+    [record] = records("gate.approve")
+    assert record["gaik.audit.outcome"] == "denied"
+    assert record["gaik.audit.code"] == res.json()["detail"]["error"]
+    _as_user(record, sid)
+
+
+@requires_postgres
+def test_the_reopen_route_records_the_reopening_and_a_refusal(client, records) -> None:
+    sid = _at_gate_1(client)["id"]
+    client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=AS_OWNER
+    )
+
+    res = client.post(
+        f"/sessions/{sid}/gates/1/reopen", json={"reason": "Lisää kenttä"}, headers=AS_OWNER
+    )
+    refused = client.post(f"/sessions/{sid}/gates/3/reopen", headers=AS_OWNER)
+
+    assert res.status_code == 200 and refused.status_code == 409
+    done, denied = records("gate.reopen")
+    assert (done["gaik.gate"], done["gaik.gate.by"], done["gaik.audit.outcome"]) == (
+        "gate_1",
+        "user",
+        "success",
+    )
+    _as_user(done, sid)
+    assert "Lisää" not in repr(done)
+    assert (denied["gaik.gate"], denied["gaik.audit.outcome"], denied["gaik.audit.code"]) == (
+        "gate_3",
+        "denied",
+        "gate_not_approved",
+    )
+
+
+def _with_package(client, db_session) -> str:
     from test_poc_endpoints import _write_poc
 
     created = _created(client)
     sid = created["id"]
     write_gate_artifacts(created["output_dir"], "gate_2")
     client.patch(f"/sessions/{sid}", json={"gate_statuses": {"gate_2": "approved"}})
-    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
-    _write_poc(out)
-
-    res = client.post(
-        f"/sessions/{sid}/poc/input", files={"file": (FILE_NAME, FILE_BYTES, "application/pdf")}
-    )
-
-    assert res.status_code == 201
-    [line] = [line for line in lines() if line["event"] == "poc.input.upload"]
-    assert line["kind"] == "pdf"
-    assert line["bytes"] == res.json()["bytes"]
-    _assert_who_when_where(line, sid)
-    _no_file_in(line)
+    _write_poc(session_service.get_session(db_session, uuid.UUID(sid)).output_dir)
+    return sid
 
 
 @requires_postgres
-def test_a_case_input_upload_writes_a_line_without_its_name(client, db_session, lines) -> None:
-    from test_cases import _session_with_package
-
-    sid = _session_with_package(client, db_session)
-    # That helper's owner is a plain test id; this test's lines name OWNER.
-    session = session_service.get_session(db_session, uuid.UUID(sid))
-    session.user_id = OWNER
-    db_session.commit()
-    case = client.post(f"/sessions/{sid}/cases").json()
-    wav = b"RIFF....WAVE secret invoice line"
+def test_a_stored_poc_test_file_is_recorded_without_its_name(client, db_session, records) -> None:
+    sid = _with_package(client, db_session)
 
     res = client.post(
-        f"/sessions/{sid}/cases/{case['id']}/inputs",
-        files={"file": ("toimittajan_puhelu.wav", wav, "audio/wav")},
+        f"/sessions/{sid}/poc/input",
+        files={"file": (FILE_NAME, FILE_BYTES, "application/pdf")},
+        headers=AS_OWNER,
     )
 
     assert res.status_code == 201
-    [line] = [line for line in lines() if line["event"] == "case.input.upload"]
-    assert line["case"] == case["id"]
-    assert line["source"] == "upload"
-    _assert_who_when_where(line, sid)
-    _no_file_in(line)
+    [record] = records("poc.input.stored")
+    assert record["gaik.input.kind"] == "pdf"
+    assert record["gaik.input.bytes"] == res.json()["bytes"]
+    _as_user(record, sid)
+    _no_file_in(record)
+
+
+@requires_postgres
+def test_a_refused_poc_test_file_is_recorded_as_refused(client, db_session, records) -> None:
+    sid = _with_package(client, db_session)
+
+    res = client.post(
+        f"/sessions/{sid}/poc/input",
+        files={"file": ("toimittajan_lasku.exe", FILE_BYTES, "application/octet-stream")},
+        headers=AS_OWNER,
+    )
+
+    assert res.status_code == 415
+    [record] = records("poc.input.stored")
+    assert record["gaik.audit.outcome"] == "denied"
+    assert record["gaik.audit.code"] == "input_type_not_accepted"
+    assert "gaik.input.bytes" not in record
+    _as_user(record, sid)
+    _no_file_in(record)
+
+
+def _case_session(client, db_session) -> str:
+    from test_cases import _session_with_package
+
+    sid = _session_with_package(client, db_session)
+    # That helper's owner is a plain test id; these records name OWNER.
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    session.user_id = OWNER
+    db_session.commit()
+    return sid
+
+
+@requires_postgres
+def test_a_stored_case_input_is_recorded_without_its_name(client, db_session, records) -> None:
+    sid = _case_session(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases", headers=AS_OWNER).json()
+
+    res = client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={
+            "file": ("toimittajan_puhelu.wav", b"RIFF....WAVE secret invoice line", "audio/wav")
+        },
+        headers=AS_OWNER,
+    )
+
+    assert res.status_code == 201
+    [record] = records("case.input.stored")
+    assert (record["gaik.case.id"], record["gaik.input.source"]) == (case["id"], "upload")
+    _as_user(record, sid)
+    _no_file_in(record)
+
+
+@requires_postgres
+def test_a_poc_test_file_chosen_for_a_case_is_recorded(client, db_session, records) -> None:
+    sid = _case_session(client, db_session)
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    with open(f"{out}/poc/sample_input/developer.wav", "wb") as fh:
+        fh.write(b"RIFF....WAVE")
+    case = client.post(f"/sessions/{sid}/cases", headers=AS_OWNER).json()
+
+    res = client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs/from-poc",
+        json={"filename": "developer.wav"},
+        headers=AS_OWNER,
+    )
+
+    assert res.status_code == 201, res.text
+    [record] = records("case.input.stored")
+    assert (record["gaik.case.id"], record["gaik.input.source"]) == (case["id"], "poc")
+    _as_user(record, sid)
+    assert "developer" not in repr(record)
+
+
+@requires_postgres
+def test_an_import_records_the_gates_it_copied(client, db_session, records, tmp_path) -> None:
+    from wizard_api.models import WizardSession
+    from wizard_api.services import session_export, session_import
+
+    sid = _at_gate_1(client)["id"]
+    client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=AS_OWNER
+    )
+    row = db_session.get(WizardSession, uuid.UUID(sid))
+    target = tmp_path / "copy.zip"
+    with open(target, "wb") as out:
+        session_export.write_archive(row, out)
+
+    copy = session_import.import_archive(db_session, target, OWNER)
+
+    [record] = records("session.import")
+    assert record["gaik.session.id"] == str(copy.id)
+    assert "enduser.id" not in record
+    assert record["gaik.audit.caller"] == "operator"
+    assert record["gaik.audit.on_behalf_of"] == OWNER
+    assert record["gaik.gate.statuses"] == [
+        "gate_1=approved",
+        "gate_2=pending",
+        "gate_3=pending",
+        "gate_4=pending",
+    ]

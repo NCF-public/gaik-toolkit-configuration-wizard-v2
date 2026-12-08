@@ -1,97 +1,214 @@
-"""Audit lines for what the API decides itself: gate approvals, reopenings, input files.
+"""Audit records for what the API decides itself: gate decisions, input files, imports.
 
-The web app writes the audit trail (``solution_wizard_v2/lib/audit.ts``): one
-line per action, tagged ``type: "audit"``, with the event, the trace id, who did
-it, what it was done to and the outcome. A gate approved, a gate reopened by
-the agent or by a change in the chat, and an input file that passed the API's
-own checks are decided here, so the API writes the same record for them on its
-own ``wizard_api`` loggers: the pod prints it, and the collector receives it
-like the API's other log lines.
+The web app writes its audit trail with ``solution_wizard_v2/lib/audit.ts``:
+one record per action the user took through it (``poc.input.upload``,
+``case.input.upload`` and the rest), with the actor as the web app's ``u_``
+pseudonym. The API writes its own records for what it decides: a gate's status
+changed (``gate.approve``, ``gate.reject``, ``gate.reopen``), an input file
+passed its checks and was stored (``poc.input.stored``, ``case.input.stored``),
+and a session was imported by an operator (``session.import``). A user's upload
+therefore leaves two records, one per layer, with the same trace id: the web
+app's says the request was made and relayed, the API's that the file was
+stored, or why it was refused. The names are listed in ``lib/audit.ts`` too.
 
-Who is the session's owner id (``owner_id``), the id ``X-Wizard-User-Id``
-carries and the ownership check compares, never an e-mail address: a session
-saved before owner ids still has an address as its owner, and its lines name
-no one. A line carries identifiers, counts and the file's kind only, never a
-file name or anything read from a file.
+Each record is one line on the ``wizard_api.audit`` logger at INFO, whatever
+``WIZARD_LOG_LEVEL`` is: the message is ``audit.<event>`` and every field is a
+log attribute. With a collector configured, ``telemetry._setup_logs`` exports
+these records at INFO whatever ``WIZARD_OTEL_LOG_LEVEL`` is; the collector's
+privacy step turns ``enduser.id`` and ``gaik.session.id`` into keyed hashes.
+
+Who: ``enduser.id`` is the requesting user's owner id (``X-Wizard-User-Id``,
+an ``o_`` id), never an e-mail address or another value. A call with the
+service token and no user names no one and says ``gaik.audit.caller:
+service``. An action the agent or the API takes in a user's session (a gate
+reopened by the agent or by a change in the chat) names no actor either: it
+says who acted (``agent`` or ``system``) and the session owner it acted for
+(``gaik.audit.on_behalf_of``). A record carries identifiers, statuses, counts,
+the file's kind and the refusal's code, never a file name, free text the user
+wrote or anything read from a file.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-from datetime import UTC, datetime
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from wizard_api.owner_id import is_address
+from fastapi import HTTPException
 
-logger = logging.getLogger("wizard_api.audit")
+from wizard_api.errors import current_trace_id
+from wizard_api.owner_id import is_owner_id
+
+if TYPE_CHECKING:
+    from wizard_api.models import WizardSession
+
+logger = logging.getLogger(__name__)
+# Audit records are written at INFO even where the API's other lines are not.
+logger.setLevel(logging.INFO)
 
 GATE_APPROVE = "gate.approve"
+GATE_REJECT = "gate.reject"
 GATE_REOPEN = "gate.reopen"
-#: The web app's names for the same uploads (``lib/audit.ts``).
-POC_INPUT_UPLOAD = "poc.input.upload"
-CASE_INPUT_UPLOAD = "case.input.upload"
+POC_INPUT_STORED = "poc.input.stored"
+CASE_INPUT_STORED = "case.input.stored"
+SESSION_IMPORT = "session.import"
 
 
-def actor(user_id: str | None) -> str | None:
-    """The id an audit line names for ``user_id``; None for an address or no one."""
-    value = (user_id or "").strip()
-    if not value or is_address(value):
-        return None
-    return value
+@dataclass(frozen=True)
+class Caller:
+    """Who an audit record says acted.
+
+    ``kind``: "user" (a request naming its user), "service" (the service token
+    without a user), "agent", "system" (the API itself) or "operator" (an
+    operator command). ``actor`` is the acting user's owner id, ``on_behalf_of``
+    the session owner an agent or the API acted for."""
+
+    kind: str
+    actor: str | None = None
+    on_behalf_of: str | None = None
 
 
-def _trace_id() -> str:
-    from wizard_api.errors import current_trace_id
-
-    return current_trace_id()
-
-
-def _write(event: str, session: Any, **fields: Any) -> None:
-    record = {
-        "type": "audit",
-        "event": event,
-        "at": datetime.now(UTC).isoformat(),
-        "traceId": _trace_id(),
-        "actor": actor(getattr(session, "user_id", None)),
-        "resource": {"type": "session", "id": str(session.id)},
-        "outcome": "success",
-        **fields,
-    }
-    logger.info("audit.%s %s", event, json.dumps(record, sort_keys=True))
+def owner_or_none(value: str | None) -> str | None:
+    """``value`` if it is an owner id (``o_`` + 32 hex), else None."""
+    value = (value or "").strip()
+    return value if is_owner_id(value) else None
 
 
-def gate_approved(session: Any, gate: str) -> None:
-    """``gate`` (``gate_1`` .. ``gate_4``) is approved now and was not before."""
-    _write(GATE_APPROVE, session, gate=gate)
+def from_request(requester: str | None) -> Caller:
+    """The caller of a request, from its ``X-Wizard-User-Id`` (None when absent)."""
+    if requester is None:
+        return Caller("service")
+    return Caller("user", actor=owner_or_none(requester))
 
 
-def gate_reopened(session: Any, gate: str, by: str, pending: list[str]) -> None:
-    """``gate``'s approval was taken back, with ``pending`` the gates that lost theirs.
-
-    ``by`` is who started it: "user" (the panel), "agent" (its tool) or
-    "change" (a chat turn changed what was approved). The reason given is free
-    text and stays out of the line; the session keeps it.
-    """
-    _write(GATE_REOPEN, session, gate=gate, by=by, gates=list(pending))
+def acting_for(kind: str, owner: str | None) -> Caller:
+    """The agent or the API acting in a session of ``owner``."""
+    return Caller(kind, on_behalf_of=owner_or_none(owner))
 
 
-def input_uploaded(
-    session: Any,
+def refusal(exc: HTTPException) -> tuple[str, str]:
+    """The outcome and the stable code of a refused request; never its message."""
+    detail = exc.detail
+    code = detail.get("error") if isinstance(detail, dict) else None
+    if not isinstance(code, str):
+        code = f"http_{exc.status_code}"
+    return ("error" if exc.status_code >= 500 else "denied"), code
+
+
+def _gate_event(after: str) -> str:
+    return {"approved": GATE_APPROVE, "rejected": GATE_REJECT}.get(after, GATE_REOPEN)
+
+
+def write(
     event: str,
+    session_id: Any,
+    caller: Caller,
     *,
-    kind: str | None,
+    outcome: str = "success",
+    code: str | None = None,
+    **fields: Any,
+) -> None:
+    """Write one audit record. ``fields`` are attribute names to values; None is left out.
+
+    An audit record that cannot be written is a warning: the action it records
+    has already happened, and the caller must not see it fail for this."""
+    try:
+        attributes: dict[str, Any] = {
+            "gaik.audit.event": event,
+            "gaik.audit.outcome": outcome,
+            "gaik.audit.caller": caller.kind,
+            "gaik.audit.code": code,
+            "gaik.trace_id": current_trace_id(),
+            "gaik.session.id": str(session_id),
+            "enduser.id": caller.actor,
+            "gaik.audit.on_behalf_of": caller.on_behalf_of,
+            **fields,
+        }
+        extra = {key: value for key, value in attributes.items() if value is not None}
+        logger.info("audit.%s", event, extra=extra)
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.warning("an audit record for %s could not be written", event, exc_info=True)
+
+
+def gate_changed(
+    session_id: Any, caller: Caller, gate: str, before: str, after: str, **fields: Any
+) -> None:
+    """``gate`` went from ``before`` to ``after``: approved, rejected or reopened."""
+    write(
+        _gate_event(after),
+        session_id,
+        caller,
+        **{"gaik.gate": gate, "gaik.gate.from": before, "gaik.gate.to": after, **fields},
+    )
+
+
+def gate_refused(
+    session_id: Any, caller: Caller, gate: str, after: str, exc: HTTPException
+) -> None:
+    """A request to set ``gate`` to ``after`` was refused; the record has its code."""
+    outcome, code = refusal(exc)
+    write(
+        _gate_event(after),
+        session_id,
+        caller,
+        outcome=outcome,
+        code=code,
+        **{"gaik.gate": gate, "gaik.gate.to": after},
+    )
+
+
+def input_stored(
+    event: str,
+    session: WizardSession,
+    caller: Caller,
+    *,
+    kind: str,
     size: int,
     case_id: str | None = None,
     source: str = "upload",
 ) -> None:
-    """An input file was stored: for the PoC's test run, or for a case.
+    """An input file passed its checks and was stored, for the PoC or for a case.
 
-    ``kind`` is what the file was found to be from its bytes (pdf, audio, ...),
-    ``size`` the bytes stored. ``source`` is "upload", or "poc" for a PoC test
-    file the user chose for a case.
-    """
-    fields: dict[str, Any] = {"step": getattr(session, "step", None), "kind": kind, "bytes": size}
-    if case_id is not None:
-        fields["case"] = case_id
-    _write(event, session, source=source, **fields)
+    ``kind`` is what its bytes were found to be (pdf, audio, ...), ``size`` the
+    bytes stored, ``source`` "upload" or "poc" (a PoC test file chosen for a case)."""
+    write(
+        event,
+        session.id,
+        caller,
+        **{
+            "gaik.step": session.step,
+            "gaik.case.id": case_id,
+            "gaik.input.kind": kind,
+            "gaik.input.bytes": size,
+            "gaik.input.source": source,
+        },
+    )
+
+
+@contextmanager
+def refusals(
+    event: str,
+    session: WizardSession,
+    caller: Caller,
+    *,
+    source: str = "upload",
+) -> Iterator[None]:
+    """Write ``event`` with the outcome and code when the block refuses with an HTTPException.
+
+    Without the case: a refused request's case id is the caller's text, not
+    yet known to name a case."""
+    try:
+        yield
+    except HTTPException as exc:
+        outcome, code = refusal(exc)
+        write(
+            event,
+            session.id,
+            caller,
+            outcome=outcome,
+            code=code,
+            **{"gaik.step": session.step, "gaik.input.source": source},
+        )
+        raise

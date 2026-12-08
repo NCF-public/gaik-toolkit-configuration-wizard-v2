@@ -482,6 +482,17 @@ def configure_logging(stream: Any = None) -> None:
     tree.addHandler(handler)
 
 
+#: The audit records' logger (``wizard_api.audit``), exported at INFO whatever the level.
+AUDIT_LOGGER = f"{API_LOGGER}.audit"
+
+
+class _NotAudit(logging.Filter):
+    """Leave the audit records to their own export handler, so each goes once."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.name != AUDIT_LOGGER
+
+
 class _NotOwnExporter(logging.Filter):
     """Keep the exporter's own complaints out of the records it exports."""
 
@@ -490,7 +501,8 @@ class _NotOwnExporter(logging.Filter):
 
 
 def _setup_logs(resource: Any) -> None:
-    """Send log records at ``WIZARD_OTEL_LOG_LEVEL`` (WARNING unless set) and above.
+    """Send log records at ``WIZARD_OTEL_LOG_LEVEL`` (WARNING unless set) and above,
+    and every audit record (``AUDIT_LOGGER``, INFO).
 
     The pod's own output is not collected in a shared project, so the API sends
     its records to the collector itself; the collector's privacy step runs on
@@ -517,7 +529,14 @@ def _setup_logs(resource: Any) -> None:
 
     handler = _ExportHandler(level=level, logger_provider=provider)
     handler.addFilter(_NotOwnExporter())
+    handler.addFilter(_NotAudit())
     logging.getLogger().addHandler(handler)
+    # The audit records (``wizard_api.audit``) are INFO and go to the collector
+    # whatever WIZARD_OTEL_LOG_LEVEL is: the pod's own output is not collected.
+    audit_handler = _ExportHandler(level=logging.INFO, logger_provider=provider)
+    audit_logger = logging.getLogger(AUDIT_LOGGER)
+    audit_logger.setLevel(logging.INFO)
+    audit_logger.addHandler(audit_handler)
     # WIZARD_OTEL_LOG_LEVEL=INFO must reach the API's INFO lines even where the
     # pod prints only warnings; the pod's handler keeps WIZARD_LOG_LEVEL.
     _let_through(level)

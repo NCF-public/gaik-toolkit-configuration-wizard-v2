@@ -622,7 +622,15 @@ def lock_fresh(db: Session, session: WizardSession) -> WizardSession:
     return session
 
 
-def update_session(db: Session, session: WizardSession, payload: SessionUpdate) -> WizardSession:
+def update_session(
+    db: Session,
+    session: WizardSession,
+    payload: SessionUpdate,
+    *,
+    caller: audit.Caller | None = None,
+) -> WizardSession:
+    """Apply ``payload``. Each gate whose status it changes gets an audit record
+    naming ``caller``; without one, the API itself acting for the owner."""
     lock_fresh(db, session)
     before = dict(session.gate_statuses or {})
     # Gates are checked against what the session looks like *after* this patch,
@@ -654,10 +662,14 @@ def update_session(db: Session, session: WizardSession, payload: SessionUpdate) 
     db.commit()
     db.refresh(session)
     if payload.gate_statuses is not None:
-        # Each gate this request approved, once it is stored.
+        # Each gate this request changed, once it is stored: an approval, a
+        # rejection, or an approval taken back here rather than by reopen_gate.
+        who = caller or audit.acting_for("system", session.user_id)
         for key in GATE_KEYS:
-            if effective_gates.get(key) == "approved" and before.get(key) != "approved":
-                audit.gate_approved(session, key)
+            was, now = before.get(key, "pending"), effective_gates.get(key, "pending")
+            if was != now:
+                by = {"gaik.gate.by": "patch"} if now == "pending" else {}
+                audit.gate_changed(session.id, who, key, was, now, **by)
     return session
 
 
@@ -742,6 +754,7 @@ def reopen_gate(
     *,
     reason: str = "",
     by: str = "user",
+    caller: audit.Caller | None = None,
 ) -> WizardSession:
     """Take back the approval of ``gate_key`` and of every gate after it.
 
@@ -757,6 +770,8 @@ def reopen_gate(
     unless only the handover is reopened it no longer opens Gate 3 or the
     deployable package. ``by`` is "user" (the panel), "agent" (its tool) or
     "change" (a chat turn changed what was approved; see the sessions router).
+    ``caller`` is who the audit record names; without one, the agent or the
+    API acting for the session's owner.
     """
     if gate_key not in GATE_KEYS:
         raise ValueError(f"unknown gate: {gate_key!r}")
@@ -809,7 +824,16 @@ def reopen_gate(
     session.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(session)
-    audit.gate_reopened(session, gate_key, by, list(taken_back))
+    # The reason is the user's own text: the session keeps it, the record does not.
+    who = caller or audit.acting_for("agent" if by == "agent" else "system", session.user_id)
+    audit.gate_changed(
+        session.id,
+        who,
+        gate_key,
+        status,
+        "pending",
+        **{"gaik.gate.by": by, "gaik.gate.taken_back": list(taken_back)},
+    )
     try:
         telemetry.record_gates_reopened(session.id, taken_back, by, session.active_version)
     except Exception:  # noqa: BLE001 - the gate is reopened; a span must not undo that

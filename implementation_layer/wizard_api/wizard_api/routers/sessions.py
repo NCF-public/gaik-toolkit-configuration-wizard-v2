@@ -1285,22 +1285,34 @@ def update_session(
     approves_gate_3 = (payload.gate_statuses or {}).get(
         "gate_3"
     ) == "approved" and session.gate_statuses.get("gate_3") != "approved"
-    with _gate_span(session, payload, named_user=requester is not None):
-        _check_gate_readiness(session, payload)
-        try:
-            updated = session_service.update_session(db, session, payload)
-        except GateNotApprovedError as exc:
-            # 409, not 422: the request is well-formed, the session is simply not in
-            # a state where it may be granted. The caller (the UI or the agent) is
-            # expected to show the gate rather than retry.
-            raise api_error(
-                409,
-                "gate_not_approved",
-                str(exc),
-                gate=exc.gate_key,
-                gate_step=exc.gate_step,
-                status=exc.status,
-            ) from exc
+    caller = audit.from_request(requester)
+    asked = {
+        key: value
+        for key, value in (payload.gate_statuses or {}).items()
+        if session.gate_statuses.get(key, "pending") != value
+    }
+    try:
+        with _gate_span(session, payload, named_user=requester is not None):
+            _check_gate_readiness(session, payload)
+            try:
+                updated = session_service.update_session(db, session, payload, caller=caller)
+            except GateNotApprovedError as exc:
+                # 409, not 422: the request is well-formed, the session is simply not in
+                # a state where it may be granted. The caller (the UI or the agent) is
+                # expected to show the gate rather than retry.
+                raise api_error(
+                    409,
+                    "gate_not_approved",
+                    str(exc),
+                    gate=exc.gate_key,
+                    gate_step=exc.gate_step,
+                    status=exc.status,
+                ) from exc
+    except HTTPException as exc:
+        # A gate decision that was refused is recorded too, with the refusal's code.
+        for key, value in asked.items():
+            audit.gate_refused(session.id, caller, key, value, exc)
+        raise
     if approves_gate_3:
         # What the user has now accepted, to tell a later change by.
         content = _approved_content(updated)
@@ -1379,6 +1391,7 @@ def reopen_gate(
     gate: int = Path(ge=1, le=4),
     payload: GateReopen | None = None,
     db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Take back the approval of a gate, and of the gates after it, for a change.
 
@@ -1390,18 +1403,28 @@ def reopen_gate(
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    if agent_service.is_busy(str(session_id)):
-        raise api_error(
-            409, "agent_busy", "The wizard is still working on this step; wait for its reply."
-        )
+    caller = audit.from_request(requester)
     try:
-        updated = session_service.reopen_gate(
-            db, session, f"gate_{gate}", reason=payload.reason if payload else "", by="user"
-        )
-    except session_service.GateNotReopenableError as exc:
-        raise api_error(
-            409, "gate_not_approved", str(exc), gate=exc.gate_key, status=exc.status
-        ) from exc
+        if agent_service.is_busy(str(session_id)):
+            raise api_error(
+                409, "agent_busy", "The wizard is still working on this step; wait for its reply."
+            )
+        try:
+            updated = session_service.reopen_gate(
+                db,
+                session,
+                f"gate_{gate}",
+                reason=payload.reason if payload else "",
+                by="user",
+                caller=caller,
+            )
+        except session_service.GateNotReopenableError as exc:
+            raise api_error(
+                409, "gate_not_approved", str(exc), gate=exc.gate_key, status=exc.status
+            ) from exc
+    except HTTPException as exc:
+        audit.gate_refused(session.id, caller, f"gate_{gate}", "pending", exc)
+        raise
     logger.info("session %s: gate_%s reopened from the panel", session_id, gate)
     return session_service.session_detail(db, updated)
 
@@ -3238,6 +3261,7 @@ async def upload_poc_input(
     session_id: uuid.UUID,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
 ) -> dict:
     """Add one sample input file to this session's PoC package.
 
@@ -3255,41 +3279,45 @@ async def upload_poc_input(
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    poc = _poc_dir(session.output_dir)
-    if not poc or not os.path.isdir(poc):
-        raise HTTPException(status_code=409, detail="generate the PoC package first")
+    caller = audit.from_request(requester)
+    with audit.refusals(audit.POC_INPUT_STORED, session, caller):
+        poc = _poc_dir(session.output_dir)
+        if not poc or not os.path.isdir(poc):
+            raise HTTPException(status_code=409, detail="generate the PoC package first")
 
-    try:
-        data = await poc_service.read_upload(file)
-        # Same check as a case input: what the file is, from its bytes, and
-        # only the types the session's input contract asks for.
-        allowed = input_content.allowed_kinds(read_draft_blueprint(session.output_dir))
-        kind = await input_content.check_in_pool(file.filename or "", data, allowed)
-        # Then the malware check; a file it reports, or one it could not
-        # check, is never written.
-        await malware_scan.check_upload(data)
-        # An image is stored without the text its file carries besides the
-        # pixels, so neither the agent nor the PoC's model reads that text.
-        # Before the limits below, so they count the bytes that are stored.
-        data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
-        # Within the limits a case's input has, and counted with the cases'. Off the
-        # event loop: it waits for the session's input lock and writes the file.
-        name = await asyncio.to_thread(
-            case_service.save_sample_input, session.output_dir, poc, file.filename or "", data
-        )
-    # Both name the user's own file and the limit it broke.
-    except poc_service.InputTooLargeError as exc:
-        raise api_error(413, "input_too_large", str(exc)) from exc
-    except input_content.UnsupportedInputError as exc:
-        raise api_error(415, "input_type_not_accepted", str(exc)) from exc
-    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
-        raise api_error(422, "input_unsafe", str(exc)) from exc
-    except malware_scan.ScannerUnavailableError as exc:
-        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
-    except poc_service.InputRejectedError as exc:
-        raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
+        try:
+            data = await poc_service.read_upload(file)
+            # Same check as a case input: what the file is, from its bytes, and
+            # only the types the session's input contract asks for.
+            allowed = input_content.allowed_kinds(read_draft_blueprint(session.output_dir))
+            kind = await input_content.check_in_pool(file.filename or "", data, allowed)
+            # Then the malware check; a file it reports, or one it could not
+            # check, is never written.
+            await malware_scan.check_upload(data)
+            # An image is stored without the text its file carries besides the
+            # pixels, so neither the agent nor the PoC's model reads that text.
+            # Before the limits below, so they count the bytes that are stored.
+            data, removed = await asyncio.to_thread(
+                input_content.without_image_metadata, kind, data
+            )
+            # Within the limits a case's input has, and counted with the cases'. Off the
+            # event loop: it waits for the session's input lock and writes the file.
+            name = await asyncio.to_thread(
+                case_service.save_sample_input, session.output_dir, poc, file.filename or "", data
+            )
+        # Both name the user's own file and the limit it broke.
+        except poc_service.InputTooLargeError as exc:
+            raise api_error(413, "input_too_large", str(exc)) from exc
+        except input_content.UnsupportedInputError as exc:
+            raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
+            raise api_error(422, "input_unsafe", str(exc)) from exc
+        except malware_scan.ScannerUnavailableError as exc:
+            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+        except poc_service.InputRejectedError as exc:
+            raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
-    audit.input_uploaded(session, audit.POC_INPUT_UPLOAD, kind=kind, size=len(data))
+    audit.input_stored(audit.POC_INPUT_STORED, session, caller, kind=kind, size=len(data))
     return {
         "name": name,
         "bytes": len(data),

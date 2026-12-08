@@ -414,51 +414,61 @@ async def upload_case_input(
     file: UploadFile = File(...),
     task: str | None = Form(default=None),
     db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
 ) -> dict:
     session = _session(db, session_id)
-    _case(session.output_dir, case_id)
-    try:
-        data = await poc_service.read_upload(file)
-        # What the file is, from its bytes, before anything is written: only
-        # the types the session's input contract asks for.
-        kind = await input_content.check_in_pool(
-            file.filename or "",
-            data,
-            input_content.allowed_kinds(_draft(session.output_dir)),
-        )
-        # Then the malware check; a file it reports, or one it could not
-        # check, is never written.
-        await malware_scan.check_upload(data)
-        # An image is stored without the text its file carries besides the
-        # pixels, so neither the agent nor the PoC's model reads that text.
-        data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
-        # Waits on the session's and the case's file locks and writes the file:
-        # off the event loop, so one session's uploads do not stall the worker.
-        name = await asyncio.to_thread(
-            case_service.save_input,
-            session.output_dir,
-            case_id,
-            file.filename or "",
-            data,
-            task=task,
-        )
-    # All three name the user's own file and the rule it broke.
-    except case_service.InputExistsError as exc:
-        raise api_error(409, "input_exists", str(exc)) from exc
-    except poc_service.InputTooLargeError as exc:
-        raise api_error(413, "input_too_large", str(exc)) from exc
-    except input_content.UnsupportedInputError as exc:
-        raise api_error(415, "input_type_not_accepted", str(exc)) from exc
-    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
-        raise api_error(422, "input_unsafe", str(exc)) from exc
-    except malware_scan.ScannerUnavailableError as exc:
-        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
-    except poc_service.InputRejectedError as exc:
-        raise api_error(422, "input_rejected", str(exc)) from exc
-    except case_service.CaseStateError as exc:
-        raise _state_error(exc) from exc
-    audit.input_uploaded(
-        session, audit.CASE_INPUT_UPLOAD, kind=kind, size=len(data), case_id=case_id
+    caller = audit.from_request(requester)
+    with audit.refusals(audit.CASE_INPUT_STORED, session, caller):
+        _case(session.output_dir, case_id)
+        try:
+            data = await poc_service.read_upload(file)
+            # What the file is, from its bytes, before anything is written: only
+            # the types the session's input contract asks for.
+            kind = await input_content.check_in_pool(
+                file.filename or "",
+                data,
+                input_content.allowed_kinds(_draft(session.output_dir)),
+            )
+            # Then the malware check; a file it reports, or one it could not
+            # check, is never written.
+            await malware_scan.check_upload(data)
+            # An image is stored without the text its file carries besides the
+            # pixels, so neither the agent nor the PoC's model reads that text.
+            data, removed = await asyncio.to_thread(
+                input_content.without_image_metadata, kind, data
+            )
+            # Waits on the session's and the case's file locks and writes the file:
+            # off the event loop, so one session's uploads do not stall the worker.
+            name = await asyncio.to_thread(
+                case_service.save_input,
+                session.output_dir,
+                case_id,
+                file.filename or "",
+                data,
+                task=task,
+            )
+        # All three name the user's own file and the rule it broke.
+        except case_service.InputExistsError as exc:
+            raise api_error(409, "input_exists", str(exc)) from exc
+        except poc_service.InputTooLargeError as exc:
+            raise api_error(413, "input_too_large", str(exc)) from exc
+        except input_content.UnsupportedInputError as exc:
+            raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
+            raise api_error(422, "input_unsafe", str(exc)) from exc
+        except malware_scan.ScannerUnavailableError as exc:
+            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+        except poc_service.InputRejectedError as exc:
+            raise api_error(422, "input_rejected", str(exc)) from exc
+        except case_service.CaseStateError as exc:
+            raise _state_error(exc) from exc
+    audit.input_stored(
+        audit.CASE_INPUT_STORED,
+        session,
+        caller,
+        kind=kind,
+        size=len(data),
+        case_id=case_id,
     )
     return {"name": name, "bytes": len(data), "task": task, "metadata_removed": list(removed)}
 
@@ -469,75 +479,84 @@ async def reuse_poc_input(
     case_id: str,
     payload: ReusePocInputRequest,
     db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
 ) -> dict:
     """Copy a compatible PoC test file into a case when explicitly chosen by the user (#253)."""
     session = _session(db, session_id)
-    _case(session.output_dir, case_id)
-    poc = os.path.join(session.output_dir, "poc")
-    try:
-        safe_name = poc_service.safe_input_name(payload.filename)
-    except poc_service.InputRejectedError as exc:
-        raise api_error(422, "input_rejected", str(exc)) from exc
-    # Contained in sample_input/ where the path is made (for a reader and for the
-    # code scanner), and a regular file there: not a symlink, not reached through one.
-    sample_root = os.path.normpath(poc_service.sample_input_dir(poc))
-    path = os.path.normpath(os.path.join(sample_root, safe_name))
-    if not path.startswith(sample_root + os.sep) or not poc_service.regular_file(path, poc):
-        raise HTTPException(status_code=404, detail="no such PoC test file")
-    src = Path(path)
-    try:
+    caller = audit.from_request(requester)
+    with audit.refusals(audit.CASE_INPUT_STORED, session, caller, source="poc"):
+        _case(session.output_dir, case_id)
+        poc = os.path.join(session.output_dir, "poc")
         try:
-            if src.stat().st_size > poc_service.MAX_INPUT_BYTES:
-                raise poc_service.InputTooLargeError(
-                    f"the file is larger than {poc_service.MAX_INPUT_BYTES // (1024 * 1024)} MB"
+            safe_name = poc_service.safe_input_name(payload.filename)
+        except poc_service.InputRejectedError as exc:
+            raise api_error(422, "input_rejected", str(exc)) from exc
+        # Contained in sample_input/ where the path is made (for a reader and for the
+        # code scanner), and a regular file there: not a symlink, not reached through one.
+        sample_root = os.path.normpath(poc_service.sample_input_dir(poc))
+        path = os.path.normpath(os.path.join(sample_root, safe_name))
+        if not path.startswith(sample_root + os.sep) or not poc_service.regular_file(path, poc):
+            raise HTTPException(status_code=404, detail="no such PoC test file")
+        src = Path(path)
+        try:
+            try:
+                if src.stat().st_size > poc_service.MAX_INPUT_BYTES:
+                    raise poc_service.InputTooLargeError(
+                        f"the file is larger than {poc_service.MAX_INPUT_BYTES // (1024 * 1024)} MB"
+                    )
+                data = await asyncio.to_thread(src.read_bytes)
+            except OSError as exc:
+                # Removed or replaced between the check and the read.
+                raise HTTPException(status_code=404, detail="no such PoC test file") from exc
+            draft = _draft(session.output_dir)
+            allowed = input_content.contract_kinds(draft)
+            if payload.task:
+                xml = _bpmn(db, session, session_id)
+                if xml:
+                    try:
+                        process = case_service.process_from_bpmn(xml)
+                    except case_service.BpmnParseError:
+                        process = None
+                    allowed = _task_contract_kinds(process, payload.task, allowed)
+            if not allowed:
+                raise input_content.UnsupportedInputError(
+                    "the session's input contract has no file types for this step"
                 )
-            data = await asyncio.to_thread(src.read_bytes)
-        except OSError as exc:
-            # Removed or replaced between the check and the read.
-            raise HTTPException(status_code=404, detail="no such PoC test file") from exc
-        draft = _draft(session.output_dir)
-        allowed = input_content.contract_kinds(draft)
-        if payload.task:
-            xml = _bpmn(db, session, session_id)
-            if xml:
-                try:
-                    process = case_service.process_from_bpmn(xml)
-                except case_service.BpmnParseError:
-                    process = None
-                allowed = _task_contract_kinds(process, payload.task, allowed)
-        if not allowed:
-            raise input_content.UnsupportedInputError(
-                "the session's input contract has no file types for this step"
+            kind = await asyncio.to_thread(input_content.check, safe_name, data, allowed)
+            await malware_scan.check_upload(data)
+            # Also a test file stored before images were cleaned, or one the wizard
+            # made: the case gets the picture without its file's text.
+            data, _ = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
+            name = await asyncio.to_thread(
+                case_service.save_input,
+                session.output_dir,
+                case_id,
+                safe_name,
+                data,
+                task=payload.task,
             )
-        kind = await asyncio.to_thread(input_content.check, safe_name, data, allowed)
-        await malware_scan.check_upload(data)
-        # Also a test file stored before images were cleaned, or one the wizard
-        # made: the case gets the picture without its file's text.
-        data, _ = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
-        name = await asyncio.to_thread(
-            case_service.save_input,
-            session.output_dir,
-            case_id,
-            safe_name,
-            data,
-            task=payload.task,
-        )
-    except case_service.InputExistsError as exc:
-        raise api_error(409, "input_exists", str(exc)) from exc
-    except poc_service.InputTooLargeError as exc:
-        raise api_error(413, "input_too_large", str(exc)) from exc
-    except input_content.UnsupportedInputError as exc:
-        raise api_error(415, "input_type_not_accepted", str(exc)) from exc
-    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
-        raise api_error(422, "input_unsafe", str(exc)) from exc
-    except malware_scan.ScannerUnavailableError as exc:
-        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
-    except poc_service.InputRejectedError as exc:
-        raise api_error(422, "input_rejected", str(exc)) from exc
-    except case_service.CaseStateError as exc:
-        raise _state_error(exc) from exc
-    audit.input_uploaded(
-        session, audit.CASE_INPUT_UPLOAD, kind=kind, size=len(data), case_id=case_id, source="poc"
+        except case_service.InputExistsError as exc:
+            raise api_error(409, "input_exists", str(exc)) from exc
+        except poc_service.InputTooLargeError as exc:
+            raise api_error(413, "input_too_large", str(exc)) from exc
+        except input_content.UnsupportedInputError as exc:
+            raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
+            raise api_error(422, "input_unsafe", str(exc)) from exc
+        except malware_scan.ScannerUnavailableError as exc:
+            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+        except poc_service.InputRejectedError as exc:
+            raise api_error(422, "input_rejected", str(exc)) from exc
+        except case_service.CaseStateError as exc:
+            raise _state_error(exc) from exc
+    audit.input_stored(
+        audit.CASE_INPUT_STORED,
+        session,
+        caller,
+        kind=kind,
+        size=len(data),
+        case_id=case_id,
+        source="poc",
     )
     return {"name": name, "bytes": len(data), "task": payload.task}
 
