@@ -418,10 +418,16 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
     resource attributes, the two the toolkit's way in keeps besides the
     environment and the version, so a run is found by them in MLflow.
     """
-    endpoint = poc_otlp_endpoint()
+    try:
+        endpoint = poc_otlp_endpoint()
+        secret = poc_otlp_secret()
+    except SandboxNotConfiguredError as exc:
+        # Monitoring never stops a run: a mistyped address or Secret name would
+        # otherwise fail the runs of the users who allowed storing, and only theirs.
+        logger.warning("run %s starts unmonitored: %s", run_id, exc)
+        return
     if endpoint is None:
         return
-    secret = poc_otlp_secret()
     attributes = [f"gaik.run.id={run_id}"]
     if blueprint_version and _OTLP_WORD.match(blueprint_version):
         attributes.append(f"gaik.config.blueprint_version={blueprint_version}")

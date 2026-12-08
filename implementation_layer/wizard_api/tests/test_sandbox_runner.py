@@ -1160,6 +1160,28 @@ def test_no_run_sends_anything_while_no_way_in_is_set(monkeypatch):
     assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
 
 
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("WIZARD_POC_OTLP_ENDPOINT", "http://otlp-toolkit.example.org"),
+        ("WIZARD_POC_OTLP_ENDPOINT", "https://otlp.example.org/v1/traces"),
+        ("WIZARD_POC_OTLP_SECRET", "Not_A_Secret"),
+    ],
+)
+def test_a_mistyped_monitoring_setting_starts_the_run_unmonitored(
+    toolkit_way_in, monkeypatch, caplog, variable, value
+):
+    """Monitoring never stops a run: the run starts, sends nothing, and the log says why."""
+    monkeypatch.setenv(variable, value)
+
+    with caplog.at_level("WARNING", logger=sandbox_runner.__name__):
+        env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert env["WIZARD_RUN_ID"]["value"] == "r1"
+    assert variable in caplog.text and "r1" in caplog.text
+
+
 def test_a_preflight_is_never_monitored(toolkit_way_in):
     env = _run_env(render_job_manifest(SESSION, "r1-chk", IMAGE, kind=CHECK_KIND, monitored=True))
 
