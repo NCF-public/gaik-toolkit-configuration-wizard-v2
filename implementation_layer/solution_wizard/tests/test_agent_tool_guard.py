@@ -20,6 +20,7 @@ import pytest
 WIZARD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WIZARD))
 sys.path.insert(0, str(WIZARD / "scripts"))
+sys.path.insert(0, str(WIZARD / "ai_act_screening" / "scripts"))
 sys.path.insert(0, str(WIZARD / "src"))
 
 import agent_tool_guard  # noqa: E402
@@ -421,32 +422,50 @@ def test_the_table_lists_every_option_each_script_takes(script):
             assert (TABLE["scripts"][script][long] != "flag") == takes_value, long
 
 
-def test_every_script_in_the_scripts_folder_is_listed_or_left_out():
-    scripts = {p.name for p in (WIZARD / "scripts").glob("*.py") if not p.name.startswith("_")}
+def test_every_script_in_the_scripts_folders_is_listed_or_left_out():
+    folders = {"scripts", *TABLE["folders"].values()}
+    scripts = {
+        p.name
+        for folder in folders
+        for p in (WIZARD / folder).glob("*.py")
+        if not p.name.startswith("_")
+    }
     listed = set(TABLE["scripts"]) | {k.split(" ", 1)[0] for k in TABLE["left_out"]}
     assert scripts == listed
+    for script, folder in TABLE["folders"].items():
+        assert (WIZARD / folder / script).is_file(), f"{script} is not in {folder}"
 
 
 def _skill_commands() -> list[str]:
-    """Every ``python scripts/...`` and ``python -c`` command SKILL.md gives the agent."""
+    """Every ``python scripts/...``, ``python <screening_dir>/scripts/...`` and
+    ``python -c`` command SKILL.md gives the agent."""
     text = (WIZARD / "SKILL.md").read_text(encoding="utf-8")
     text = re.sub(r"\\\n\s*", " ", text)  # line continuations
     found = re.findall(r"^\s*(python3? scripts/\S+(?: [^\n`]*)?)$", text, re.M)
-    found += re.findall(r"`(python3? (?:scripts/|-c )[^`]+)`", text)
+    # An inline command may wrap onto the next line of the paragraph.
+    found += [
+        " ".join(c.split())
+        for c in re.findall(r"`(python3? (?:(?:<screening_dir>/)?scripts/|-c )[^`]+)`", text)
+    ]
     # `python scripts/<name>.py` names the form of every command, not a command.
     return sorted({c.strip() for c in found if "scripts/<" not in c})
 
 
 def test_every_command_skill_md_gives_the_agent_passes_the_guard(guard):
     for script in TABLE["scripts"]:
-        (guard.cwd / "scripts" / script).write_text("")
+        folder = guard.cwd / TABLE["folders"].get(script, "scripts")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / script).write_text("")
     bp = guard.session / "use_case.blueprint.json"
     _blueprint(bp)
     commands = _skill_commands()
     assert len(commands) >= 10
+    assert any("check_screening.py" in c for c in commands)
+    assert any("render_brief.py" in c for c in commands)
     refused = {}
     for command in commands:
         command = command.replace("<output_dir>", guard.session.as_posix())
+        command = command.replace("<screening_dir>", "ai_act_screening")
         command = command.replace("...", f"--blueprint {bp.as_posix()}")
         command = re.sub(r"<[^<>]+>", "Value", command)  # the other placeholders
         if "promote_template.py" in command:
@@ -769,3 +788,224 @@ def test_a_refused_folder_is_matched_in_any_case_where_the_filesystem_ignores_it
         pytest.skip("this filesystem tells names apart by case")
     other_case = Path(str(keep).swapcase())
     assert agent_tool_guard.under_any(other_case / "x.py", [keep])
+
+
+def test_a_junction_counts_as_a_link_where_python_has_no_isjunction(monkeypatch):
+    """Python 3.11 has no os.path.isjunction; on Windows a junction shows only as
+    the mount-point reparse tag of its lstat, and any user can make one."""
+    from types import SimpleNamespace
+
+    monkeypatch.delattr(agent_tool_guard.os.path, "isjunction", raising=False)
+    monkeypatch.setattr(agent_tool_guard.os.path, "islink", lambda path: False)
+    monkeypatch.setattr(agent_tool_guard.sys, "platform", "win32")
+    junction = SimpleNamespace(st_reparse_tag=agent_tool_guard._MOUNT_POINT_TAG)
+    folder = SimpleNamespace(st_reparse_tag=0)
+    monkeypatch.setattr(
+        agent_tool_guard.os, "lstat", lambda path: junction if path == "out" else folder
+    )
+
+    assert agent_tool_guard._is_link("out")
+    assert not agent_tool_guard._is_link("poc")
+
+
+def test_without_isjunction_other_systems_have_no_junctions_to_look_for(monkeypatch):
+    def lstat(path):
+        raise AssertionError("lstat is not needed where junctions do not exist")
+
+    monkeypatch.delattr(agent_tool_guard.os.path, "isjunction", raising=False)
+    monkeypatch.setattr(agent_tool_guard.os.path, "islink", lambda path: False)
+    monkeypatch.setattr(agent_tool_guard.sys, "platform", "linux")
+    monkeypatch.setattr(agent_tool_guard.os, "lstat", lstat)
+
+    assert not agent_tool_guard._is_link("out")
+
+
+# --- the AI Act screening scripts ---------------------------------------------
+
+
+def test_the_ai_act_screening_scripts_run_from_their_own_folder(guard):
+    out = guard.session.as_posix()
+    run = "python ai_act_screening/scripts/"
+    for command in (
+        f"{run}check_screening.py --pack {out} --status",
+        f"{run}check_screening.py --pack {out} --hash",
+        f"{run}check_screening.py --pack {out} --transcript {out}/conversation.md",
+        f"{run}render_brief.py --pack {out} --outdated",
+        f"{run}render_brief.py --pack {out}",
+        f"python {(guard.cwd / 'ai_act_screening' / 'scripts').as_posix()}/render_brief.py "
+        f"--pack {out}",
+    ):
+        assert guard.check("Bash", {"command": command}) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python ai_act_screening/scripts/check_screening.py --pack {out} --status --force",
+        "python ai_act_screening/scripts/check_screening.py --pack {out} --stat",
+        "python ai_act_screening/scripts/render_brief.py --pack {out} --output x.md",
+        "python ai_act_screening/scripts/render_brief.py --pack /etc",
+        "python ai_act_screening/scripts/check_screening.py --pack {out} --screening /etc/x",
+        "python scripts/check_screening.py --pack {out} --status",
+        "python ai_act_screening/scripts/validate_blueprint.py --blueprint {out}/b.json",
+        "python ai_act_screening/scripts/check_screening.py --pack {out} --status # note",
+    ],
+)
+def test_the_ai_act_screening_scripts_take_only_their_listed_options(guard, command):
+    assert guard.check("Bash", {"command": command.format(out=guard.session.as_posix())})
+
+
+def test_a_screening_script_outside_its_folder_is_refused_with_where_it_is(guard):
+    command = f"python scripts/check_screening.py --pack {guard.session.as_posix()} --status"
+    reason = guard.check("Bash", {"command": command})
+    assert reason and "python ai_act_screening/scripts/check_screening.py" in reason
+
+
+def test_the_brief_is_not_written_through_a_link_in_the_pack(guard, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    command = f"python ai_act_screening/scripts/render_brief.py --pack {guard.session.as_posix()}"
+    assert guard.check("Bash", {"command": command}) is None
+    link = guard.session / "docs"
+    _link_or_skip(link, elsewhere)
+    reason = guard.check("Bash", {"command": command})
+    assert reason and link.as_posix() in reason
+
+
+@pytest.mark.parametrize("folder", ["", "/abs/scripts", "../elsewhere", 3])
+def test_a_script_folder_outside_the_wizard_is_refused(tmp_path, folder):
+    table = {**TABLE, "folders": {"check_screening.py": folder}}
+    path = tmp_path / "agent_scripts.json"
+    path.write_text(json.dumps(table), encoding="utf-8")
+    with pytest.raises(ValueError, match="folder"):
+        agent_tool_guard.load_folders(path)
+
+
+@pytest.mark.parametrize(
+    "continued",
+    [
+        '--blueprint "{s}/x\\\n/use_case.blueprint.json"',
+        "--blueprint '{s}/use_case.blueprint.json\\\n'",
+        "--blueprint {s}/..\\\n/use_case.blueprint.json",
+        "--blueprint \\\r\n{s}/use_case.blueprint.json",
+    ],
+)
+def test_a_continued_line_is_read_only_where_it_separates_words(guard, continued) -> None:
+    """Joined any other way, the guard would check another path than bash opens."""
+    command = "python scripts/validate_blueprint.py " + continued.format(s=guard.output.as_posix())
+    assert guard.check("Bash", {"command": command})
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        ".git/hooks/pre-commit",
+        ".git/config",
+        ".vscode/tasks.json",
+        ".claude/settings.json",
+        ".venv/lib/site-packages/x.pth",
+        "poc/.git",
+        "poc/.GIT",
+    ],
+)
+def test_nothing_is_written_in_a_hidden_folder_of_the_output_folder(guard, where) -> None:
+    """Programs load settings, hooks or code from these; the wizard writes none."""
+    reason = guard.check("Write", {"file_path": (guard.session / where).as_posix()})
+    assert reason and "Nothing is written in" in reason
+
+
+@pytest.mark.parametrize("where", ["poc/.env.example", "poc/run_poc.py", "use_case.blueprint.json"])
+def test_hidden_files_and_ordinary_folders_of_the_output_folder_are_written(guard, where):
+    assert guard.check("Write", {"file_path": (guard.session / where).as_posix()}) is None
+
+
+def test_a_hidden_folder_above_the_output_folder_does_not_count(tmp_path) -> None:
+    """The demo keeps its sessions in .wizard_workspaces."""
+    out = tmp_path / ".wizard_workspaces" / "s1"
+    out.mkdir(parents=True)
+    g = agent_tool_guard.ToolGuard(tmp_path / "wizard", out, scripts={})
+    assert g.check("Write", {"file_path": (out / "poc" / "run_poc.py").as_posix()}) is None
+
+
+@pytest.mark.parametrize("folder", [".git", ".vscode/x", "poc/.claude"])
+def test_a_script_does_not_write_into_a_hidden_folder_of_the_output_folder(guard, folder):
+    s = guard.session.as_posix()
+    command = (
+        f"python scripts/scaffold_poc.py --blueprint {s}/use_case.blueprint.json "
+        f"--output-dir {s}/{folder}"
+    )
+    reason = guard.check("Bash", {"command": command})
+    assert reason and "Nothing is written in" in reason
+
+
+def test_a_link_with_a_hidden_name_counts_by_its_name(guard):
+    """A link named .vscode loads as .vscode, wherever it leads in the output folder."""
+    plain = guard.session / "vs"
+    plain.mkdir()
+    _link_or_skip(guard.session / ".vscode", plain)
+    s = guard.session.as_posix()
+    reason = guard.check("Write", {"file_path": f"{s}/.vscode/tasks.json"})
+    assert reason and "Nothing is written in .vscode" in reason
+    command = (
+        f"python scripts/scaffold_poc.py --blueprint {s}/use_case.blueprint.json "
+        f"--output-dir {s}/.vscode"
+    )
+    reason = guard.check("Bash", {"command": command})
+    assert reason and "Nothing is written in .vscode" in reason
+    # The folder it links to holds what loads as .vscode.
+    reason = guard.check("Write", {"file_path": f"{s}/vs/tasks.json"})
+    assert reason and "Nothing is written in .vscode" in reason
+    assert guard.check("Write", {"file_path": f"{s}/poc/tasks.json"}) is None
+
+
+@pytest.mark.parametrize("where", ["app/node_modules/pkg/index.js", "lib/site-packages/x.pth"])
+def test_nothing_is_written_in_a_package_folder_of_the_output_folder(guard, where) -> None:
+    reason = guard.check("Write", {"file_path": (guard.session / where).as_posix()})
+    assert reason and "Nothing is written in" in reason
+
+
+def test_nothing_is_written_in_a_python_environment_of_the_output_folder(guard) -> None:
+    """The PoC's environment, made without a dot, loads code from its own folders."""
+    env = guard.session / "venv"
+    env.mkdir()
+    (env / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    reason = guard.check("Write", {"file_path": (env / "Lib" / "x.pth").as_posix()})
+    assert reason and "Nothing is written in venv" in reason
+
+
+def test_a_blueprint_with_a_hidden_name_can_be_validated(guard) -> None:
+    bp = _blueprint(guard.session / ".blueprint.json").as_posix()
+    assert (
+        guard.check("Bash", {"command": f"python scripts/validate_blueprint.py --blueprint {bp}"})
+        is None
+    )
+
+
+def test_a_blueprint_in_a_hidden_folder_is_read_but_not_written_next_to(guard) -> None:
+    """Where a script writes is judged, not a blueprint it only reads."""
+    kept = guard.session / ".history"
+    kept.mkdir()
+    bp = _blueprint(kept / "use_case.blueprint.json").as_posix()
+    s = guard.session.as_posix()
+    validate = f"python scripts/validate_blueprint.py --blueprint {bp}"
+    assert guard.check("Bash", {"command": validate}) is None
+    scaffold = f"python scripts/scaffold_poc.py --blueprint {bp} --output-dir {s}"
+    assert guard.check("Bash", {"command": scaffold}) is None
+    # Without --output-dir the scaffolder writes next to the blueprint.
+    reason = guard.check("Bash", {"command": f"python scripts/scaffold_poc.py --blueprint {bp}"})
+    assert reason and "Nothing is written in .history" in reason
+
+
+def test_a_hidden_name_that_links_to_a_file_keeps_the_file_writable(guard) -> None:
+    """Only a folder link loads a folder; .env.example linked to a template is a file."""
+    template = guard.session / "poc" / "env.tmpl"
+    template.write_text("")
+    try:
+        (guard.session / "poc" / ".env.example").symlink_to(template)
+    except OSError:
+        pytest.skip("no symlink privilege")
+    assert guard.check("Write", {"file_path": template.as_posix()}) is None
+    assert (
+        guard.check("Edit", {"file_path": (guard.session / "poc" / ".env.example").as_posix()})
+        is None
+    )

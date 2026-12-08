@@ -17,6 +17,7 @@ alerts and nothing is configured by hand.
 | Monitoring | Service health | Prometheus | Requests per second, failed request share, p50/p95 latency, error logs, log volume by event class, active alerts, collector throughput and delivery failures. Filter by service. |
 | Monitoring | Wizard operations | Prometheus | Solution Wizard API: live agents and sandbox runs against their limits, refusals by code, turn outcomes and length, agent failures by kind, sandbox runs by phase, sessions volume and database size, sessions overdue for removal, deletions, requests for other users' sessions, busiest owners, active alerts. |
 | Monitoring | Hackathon live | Prometheus | Event view: active sessions, capacity, refusals, first-reply time, progress (sessions started, requirements and solution approved, successful PoC runs, PoC approved, documented), components in approved solutions, spend this month of the cap and spend today (since midnight; the dashboard runs on Helsinki time). Filter by environment. |
+| Monitoring | Toolkit modules | Prometheus | Runs of the GAIK toolkit's software modules, from the spans that come in by the toolkit's own way in (service `gaik-toolkit`): runs, failed runs and model calls by module in the time range and per hour, and the average run length. Model calls of a component used by itself show as "outside a module". Filter by environment. |
 | Security (own organisation) | Audit trail | Postgres (read-only role) | Denied and failed events over time, events by name and outcome, latest events with pseudonymised actor and masked address. |
 
 Dashboards are read-only in the UI (`allowUiUpdates: false`); changes go through the JSON files.
@@ -33,6 +34,7 @@ by the WP5 instrumentation side on top of the same Grafana and datasources.
 | CollectorDown | critical | Collector not reachable (or never scraped) for 2 min |
 | EventDeliveryBacklog | warning | Records queue up because storage does not accept them, for 2 min |
 | EventDeliveryFailing | critical | Records dropped after retries ran out |
+| TraceDeliveryFailing | warning | Spans for MLflow dropped after retries ran out, for 2 min; names the application's exporter |
 | AIOpsTestAlert | info | Only when fired on purpose with `send-test-alert.sh` (see [Test alert](#test-alert)) |
 
 ### Solution Wizard API
@@ -137,7 +139,7 @@ deploy/k8s/stack/overlays/rahti/send-test-alert.sh fire
 Look for it in Alertmanager (http://127.0.0.1:9093 through the port-forward) and in the "Active
 alerts" panels on https://grafana-gaik-aiops.2.rahtiapp.fi, then send `clear` the same way and
 see it leave both. The collector's OTLP Route works too (`OTLP_ENDPOINT=https://otlp-gaik-aiops.2.rahtiapp.fi`
-with `OTLP_TOKEN`, see `deploy/k8s/stack/overlays/rahti/README.md`). Leave `ENVIRONMENT` unset there:
+with `OTLP_TOKEN`; the maintainers' Rahti deployment guide says how). Leave `ENVIRONMENT` unset there:
 a new environment name shows up in the dashboards' Environment picker. The service name `aiops-test-alert` shows up in
 Service health's service picker for as long as the dashboard's time range covers the test. The Hackathon live dashboard
 shows the alert too, so do not fire it while that dashboard is on screen at an event.

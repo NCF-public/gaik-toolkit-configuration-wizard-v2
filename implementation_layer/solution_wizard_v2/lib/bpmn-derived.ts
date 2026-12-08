@@ -4,6 +4,7 @@ import {
   exceptionOf,
   stepIdOf,
   type BpmnMapping,
+  type DoneWork,
   type StepRef,
 } from "@/lib/bpmn-canvas-ops";
 import type { ChatReference } from "@/lib/chat-events";
@@ -40,6 +41,55 @@ export function isDerivedElement(elementId: string, mapping: BpmnMapping, steps:
     !exceptionOf(elementId, mapping) &&
     !dataObjectOf(elementId, mapping)
   );
+}
+
+/** Normal finishing tasks and work already completed at the chosen anchor. */
+export type EndLeadsTo = { report: boolean; delivery: boolean; ownReport?: DoneWork; ownDelivery?: DoneWork };
+
+/**
+ * Read the normal finishing tasks and any report or delivery already covered
+ * by explicit steps at the anchor. An explicit stop does not enter new tasks.
+ */
+export function endLeadsTo(
+  mapping: BpmnMapping,
+  anchor?: { after: string } | { decision: { id: string } },
+  steps: StepRef[] = [],
+): EndLeadsTo {
+  const kinds = new Set(Object.values(mapping).map((entry) => entry?.kind));
+  const leads: EndLeadsTo = { report: kinds.has("pdf_generation"), delivery: kinds.has("send_task") };
+  if (!anchor) return leads;
+  const elementId = Object.keys(mapping).find((id) =>
+    "after" in anchor ? stepIdOf(id, mapping, steps) === anchor.after : mapping[id]?.decision?.id === anchor.decision.id,
+  );
+  const entry = elementId && mapping[elementId];
+  if (entry && entry.done_report) leads.ownReport = entry.done_report;
+  if (entry && entry.done_delivery) leads.ownDelivery = entry.done_delivery;
+  return leads;
+}
+
+export type EndChoiceTexts = Pick<
+  Dict,
+  | "bpmnDecisionEnd"
+  | "bpmnDecisionStopNote"
+  | "bpmnDecisionEndReportComplete"
+  | "bpmnDecisionEndDeliveryComplete"
+>;
+
+/** An explicit end stops the case, rather than entering the finishing steps. */
+export function endChoiceLabel(_leads: EndLeadsTo, t: EndChoiceTexts): string {
+  return t.bpmnDecisionEnd;
+}
+
+/** Describe the stop and any finishing work already performed before it. */
+export function endChoiceNote(leads: EndLeadsTo, t: EndChoiceTexts): string | null {
+  const notes: string[] = [t.bpmnDecisionStopNote];
+  if (leads.ownReport === "complete") {
+    notes.push(t.bpmnDecisionEndReportComplete);
+  }
+  if (leads.ownDelivery === "complete") {
+    notes.push(t.bpmnDecisionEndDeliveryComplete);
+  }
+  return notes.join(" ");
 }
 
 /** Why the box of mapping kind `kind` is drawn; the general text for any other kind. */

@@ -1,9 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
-import { DEV_USERS, loginAsDev } from "./helpers/auth";
+import { DEV_USERS, loginAsDev, openAccountMenu } from "./helpers/auth";
+import { setMockSessionStep } from "./helpers/dev-step";
 import { resetMockSessions } from "./helpers/mock";
 import { hydrated } from "./helpers/session";
+import { setChatOpen } from "./helpers/workspace";
 import { PACE_SENTENCES } from "../lib/chat-background";
 import { CHAT_SEND_EVENT } from "../lib/chat-events";
+import { RECORDING_NOTICE_VERSION } from "../lib/recording-notice";
 
 /**
  * The recording question: a session's chat asks, above its message field,
@@ -50,6 +53,16 @@ function answerPosts(page: Page): () => string[] {
     given.push((request.postDataJSON() as { answer: string }).answer);
   });
   return () => given;
+}
+
+/** The wording versions the page posts with its answers, in order. */
+function noticePosts(page: Page): () => unknown[] {
+  const named: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "POST" || !/\/api\/sessions\/[^/]+\/recording$/.test(request.url())) return;
+    named.push((request.postDataJSON() as { notice?: unknown }).notice);
+  });
+  return () => named;
 }
 
 /** A session started from the start view, on its page, the question unanswered. */
@@ -162,8 +175,14 @@ for (const [name, viewport] of [
       await expect(bubbles(page)).toHaveCount(1);
       // The chat's own start view (its heading, its examples) is not what is shown.
       await expect(page.getByTestId("chat-start")).toHaveCount(0);
-      await expect(question(page)).toContainText("Saako tämän session käyttötiedot tallentaa?");
-      await expect(question(page)).toContainText("tekstiä ei tallenneta");
+      await expect(question(page)).toContainText("Saako tämän session tiedot ja viestit tallentaa?");
+      // The question says what allowing stores: the text of messages and replies too.
+      await expect(question(page)).toContainText("sekä viestiesi ja wizardin vastausten teksti");
+      // The rest is in the privacy notice, opened beside the page so the question stays.
+      const notice = page.getByTestId("recording-notice-link");
+      await expect(notice).toHaveText("Tietosuojaseloste");
+      await expect(notice).toHaveAttribute("href", "/privacy");
+      await expect(notice).toHaveAttribute("target", "_blank");
       // What is kept with either answer, and that the answer is final.
       await expect(question(page)).toContainText("kerätään kaikista sessioista ilman sessiotunnusta");
       await expect(question(page)).toContainText("Vastausta ei voi muuttaa myöhemmin.");
@@ -209,6 +228,7 @@ for (const [name, viewport] of [
       test(`the answer ${answer} is given once, and then the first message goes out once`, async ({ page }) => {
         const sent = await chatPosts(page);
         const given = answerPosts(page);
+        const notices = noticePosts(page);
         await startUnanswered(page);
 
         // A double press is one answer.
@@ -217,6 +237,9 @@ for (const [name, viewport] of [
         await expect(question(page)).toHaveCount(0);
         await expect.poll(sent).toEqual([asFirst(TEXT)]);
         expect(given()).toEqual([answer]);
+        // With the version of the wording that was on the page: the one that names the text.
+        expect(notices()).toEqual([RECORDING_NOTICE_VERSION]);
+        expect(RECORDING_NOTICE_VERSION).toBe(2);
         await expect(bubbles(page)).toHaveCount(1);
         await expect(field(page)).not.toHaveAttribute("readonly", "");
         await expect(field(page)).not.toHaveAttribute("placeholder", "Vastaa ensin yllä olevaan kysymykseen");
@@ -301,7 +324,7 @@ for (const [name, viewport] of [
       await decline(other).click();
       await expect(question(other)).toHaveCount(0);
       await expect(other.getByTestId("recording-in-force")).toHaveText(
-        "Tähän sessioon on jo vastattu: käyttötiedot tallennetaan. Vastausta ei voi muuttaa.",
+        "Tähän sessioon on jo vastattu: tiedot ja viestien teksti tallennetaan. Vastausta ei voi muuttaa.",
       );
       await expect(field(other)).not.toHaveAttribute("readonly", "");
       expect(await other.evaluate(() => document.scrollingElement!.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
@@ -323,7 +346,7 @@ for (const [name, viewport] of [
       await allow(other).click();
 
       await expect(other.getByTestId("recording-in-force")).toHaveText(
-        "Tähän sessioon on jo vastattu: käyttötietoja ei tallenneta. Vastausta ei voi muuttaa.",
+        "Tähän sessioon on jo vastattu: tietoja ja viestejä ei tallenneta. Vastausta ei voi muuttaa.",
       );
       await other.close();
     });
@@ -380,11 +403,182 @@ for (const [name, viewport] of [
       await hydrated(page);
 
       await expectQuestionAboveField(page);
-      await expect(question(page)).toContainText("May this session's usage data be stored?");
-      await expect(question(page)).toContainText("is not stored");
+      await expect(question(page)).toContainText("May this session's data and messages be stored?");
+      await expect(question(page)).toContainText("so is the text of your messages and the wizard's replies");
       await expect(question(page)).toContainText("The answer cannot be changed later.");
       await expect(question(page).getByRole("button")).toHaveText(["Do not store", "Store it"]);
       await expect(field(page)).toHaveAttribute("placeholder", "Answer the question above first");
     });
   });
 }
+
+test.describe("the recording question in a chat beside the workspace", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test.beforeEach(async ({ page, request }) => {
+    await resetMockSessions(request);
+    await loginAsDev(page, DEV_USERS.secondary);
+    await hydrated(page);
+  });
+
+  test("an answer stays given when the chat is folded and opened again", async ({ page, request, baseURL }) => {
+    const given = answerPosts(page);
+    const sid = await startUnanswered(page);
+    // An older session: past the schema, where the chat is beside the workspace and
+    // can be folded, and with no message waiting whose reply would read the page again.
+    await setMockSessionStep(request, baseURL as string, sid, 8);
+    await page.evaluate(() => window.sessionStorage.clear());
+    await page.reload();
+    await hydrated(page);
+    await setChatOpen(page, true);
+    await expect(question(page)).toBeVisible();
+
+    await decline(page).click();
+    await expect(question(page)).toHaveCount(0);
+    await setChatOpen(page, false);
+    await setChatOpen(page, true);
+
+    await expect(field(page)).toBeVisible();
+    await expect(question(page)).toHaveCount(0);
+    await expect(field(page)).not.toHaveAttribute("readonly", "");
+    expect(given()).toEqual(["not_stored"]);
+  });
+
+  test("a page that stops asking, answered in another tab, opens the field", async ({ page }) => {
+    const sid = await startUnanswered(page);
+    const other = await page.context().newPage();
+    await other.goto(`/sessions/${sid}`);
+    await hydrated(other);
+    await expect(question(other)).toBeVisible();
+
+    await decline(page).click();
+    await expect(question(page)).toHaveCount(0);
+    // The other tab's page is read again, in the same document.
+    await (await openAccountMenu(other)).locator('button[name="locale"][value="en"]').click();
+
+    await expect(question(other)).toHaveCount(0);
+    await expect(field(other)).not.toHaveAttribute("readonly", "");
+    await other.close();
+  });
+
+  test("a first message that waited until another tab answered goes out once, also after a refused turn and a reload", async ({
+    page,
+  }) => {
+    const sent: string[] = [];
+    await page.route("**/api/sessions/*/chat", (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      sent.push((route.request().postDataJSON() as { message: string }).message);
+      return route.fulfill({ status: 409, contentType: "application/json", body: '{"error":"agent_busy"}' });
+    });
+    const sid = await startUnanswered(page);
+    const other = await page.context().newPage();
+    await other.goto(`/sessions/${sid}`);
+    await hydrated(other);
+    await decline(other).click();
+    await expect(question(other)).toHaveCount(0);
+    await other.close();
+
+    await (await openAccountMenu(page)).locator('button[name="locale"][value="en"]').click();
+    await expect(question(page)).toHaveCount(0);
+    await expect.poll(() => sent.length).toBe(1);
+    // Refused: the words are back in the field.
+    await expect(field(page)).toHaveValue(TEXT);
+
+    await page.reload();
+    await hydrated(page);
+    await expect(field(page)).toHaveValue(TEXT);
+    await page.waitForTimeout(500);
+    expect(sent.length).toBe(1);
+  });
+
+  test("a first message that waited while the conversation began in another tab is left in the field", async ({
+    page,
+  }) => {
+    const sent = await chatPosts(page);
+    const sid = await startUnanswered(page);
+    const other = await page.context().newPage();
+    await other.goto(`/sessions/${sid}`);
+    await hydrated(other);
+    await decline(other).click();
+    await field(other).fill("Aloitetaan laskuista.");
+    const reply = other.waitForResponse((r) => /\/chat$/.test(r.url()) && r.request().method() === "POST");
+    await field(other).press("Enter");
+    // The conversation is stored once its reply is whole.
+    await (await reply).finished();
+    await other.close();
+
+    await (await openAccountMenu(page)).locator('button[name="locale"][value="en"]').click();
+    await expect(question(page)).toHaveCount(0);
+    await expect(field(page)).toHaveValue(TEXT);
+    await page.waitForTimeout(500);
+    expect(sent()).toEqual([]);
+  });
+
+  test("an answered question does not come back when the session is left and the browser's Back returns to it", async ({
+    page,
+  }) => {
+    const given = answerPosts(page);
+    await startUnanswered(page);
+    // No first message: no reply follows the answer to read the page again.
+    await page.evaluate(() => window.sessionStorage.clear());
+    await page.reload();
+    await hydrated(page);
+    await decline(page).click();
+    await expect(question(page)).toHaveCount(0);
+
+    // Left by the sidebar (in the same document) and come back to by Back.
+    await page.getByTestId("new-session").click();
+    await expect(page.getByTestId("start-view")).toBeVisible();
+    await page.goBack();
+    await page.waitForURL(/\/sessions\/[^/]+$/);
+    await expect(field(page)).toBeVisible();
+
+    await page.waitForTimeout(500);
+    await expect(question(page)).toHaveCount(0);
+    await expect(field(page)).not.toHaveAttribute("readonly", "");
+    expect(given()).toEqual(["not_stored"]);
+  });
+
+  test("a first message held for the answer is not posted when the answer is given after another tab began the conversation", async ({
+    page,
+  }) => {
+    // This tab's posts reach the server, which knows the conversation: a
+    // stubbed reply would hide the check. Those it took are counted.
+    const taken: string[] = [];
+    page.on("response", (res) => {
+      if (res.request().method() === "POST" && /\/api\/sessions\/[^/]+\/chat$/.test(res.url()) && res.ok()) {
+        taken.push((res.request().postDataJSON() as { message: string }).message);
+      }
+    });
+    const sid = await startUnanswered(page);
+    const other = await page.context().newPage();
+    await other.goto(`/sessions/${sid}`);
+    await hydrated(other);
+    await decline(other).click();
+    await field(other).fill("Aloitetaan laskuista.");
+    const reply = other.waitForResponse((r) => /\/chat$/.test(r.url()) && r.request().method() === "POST");
+    await field(other).press("Enter");
+    // The conversation is stored once its reply is whole.
+    await (await reply).finished();
+    await other.close();
+
+    // This tab has not read the page again: it still asks, and its answer is
+    // the one that stands.
+    const refused = page.waitForResponse((r) => /\/chat$/.test(r.url()) && r.request().method() === "POST");
+    await decline(page).click();
+
+    expect((await refused).status()).toBe(409);
+    await expect(question(page)).toHaveCount(0);
+    await expect(field(page)).toHaveValue(TEXT);
+    // The conversation is the other tab's, with nothing of this one in it.
+    await expect(page.getByTestId("chat-message").filter({ hasText: "Aloitetaan laskuista." })).toHaveCount(1);
+    await expect(bubbles(page)).toHaveCount(0);
+    expect(taken).toEqual([]);
+    // Nothing of it is left to go out after a reload either.
+    await page.reload();
+    await hydrated(page);
+    await page.waitForTimeout(500);
+    expect(taken).toEqual([]);
+    await expect(bubbles(page)).toHaveCount(0);
+  });
+});

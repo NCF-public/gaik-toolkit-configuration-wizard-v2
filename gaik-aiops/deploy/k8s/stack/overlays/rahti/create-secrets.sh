@@ -44,6 +44,15 @@ printf '  admin-password: "%s"\n' "$(rand)" | create aiops-grafana
 # project gets the same value in a Secret of its own (README.md, "The wizard's way in").
 printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-ingress
 
+# The wizard API's own token, for its own way in (port 4321): what arrives with it is the wizard API's,
+# whatever name the data carries, so no other producer gets this value (README.md, "The wizard API's
+# own way in").
+printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-wizard-api
+
+# The toolkit's token, for its own way in (port 4322): handed to the people who run GAIK toolkit
+# modules against this stack, and to nobody's deployment. It lets in traces only.
+printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-toolkit
+
 # Sign-in for people goes through the GAIK Keycloak: its deploy.sh add-client makes the Secrets
 # aiops-grafana-signin and aiops-mlflow-signin here (README.md, Signing in).
 for s in aiops-grafana-signin aiops-mlflow-signin; do

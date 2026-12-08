@@ -2,7 +2,8 @@
 
 Each test reads what was recorded through an in-memory exporter: the span's
 name, its numbers and statuses, and that nothing the user or the agent wrote
-ended up in it.
+ended up in it, except a chat turn's message and reply where the deployment
+and the session's user allow it.
 """
 
 import asyncio
@@ -154,6 +155,75 @@ def test_the_traces_endpoint_alone_sets_up_an_exporter_with_a_short_timeout(
     assert _Exporter.made == [expected]  # with the env timeout, the exporter reads it itself
     assert installed == [telemetry._provider]
     telemetry.shutdown()
+
+
+def test_the_exporter_keeps_its_headers_and_the_environment_loses_them(monkeypatch):
+    # The agent's subprocess inherits this environment where it has no container of its own.
+    import os
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from opentelemetry.exporter.otlp.proto.http import trace_exporter
+
+    received = []
+
+    class _Collector(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(self.headers.get("Authorization"))
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Collector)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    made = []
+
+    class _Recording(trace_exporter.OTLPSpanExporter):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setenv(
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", f"http://127.0.0.1:{server.server_port}/v1/traces"
+    )
+    for name in telemetry.HEADER_ENV:
+        monkeypatch.setenv(name, "Authorization=Bearer%20a-test-value")
+    monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", _Recording)
+    monkeypatch.setattr(telemetry.trace, "set_tracer_provider", lambda provider: None)
+    monkeypatch.setattr(telemetry, "_provider", None)
+
+    try:
+        telemetry.setup()
+
+        assert not [name for name in telemetry.HEADER_ENV if name in os.environ]
+        assert not [name for name in telemetry.HEADER_ENV if name in agent_service._agent_env()]
+        # The exporter read the header when it was built, and still sends it.
+        [exporter] = made
+        sender = TracerProvider()
+        sender.add_span_processor(SimpleSpanProcessor(exporter))
+        sender.get_tracer("test").start_span("after setup").end()
+        assert received == ["Bearer a-test-value"]
+    finally:
+        telemetry.shutdown()
+        server.shutdown()
+
+
+def test_without_an_endpoint_the_headers_leave_the_environment_too(monkeypatch):
+    import os
+
+    for variable in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer%20a-test-value")
+    monkeypatch.setattr(telemetry, "_provider", None)
+
+    telemetry.setup()
+
+    assert telemetry._provider is None
+    assert "OTEL_EXPORTER_OTLP_HEADERS" not in os.environ
 
 
 def test_a_turns_model_usage_becomes_a_chat_span_under_the_turn(spans):
@@ -572,10 +642,459 @@ def test_a_chat_message_is_one_turn_span_with_its_usage_and_no_text(client, monk
     assert chat.attributes["gaik.cost.usd"] == pytest.approx(0.032)
     for span in (setup, chat):
         assert span.parent.span_id == turn.context.span_id
-    for span in (turn, setup, chat):
+    # This session answered the notice that said text is not stored, and the
+    # deployment has not switched text on either.
+    for span in (root, turn, setup, chat):
         assert "Salainen" not in _all_values(span)
         assert "vastaukseni" not in _all_values(span)
         assert email not in _all_values(span)
+        assert "mlflow.spanInputs" not in span.attributes
+        assert "mlflow.spanOutputs" not in span.attributes
+
+
+def _fake_reply(monkeypatch, reply: str = "Tässä on vastaukseni.") -> None:
+    """An agent that answers ``reply`` to any message, with one setup and one turn query."""
+
+    async def fake_get_or_create_session(session_id, output_dir, locale=None, **kwargs):
+        return {"lock": asyncio.Lock(), "turn_results": [("setup", _result(total_cost_usd=0.01))]}
+
+    async def fake_stream_turn_for(agent, message, parts):
+        agent["turn_results"].append(("turn", _result()))
+        parts.append(reply)
+        yield agent_service.sse({"delta": reply})
+        yield agent_service.sse({"done": True})
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", fake_get_or_create_session)
+    monkeypatch.setattr(agent_service, "stream_turn_for", fake_stream_turn_for)
+
+
+def _chat(client, user: str, message: str, **session) -> str:
+    """Create a session for ``user`` and send it one chat message; the session's id."""
+    headers = {"X-Wizard-User-Id": user}
+    created = client.post(
+        "/sessions", json={"user_id": user, "title": "T", **session}, headers=headers
+    )
+    assert created.status_code == 201
+    sid = created.json()["id"]
+    sent = client.post(f"/sessions/{sid}/chat", json={"message": message}, headers=headers)
+    assert sent.status_code == 200
+    return sid
+
+
+@requires_postgres
+def test_a_turn_records_its_message_and_reply_for_a_session_that_allowed_the_text(
+    client, monkeypatch, spans
+):
+    import json
+
+    _fake_reply(monkeypatch)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    email = "matti.meikalainen@example.com"
+
+    _chat(
+        client,
+        email,
+        "Salainen liiketoimintaongelma",
+        aiops_recording="stored",
+        aiops_notice_version=2,
+    )
+
+    (turn,) = spans("wizard.turn")
+    # On the request's own span too: MLflow reads a trace's request and response there.
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    for span in (turn, root):
+        # What the user wrote, without the gate context the agent is sent with it.
+        assert json.loads(span.attributes["mlflow.spanInputs"]) == {
+            "messages": [{"role": "user", "content": "Salainen liiketoimintaongelma"}]
+        }
+        assert json.loads(span.attributes["mlflow.spanOutputs"]) == {
+            "messages": [{"role": "assistant", "content": "Tässä on vastaukseni."}]
+        }
+        assert "gaik.content.message.truncated" not in span.attributes
+        assert "gaik.content.reply.truncated" not in span.attributes
+        assert email not in _all_values(span)
+    # The model-usage spans stay numbers only.
+    for chat in spans(f"chat {agent_service._model()}"):
+        assert "Salainen" not in _all_values(chat)
+        assert "vastaukseni" not in _all_values(chat)
+        assert "mlflow.spanInputs" not in chat.attributes
+
+
+# The web app starts a session's first message with lines of its own, such as this one.
+START_LINE = "Tahti: nopea. Kysy vain se, mitä et voi kohtuudella olettaa."
+WRITTEN = "Tarvitsen apua laskujen käsittelyyn"
+
+
+def _first_chat_with_text_allowed(client, monkeypatch, body: dict) -> tuple[str, list[str]]:
+    """Send ``body`` as the first chat message of a session that allows its text.
+
+    The session's id, and the messages the agent was given.
+    """
+    given: list[str] = []
+
+    async def fake_get_or_create_session(session_id, output_dir, locale=None, **kwargs):
+        return {"lock": asyncio.Lock(), "turn_results": []}
+
+    async def fake_stream_turn_for(agent, message, parts):
+        given.append(message)
+        agent["turn_results"].append(("turn", _result()))
+        parts.append("Tässä on vastaukseni.")
+        yield agent_service.sse({"delta": "Tässä on vastaukseni."})
+        yield agent_service.sse({"done": True})
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", fake_get_or_create_session)
+    monkeypatch.setattr(agent_service, "stream_turn_for", fake_stream_turn_for)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    headers = {"X-Wizard-User-Id": "writer"}
+    created = client.post(
+        "/sessions",
+        json={
+            "user_id": "writer",
+            "title": "T",
+            "aiops_recording": "stored",
+            "aiops_notice_version": 2,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201
+    sid = created.json()["id"]
+    sent = client.post(f"/sessions/{sid}/chat", json=body, headers=headers)
+    assert sent.status_code == 200
+    return sid, given
+
+
+def _recorded_message(span) -> str:
+    import json
+
+    return json.loads(span.attributes["mlflow.spanInputs"])["messages"][0]["content"]
+
+
+@requires_postgres
+def test_a_first_message_is_recorded_without_the_lines_the_web_app_put_before_it(
+    client, monkeypatch, spans
+):
+    message = f"{START_LINE}\n{WRITTEN}"
+
+    sid, given = _first_chat_with_text_allowed(
+        client, monkeypatch, {"message": message, "written": WRITTEN}
+    )
+
+    (turn,) = spans("wizard.turn")
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    for span in (turn, root):
+        assert _recorded_message(span) == WRITTEN
+        assert "gaik.content.message.truncated" not in span.attributes
+    # The web app's line is on no span at all.
+    assert not [s.name for s in _EXPORTER.get_finished_spans() if "Tahti" in _all_values(s)]
+    # The agent still gets the whole message, and the transcript keeps what it kept before.
+    assert message in given[0]
+    detail = client.get(f"/sessions/{sid}", headers={"X-Wizard-User-Id": "writer"}).json()
+    assert detail["messages"][0]["content"] == message
+
+
+@requires_postgres
+@pytest.mark.parametrize(
+    "written",
+    [
+        None,  # a caller that names none: the whole message, as before
+        "Jotain, mitä ei lähetetty",  # words that were not sent
+        "Tarvitsen apua",  # a part of the message that is not its end
+        " ",  # nothing
+    ],
+)
+def test_what_is_named_as_written_is_recorded_only_when_the_message_ends_with_it(
+    client, monkeypatch, spans, written
+):
+    message = f"{START_LINE}\n{WRITTEN} "
+    body = {"message": message} if written is None else {"message": message, "written": written}
+
+    _first_chat_with_text_allowed(client, monkeypatch, body)
+
+    (turn,) = spans("wizard.turn")
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    for span in (turn, root):
+        assert _recorded_message(span) == message
+
+
+@requires_postgres
+@pytest.mark.parametrize(
+    ("switch", "notice"),
+    [
+        ("1", 1),  # the user answered the notice that said text is not stored
+        (None, 2),  # the deployment has not switched text on
+    ],
+)
+def test_a_stored_turn_keeps_its_text_out_without_the_switch_or_the_notice_that_names_it(
+    client, monkeypatch, spans, switch, notice
+):
+    _fake_reply(monkeypatch)
+    if switch is None:
+        monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    else:
+        monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", switch)
+
+    sid = _chat(
+        client,
+        "text-user",
+        "Salainen liiketoimintaongelma",
+        aiops_recording="stored",
+        aiops_notice_version=notice,
+    )
+
+    # The turn is recorded as before, with its numbers and without its text.
+    (turn,) = spans("wizard.turn")
+    assert turn.attributes["gaik.session.id"] == sid
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    for span in (turn, root, *spans(f"chat {agent_service._model()}")):
+        assert "Salainen" not in _all_values(span)
+        assert "vastaukseni" not in _all_values(span)
+        assert "mlflow.spanInputs" not in span.attributes
+        assert "mlflow.spanOutputs" not in span.attributes
+
+
+@requires_postgres
+def test_a_turn_with_a_reply_longer_than_the_limit_says_the_reply_was_cut(
+    client, monkeypatch, spans
+):
+    import json
+
+    limit = telemetry.TEXT_MAX_CHARS
+    _fake_reply(monkeypatch, reply="v" * (limit + 5))
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+
+    _chat(client, "text-user", "Lyhyt kysymys", aiops_recording="stored", aiops_notice_version=2)
+
+    (turn,) = spans("wizard.turn")
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    for span in (turn, root):
+        (answered,) = json.loads(span.attributes["mlflow.spanOutputs"])["messages"]
+        assert answered["content"] == "v" * limit
+        assert span.attributes["gaik.content.reply.truncated"] is True
+        # The message was whole, and is not said to be cut.
+        assert "gaik.content.message.truncated" not in span.attributes
+
+
+@requires_postgres
+def test_a_chat_request_that_names_no_user_records_no_text(client, monkeypatch, spans):
+    # The service token alone (the header is optional until a deployment requires
+    # it): nobody checked whose request this is, and its span names no session.
+    _fake_reply(monkeypatch)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.delenv("WIZARD_REQUIRE_USER_HEADER", raising=False)
+    created = client.post(
+        "/sessions",
+        json={
+            "user_id": "text-user",
+            "title": "T",
+            "aiops_recording": "stored",
+            "aiops_notice_version": 2,
+        },
+        headers={"X-Wizard-User-Id": "text-user"},
+    )
+
+    sent = client.post(
+        f"/sessions/{created.json()['id']}/chat", json={"message": "Salainen liiketoimintaongelma"}
+    )
+
+    assert sent.status_code == 200
+    (turn,) = spans("wizard.turn")
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert "gaik.session.id" not in root.attributes
+    for span in (turn, root):
+        assert "Salainen" not in _all_values(span)
+        assert "vastaukseni" not in _all_values(span)
+        assert "mlflow.spanInputs" not in span.attributes
+        assert "mlflow.spanOutputs" not in span.attributes
+
+
+@requires_postgres
+def test_the_recorded_reply_is_the_one_the_transcript_keeps_with_its_stopped_note(
+    client, monkeypatch, spans
+):
+    import json
+
+    async def fake_get_or_create_session(session_id, output_dir, locale=None, **kwargs):
+        return {"lock": asyncio.Lock()}
+
+    async def stopped_stream(agent, message, parts):
+        parts.append("Aloitan työn")
+        yield agent_service.sse({"delta": "Aloitan työn"})
+        yield agent_service.sse({"stopped": True, "tool": None})
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", fake_get_or_create_session)
+    monkeypatch.setattr(agent_service, "stream_turn_for", stopped_stream)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    headers = {"X-Wizard-User-Id": "text-user"}
+    sid = client.post(
+        "/sessions",
+        json={
+            "user_id": "text-user",
+            "title": "T",
+            "aiops_recording": "stored",
+            "aiops_notice_version": 2,
+        },
+        headers={"X-Wizard-User-Id": "text-user"},
+    ).json()["id"]
+
+    client.post(
+        f"/sessions/{sid}/chat", json={"message": "Tee tämä", "locale": "fi"}, headers=headers
+    )
+
+    user, reply = client.get(f"/sessions/{sid}", headers=headers).json()["metadata"]["messages"]
+    assert reply["content"] == f"Aloitan työn\n\n{agent_service.stopped_note('fi')}"
+    (turn,) = spans("wizard.turn")
+    (said,) = json.loads(turn.attributes["mlflow.spanInputs"])["messages"]
+    (answered,) = json.loads(turn.attributes["mlflow.spanOutputs"])["messages"]
+    # The same two texts the user sees in the conversation, the server's note included.
+    assert said["content"] == user["content"] == "Tee tämä"
+    assert answered["content"] == reply["content"]
+
+
+@requires_postgres
+def test_a_session_answered_in_its_chat_under_the_first_notice_records_no_text(
+    client, monkeypatch, spans
+):
+    # A page that still showed "text is not stored" names no notice with its answer.
+    _fake_reply(monkeypatch)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    headers = {"X-Wizard-User-Id": "text-user"}
+    sid = client.post("/sessions", json={"user_id": "text-user", "title": "T"}).json()["id"]
+    client.post(f"/sessions/{sid}/recording", json={"aiops_recording": "stored"}, headers=headers)
+    # The same answer pressed again on a page with the new notice changes nothing.
+    client.post(
+        f"/sessions/{sid}/recording",
+        json={"aiops_recording": "stored", "notice_version": 2},
+        headers=headers,
+    )
+
+    client.post(f"/sessions/{sid}/chat", json={"message": "Kysymykseni"}, headers=headers)
+
+    (turn,) = spans("wizard.turn")
+    assert turn.attributes["gaik.session.id"] == sid
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    for span in (turn, root):
+        assert "Kysymykseni" not in _all_values(span)
+        assert "vastaukseni" not in _all_values(span)
+        assert "mlflow.spanInputs" not in span.attributes
+        assert "mlflow.spanOutputs" not in span.attributes
+
+
+@requires_postgres
+def test_a_reply_that_ends_after_the_client_left_is_on_the_turn_and_not_on_the_request(
+    client, monkeypatch, spans
+):
+    import json
+
+    from wizard_api.main import app
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    sid = client.post(
+        "/sessions",
+        json={
+            "user_id": "text-user",
+            "title": "T",
+            "aiops_recording": "stored",
+            "aiops_notice_version": 2,
+        },
+        headers={"X-Wizard-User-Id": "text-user"},
+    ).json()["id"]
+
+    async def scenario() -> None:
+        release = asyncio.Event()
+        left = asyncio.Event()
+
+        async def fake_get_or_create_session(session_id, output_dir, locale=None, **kwargs):
+            return {"lock": asyncio.Lock()}
+
+        async def slow_stream(agent, message, parts):
+            yield agent_service.sse({"delta": "Katson"})
+            await release.wait()
+            parts.append("Valmista tuli.")
+            yield agent_service.sse({"delta": "Valmista tuli."})
+            yield agent_service.sse({"done": True})
+
+        monkeypatch.setattr(agent_service, "get_or_create_session", fake_get_or_create_session)
+        monkeypatch.setattr(agent_service, "stream_turn_for", slow_stream)
+
+        body = json.dumps({"message": "Tee tämä"}).encode()
+        delivered: list[bool] = []
+
+        async def receive() -> dict:
+            if not delivered:
+                delivered.append(True)
+                return {"type": "http.request", "body": body, "more_body": False}
+            # The page is closed once the first words of the reply have arrived.
+            await left.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict) -> None:
+            if message["type"] == "http.response.body" and b"Katson" in message.get("body", b""):
+                left.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": f"/sessions/{sid}/chat",
+            "raw_path": f"/sessions/{sid}/chat".encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"testserver"),
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+                (b"x-wizard-user-id", b"text-user"),
+            ],
+            "client": ("testclient", 50000),
+            "server": ("testserver", 80),
+        }
+        await asyncio.wait_for(app(scope, receive, send), timeout=10)
+        # The request is over and its span has ended; the turn goes on without it.
+        assert left.is_set()
+        assert agent_service.running_turn(sid) is not None
+        release.set()
+        for _ in range(500):
+            if agent_service.running_turn(sid) is None:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the turn did not end")
+
+    asyncio.run(scenario())
+
+    (turn,) = spans("wizard.turn")
+    assert "Tee tämä" in turn.attributes["mlflow.spanInputs"]
+    assert "Valmista tuli." in turn.attributes["mlflow.spanOutputs"]
+    # The message was known while the request was open; the reply came too late for it.
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert "Tee tämä" in root.attributes["mlflow.spanInputs"]
+    assert "mlflow.spanOutputs" not in root.attributes
+    # And it went nowhere else: the turn's span is the only one with the reply.
+    with_reply = [s.name for s in _EXPORTER.get_finished_spans() if "Valmista" in _all_values(s)]
+    assert with_reply == ["wizard.turn"]
+
+
+@requires_postgres
+def test_a_session_answered_in_its_chat_records_text_by_the_notice_it_answered(
+    client, monkeypatch, spans
+):
+    # The web app's way: the session is made unasked and its chat asks.
+    _fake_reply(monkeypatch)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    headers = {"X-Wizard-User-Id": "text-user"}
+    sid = client.post("/sessions", json={"user_id": "text-user", "title": "T"}).json()["id"]
+    client.post(
+        f"/sessions/{sid}/recording",
+        json={"aiops_recording": "stored", "notice_version": 2},
+        headers=headers,
+    )
+
+    client.post(f"/sessions/{sid}/chat", json={"message": "Kysymykseni"}, headers=headers)
+
+    (turn,) = spans("wizard.turn")
+    assert "Kysymykseni" in turn.attributes["mlflow.spanInputs"]
+    assert "vastaukseni" in turn.attributes["mlflow.spanOutputs"]
 
 
 @requires_postgres
@@ -964,3 +1483,310 @@ def test_an_ended_span_is_not_named_an_agent(spans):
 
     (request,) = spans("request")
     assert "gaik.agent.model" not in request.attributes
+
+
+@pytest.mark.parametrize(
+    ("value", "on"), [(None, False), ("", False), ("0", False), ("true", False), ("1", True)]
+)
+def test_message_text_is_off_unless_the_deployment_switches_it_on(monkeypatch, value, on):
+    from wizard_api import config
+
+    if value is None:
+        monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    else:
+        monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", value)
+    assert config.trace_text_enabled() is on
+
+
+def test_a_message_and_a_reply_are_recorded_in_the_shape_mlflow_reads_as_a_conversation():
+    import json
+
+    said = telemetry.message_attributes('Hyvää päivää,\n"lasku" tänne')
+    answered = telemetry.reply_attributes("Selvä.")
+
+    assert json.loads(said["mlflow.spanInputs"]) == {
+        "messages": [{"role": "user", "content": 'Hyvää päivää,\n"lasku" tänne'}]
+    }
+    assert json.loads(answered["mlflow.spanOutputs"]) == {
+        "messages": [{"role": "assistant", "content": "Selvä."}]
+    }
+    # Letters are kept as written, so MLflow's preview reads as the text did.
+    assert "päivää" in said["mlflow.spanInputs"]
+    assert not [name for name in said | answered if "truncated" in name]
+
+
+def test_a_text_longer_than_the_limit_is_cut_and_said_to_be_cut():
+    import json
+
+    limit = telemetry.TEXT_MAX_CHARS
+
+    whole = telemetry.message_attributes("a" * limit)
+    cut = telemetry.message_attributes("a" * limit + "loppu")
+
+    assert "gaik.content.message.truncated" not in whole
+    assert cut["gaik.content.message.truncated"] is True
+    # Cut before encoding: what is recorded is still JSON, with the text's start.
+    assert json.loads(cut["mlflow.spanInputs"])["messages"][0]["content"] == "a" * limit
+
+
+def test_a_cut_message_and_a_cut_reply_are_told_apart():
+    long = "a" * (telemetry.TEXT_MAX_CHARS + 1)
+
+    # One span has both texts: a cut message must not say the reply was cut too.
+    turn = telemetry.message_attributes(long) | telemetry.reply_attributes("Lyhyt vastaus.")
+
+    assert turn["gaik.content.message.truncated"] is True
+    assert "gaik.content.reply.truncated" not in turn
+    assert telemetry.reply_attributes(long)["gaik.content.reply.truncated"] is True
+
+
+@pytest.mark.parametrize(
+    ("switch", "answer", "notice", "recorded"),
+    [
+        ("1", "stored", 2, True),
+        ("1", "stored", 1, False),  # answered the notice that said text is not stored
+        ("1", "not_stored", 2, False),
+        ("1", "not_asked", 2, False),
+        (None, "stored", 2, False),  # the deployment has not switched it on
+    ],
+)
+def test_text_is_recorded_only_with_the_switch_and_an_answer_to_the_notice_that_names_it(
+    monkeypatch, switch, answer, notice, recorded
+):
+    if switch is None:
+        monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    else:
+        monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", switch)
+    assert telemetry.text_recorded(answer, notice) is recorded
+
+
+def test_text_goes_on_the_requests_span_while_it_is_open_and_not_after(spans):
+    said = telemetry.message_attributes("Kysymys")
+    with telemetry.tracer.start_as_current_span("request") as span:
+        token = telemetry._request_span.set(span)
+        try:
+            telemetry.record_on_request(said)
+        finally:
+            telemetry._request_span.reset(token)
+    # The turn outlived its request: the reply has no open request span to go on.
+    token = telemetry._request_span.set(span)
+    try:
+        telemetry.record_on_request(telemetry.reply_attributes("Vastaus"))
+    finally:
+        telemetry._request_span.reset(token)
+
+    (request,) = spans("request")
+    assert request.attributes["mlflow.spanInputs"] == said["mlflow.spanInputs"]
+    assert "mlflow.spanOutputs" not in request.attributes
+
+
+def test_text_goes_on_no_span_when_there_is_no_request(spans):
+    # Outside a request the current span is some other work's, a sandbox start's say.
+    assert telemetry._request_span.get() is None
+    with telemetry.tracer.start_as_current_span("wizard.sandbox.start"):
+        telemetry.record_on_request(telemetry.message_attributes("Kysymys"))
+
+    (other,) = spans("wizard.sandbox.start")
+    assert "mlflow.spanInputs" not in other.attributes
+
+
+def _session_routes() -> set[tuple[str, str]]:
+    """Every (method, route) the API serves for one session."""
+    from wizard_api.main import app
+
+    # From the API's own description, which lists a route under its full path
+    # however its router was included.
+    return {
+        (method.upper(), path)
+        for path, methods in app.openapi()["paths"].items()
+        if "{session_id}" in path
+        for method in methods
+    }
+
+
+def test_the_api_has_requests_for_a_session_to_name():
+    assert ("POST", "/sessions/{session_id}/chat") in _session_routes()
+
+
+def test_every_request_of_a_session_has_a_request_name():
+    # A route added without one would be a blank row in MLflow's list of a
+    # session's requests.
+    assert _session_routes() - set(telemetry.REQUEST_NAMES) == set()
+
+
+def test_no_request_name_is_left_for_a_route_that_is_gone():
+    assert set(telemetry.REQUEST_NAMES) - _session_routes() == set()
+
+
+def test_every_request_name_has_the_shape_the_collector_accepts():
+    # The collector shows a request's name only in this shape (transform/session in
+    # gaik-aiops/deploy/compose/otel-collector.yaml); any other is left out there.
+    names = [
+        *telemetry.REQUEST_NAMES.values(),
+        telemetry.STEP_APPROVAL_REQUESTED,
+        telemetry.STEP_APPROVED,
+        telemetry.STEP_STATUS_CHANGED,
+        telemetry.CHAT_WITHOUT_TEXT,
+    ]
+    assert [name for name in names if not telemetry.REQUEST_NAME_SHAPE.fullmatch(name)] == []
+
+
+@pytest.mark.parametrize(
+    "changes, name",
+    [
+        ({"gate_1": ("pending", "approved")}, "Step approval requested"),
+        ({"gate_1": ("approved", "pending")}, "Step status changed"),
+        (
+            {"gate_1": ("approved", "pending"), "gate_2": ("pending", "approved")},
+            "Step approval requested",
+        ),
+    ],
+)
+def test_a_gate_change_is_named_by_whether_it_asks_for_an_approval(changes, name):
+    assert telemetry.gate_request_name(changes) == name
+
+
+def _stored_session(client, user: str = "step-user", **session) -> tuple[str, dict]:
+    """A session of ``user`` that allowed storing; its id and the user's headers."""
+    headers = {"X-Wizard-User-Id": user}
+    created = client.post(
+        "/sessions",
+        json={"user_id": user, "title": "S", "aiops_recording": "stored", **session},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    return created.json()["id"], headers
+
+
+@requires_postgres
+def test_a_request_of_a_stored_session_is_named_by_what_it_does(client, spans):
+    sid, headers = _stored_session(client)
+
+    client.get(f"/sessions/{sid}", headers=headers)
+    client.get(f"/sessions/{sid}/refinements", headers=headers)
+
+    opened = _request_root(spans, "GET /sessions/{session_id}")
+    assert opened.attributes["gaik.request.name"] == "Session opened"
+    listed = _request_root(spans, "GET /sessions/{session_id}/refinements")
+    assert listed.attributes["gaik.request.name"] == "Refinements listed"
+    # A name and nothing else: the row shows no text of anyone's.
+    for root in (opened, listed):
+        assert "mlflow.spanInputs" not in root.attributes
+        assert "mlflow.spanOutputs" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_that_names_no_user_gets_no_request_name(client, monkeypatch, spans):
+    # Like its session id: nobody checked whose request this is.
+    monkeypatch.delenv("WIZARD_REQUIRE_USER_HEADER", raising=False)
+    sid, _ = _stored_session(client)
+
+    assert client.get(f"/sessions/{sid}").status_code == 200
+
+    root = _request_root(spans, "GET /sessions/{session_id}")
+    assert "gaik.session.id" not in root.attributes
+    assert "gaik.request.name" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_of_another_users_session_gets_no_request_name(client, spans):
+    sid, _ = _stored_session(client)
+
+    refused = client.get(f"/sessions/{sid}", headers={"X-Wizard-User-Id": "someone-else"})
+
+    assert refused.status_code == 404
+    root = _request_root(spans, "GET /sessions/{session_id}")
+    assert "gaik.request.name" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_that_approves_a_gate_is_named_step_approved(client, db_session, spans):
+    from helpers import write_gate_artifacts
+    from wizard_api.services import session_service
+
+    sid, headers = _stored_session(client)
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    write_gate_artifacts(session.output_dir, through="gate_1")
+
+    approved = client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=headers
+    )
+
+    assert approved.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.request.name"] == "Step approved"
+
+
+@requires_postgres
+def test_a_gate_change_that_names_no_user_gets_no_request_name(
+    client, db_session, monkeypatch, spans
+):
+    from helpers import write_gate_artifacts
+    from wizard_api.services import session_service
+
+    # The service token alone: nobody checked whose request this is.
+    monkeypatch.delenv("WIZARD_REQUIRE_USER_HEADER", raising=False)
+    sid, _ = _stored_session(client)
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    write_gate_artifacts(session.output_dir, through="gate_1")
+
+    approved = client.patch(f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}})
+
+    assert approved.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert "gaik.request.name" not in root.attributes
+
+
+@requires_postgres
+def test_a_refused_approval_is_not_named_step_approved(client, spans):
+    sid, headers = _stored_session(client)
+
+    # No gate files yet, so the approval is refused.
+    refused = client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=headers
+    )
+
+    assert refused.status_code == 409
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.request.name"] == "Step approval requested"
+
+
+@requires_postgres
+def test_a_request_that_changes_no_gate_keeps_its_routes_name(client, spans):
+    sid, headers = _stored_session(client)
+
+    renamed = client.patch(f"/sessions/{sid}", json={"title": "Renamed"}, headers=headers)
+
+    assert renamed.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.request.name"] == "Session details saved"
+
+
+@requires_postgres
+def test_a_chat_turn_without_its_text_says_the_text_is_not_stored(client, monkeypatch, spans):
+    _fake_reply(monkeypatch)
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+
+    _chat(client, "step-user", "Salainen liiketoimintaongelma", aiops_recording="stored")
+
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert root.attributes["gaik.request.name"] == "Chat message, text not stored"
+    assert "mlflow.spanInputs" not in root.attributes
+
+
+@requires_postgres
+def test_a_chat_turn_with_its_text_keeps_the_text_and_the_plain_name(client, monkeypatch, spans):
+    _fake_reply(monkeypatch)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+
+    _chat(
+        client,
+        "step-user",
+        "Salainen liiketoimintaongelma",
+        aiops_recording="stored",
+        aiops_notice_version=2,
+    )
+
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert root.attributes["gaik.request.name"] == "Chat message"
+    assert "Salainen" in root.attributes["mlflow.spanInputs"]
