@@ -24,8 +24,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import func, or_, select, text, type_coerce, update
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Text, cast, func, or_, select, text, type_coerce, update
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.types import TypeDecorator
 
 from wizard_api import config
@@ -175,6 +175,13 @@ class EncryptedJSON(TypeDecorator):
     def process_result_value(self, value: Any, dialect: Any) -> Any:
         if not isinstance(value, dict) or not isinstance(value.get(ENC), str):
             return value
+        beside = sorted(k for k in value if k != ENC and k not in self.plain_keys)
+        if beside:
+            # An api from before encryption wrote into the row. Read together,
+            # the encrypted state would silently replace what it wrote.
+            raise DataKeyError(
+                f"{self.aad}: {len(beside)} plain keys are stored beside the encrypted value"
+            )
         rest = json.loads(_open(value[ENC], data_keys(), self.aad.encode()))
         if isinstance(rest, dict):
             return {**{k: v for k, v in value.items() if k != ENC}, **rest}
@@ -218,6 +225,25 @@ def column_state(db: Any) -> dict[str, dict[str, int]]:
     return state
 
 
+def mixed_state(db: Any) -> dict[str, int]:
+    """Rows per column that hold plain keys beside the encrypted value.
+
+    An api from before encryption leaves them, when it is run on encrypted
+    data. Such a value is refused on read (``EncryptedJSON``).
+    """
+    state: dict[str, int] = {}
+    for table, _, column in _columns():
+        stored = type_coerce(column, JSONB)
+        apart = [ENC, *column.type.plain_keys]
+        count = db.execute(
+            select(func.count())
+            .select_from(table)
+            .where(stored.has_key(ENC), stored.op("-")(cast(apart, ARRAY(Text))) != cast({}, JSONB))
+        ).scalar_one()
+        state[f"{table.name}.{column.name}"] = int(count)
+    return state
+
+
 def _once(done: set[Any], row_id: Any, column: Any) -> None:
     """A row that comes back after it was written was not written as meant: stop."""
     if row_id in done:
@@ -247,7 +273,9 @@ def reencrypt(db: Any, batch: int = 50) -> int:
         )
         done: set[Any] = set()
         while True:
-            rows = db.execute(select(pk, column).where(stale).limit(batch)).all()
+            # Locked until the batch commits: a chat turn saved in between
+            # would otherwise be written over with what was read here.
+            rows = db.execute(select(pk, column).where(stale).limit(batch).with_for_update()).all()
             if not rows:
                 break
             for row_id, value in rows:
@@ -275,7 +303,9 @@ def write_plain(db: Any, batch: int = 50) -> int:
             sealed = type_coerce(column, JSONB).has_key(ENC)
             done: set[Any] = set()
             while True:
-                rows = db.execute(select(pk, column).where(sealed).limit(batch)).all()
+                rows = db.execute(
+                    select(pk, column).where(sealed).limit(batch).with_for_update()
+                ).all()
                 if not rows:
                     break
                 for row_id, value in rows:
@@ -304,7 +334,15 @@ def startup_report(db: Any) -> str:
     if plain_writes():
         sealed = sum(n for counts in state.values() for k, n in counts.items() if k != "plain")
         return f"{PLAIN_ENV}=1: writing plain; {sealed} values still encrypted"
-    return f"data at rest encrypted with key {keys.current}; {left} values not on it"
+    report = f"data at rest encrypted with key {keys.current}; {left} values not on it"
+    mixed = sum(mixed_state(db).values())
+    if mixed:
+        report += (
+            f"\n{mixed} values hold plain keys beside the encrypted value, written by an "
+            "api from before encryption; they are refused on read until an operator "
+            "has looked at them"
+        )
+    return report
 
 
 def start(db: Any) -> int:

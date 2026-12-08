@@ -71,6 +71,9 @@ def test_a_malformed_key_list_is_refused_without_showing_a_key(value) -> None:
     with pytest.raises(DataKeyError) as refused:
         parse_keys(value)
     assert KEY_A not in str(refused.value) and KEY_B not in str(refused.value)
+    for entry in value.split(","):
+        key_text = entry.partition(":")[2]
+        assert not key_text or key_text not in str(refused.value)
 
 
 def test_the_keys_are_taken_out_of_the_environment(monkeypatch) -> None:
@@ -253,6 +256,59 @@ def test_the_values_can_be_written_back_plain_for_an_older_api(db_session, monke
     again.session_metadata = {**again.session_metadata, "step": 2}
     db_session.commit()
     assert data_crypto.key_id_of(raw(db_session, "wizard_sessions", "metadata", session.id)) == "k1"
+
+
+@requires_postgres
+def test_plain_keys_written_beside_an_encrypted_value_are_refused_not_dropped(
+    db_session, monkeypatch
+) -> None:
+    """An api from before encryption, run on encrypted data, writes its own keys
+    into the row. Read together, the encrypted state would replace them unseen."""
+    use_keys(monkeypatch, f"k1:{KEY_A}")
+    session = new_session(
+        db_session, {"messages": [{"role": "user", "content": "first"}], "title": "old"}
+    )
+    assert sum(data_crypto.mixed_state(db_session).values()) == 0
+    db_session.execute(
+        text(
+            "UPDATE wizard_sessions SET metadata = metadata || "
+            """'{"title": "newer", "messages": []}'::jsonb WHERE id = :id"""
+        ),
+        {"id": session.id},
+    )
+    db_session.commit()
+    db_session.expire_all()
+
+    with pytest.raises(Exception, match="2 plain keys are stored beside") as refused:
+        _ = db_session.get(WizardSession, session.id).session_metadata
+    assert "newer" not in str(refused.value)
+    db_session.rollback()
+    assert data_crypto.mixed_state(db_session)["wizard_sessions.metadata"] == 1
+    report = data_crypto.startup_report(db_session)
+    assert report.startswith("data at rest encrypted with key k1; 0 values not on it\n")
+    assert "1 values hold plain keys beside the encrypted value" in report
+
+
+@requires_postgres
+def test_the_keys_kept_readable_beside_an_encrypted_value_are_not_a_mixed_row(
+    db_session, monkeypatch
+) -> None:
+    use_keys(monkeypatch, f"k1:{KEY_A}")
+    session = new_session(db_session, {"messages": [], "agent_sdk_session_id": "c-1"})
+    db_session.expire_all()
+
+    assert db_session.get(WizardSession, session.id).session_metadata["messages"] == []
+    assert sum(data_crypto.mixed_state(db_session).values()) == 0
+    assert "\n" not in data_crypto.startup_report(db_session)
+
+
+def test_writing_the_values_again_locks_the_rows_it_read() -> None:
+    """Run by hand on a serving api, an unlocked read would be written back over a
+    chat turn saved in between."""
+    import inspect
+
+    for function in (data_crypto.reencrypt, data_crypto.write_plain):
+        assert ".with_for_update()" in inspect.getsource(function), function.__name__
 
 
 # --- the reserved key, starting, and going back --------------------------------

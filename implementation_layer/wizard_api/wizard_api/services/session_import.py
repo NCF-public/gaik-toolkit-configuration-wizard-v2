@@ -147,6 +147,8 @@ def _record(archive: zipfile.ZipFile) -> dict[str, Any]:
                 raise ValueError(f"blueprint version {number} has a note that is not text")
             if version.get("draft") is not None and not isinstance(version["draft"], dict):
                 raise ValueError(f"blueprint version {number} has a draft that is not an object")
+            if "_enc" in version["content"] or "_enc" in (version.get("draft") or {}):
+                raise ValueError(f"blueprint version {number} uses the reserved key _enc")
             numbers.append(number)
         if len(numbers) != len(set(numbers)):
             raise ValueError("two blueprint versions have the same number")
