@@ -181,7 +181,12 @@ def test_a_stored_draft_that_no_longer_validates_answers_409_cannot_undo(
     sid = created["id"]
     session = _session(db_session, sid)
     blueprint_service.add_version(
-        db_session, session, note="old", content=None, draft={"workflow": "not a workflow"}
+        db_session,
+        session,
+        note="old",
+        content=None,
+        draft={"workflow": "not a workflow"},
+        author="agent",
     )
     db_session.commit()
     _rename(client, sid, "Read the invoice")
@@ -341,6 +346,7 @@ def test_undo_passes_over_a_version_that_shows_the_same(client, db_session, not_
         session,
         note="same again",
         content=None,
+        author="agent",
         draft=_on_disk(created["output_dir"]),
     )
     db_session.commit()
@@ -514,13 +520,17 @@ def test_undo_of_a_version_nobody_is_known_to_have_written_claims_no_writer(
     sid = created["id"]
     _rename(client, sid, "First name")
     session = _session(db_session, sid)
-    blueprint_service.add_version(
+    version = blueprint_service.add_version(
         db_session,
         session,
         note="Vaihe 5",
         content=None,
         draft={**_on_disk(created["output_dir"]), "marker": "x"},
+        author="user",
     )
+    # A version stored before authors were (migration 007) names none.
+    version.author = None
+    version.author_id = None
     db_session.commit()
     active = _active(client, sid)
 

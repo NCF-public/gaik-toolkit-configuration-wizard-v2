@@ -338,7 +338,9 @@ def test_a_session_with_a_stored_draft_is_not_backfilled(client, db_session, not
     sid = created["id"]
     stored = {**_draft(), "marker": "kept as stored"}
     session = _session(db_session, sid)
-    blueprint_service.add_version(db_session, session, note="stored", content=None, draft=stored)
+    blueprint_service.add_version(
+        db_session, session, note="stored", content=None, draft=stored, author="agent"
+    )
     db_session.commit()
     base = _session(db_session, sid).active_version
 

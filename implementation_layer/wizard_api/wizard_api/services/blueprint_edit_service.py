@@ -285,6 +285,8 @@ def _keep_unsaved_draft(
         note=note,
         content=mapped.model_dump() if mapped is not None else None,
         draft=draft,
+        # The file is the agent's work, kept before the user's write replaces it.
+        author=blueprint_service.AUTHOR_AGENT,
     )
     # So the write's own version is numbered after it.
     db.flush()
@@ -377,11 +379,16 @@ _USER_NOTE_PREFIX = "Workspace edit:"
 
 
 def _writer_of(version) -> str | None:
-    """``"agent"`` or ``"user"`` for a version whose note says who wrote it, else None.
+    """``"agent"`` or ``"user"`` for a version known to be written by one, else None.
 
-    Any other note (a form save with its own text, a gate step) says nothing
-    reliable, so the undo's message claims no writer for it.
+    The version's stored author says it. A version saved before authors were
+    stored (migration 007) is known by its note; any other note (a form save
+    with its own text, a gate step) says nothing reliable, so the undo's
+    message claims no writer for it.
     """
+    author = blueprint_service.author_of(version)
+    if author in (blueprint_service.AUTHOR_AGENT, blueprint_service.AUTHOR_USER):
+        return author
     note = version.note if version is not None else ""
     if note in _AGENT_NOTES:
         return "agent"
@@ -538,8 +545,14 @@ def _apply(db: Session, session, base_version: int | None, change: _Change) -> _
             draft_store.refresh_derived_files(output_dir, written.blueprint, extra_lane_ids=lanes)
             mapped = artifact_sync.blueprint_from_draft(written.blueprint, written.ai)
             content = mapped.model_dump() if mapped is not None else None
+            # Every write here is the user's: an edit, an undo or a save.
             blueprint_service.add_version(
-                db, session, note=written.note, content=content, draft=written.blueprint
+                db,
+                session,
+                note=written.note,
+                content=content,
+                draft=written.blueprint,
+                author=blueprint_service.AUTHOR_USER,
             )
             if written.ai:
                 metadata[artifact_sync.AI_STEPS_KEY] = sorted(written.ai)

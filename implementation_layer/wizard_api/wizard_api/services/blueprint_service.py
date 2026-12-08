@@ -102,6 +102,35 @@ def is_placeholder(content: dict | None) -> bool:
     return content.get("steps") == default_blueprint_content("x")["steps"]
 
 
+#: Who made a blueprint version (``BlueprintVersion.author``).
+AUTHOR_USER = "user"
+AUTHOR_AGENT = "agent"
+AUTHOR_SYSTEM = "system"
+#: How a version stored without an author (before migration 007) reads.
+AUTHOR_UNKNOWN = "unknown"
+AUTHORS = frozenset({AUTHOR_USER, AUTHOR_AGENT, AUTHOR_SYSTEM})
+
+
+def author_of(version: BlueprintVersion | None) -> str:
+    """``user``, ``agent``, ``system`` or, for a version nothing says of, ``unknown``."""
+    author = getattr(version, "author", None)
+    return author if author in AUTHORS else AUTHOR_UNKNOWN
+
+
+def owner_author_id(session: WizardSession) -> str | None:
+    """The id a user's version is recorded with: the session's owner id.
+
+    Only the owner reaches a session's write routes (ownership.py), so the
+    owner is the user who wrote. A session made before owner ids can still be
+    owned by an e-mail address; that is never stored as an author, so such a
+    version names its author ``user`` without an id.
+    """
+    owner = (session.user_id or "").strip()
+    if not owner or "@" in owner:
+        return None
+    return owner
+
+
 def create_initial_version(
     db: Session,
     session: WizardSession,
@@ -114,6 +143,7 @@ def create_initial_version(
         version=1,
         note=note,
         content=default_blueprint_content(title),
+        author=AUTHOR_SYSTEM,
     )
     db.add(version)
     session.active_version = 1
@@ -125,9 +155,18 @@ def add_version(
     session: WizardSession,
     *,
     note: str,
+    author: str,
     content: dict | None = None,
     draft: dict | None = None,
 ) -> BlueprintVersion:
+    """Store the session's next version and make it the active one.
+
+    ``author`` is who made it (``AUTHOR_USER``, ``AUTHOR_AGENT`` or
+    ``AUTHOR_SYSTEM``); it has no default, so a new write path has to say. A
+    user's version is recorded with the session's owner id (``owner_author_id``).
+    """
+    if author not in AUTHORS:
+        raise ValueError(f"unknown blueprint version author: {author!r}")
     latest = get_latest_version(db, session.id)
     next_version = 1 if latest is None else latest.version + 1
     body = (
@@ -141,6 +180,8 @@ def add_version(
         note=note,
         content=body,
         draft=draft,
+        author=author,
+        author_id=owner_author_id(session) if author == AUTHOR_USER else None,
     )
     db.add(version)
     session.active_version = next_version

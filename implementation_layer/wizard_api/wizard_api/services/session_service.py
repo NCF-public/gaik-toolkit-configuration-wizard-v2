@@ -502,7 +502,14 @@ def session_detail(
         aiops_recording=session.aiops_recording,
         aiops_notice_version=session.aiops_notice_version,
         versions=[
-            {"version": v.version, "note": v.note, "created_at": v.created_at} for v in versions
+            {
+                "version": v.version,
+                "note": v.note,
+                "author": blueprint_service.author_of(v),
+                "author_id": v.author_id,
+                "created_at": v.created_at,
+            }
+            for v in versions
         ],
         blueprint=blueprint,
         business_context=_business_context_from_draft(draft),

@@ -214,6 +214,7 @@ def patch_blueprint(
         session,
         note=payload.note,
         content=payload.content,
+        author=blueprint_service.AUTHOR_USER,
     )
     db.commit()
     db.refresh(session)
@@ -420,6 +421,7 @@ def sync_session_bpmn(
         session,
         note="BPMN canvas sync",
         content=synced,
+        author=blueprint_service.AUTHOR_USER,
     )
     db.commit()
     db.refresh(session)
@@ -2651,6 +2653,7 @@ def create_blueprint_version(
         session,
         note=payload.note or f"Vaihe {session.step}",
         content=payload.content,
+        author=blueprint_service.AUTHOR_USER,
     )
     db.commit()
     db.refresh(session)
