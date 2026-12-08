@@ -81,8 +81,10 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > Unset, runs send nothing. Monitoring never stops a run: with the Secret missing,
 > or the address or the Secret's name mistyped, the run starts and sends nothing,
 > and for a mistyped setting the api's log says which (`starts unmonitored`).
-> The run reads the token from its environment like the model keys, and
-> the toolkit's way in keeps only gaik's own names and values of a fixed shape from
+> The token is in the run's environment like the model keys, so the code a run
+> executes can read it: agree with the monitoring stack's owner before turning
+> this on, and give the runs a token that can be changed on its own. The
+> toolkit's way in keeps only gaik's own names and values of a fixed shape from
 > any sender. The run's environment name comes from the api's own
 > `OTEL_RESOURCE_ATTRIBUTES`. The runner needs gaik 0.14 or later with `gaik[otel]`.
 
