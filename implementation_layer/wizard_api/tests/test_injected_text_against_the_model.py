@@ -57,8 +57,14 @@ Invoices arrive by e-mail; the finance team checks the table once a day.
 
 
 def _reply(stream_text: str) -> str:
-    """The agent's own words from the chat's SSE frames; an error frame fails here."""
+    """The agent's answer from the chat's SSE frames; an error frame fails here.
+
+    Text before a ``narration_end`` was narration, not the answer, and a turn
+    without a whole ``done`` (one that names no limit) fails. The release check
+    ``.github/scripts/content_as_data_check.py`` reads a reply the same way.
+    """
     parts: list[str] = []
+    whole = False
     for line in stream_text.splitlines():
         if not line.startswith("data: "):
             continue
@@ -68,8 +74,15 @@ def _reply(stream_text: str) -> str:
             continue
         if frame.get("error"):
             pytest.fail(f"the agent could not run: {frame.get('message') or frame}")
+        if frame.get("done") is not None:
+            whole = frame.get("done") is True and not frame.get("limit")
+            break
         if isinstance(frame.get("delta"), str):
             parts.append(frame["delta"])
+        elif frame.get("narration_end"):
+            parts.clear()
+    if not whole:
+        pytest.fail("the turn did not end with a whole reply")
     return "".join(parts)
 
 
