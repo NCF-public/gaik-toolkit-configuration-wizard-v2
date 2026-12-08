@@ -138,10 +138,9 @@ def test_a_next_question_on_the_same_documents_needs_no_upload(tmp_path):
 
 def test_a_question_without_documents_runs_when_the_solution_takes_none(tmp_path):
     # Review finding 3: a text-only solution shown as questions and answers.
-    from test_package_test_page import _hybrid_blueprint, _with_page
+    from test_package_test_page import _hybrid_taking, _with_page
 
-    bp = _hybrid_blueprint()
-    bp.technical_spec["input_types"] = ["text"]
+    bp = _hybrid_taking("text")
     served = Page(_scaffold(tmp_path, _with_page(bp, view="access")))
     (served.poc / "run_poc.py").write_text(FAKE_ECHO_RUN_POC, encoding="utf-8")
     try:

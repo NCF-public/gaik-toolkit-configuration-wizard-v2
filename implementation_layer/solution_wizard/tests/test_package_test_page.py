@@ -27,7 +27,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from solution_wizard.blueprint import Blueprint  # noqa: E402
+from solution_wizard.blueprint import ArtifactSource, Blueprint  # noqa: E402
 from solution_wizard.scaffolder import _artifact_names, scaffold_poc  # noqa: E402
 from test_hybrid_generic import _hybrid_blueprint  # noqa: E402
 
@@ -97,6 +97,20 @@ def _with_page(blueprint: Blueprint, **ui) -> Blueprint:
 
 def _example(name: str, **ui) -> Blueprint:
     return _with_page(Blueprint.from_file(EXAMPLES / name), **ui)
+
+
+def _hybrid_taking(*input_types: str) -> Blueprint:
+    """A pipeline the agent wires that has the user upload only ``input_types``.
+
+    The page takes every file the blueprint has the user upload, so the hybrid
+    blueprint's recording and PDF come from elsewhere here unless they are named.
+    """
+    bp = _hybrid_blueprint()
+    bp.technical_spec["input_types"] = list(input_types)
+    for artifact in bp.artifacts.values():
+        if artifact.source == ArtifactSource.USER_UPLOAD and artifact.type not in input_types:
+            artifact.source = ArtifactSource.EXTERNAL_SYSTEM
+    return bp
 
 
 def _scaffold(tmp_path: Path, blueprint: Blueprint | None = None) -> Path:
@@ -212,8 +226,7 @@ def test_page_settings_reach_solution_json_as_data(tmp_path):
 
 def test_an_access_view_always_asks_a_question_in_place_of_a_text_input(tmp_path):
     # A pipeline the agent wires (no "rag" pattern) that answers questions over documents.
-    documents_and_text = _hybrid_blueprint()
-    documents_and_text.technical_spec["input_types"] = ["pdf", "text"]
+    documents_and_text = _hybrid_taking("pdf", "text")
     bp = _with_page(
         documents_and_text,
         view="access",
@@ -273,8 +286,7 @@ def test_a_pipeline_the_agent_wires_gets_the_test_page_too(tmp_path):
 
 
 def test_an_input_type_the_scaffolder_does_not_know_takes_any_file(tmp_path):
-    bp = _hybrid_blueprint()
-    bp.technical_spec["input_types"] = ["sensor_log"]
+    bp = _hybrid_taking("sensor_log")
     described = json.loads(
         (_scaffold(tmp_path, bp) / "ui" / "solution.json").read_text(encoding="utf-8")
     )
@@ -580,9 +592,7 @@ def test_the_question_file_the_page_writes_is_one_the_rag_template_reads(tmp_pat
 
 
 def _text_only_blueprint() -> Blueprint:
-    bp = _hybrid_blueprint()
-    bp.technical_spec["input_types"] = ["text"]
-    return bp
+    return _hybrid_taking("text")
 
 
 def test_a_typed_question_keeps_its_name_beside_a_file_called_the_same(tmp_path):
@@ -896,9 +906,8 @@ def test_a_question_is_asked_in_the_access_view_only(tmp_path):
     assert described["asks_question"] is True
 
     # Typed text is offered where the blueprint says the solution takes text.
-    bp = _hybrid_blueprint()
+    bp = _hybrid_taking("text", "pdf")
     bp.technical_spec["output_types"] = ["json"]
-    bp.technical_spec["input_types"] = ["text", "pdf"]
     described = json.loads(
         (_scaffold(tmp_path / "b", bp) / "ui" / "solution.json").read_text(encoding="utf-8")
     )

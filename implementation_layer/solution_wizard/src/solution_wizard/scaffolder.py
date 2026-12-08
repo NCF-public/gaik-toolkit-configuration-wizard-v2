@@ -1738,7 +1738,7 @@ def _spec_list(spec: Any, key: str) -> list:
 
 def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[dict[str, Any]]:
     """A wired pattern's primary input, or a generic package's declared inputs
-    (with its tabular/JSON lookup files)."""
+    (with every file its blueprint has the user upload)."""
     labels = _INPUT_LABELS[ui_language]
 
     def entry(kind: str, suffixes: list[str], multiple: bool, label: str | None = None) -> dict:
@@ -1768,9 +1768,15 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
     # Generated outputs and packaged/static resources do not invite an upload.
     uploads = [a.type for a in blueprint.artifacts.values() if a.source == "user_upload"]
     lookups = [t for t in uploads if _INPUT_KINDS.get(t.lower(), ("",))[0] in reference_kinds]
-    # A generic package that declares no input type takes any file: a lookup beside its
-    # other uploads must not narrow that to lookup files.
-    if input_types or len(lookups) == len(uploads):
+    if input_types:
+        # Every file the blueprint has the user upload is one the page takes, also a
+        # document or recording that input_types leaves out: the page must not refuse
+        # the package's own primary input (#411). A type the page does not know takes
+        # any file, as one in input_types does.
+        input_types.extend(uploads)
+    elif len(lookups) == len(uploads):
+        # A generic package that declares no input type takes any file: a lookup
+        # beside its other uploads must not narrow that to lookup files.
         input_types.extend(lookups)
     for input_type in input_types:
         kind, suffixes = _INPUT_KINDS.get(str(input_type).lower(), ("file", []))

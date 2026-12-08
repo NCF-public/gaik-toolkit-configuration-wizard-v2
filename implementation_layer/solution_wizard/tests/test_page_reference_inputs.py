@@ -238,12 +238,31 @@ def test_a_lookup_artifact_does_not_narrow_a_generic_package_to_lookup_files(tmp
 def test_a_generic_package_takes_its_tables_alone(tmp_path):
     poc = _scaffold(tmp_path, _generic(["pdf"]))
     described = json.loads((poc / "ui/solution.json").read_text(encoding="utf-8"))
-    assert {i["kind"] for i in described["inputs"]} == {"document", "table"}
+    assert {i["kind"] for i in described["inputs"]} == {"document", "audio", "table"}
     # A pipeline the agent wires decides itself what it needs: nothing is a mere lookup.
     served = Page(poc)
     try:
         status, answer = served.run(files=[("clients.csv", b"id,name")])
         assert status == 200, answer
+    finally:
+        served.close()
+
+
+@pytest.mark.parametrize("declared", [["text"], ["csv"], ["pdf"]])
+def test_a_generic_package_takes_every_file_it_has_the_user_upload(tmp_path, declared):
+    # The blueprint has the user upload a recording, a PDF and a table; input_types
+    # names only some of them. The page still takes its own document and recording.
+    poc = _scaffold(tmp_path, _generic(declared))
+    described = json.loads((poc / "ui/solution.json").read_text(encoding="utf-8"))
+    offered = {ext for i in described["inputs"] for ext in i["extensions"]}
+    assert {".pdf", ".wav", ".csv"} <= offered
+    served = Page(poc)
+    try:
+        for name in ("contract.pdf", "call.wav"):
+            status, answer = served.run(files=[(name, b"primary input")])
+            assert status == 200, (name, answer)
+        status, refused = served.run(files=[("payload.exe", b"refused")])
+        assert status == 400 and refused["error"]["code"] == "bad_extension", refused
     finally:
         served.close()
 
