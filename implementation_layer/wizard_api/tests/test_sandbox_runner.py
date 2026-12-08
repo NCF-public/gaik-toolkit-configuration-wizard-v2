@@ -6,16 +6,19 @@ manifest describes, that output arrives during the run rather than at the end,
 and that a run cut off at the deadline is not reported as a plain failure.
 """
 
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from wizard_api.services import sandbox_runner
 from wizard_api.services.sandbox_runner import (
     CHECK_DEADLINE_SECONDS,
     CHECK_KIND,
     CONTAINER_START_TIMEOUT_SECONDS,
     JOB_NAME_PREFIX,
+    RELAY_CONTAINER,
     RUN_CONTAINER,
     RUN_KIND_LABEL,
     SESSION_LABEL,
@@ -548,6 +551,10 @@ def test_the_preflight_keeps_the_sandbox_limits_and_a_shorter_deadline():
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     # the fetch step is untouched: the check reads the same package a run does
     assert pod["initContainers"][0]["name"] == "fetch-poc"
+
+
+def _run_env_of(container):
+    return {e["name"]: e for e in container.get("env") or []}
 
 
 def _run_env(manifest):
@@ -1125,43 +1132,132 @@ def toolkit_way_in(monkeypatch):
     monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=s4")
 
 
-def test_a_monitored_run_sends_gaiks_spans_to_the_toolkit_way_in(toolkit_way_in):
+def _relay(manifest):
+    for container in manifest["spec"]["template"]["spec"].get("initContainers") or []:
+        if container["name"] == RELAY_CONTAINER:
+            return container
+    return None
+
+
+def _run_container(manifest):
+    for container in manifest["spec"]["template"]["spec"]["containers"]:
+        if container["name"] == RUN_CONTAINER:
+            return container
+    raise AssertionError("no run container")
+
+
+def test_a_monitored_run_sends_gaiks_spans_to_the_relay_in_its_pod(toolkit_way_in):
     env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="3"))
 
-    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"]["value"] == "https://otlp-toolkit.example.org"
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"]["value"] == "http://127.0.0.1:4318"
     assert env["OTEL_SERVICE_NAME"]["value"] == "wizard-poc-run"
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
         "gaik.run.id=r1,gaik.config.blueprint_version=3,deployment.environment.name=s4"
     )
 
 
-def test_the_token_reaches_the_run_as_a_secret_reference_and_never_as_a_value(toolkit_way_in):
-    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+def test_nothing_of_the_token_is_in_the_run_container(toolkit_way_in):
+    """The run's code is the agent's: the token and the stack's address stay out of it."""
+    plain = _run_container(render_job_manifest(SESSION, "r1", IMAGE))
+    run = _run_container(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert "GAIK_OTLP_TOKEN" not in _run_env_of(run)
+    assert "OTEL_EXPORTER_OTLP_HEADERS" not in _run_env_of(run)
+    text = json.dumps(run)
+    assert "aiops-otlp-toolkit" not in text
+    assert "otlp-toolkit.example.org" not in text
+    # The run itself is the manifest's: same command, same script, same limits.
+    for key in ("command", "args", "resources", "securityContext", "volumeMounts"):
+        assert run[key] == plain[key]
+
+
+def test_a_token_variable_the_manifest_had_is_taken_out_of_a_monitored_run(
+    toolkit_way_in, tmp_path
+):
+    template = yaml.safe_load(sandbox_runner.resolve_manifest().read_text(encoding="utf-8"))
+    for container in template["spec"]["template"]["spec"]["containers"]:
+        container["env"].append({"name": "GAIK_OTLP_TOKEN", "value": "left-behind"})
+        container["env"].append({"name": "OTEL_EXPORTER_OTLP_HEADERS", "value": "Authorization=x"})
+    path = tmp_path / "sandbox-job.yaml"
+    path.write_text(yaml.safe_dump(template), encoding="utf-8")
+
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, template=path, monitored=True))
+
+    assert "GAIK_OTLP_TOKEN" not in env
+    assert "OTEL_EXPORTER_OTLP_HEADERS" not in env
+
+
+def test_the_relay_holds_the_token_as_a_secret_reference_and_never_as_a_value(toolkit_way_in):
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    relay = _relay(manifest)
+    env = {e["name"]: e for e in relay["env"]}
 
     assert env["GAIK_OTLP_TOKEN"]["valueFrom"]["secretKeyRef"] == {
         "name": "aiops-otlp-toolkit",
         "key": "token",
-        # Without the Secret the run still starts; the stack refuses its spans.
+        # Without the Secret the run still starts; the relay drops its spans.
         "optional": True,
     }
     assert "value" not in env["GAIK_OTLP_TOKEN"]
-    # Kubernetes builds the header from the variable above, which comes first.
-    names = list(env)
-    assert names.index("GAIK_OTLP_TOKEN") < names.index("OTEL_EXPORTER_OTLP_HEADERS")
-    assert env["OTEL_EXPORTER_OTLP_HEADERS"]["value"] == "Authorization=Bearer%20$(GAIK_OTLP_TOKEN)"
+    assert env["SPAN_RELAY_TARGET"]["value"] == "https://otlp-toolkit.example.org/v1/traces"
+    assert env["SPAN_RELAY_PORT"]["value"] == "4318"
+
+
+def test_the_relay_is_a_sidecar_of_the_runs_pod_with_the_sandboxs_limits(toolkit_way_in):
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    spec = manifest["spec"]["template"]["spec"]
+    relay = _relay(manifest)
+
+    # After the package fetch, and restarting: up before the run, stopped with it,
+    # and its exit never decides the pod's.
+    assert [c["name"] for c in spec["initContainers"]] == ["fetch-poc", RELAY_CONTAINER]
+    assert relay["restartPolicy"] == "Always"
+    assert relay["image"] == _run_container(manifest)["image"] == IMAGE
+    assert relay["command"][:2] == ["python", "-c"]
+    # Kubernetes would fill in a $(NAME) in the command from the environment.
+    assert "$(" not in relay["command"][2]
+    assert relay["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    assert set(relay["resources"]["limits"]) == {"cpu", "memory"}
+    assert set(relay["resources"]["requests"]) == {"cpu", "memory"}
+    # It shares the pod's network with the run and nothing else.
+    assert "volumeMounts" not in relay
+    assert not spec.get("shareProcessNamespace")
+
+
+def test_a_pod_that_shares_its_processes_is_not_monitored(toolkit_way_in, tmp_path, caplog):
+    """In one process namespace the run could read the relay's environment."""
+    template = yaml.safe_load(sandbox_runner.resolve_manifest().read_text(encoding="utf-8"))
+    template["spec"]["template"]["spec"]["shareProcessNamespace"] = True
+    path = tmp_path / "sandbox-job.yaml"
+    path.write_text(yaml.safe_dump(template), encoding="utf-8")
+
+    with caplog.at_level("WARNING", logger=sandbox_runner.__name__):
+        manifest = render_job_manifest(SESSION, "r1", IMAGE, template=path, monitored=True)
+
+    assert _relay(manifest) is None
+    assert not [name for name in _run_env(manifest) if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert "process namespace" in caplog.text
 
 
 def test_a_run_of_a_session_that_is_not_stored_sends_nothing(toolkit_way_in):
-    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE))
+    manifest = render_job_manifest(SESSION, "r1", IMAGE)
+    env = _run_env(manifest)
 
     assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert _relay(manifest) is None
 
 
 def test_no_run_sends_anything_while_no_way_in_is_set(monkeypatch):
     monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT", raising=False)
-    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    env = _run_env(manifest)
 
     assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert _relay(manifest) is None
 
 
 @pytest.mark.parametrize(
@@ -1179,73 +1275,21 @@ def test_a_mistyped_monitoring_setting_starts_the_run_unmonitored(
     monkeypatch.setenv(variable, value)
 
     with caplog.at_level("WARNING", logger=sandbox_runner.__name__):
-        env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+        manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    env = _run_env(manifest)
 
+    assert _relay(manifest) is None
     assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
     assert env["WIZARD_RUN_ID"]["value"] == "r1"
     assert variable in caplog.text and "r1" in caplog.text
 
 
-def _run_script(manifest):
-    for container in manifest["spec"]["template"]["spec"]["containers"]:
-        if container["name"] == RUN_CONTAINER:
-            return container["args"][0]
-    raise AssertionError("no run container")
-
-
-@pytest.mark.parametrize(
-    ("token", "address"),
-    [("a-token", "https://otlp-toolkit.example.org"), ("", "none"), (None, "none")],
-)
-def test_a_monitored_run_without_its_token_sends_nothing(toolkit_way_in, token, address):
-    """The Secret is optional: a run that did not get the token drops the address too.
-
-    The first line of the run's script decides, so it is run here as the container
-    runs it, with and without the token in the environment.
-    """
-    import os
-    import subprocess
-
-    script = _run_script(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
-    first_line = script.splitlines()[0]
-    assert script.splitlines()[1].strip() == "python run_poc.py"
-
-    env = {
-        "PATH": os.environ["PATH"],
-        "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp-toolkit.example.org",
-        "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20$(GAIK_OTLP_TOKEN)",
-    }
-    if token is not None:
-        env["GAIK_OTLP_TOKEN"] = token
-    seen = subprocess.run(
-        [
-            "sh",
-            "-c",
-            first_line
-            + '\necho "${OTEL_EXPORTER_OTLP_ENDPOINT:-none} ${OTEL_EXPORTER_OTLP_HEADERS:+header}"',
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.split()
-
-    assert seen[0] == address
-    assert (seen[1:] == ["header"]) is (address != "none")
-
-
-def test_an_unmonitored_run_keeps_the_script_as_the_manifest_has_it(toolkit_way_in):
-    plain = _run_script(render_job_manifest(SESSION, "r1", IMAGE))
-    monitored = _run_script(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
-
-    assert plain.lstrip().startswith("python run_poc.py")
-    assert monitored.endswith(plain) and monitored != plain
-
-
 def test_a_preflight_is_never_monitored(toolkit_way_in):
-    env = _run_env(render_job_manifest(SESSION, "r1-chk", IMAGE, kind=CHECK_KIND, monitored=True))
+    manifest = render_job_manifest(SESSION, "r1-chk", IMAGE, kind=CHECK_KIND, monitored=True)
+    env = _run_env(manifest)
 
     assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert _relay(manifest) is None
 
 
 def test_a_case_run_is_monitored_like_a_run(toolkit_way_in):

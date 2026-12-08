@@ -225,14 +225,9 @@ DEFAULT_POC_OTLP_SECRET = "aiops-otlp-toolkit"
 #: ``gaik-toolkit`` and keeps this beside it (``gaik.producer.service_name``),
 #: so the wizard's test runs can be told apart from other toolkit runs.
 POC_SERVICE_NAME = "wizard-poc-run"
-#: First line of a monitored run's script. The token's Secret is optional, so
-#: a run without it would send the text ``$(GAIK_OTLP_TOKEN)`` as its token: the
-#: stack refuses that, and the exporter's errors land in the user's run log.
-#: Without the token the address goes too, and gaik's tracing stays off.
-_NO_TOKEN_NO_SPANS = (
-    '[ -n "${GAIK_OTLP_TOKEN:-}" ] || '
-    "unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS\n"
-)
+#: The second container of a monitored run's pod: it holds the toolkit's token
+#: and passes the run's spans on (``span_relay_script``).
+RELAY_CONTAINER = "span-relay"
 _OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
 #: The shape the toolkit's way in keeps a resource attribute's value in
 #: (``transform/toolkit`` in gaik-aiops' collector): a value of another shape is
@@ -417,17 +412,26 @@ def render_job_manifest(
 
 
 def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | None) -> None:
-    """Point gaik in the run container at the toolkit's way in, with its token.
+    """Have gaik in the run container send its spans, through a relay that holds the token.
 
-    gaik (0.14 with ``gaik[otel]``) then sends one trace per module run and a
-    span per model call: names, models, tokens, cost and duration, never text.
-    The token reaches the container as a Secret reference, and the header is
-    built from it by Kubernetes (``$(GAIK_OTLP_TOKEN)``), so the value is in no
-    manifest. The Secret is optional: without it the run starts and sends
-    nothing (``_NO_TOKEN_NO_SPANS``). The run id and the blueprint version go as
-    resource attributes, the two the toolkit's way in keeps besides the
-    environment and the version, so a run is found by them in MLflow.
+    gaik (0.14 with ``gaik[otel]``) sends one trace per module run and a span per
+    model call: names, models, tokens, cost and duration, never text. The run's
+    code is written by the agent from a user's description, so the toolkit's
+    token is kept out of its reach: the run container gets only the relay's
+    address on the pod's loopback, and a second container (``span_relay_script``)
+    holds the token, as a Secret reference, and passes the spans on to the
+    toolkit's way in. Containers of a pod share its network and nothing else.
+
+    The relay is an init container that restarts (a sidecar, Kubernetes 1.29 and
+    later): it is up before the run starts, is stopped when the run ends, and its
+    own exit never decides the pod's. It answers the run with 200 whatever became
+    of the spans, so a missing Secret, a refusal or an unreachable stack shows in
+    the relay's log and never in the user's run. The run id and the blueprint
+    version go as resource attributes, the two the toolkit's way in keeps besides
+    the environment and the version, so a run is found by them in MLflow.
     """
+    from wizard_api.services.span_relay_script import RELAY_PATH, RELAY_PORT, RELAY_SCRIPT
+
     try:
         endpoint = poc_otlp_endpoint()
         secret = poc_otlp_secret()
@@ -438,6 +442,14 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
         return
     if endpoint is None:
         return
+    spec = manifest["spec"]["template"]["spec"]
+    run = next((c for c in spec.get("containers") or [] if c.get("name") == RUN_CONTAINER), None)
+    if run is None or not run.get("image"):
+        return
+    if spec.get("shareProcessNamespace"):
+        # With one process namespace the run could read the relay's environment.
+        logger.warning("run %s starts unmonitored: its pod shares a process namespace", run_id)
+        return
     attributes = [f"gaik.run.id={run_id}"]
     if blueprint_version and _OTLP_WORD.match(blueprint_version):
         attributes.append(f"gaik.config.blueprint_version={blueprint_version}")
@@ -445,29 +457,38 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
     if environment:
         attributes.append(f"deployment.environment.name={environment}")
     added = [
-        {
-            "name": "GAIK_OTLP_TOKEN",
-            "valueFrom": {"secretKeyRef": {"name": secret, "key": "token", "optional": True}},
-        },
-        {"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": endpoint},
-        {
-            "name": "OTEL_EXPORTER_OTLP_HEADERS",
-            "value": "Authorization=Bearer%20$(GAIK_OTLP_TOKEN)",
-        },
+        {"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": f"http://127.0.0.1:{RELAY_PORT}"},
         {"name": "OTEL_SERVICE_NAME", "value": POC_SERVICE_NAME},
         {"name": "OTEL_RESOURCE_ATTRIBUTES", "value": ",".join(attributes)},
     ]
-    names = {entry["name"] for entry in added}
-    for container in manifest["spec"]["template"]["spec"].get("containers") or []:
-        if container.get("name") == RUN_CONTAINER:
-            command, args = container.get("command") or [], container.get("args") or []
-            if command[:2] != ["sh", "-c"] or not args:
-                # No script to put the check in: the run stays unmonitored.
-                logger.warning("run %s starts unmonitored: its command is not a script", run_id)
-                continue
-            container["args"] = [_NO_TOKEN_NO_SPANS + args[0], *args[1:]]
-            env = [e for e in container.get("env") or [] if e.get("name") not in names]
-            container["env"] = env + added
+    # Nothing of the token in the run container, whatever the manifest had there.
+    dropped = {entry["name"] for entry in added} | {"OTEL_EXPORTER_OTLP_HEADERS", "GAIK_OTLP_TOKEN"}
+    run["env"] = [e for e in run.get("env") or [] if e.get("name") not in dropped] + added
+    relay = {
+        "name": RELAY_CONTAINER,
+        "image": run["image"],
+        "restartPolicy": "Always",
+        "command": ["python", "-c", RELAY_SCRIPT],
+        "env": [
+            {
+                "name": "GAIK_OTLP_TOKEN",
+                "valueFrom": {"secretKeyRef": {"name": secret, "key": "token", "optional": True}},
+            },
+            {"name": "SPAN_RELAY_TARGET", "value": endpoint + RELAY_PATH},
+            {"name": "SPAN_RELAY_PORT", "value": str(RELAY_PORT)},
+        ],
+        "securityContext": {
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+        },
+        "resources": {
+            "requests": {"cpu": "20m", "memory": "48Mi"},
+            "limits": {"cpu": "200m", "memory": "96Mi"},
+        },
+    }
+    others = [c for c in spec.get("initContainers") or [] if c.get("name") != RELAY_CONTAINER]
+    spec["initContainers"] = [*others, relay]
 
 
 def _use_runner_secret(manifest: dict[str, Any], secret: str) -> None:
