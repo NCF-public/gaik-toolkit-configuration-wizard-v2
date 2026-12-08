@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -8,7 +9,7 @@ class BlueprintVersionSummary(BaseModel):
     note: str
     #: Who made the version: ``user``, ``agent``, ``system`` (a new session's
     #: seed) or ``unknown`` (stored before authors were).
-    author: str = "unknown"
+    author: Literal["user", "agent", "system", "unknown"] = "unknown"
     #: The owner id of the user who made a ``user`` version, else None.
     author_id: str | None = None
     created_at: datetime

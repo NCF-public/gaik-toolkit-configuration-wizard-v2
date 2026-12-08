@@ -48,7 +48,10 @@ class BlueprintVersion(Base):
     # a version saved before migration 007: it reads as ``unknown``.
     author: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # The owner id (``o_...``, owner_id.py) of the user who made a ``user``
-    # version; never an e-mail address. NULL for every other author.
+    # version, as the request named them; never an e-mail address. NULL for
+    # every other author and for a request that named nobody. Today only the
+    # owner writes to a session, so it repeats the owner; it records the writer
+    # for when more than one person can write to a session.
     author_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from wizard_api.config import build_session_output_dir, get_session_output_root
 from wizard_api.models import BlueprintVersion, WizardSession
+from wizard_api.owner_id import is_owner_id
 from wizard_api.services import ai_marking, blueprint_service, session_service, usage_caps
 from wizard_api.services.session_export import _INTERNAL_METADATA, _LEFT_OUT
 from wizard_api.services.session_removal import PROTECTED_KEY
@@ -145,6 +146,9 @@ def _record(archive: zipfile.ZipFile) -> dict[str, Any]:
                 raise ValueError(f"blueprint version {number} has a note that is not text")
             if version.get("draft") is not None and not isinstance(version["draft"], dict):
                 raise ValueError(f"blueprint version {number} has a draft that is not an object")
+            for field in ("author", "author_id"):
+                if version.get(field) is not None and not isinstance(version[field], str):
+                    raise ValueError(f"blueprint version {number} has an {field} that is not text")
             numbers.append(number)
         if len(numbers) != len(set(numbers)):
             raise ValueError("two blueprint versions have the same number")
@@ -339,6 +343,6 @@ def _imported_author(version: dict, user_id: str) -> dict[str, str | None]:
         author == blueprint_service.AUTHOR_USER
         and isinstance(author_id, str)
         and author_id == user_id
-        and "@" not in author_id
+        and is_owner_id(author_id)
     )
     return {"author": author, "author_id": author_id if keep_id else None}

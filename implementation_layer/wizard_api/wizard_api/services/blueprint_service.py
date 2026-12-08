@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, defer
 
 from wizard_api import telemetry
 from wizard_api.models import BlueprintVersion, WizardSession
+from wizard_api.owner_id import is_owner_id
 from wizard_api.schemas.blueprint import BlueprintContent
 
 logger = logging.getLogger(__name__)
@@ -113,22 +114,22 @@ AUTHORS = frozenset({AUTHOR_USER, AUTHOR_AGENT, AUTHOR_SYSTEM})
 
 def author_of(version: BlueprintVersion | None) -> str:
     """``user``, ``agent``, ``system`` or, for a version nothing says of, ``unknown``."""
-    author = getattr(version, "author", None)
+    author = version.author if version is not None else None
     return author if author in AUTHORS else AUTHOR_UNKNOWN
 
 
-def owner_author_id(session: WizardSession) -> str | None:
-    """The id a user's version is recorded with: the session's owner id.
+def user_author_id(session: WizardSession, writer: str | None) -> str | None:
+    """The id a user's version is recorded with: ``writer``, the user the request
+    named in ``X-Wizard-User-Id``, when it is the session's owner and an owner id.
 
-    Only the owner reaches a session's write routes (ownership.py), so the
-    owner is the user who wrote. A session made before owner ids can still be
-    owned by an e-mail address; that is never stored as an author, so such a
-    version names its author ``user`` without an id.
+    A request without the header (accepted while ``WIZARD_REQUIRE_USER_HEADER``
+    is unset, as the stack's test helpers call the API) names nobody, so its
+    version names no id. Neither does a session owned by an e-mail address,
+    made before owner ids: an address is never stored as an author.
     """
-    owner = (session.user_id or "").strip()
-    if not owner or "@" in owner:
+    if not writer or writer != session.user_id or not is_owner_id(writer):
         return None
-    return owner
+    return writer
 
 
 def create_initial_version(
@@ -156,6 +157,7 @@ def add_version(
     *,
     note: str,
     author: str,
+    writer: str | None = None,
     content: dict | None = None,
     draft: dict | None = None,
 ) -> BlueprintVersion:
@@ -163,7 +165,8 @@ def add_version(
 
     ``author`` is who made it (``AUTHOR_USER``, ``AUTHOR_AGENT`` or
     ``AUTHOR_SYSTEM``); it has no default, so a new write path has to say. A
-    user's version is recorded with the session's owner id (``owner_author_id``).
+    user's version is recorded with ``writer``, the requesting user, when that
+    is the session's owner id (``user_author_id``).
     """
     if author not in AUTHORS:
         raise ValueError(f"unknown blueprint version author: {author!r}")
@@ -181,7 +184,7 @@ def add_version(
         content=body,
         draft=draft,
         author=author,
-        author_id=owner_author_id(session) if author == AUTHOR_USER else None,
+        author_id=user_author_id(session, writer) if author == AUTHOR_USER else None,
     )
     db.add(version)
     session.active_version = next_version
@@ -290,9 +293,14 @@ def backfill_active_draft(db: Session, session: WizardSession, draft: dict) -> b
     session writes over the agent's file, and without this the version before
     the edit would hold no copy of it to go back to. Called only on an edit,
     inside its transaction: sessions nobody edits are left as they are.
+
+    Only a version without an author (saved before migration 007) is filled:
+    one that names its author (a user's save without a draft, the seed) did not
+    make the agent's file, and the edit keeps that file as the agent's version
+    instead (``blueprint_edit_service._keep_unsaved_draft``).
     """
     active = get_active_version(db, session)
-    if active is None or active.draft is not None:
+    if active is None or active.draft is not None or active.author is not None:
         return False
     active.draft = draft
     return True

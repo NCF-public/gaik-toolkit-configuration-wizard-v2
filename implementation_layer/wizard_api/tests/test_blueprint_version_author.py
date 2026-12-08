@@ -7,9 +7,11 @@ system's. A version stored before the author was (migration 007) reads as
 ``unknown``.
 """
 
+import copy
 import json
 import os
 import uuid
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +23,7 @@ from sqlalchemy import create_engine, inspect, make_url, text
 from test_artifact_sync import DRAFT, write_draft
 from test_blueprint_operations_api import RENAME, _post, _versions, _write_draft
 from wizard_api import config as wizard_config
+from wizard_api.models import WizardSession
 from wizard_api.ownership import USER_HEADER
 from wizard_api.services import (
     agent_service,
@@ -34,6 +37,7 @@ from wizard_api.services import (
 
 ALEMBIC_DIR = Path(__file__).resolve().parents[1] / "alembic"
 OWNER = "o_" + "0123456789abcdef" * 2
+OTHER = "o_" + "f" * 32
 AS_OWNER = {USER_HEADER: OWNER}
 
 needs_solution_wizard = pytest.mark.skipif(
@@ -246,6 +250,142 @@ def test_the_agents_work_kept_before_a_users_edit_is_the_agents(
     assert (edit.author, edit.author_id) == ("user", OWNER)
 
 
+@requires_postgres
+def test_a_save_without_the_user_header_names_no_author_id(client) -> None:
+    """While WIZARD_REQUIRE_USER_HEADER is unset a request may name nobody (the
+    stack's test helpers); its version is the user's, with no id."""
+    created = _create(client)
+    sid = created["id"]
+    content = {**created["blueprint"], "name": "Saved without the header"}
+
+    res = client.patch(f"/sessions/{sid}/blueprint", json={"note": "save", "content": content})
+
+    assert res.status_code == 200, res.text
+    newest = res.json()["versions"][-1]
+    assert (newest["author"], newest["author_id"]) == ("user", None)
+
+
+def _with_agent_draft(client, db_session) -> dict:
+    """A session whose agent wrote its draft, adopted as after the chat turn."""
+    created = _create(client)
+    _write_draft(created["output_dir"])
+    session = session_service.get_session(db_session, uuid.UUID(created["id"]))
+    assert artifact_sync.sync_blueprint_from_draft(db_session, session) is True
+    return client.get(f"/sessions/{created['id']}", headers=AS_OWNER).json()
+
+
+def _agent_changes_a_hidden_field(output_dir: str) -> dict:
+    """The agent changes what the reduced view does not show: the chat sync adds
+    no version for it."""
+    path = os.path.join(output_dir, artifact_sync.DRAFT_BLUEPRINT_FILE)
+    with open(path, encoding="utf-8") as fh:
+        agent_file = json.load(fh)
+    agent_file["business_spec"]["current_process"] = "by hand, written by the agent"
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(agent_file, fh)
+    return agent_file
+
+
+@requires_postgres
+@needs_solution_wizard
+def test_a_workspace_edit_without_the_user_header_names_no_author_id(
+    client, db_session, not_busy
+) -> None:
+    created = _with_agent_draft(client, db_session)
+
+    res = _post(client, created["id"], created["active_version"], RENAME)
+
+    assert res.status_code == 200, res.text
+    newest = _versions(db_session, created["id"])[-1]
+    assert (newest.author, newest.author_id) == ("user", None)
+
+
+@requires_postgres
+@needs_solution_wizard
+def test_the_agents_change_after_a_users_draftless_version_is_kept_as_the_agents(
+    client, db_session, not_busy
+) -> None:
+    """A user's version without a draft is not backfilled with the agent's file:
+    the agent's change is kept as a version of the agent's own."""
+    created = _with_agent_draft(client, db_session)
+    sid = created["id"]
+    posted = client.post(
+        f"/sessions/{sid}/versions",
+        json={"note": "step done", "content": created["blueprint"]},
+        headers=AS_OWNER,
+    ).json()
+    users = posted["active_version"]
+    agent_file = _agent_changes_a_hidden_field(created["output_dir"])
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    assert artifact_sync.sync_blueprint_from_draft(db_session, session) is False
+
+    res = _post(client, sid, users, RENAME, headers=AS_OWNER)
+
+    assert res.status_code == 200, res.text
+    by_number = {v.version: v for v in _versions(db_session, sid)}
+    assert by_number[users].draft is None
+    assert (by_number[users].author, by_number[users].author_id) == ("user", OWNER)
+    kept = by_number[users + 1]
+    assert kept.note == "Agent changes kept"
+    assert kept.draft == agent_file
+    assert (kept.author, kept.author_id) == ("agent", None)
+    assert by_number[users + 2].author == "user"
+    assert len(by_number) == users + 2
+
+
+@requires_postgres
+@needs_solution_wizard
+def test_a_users_draftless_version_with_the_agents_file_unchanged_keeps_nothing_more(
+    client, db_session, not_busy
+) -> None:
+    created = _with_agent_draft(client, db_session)
+    sid = created["id"]
+    posted = client.post(
+        f"/sessions/{sid}/versions",
+        json={"note": "step done", "content": created["blueprint"]},
+        headers=AS_OWNER,
+    ).json()
+    users = posted["active_version"]
+
+    assert _post(client, sid, users, RENAME, headers=AS_OWNER).status_code == 200
+
+    by_number = {v.version: v for v in _versions(db_session, sid)}
+    assert by_number[users].draft is None
+    assert [v.note for v in by_number.values()].count("Agent changes kept") == 0
+    assert len(by_number) == users + 1
+
+
+@requires_postgres
+@needs_solution_wizard
+def test_undo_of_a_form_save_tells_the_agent_it_was_the_users_change(
+    client, db_session, not_busy
+) -> None:
+    created = _with_agent_draft(client, db_session)
+    sid = created["id"]
+    content = copy.deepcopy(created["blueprint"])
+    content["name"] = "Renamed in the form"
+    saved = client.patch(
+        f"/sessions/{sid}/blueprint",
+        json={
+            "note": "Blueprint saved",
+            "content": content,
+            "base_version": created["active_version"],
+        },
+        headers=AS_OWNER,
+    )
+    assert saved.status_code == 200, saved.text
+    form_save = saved.json()["active_version"]
+    assert saved.json()["versions"][-1]["note"] == "Blueprint saved"
+
+    res = client.post(
+        f"/sessions/{sid}/blueprint/undo", json={"base_version": form_save}, headers=AS_OWNER
+    )
+
+    assert res.status_code == 200, res.text
+    note = res.json()["metadata"]["pending_user_edits"][-1]
+    assert note.startswith(f"Undid the user's change (version {form_save}):")
+
+
 # --- export and import ------------------------------------------------------
 
 
@@ -284,7 +424,7 @@ def test_an_export_carries_each_versions_author() -> None:
     [
         ({"author": "user", "author_id": OWNER}, OWNER, ("user", OWNER)),
         # Another user's copy names no one else as its author.
-        ({"author": "user", "author_id": OWNER}, "o_" + "f" * 32, ("user", None)),
+        ({"author": "user", "author_id": OWNER}, OTHER, ("user", None)),
         ({"author": "agent", "author_id": None}, OWNER, ("agent", None)),
         ({"author": "agent", "author_id": OWNER}, OWNER, ("agent", None)),
         ({"author": "system"}, OWNER, ("system", None)),
@@ -305,6 +445,60 @@ def test_an_imported_version_keeps_only_an_author_it_can_vouch_for(
     got = session_import._imported_author(version, importer)
 
     assert (got["author"], got["author_id"]) == expected
+
+
+def _exported_record(session) -> dict:
+    record = session_export.session_record(session)
+    return json.loads(json.dumps(record))
+
+
+@requires_postgres
+@pytest.mark.parametrize("bad", [["user"], {"who": "user"}, 1])
+@pytest.mark.parametrize("field", ["author", "author_id"])
+def test_an_import_refuses_an_author_that_is_not_text(
+    client, db_session, tmp_path, field, bad
+) -> None:
+    created = _create(client)
+    row = db_session.get(WizardSession, uuid.UUID(created["id"]))
+    record = _exported_record(row)
+    record["blueprint_versions"][0][field] = bad
+    path = tmp_path / "export.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("session.json", json.dumps(record))
+
+    with zipfile.ZipFile(path) as archive, pytest.raises(ValueError, match=field):
+        session_import._record(archive)
+
+
+@requires_postgres
+def test_an_export_imported_again_keeps_who_made_each_version(
+    client, db_session, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("WIZARD_SESSION_OUTPUT_ROOT", str(tmp_path / "sessions"))
+    created = _create(client)
+    sid = created["id"]
+    content = {**created["blueprint"], "name": "Saved by the user"}
+    client.patch(
+        f"/sessions/{sid}/blueprint",
+        json={"note": "form save", "content": content},
+        headers=AS_OWNER,
+    )
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    write_draft(session.output_dir, DRAFT)
+    assert artifact_sync.sync_blueprint_from_draft(db_session, session) is True
+    db_session.refresh(session)
+    path = tmp_path / "export.zip"
+    with open(path, "wb") as out:
+        session_export.write_archive(session, out)
+
+    def authors(copy) -> list[tuple[str | None, str | None]]:
+        return [(v.author, v.author_id) for v in _versions(db_session, str(copy.id))]
+
+    mine = session_import.import_archive(db_session, path, OWNER)
+    theirs = session_import.import_archive(db_session, path, OTHER)
+
+    assert authors(mine) == [("system", None), ("user", OWNER), ("agent", None)]
+    assert authors(theirs) == [("system", None), ("user", None), ("agent", None)]
 
 
 # --- the migration ----------------------------------------------------------
