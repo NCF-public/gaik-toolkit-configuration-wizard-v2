@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from wizard_api import telemetry
+from wizard_api import ops_metrics, telemetry
 from wizard_api.db import get_db
 from wizard_api.errors import api_error, internal_error, public_run_message
 from wizard_api.ownership import requesting_user, session_belongs_to_requester
@@ -373,6 +373,15 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
         if status.phase == "succeeded":
             raise
         logger.warning("log of failed case run %s could not be read", case["run_id"], exc_info=True)
+    if log is not None and status.phase == "failed":
+        # A provider block, from the error lines before the output markers;
+        # once per run (a second read of a case settled meanwhile is not one).
+        try:
+            ops_metrics.provider_block_of_run(
+                case["run_id"], "poc_case", case_service.failure_lines(log)
+            )
+        except Exception:  # noqa: BLE001 - a metric never breaks settling the case
+            logger.warning("could not read a case run's log for a provider block", exc_info=True)
     if log is not None and status.phase != "succeeded":
         # Only the end is read for the reason, as the PoC tab does (run_context).
         log = case_service.failure_log_tail(log)

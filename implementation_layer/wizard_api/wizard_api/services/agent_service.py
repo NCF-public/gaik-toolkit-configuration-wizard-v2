@@ -849,6 +849,7 @@ async def _stream_turn(
                         yield frame
                     break
                 if refused or getattr(message, "stop_reason", None) == "refusal":
+                    refused = True
                     for frame in _provider_refused(session, shown or "".join(current)):
                         yield frame
                     out_parts[:] = []
@@ -900,6 +901,10 @@ async def _stream_turn(
     finally:
         await messages.aclose()
         session["last_active"] = time.time()
+        if refused:
+            # Once per turn, on every way out: also when the user's stop or the
+            # end of the agent's stream came before the result that says so.
+            _count_agent_block()
 
 
 def _budget_stop(session: dict, reply: str, out_parts: list[str]):
@@ -964,7 +969,6 @@ def _provider_refused(session: dict, reply: str):
     from wizard_api import ops_metrics
 
     ops_metrics.agent_errors.add(1, {"kind": "provider_refused"})
-    ops_metrics.provider_block("agent", ops_metrics.agent_provider())
     logger.warning("the model provider declined a model call of the turn; the agent is ended")
     session["provider_refused"] = True
     if reply.strip():
@@ -972,15 +976,30 @@ def _provider_refused(session: dict, reply: str):
     yield sse(PROVIDER_REFUSED_FRAME)
 
 
+def _count_agent_block() -> None:
+    """Count a reply the provider declined (path ``agent``); never breaks the turn."""
+    from wizard_api import ops_metrics
+
+    try:
+        ops_metrics.provider_block("agent", ops_metrics.agent_provider())
+    except Exception:  # noqa: BLE001 - a metric never breaks the reply
+        logger.warning("could not count a declined reply", exc_info=True)
+
+
 def _runs_schema_generator(block) -> bool:
-    """True for a shell call that runs the schema generator, which calls a model."""
+    """True for a shell call of a wizard script that calls a model: generate_schema.py.
+
+    As the tool guard sees it (``call_kind``), so the guard and the count agree
+    on which calls are the schema generator.
+    """
     tool_input = getattr(block, "input", None)
-    command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    return (
-        getattr(block, "name", None) == "Bash"
-        and isinstance(command, str)
-        and "generate_schema.py" in command
-    )
+    try:
+        kind, _ = agent_tool_guard.call_kind(
+            getattr(block, "name", "") or "", tool_input if isinstance(tool_input, dict) else {}
+        )
+    except Exception:  # noqa: BLE001 - a metric never breaks the reply
+        return False
+    return kind == "model_script"
 
 
 def _tool_result_text(content) -> str:
@@ -998,11 +1017,16 @@ def _tool_result_text(content) -> str:
 def _count_schema_blocks(message, schema_calls: set[str]) -> None:
     """Count a schema generation the model provider blocked (path ``schema``).
 
-    Only a failed run of generate_schema.py is read, and only for the
+    Only a failed run of generate_schema.py is read, and of it only its
+    exception and ``ERROR:`` lines (case_service.failure_lines), for the
     provider's fixed words (ops_metrics.provider_block_in); nothing of the
-    output is kept. Each run is counted once.
+    output is kept. Each run is counted once. A successful result is not read:
+    the tool guard lets the script run only as a plain command, with no pipe,
+    ``;`` or ``&`` after it, so its exit status is its own and a block (an
+    uncaught error) always fails it.
     """
     from wizard_api import ops_metrics
+    from wizard_api.services import case_service
 
     content = getattr(message, "content", None)
     for block in content if isinstance(content, list) else []:
@@ -1011,7 +1035,8 @@ def _count_schema_blocks(message, schema_calls: set[str]) -> None:
             continue
         schema_calls.discard(tool_use_id)
         try:
-            provider = ops_metrics.provider_block_in(_tool_result_text(block.content))
+            lines = case_service.failure_lines(_tool_result_text(block.content))
+            provider = ops_metrics.provider_block_in("\n".join(lines))
         except Exception:  # noqa: BLE001 - a metric never breaks the reply
             continue
         if provider:

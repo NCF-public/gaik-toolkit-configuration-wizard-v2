@@ -1114,7 +1114,7 @@
   {
    "type": "timeseries",
    "title": "Model calls the provider blocked per 15 min, by path and provider",
-   "description": "A model call the provider's safeguard or content filter stopped: in the agent's reply, the schema generator, a PoC run or a case run (wizard_provider_blocks_total). One is often a user's wording or a document; several in a row can be text written to steer the model.",
+   "description": "Model calls the provider's safeguard or content filter stopped (wizard_provider_blocks_total). agent: a reply the provider declined, on every provider (the same events as agent failures of kind provider_refused). schema, poc_run, poc_case: read from the failed run's own error lines, which the run itself writes; with gaik 0.12 only Azure's content-filter errors are recognised there, and gaik 0.13's ContentBlockedError extends it to the other providers after the bump. Counted once per run.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"

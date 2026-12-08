@@ -124,11 +124,15 @@ groups:
         annotations:
           summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} agent failures of kind {{ $labels.kind }} in 10 minutes"
 
-      # The model provider's safeguard or content filter stopped model calls:
-      # in the agent's reply, the schema generator, a PoC run or a case run.
-      # One is often a user's wording or a document; several in a row can be
-      # text written to steer the model. The user is told in the chat or the
-      # run's result; this is for the operators.
+      # Repeated blocks on one path in a short time: the model provider's
+      # safeguard or content filter stopped model calls in the agent's reply
+      # (every provider), the schema generator, a PoC run or a case run (with
+      # gaik 0.12 Azure's content filter only; gaik 0.13's ContentBlockedError
+      # adds the others). The agent path comes from the provider's own stop
+      # reason. The other paths are read from the failed run's error lines,
+      # which the run writes itself, so the user's own package can raise them;
+      # they stay in the alert because a filtered PoC run is the case operators
+      # otherwise do not see (the run ends as a plain failure).
       - alert: WizardProviderBlocks
         expr: |
           sum by (service_name, deployment_environment_name, path) (
@@ -138,6 +142,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.service_name }}: the model provider blocked {{ $value | printf `%.0f` }} model calls on the {{ $labels.path }} path in 30 minutes"
+          description: "agent: the provider's own stop reason. schema, poc_run, poc_case: read from the failed run's own error lines, which the run writes itself."
 
       - alert: WizardSandboxFailures
         expr: |

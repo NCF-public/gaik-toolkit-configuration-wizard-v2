@@ -98,7 +98,9 @@ tool_calls = meter.create_counter(
 provider_blocks = meter.create_counter(
     "wizard.provider.blocks",
     description="Model calls the model provider blocked or declined under its content rules, "
-    "by path (agent, schema, poc_run, poc_case) and provider",
+    "by path (agent, schema, poc_run, poc_case) and provider. The agent path mirrors "
+    "wizard.agent.errors{kind=provider_refused}; the other paths are read from the failed "
+    "run's own error lines",
 )
 turn_duration = meter.create_histogram(
     "wizard.turn.duration", unit="s", description="Length of a chat turn, start to end"
@@ -174,37 +176,43 @@ PROVIDER_BLOCK_PROVIDERS = (
     "unknown",
 )
 
-# What a provider says when its safeguard or content filter stops a call, in an
-# error, a finish reason or a traceback. Matched on lower-cased text; the first
-# match names the provider. Generic words ("blocked", "policy") are left out, so
-# a run that failed for another reason is not counted.
+# What tells a block apart in a failed run's error lines (``case_service.
+# failure_lines``), matched on lower-cased text. With gaik 0.12 only Azure's
+# content filter reaches them in words of its own: the openai SDK's 400 error
+# ("... Azure OpenAI's content management policy ... ResponsibleAIPolicyViolation")
+# for a filtered prompt, and its ContentFilterFinishReasonError for a filtered
+# reply (raised for OpenAI too, so its provider is ``unknown``). gaik 0.12 turns
+# Anthropic refusals, Google safety blocks and OpenAI parse refusals into generic
+# errors, which are not counted. From gaik 0.13 every provider raises
+# ContentBlockedError ("<provider> model <model>: the provider's content filter
+# blocked ..." or "... the model declined to answer"), the primary signal then.
 _BLOCK_MARKERS: tuple[tuple[str, str], ...] = (
     ("responsibleaipolicyviolation", "azure"),
-    ("content management policy", "azure"),
-    ("content_policy_violation", "openai"),
-    ("violate the usage policy", "anthropic"),
-    ("violate our usage policy", "anthropic"),
-    ("stop_reason='refusal'", "anthropic"),
-    ('"stop_reason": "refusal"', "anthropic"),
-    ("prohibited_content", "google"),
-    ("blockedreason.safety", "google"),
-    ("finishreason.safety", "google"),
-    ("finish_reason: safety", "google"),
-    ("block_reason: safety", "google"),
+    ("azure openai's content management policy", "azure"),
     ("contentfilterfinishreasonerror", "unknown"),
-    ("'code': 'content_filter'", "unknown"),
-    ('"code": "content_filter"', "unknown"),
-    ("finish_reason='content_filter'", "unknown"),
 )
+_CONTENT_BLOCKED = re.compile(r"contentblockederror: ([a-z0-9_.-]+) model ")
+#: gaik's provider names (ContentBlockedError.provider) in the fixed label set.
+_GAIK_PROVIDERS = {
+    "azure": "azure",
+    "openai": "openai",
+    "google": "google",
+    "vertex": "google",
+    "anthropic": "anthropic",
+    "claude": "anthropic",
+}
 
 
 def provider_block_in(text: str | None) -> str | None:
     """The provider whose content rules stopped a model call, as ``text`` tells it, or None.
 
-    ``text`` is an error, a tool's output or a run log's tail; only the fixed
-    provider name is kept, never the text.
+    ``text`` is the error lines of a failed run or tool call, not its whole
+    output; only the fixed provider name is kept, never the text.
     """
     lowered = (text or "").lower()
+    named = _CONTENT_BLOCKED.search(lowered)
+    if named:
+        return _GAIK_PROVIDERS.get(named.group(1), "unknown")
     for marker, provider in _BLOCK_MARKERS:
         if marker in lowered:
             return provider
@@ -221,6 +229,29 @@ def agent_provider() -> str:
         if os.getenv(variable, "").strip().lower() in ("1", "true", "yes", "on"):
             return provider
     return "anthropic"
+
+
+#: Runs already counted, so that following a run again (a reload, a second
+#: tab) or reading a settled case does not count its block twice. Bounded and
+#: per process: a run is read once more only after a restart, and the Job and
+#: its log are removed once its result is saved.
+_COUNTED_RUNS: dict[str, None] = {}
+_COUNTED_RUNS_MAX = 4096
+_counted_lock = threading.Lock()
+
+
+def provider_block_of_run(run_id: str, path: str, error_lines: Iterable[str]) -> None:
+    """Count a failed run whose error lines name a provider block, once per run."""
+    provider = provider_block_in("\n".join(error_lines))
+    if not provider:
+        return
+    with _counted_lock:
+        if run_id in _COUNTED_RUNS:
+            return
+        _COUNTED_RUNS[run_id] = None
+        while len(_COUNTED_RUNS) > _COUNTED_RUNS_MAX:
+            _COUNTED_RUNS.pop(next(iter(_COUNTED_RUNS)))
+    provider_block(path, provider)
 
 
 def provider_block(path: str, provider: str) -> None:

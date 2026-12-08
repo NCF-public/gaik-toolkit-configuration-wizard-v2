@@ -1182,6 +1182,24 @@ def failure_reason(log: str) -> str | None:
     return None
 
 
+def is_failure_line(line: str) -> bool:
+    """True for an exception line or an ``ERROR:`` line, as ``failure_reason`` reads them."""
+    line = line.rstrip()
+    return bool(line.strip()) and bool(_EXCEPTION_LINE.match(line) or _ERROR_LINE.match(line))
+
+
+def failure_lines(log: str, limit: int = 50) -> list[str]:
+    """The last ``limit`` exception and ``ERROR:`` lines before the output markers, uncut.
+
+    What a run said about its failure, without its output or the rest of its
+    log, for counting a provider block (ops_metrics.provider_block_in). Uncut,
+    unlike ``failure_reason``: a provider's error can name itself late in a long
+    line.
+    """
+    body = log.split(OUTPUT_BEGIN, 1)[0]
+    return [line.strip() for line in body.splitlines() if is_failure_line(line)][-limit:]
+
+
 def _shorten(line: str) -> str:
     line = line.strip()
     return line if len(line) <= _REASON_CHARS else line[: _REASON_CHARS - 1].rstrip() + "…"

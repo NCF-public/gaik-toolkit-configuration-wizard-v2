@@ -166,6 +166,7 @@ tests:
           - exp_labels: {service_name: wizard-v2-api, path: poc_run, severity: warning}
             exp_annotations:
               summary: "wizard-v2-api: the model provider blocked 3 model calls on the poc_run path in 30 minutes"
+              description: "agent: the provider's own stop reason. schema, poc_run, poc_case: read from the failed run's own error lines, which the run writes itself."
 
   - name: sandbox failures need at least three runs
     interval: 1m
