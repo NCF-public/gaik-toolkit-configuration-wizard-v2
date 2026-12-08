@@ -78,13 +78,19 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_SECRET=<secret name>
 > ```
 >
-> Unset, runs send nothing. Monitoring never stops a run: with the Secret missing,
-> or the address or the Secret's name mistyped, the run starts and sends nothing,
-> and for a mistyped setting the api's log says which (`starts unmonitored`).
-> The token is in the run's environment like the model keys, so the code a run
-> executes can read it: agree with the monitoring stack's owner before turning
-> this on, and give the runs a token that can be changed on its own. The
-> toolkit's way in keeps only gaik's own names and values of a fixed shape from
+> Unset, runs send nothing. Monitoring never stops a run: with the address or the
+> Secret's name mistyped the run starts and sends nothing, and the api's log says
+> which (`starts unmonitored`).
+>
+> The run's code never holds the token. A monitored run's pod gets a second
+> container, `span-relay`, which holds the token, listens on the pod's loopback
+> address and passes the run's spans on; the run container gets only that
+> address. With the Secret missing, or the stack refusing or out of reach, the
+> relay drops the spans and says so in its own log (`oc logs <pod> -c span-relay`),
+> and the user's run shows nothing of it. The relay is an init container that
+> restarts (a sidecar), which needs Kubernetes 1.29 or later; it asks for 20m CPU
+> and 48Mi beside each monitored run, which counts against the project's quota.
+> The toolkit's way in keeps only gaik's own names and values of a fixed shape from
 > any sender. The run's environment name comes from the api's own
 > `OTEL_RESOURCE_ATTRIBUTES`. The runner needs gaik 0.14 or later with `gaik[otel]`.
 
