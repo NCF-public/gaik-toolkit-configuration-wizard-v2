@@ -51,9 +51,9 @@ waited for the account's Anthropic model access, step 1). Sign-in goes through i
 - Speech to text does not go through the gateway (Bedrock has no Whisper), so PoCs that
   transcribe audio fail here.
 
-Defaults: agent `eu.anthropic.claude-sonnet-4-6`, its small model and the PoC runs Claude Haiku
-4.5 (`eu.anthropic.claude-haiku-4-5-20251001-v1:0`), region `eu-north-1`. The `eu.` profiles keep
-the requests in EU regions. Change them with the variables at the top of `deploy.sh`; a
+Defaults: agent Claude Sonnet 5.5 (`eu.anthropic.claude-sonnet-5-5`), its small model and the
+PoC runs Claude Haiku 5.5 (`eu.anthropic.claude-haiku-5-5`), region `eu-north-1`. The `eu.`
+profiles keep the requests in EU regions. Change them with the variables at the top of `deploy.sh`; a
 `POC_MODEL` that is not in `litellm.yaml` needs an entry there too, or `deploy.sh` stops. Check the
 [Bedrock model list](https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html)
 for current IDs.
@@ -223,9 +223,11 @@ Then start a session in the web app, and once the blueprint is approved, a PoC t
 ## Cost
 
 Roughly, per month: the instance with its disk and address 60 to 80 USD when it runs all the
-time (stop it when not in use), plus the model use. Bedrock bills per token; in eu-north-1 Haiku
-4.5 costs about a third of Sonnet 4.6. A managed cluster (EKS) would add its control plane fee
-on top, which is not needed for one node. A normal full session through the gates with a PoC
+time (stop it when not in use), plus the model use. Bedrock bills per token; in eu-north-1
+Claude Haiku 5.5 costs about a twentieth of Claude Sonnet 5.5 (0.11 and 0.55 against 2.20 and 11
+USD per million input and output tokens, for prompts up to 100 000 tokens).
+`aws/token-cost-alarm.json` uses these prices; change them, and its model IDs, with the models. A
+managed cluster (EKS) would add its control plane fee on top, which is not needed for one node. A normal full session through the gates with a PoC
 run costs about 1.5 USD on Rahti; the one street-works session run here cost more, because its
 PoC was run several times while faults of this install were fixed in the same session.
 

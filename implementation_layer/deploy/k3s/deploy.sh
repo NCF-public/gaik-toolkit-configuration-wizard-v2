@@ -7,8 +7,8 @@
 # Settings (environment, all optional):
 #   WIZARD_NAMESPACE  default wizard
 #   AWS_REGION        default eu-north-1; the Bedrock region, also written into litellm.yaml
-#   AGENT_MODEL       default eu.anthropic.claude-sonnet-4-6 (the agent)
-#   SMALL_MODEL       default eu.anthropic.claude-haiku-4-5-20251001-v1:0 (the agent's small model)
+#   AGENT_MODEL       default eu.anthropic.claude-sonnet-5-5 (the agent)
+#   SMALL_MODEL       default eu.anthropic.claude-haiku-5-5 (the agent's small model)
 #   POC_MODEL         default claude-haiku: the gateway model the PoC test runs use
 #                     (claude-haiku or claude-sonnet, see litellm.yaml)
 #   BEDROCK_GUARDRAIL_ID, BEDROCK_GUARDRAIL_VERSION
@@ -23,8 +23,8 @@ V="${1:-$(git -C "$HERE" describe --tags --always)}"
 NS="${WIZARD_NAMESPACE:-wizard}"
 NAME=wizard-v2
 REGION="${AWS_REGION:-eu-north-1}"
-AGENT_MODEL="${AGENT_MODEL:-eu.anthropic.claude-sonnet-4-6}"
-SMALL_MODEL="${SMALL_MODEL:-eu.anthropic.claude-haiku-4-5-20251001-v1:0}"
+AGENT_MODEL="${AGENT_MODEL:-eu.anthropic.claude-sonnet-5-5}"
+SMALL_MODEL="${SMALL_MODEL:-eu.anthropic.claude-haiku-5-5}"
 POC_MODEL="${POC_MODEL:-claude-haiku}"
 GUARDRAIL_ID="${BEDROCK_GUARDRAIL_ID:-}"
 GUARDRAIL_VERSION="${BEDROCK_GUARDRAIL_VERSION:-DRAFT}"

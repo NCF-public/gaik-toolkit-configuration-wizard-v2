@@ -9,18 +9,22 @@ data:
     model_list:
       - model_name: claude-sonnet
         litellm_params:
-          model: bedrock/eu.anthropic.claude-sonnet-4-6
+          model: bedrock/eu.anthropic.claude-sonnet-5-5
           aws_region_name: eu-north-1
           # Prompt caching: the system message (the PoC's fixed instructions) is cached by Bedrock,
           # so a run that repeats it pays the cache-read price for it.
           cache_control_injection_points: [{location: message, role: system}]
+          # The 5.5 models answer 400 to a sampling setting; gaik's extractors send temperature=0.
+          additional_drop_params: [temperature, top_p, top_k]
       - model_name: claude-haiku
         litellm_params:
-          model: bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0
+          model: bedrock/eu.anthropic.claude-haiku-5-5
           aws_region_name: eu-north-1
           # Prompt caching: the system message (the PoC's fixed instructions) is cached by Bedrock,
           # so a run that repeats it pays the cache-read price for it.
           cache_control_injection_points: [{location: message, role: system}]
+          # The 5.5 models answer 400 to a sampling setting; gaik's extractors send temperature=0.
+          additional_drop_params: [temperature, top_p, top_k]
     litellm_settings:
       drop_params: true
     # Bedrock guardrail on every call (aws/guardrail.json): checked on the request before the model

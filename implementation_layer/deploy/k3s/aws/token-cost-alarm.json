@@ -12,7 +12,7 @@
      "Dimensions": [
       {
        "Name": "ModelId",
-       "Value": "eu.anthropic.claude-sonnet-4-6"
+       "Value": "eu.anthropic.claude-sonnet-5-5"
       }
      ]
     },
@@ -30,7 +30,7 @@
      "Dimensions": [
       {
        "Name": "ModelId",
-       "Value": "eu.anthropic.claude-sonnet-4-6"
+       "Value": "eu.anthropic.claude-sonnet-5-5"
       }
      ]
     },
@@ -48,7 +48,7 @@
      "Dimensions": [
       {
        "Name": "ModelId",
-       "Value": "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
+       "Value": "eu.anthropic.claude-haiku-5-5"
       }
      ]
     },
@@ -66,7 +66,7 @@
      "Dimensions": [
       {
        "Name": "ModelId",
-       "Value": "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
+       "Value": "eu.anthropic.claude-haiku-5-5"
       }
      ]
     },
@@ -78,7 +78,7 @@
    "Id": "usd",
    "Label": "Estimated model cost per day (USD, eu-north-1 list prices)",
    "ReturnData": true,
-   "Expression": "(FILL(si,0)*3.3 + FILL(so,0)*16.5 + FILL(hi,0)*1.1 + FILL(ho,0)*5.5) / 1000000"
+   "Expression": "(FILL(si,0)*2.2 + FILL(so,0)*11 + FILL(hi,0)*0.11 + FILL(ho,0)*0.55) / 1000000"
   }
  ],
  "Threshold": 10,
