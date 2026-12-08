@@ -1,0 +1,218 @@
+"""The span relay, run as the pod runs it: ``python -c`` with its settings in the environment.
+
+A fake monitoring stack stands in for the toolkit's way in. No database, no cluster.
+"""
+
+from __future__ import annotations
+
+import http.client
+import http.server
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+from wizard_api.services.span_relay_script import RELAY_PATH, RELAY_SCRIPT
+
+TOKEN = "relay-test-token"
+SPANS = b"\x0a\x05spans"
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class _Stack:
+    """A stand-in for the monitoring stack: keeps what it was sent, answers ``status``."""
+
+    def __init__(self, status: int = 200, location: str | None = None):
+        self.received: list[dict] = []
+        stack = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                stack.received.append(
+                    {"path": self.path, "headers": dict(self.headers.items()), "body": body}
+                )
+                self.send_response(status)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class _Relay:
+    def __init__(self, target: str, token: str | None):
+        self.port = _free_port()
+        env = {
+            "PATH": os.environ["PATH"],
+            "SPAN_RELAY_TARGET": target,
+            "SPAN_RELAY_PORT": str(self.port),
+        }
+        if token is not None:
+            env["GAIK_OTLP_TOKEN"] = token
+        self.process = subprocess.Popen(
+            [sys.executable, "-c", RELAY_SCRIPT],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
+                return
+            except OSError:
+                time.sleep(0.05)
+        self.close()
+        raise AssertionError("the relay did not start")
+
+    def post(self, path: str = RELAY_PATH, body: bytes = SPANS, headers: dict | None = None) -> int:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            connection.request(
+                "POST",
+                path,
+                body=body,
+                headers={"Content-Type": "application/x-protobuf", **(headers or {})},
+            )
+            return connection.getresponse().status
+        finally:
+            connection.close()
+
+    def close(self) -> str:
+        self.process.terminate()
+        output, _ = self.process.communicate(timeout=10)
+        return output
+
+
+@pytest.fixture
+def stack():
+    made: list[_Stack] = []
+
+    def make(status: int = 200, location: str | None = None) -> _Stack:
+        made.append(_Stack(status, location))
+        return made[-1]
+
+    yield make
+    for one in made:
+        one.close()
+
+
+@pytest.fixture
+def relay():
+    made: list[_Relay] = []
+
+    def make(target: str, token: str | None = TOKEN) -> _Relay:
+        made.append(_Relay(target, token))
+        return made[-1]
+
+    yield make
+    for one in made:
+        if one.process.poll() is None:
+            one.close()
+
+
+def test_the_relay_passes_spans_on_with_the_token_added(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    assert sender.post(headers={"Content-Encoding": "gzip"}) == 200
+
+    (got,) = target.received
+    assert got["path"] == RELAY_PATH
+    assert got["body"] == SPANS
+    assert got["headers"]["Authorization"] == f"Bearer {TOKEN}"
+    assert got["headers"]["Content-Type"] == "application/x-protobuf"
+    assert got["headers"]["Content-Encoding"] == "gzip"
+
+
+@pytest.mark.parametrize("token", [None, "", "  "])
+def test_without_a_token_the_run_is_answered_and_nothing_is_sent(stack, relay, token):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, token=token)
+
+    assert sender.post() == 200
+
+    assert target.received == []
+    assert "no token" in sender.close()
+
+
+@pytest.mark.parametrize("status", [401, 403, 500, 503])
+def test_a_refusal_by_the_stack_never_reaches_the_run(stack, relay, status):
+    target = stack(status)
+    sender = relay(target.url + RELAY_PATH)
+
+    assert sender.post() == 200
+
+    assert len(target.received) == 1
+    log = sender.close()
+    assert f"answered {status}" in log
+    assert TOKEN not in log
+
+
+def test_an_unreachable_stack_never_reaches_the_run(relay):
+    sender = relay(f"http://127.0.0.1:{_free_port()}{RELAY_PATH}")
+
+    assert sender.post() == 200
+
+    log = sender.close()
+    assert "not delivered" in log
+    assert TOKEN not in log
+
+
+def test_the_token_does_not_follow_a_redirect(stack, relay):
+    elsewhere = stack()
+    target = stack(307, location=elsewhere.url + RELAY_PATH)
+    sender = relay(target.url + RELAY_PATH)
+
+    assert sender.post() == 200
+
+    assert len(target.received) == 1
+    assert elsewhere.received == []
+
+
+def test_only_the_traces_path_is_taken(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    assert sender.post(path="/v1/logs") == 404
+    assert sender.post(path="/") == 404
+    assert target.received == []
+
+
+def test_an_oversized_body_is_refused_before_it_is_read(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    connection = http.client.HTTPConnection("127.0.0.1", sender.port, timeout=15)
+    try:
+        connection.putrequest("POST", RELAY_PATH)
+        connection.putheader("Content-Length", str(4 * 1024 * 1024 + 1))
+        connection.endheaders()
+        assert connection.getresponse().status == 413
+    finally:
+        connection.close()
+    assert target.received == []
+
+
+def test_the_relay_listens_on_the_pods_loopback_address_only():
+    assert '("127.0.0.1", PORT)' in RELAY_SCRIPT
