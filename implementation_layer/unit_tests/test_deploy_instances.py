@@ -10,6 +10,7 @@ render`` needs no cluster).
 """
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -56,7 +57,6 @@ STAGING_RESOURCES = {
     ("Secret", "wizard-v2-db"),
     ("Secret", "wizard-v2-web"),
     ("Secret", "wizard-v2-token"),
-    ("Secret", "wizard-v2-data-key"),
 }
 
 
@@ -528,3 +528,121 @@ def test_the_retention_job_removes_old_sessions_through_its_own_api(instance) ->
     assert env["WIZARD_API_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == f"{name}-token"
     assert pod["automountServiceAccountToken"] is False
     assert container["resources"]["limits"]
+
+
+# --- The data key has one writer ------------------------------------------------
+# A copy of the deploy folder, so that a secrets.yaml can be put beside deploy.sh,
+# and an `oc` that records its calls and keeps what it is given.
+FAKE_OC_SECRETS = """#!/bin/bash
+echo "$*" >> "$FAKE_OC_LOG"
+case "$1" in
+    whoami) echo tester ;;
+    apply) cat > "$FAKE_OC_LOG.applied" ;;
+    get)
+        if [ ! -f "$FAKE_OC_LOG.secret" ]; then
+            echo 'Error from server (NotFound): secrets not found' >&2
+            exit 1
+        fi
+        case "$*" in *jsonpath*) base64 < "$FAKE_OC_LOG.secret" | tr -d '\\n' ;; esac ;;
+    create)
+        [ -z "${FAKE_OC_FAIL_CREATE:-}" ] || exit 1
+        for arg in "$@"; do
+            case "$arg" in --from-file=*) cat "${arg#--from-file=}" > "$FAKE_OC_LOG.secret" ;; esac
+        done ;;
+    exec) echo "data at rest encrypted with key k1; 0 values not on it" ;;
+esac
+"""
+
+
+def deploy_copy(tmp_path: Path, *args: str, secrets: str | None = None, **env: str):
+    folder = tmp_path / "impl" / "deploy" / "openshift"
+    folder.mkdir(parents=True)
+    shutil.copy(DEPLOY, folder / "deploy.sh")
+    if secrets is not None:
+        (folder / "secrets.yaml").write_text(secrets)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    oc = bin_dir / "oc"
+    oc.write_text(FAKE_OC_SECRETS)
+    oc.chmod(0o755)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    log = tmp_path / "oc.log"
+    result = subprocess.run(
+        ["bash", str(folder / "deploy.sh"), *args],
+        capture_output=True,
+        text=True,
+        env={
+            "PROJECT": PROJECT,
+            "INSTANCE": SECOND,
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "TMPDIR": str(scratch),
+            "FAKE_OC_LOG": str(log),
+            **env,
+        },
+    )
+    return result, log, scratch
+
+
+def test_the_secrets_example_holds_no_data_key() -> None:
+    names = {doc["metadata"]["name"] for doc in documents(STAGING) if doc["kind"] == "Secret"}
+
+    assert names == {"wizard-v2-db", "wizard-v2-web", "wizard-v2-token"}
+
+
+def test_applying_the_secrets_file_leaves_the_data_key_alone(tmp_path: Path) -> None:
+    result, log, _ = deploy_copy(
+        tmp_path, "secrets", secrets=(OPENSHIFT_DIR / "secrets.yaml.example").read_text()
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    applied = [doc for doc in yaml.safe_load_all(Path(f"{log}.applied").read_text()) if doc]
+    items = [item for doc in applied for item in doc.get("items", [doc])]
+    assert items and not any(item["metadata"]["name"].endswith("-data-key") for item in items)
+
+
+@pytest.mark.parametrize(
+    "line", ["name: NAME_PLACEHOLDER-data-key", '  name: "wizard-v2-s4-data-key"  # old']
+)
+def test_a_secrets_file_that_names_the_data_key_is_not_applied(tmp_path: Path, line: str) -> None:
+    """Applied again after a rotation it would put an old key over the one in use."""
+    old_file = (
+        (OPENSHIFT_DIR / "secrets.yaml.example").read_text()
+        + "\n  - apiVersion: v1\n    kind: Secret\n    metadata:\n      "
+        + line
+        + '\n    stringData:\n      WIZARD_DATA_KEYS: "k1:placeholder"\n'
+    )
+    result, log, _ = deploy_copy(tmp_path, "secrets", secrets=old_file)
+
+    assert result.returncode != 0
+    assert "data-key" in result.stdout
+    assert not Path(f"{log}.applied").exists()
+
+
+def test_a_new_data_key_reaches_the_secret_without_a_command_line_or_a_left_file(
+    tmp_path: Path,
+) -> None:
+    result, log, scratch = deploy_copy(tmp_path, "data-key", "new")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    key_id, _, key = Path(f"{log}.secret").read_text().partition(":")
+    assert re.fullmatch(r"k\d{14}", key_id) and len(key) == 44
+    assert key not in log.read_text() and key not in result.stdout + result.stderr
+    assert list(scratch.iterdir()) == []
+    assert "outside the cluster" in result.stdout
+
+
+def test_a_data_key_that_could_not_be_stored_leaves_no_file(tmp_path: Path) -> None:
+    result, log, scratch = deploy_copy(tmp_path, "data-key", "new", FAKE_OC_FAIL_CREATE="1")
+
+    assert result.returncode != 0
+    assert not Path(f"{log}.secret").exists()
+    assert list(scratch.iterdir()) == []
+
+
+def test_a_second_new_data_key_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "oc.log.secret").write_text("k1:" + "A" * 43 + "=")
+    result, log, _ = deploy_copy(tmp_path, "data-key", "new")
+
+    assert result.returncode != 0 and "use rotate" in result.stdout
+    assert "create" not in log.read_text()

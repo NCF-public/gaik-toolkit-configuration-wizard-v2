@@ -286,6 +286,13 @@ the current key and logs which key is in use.
 PROJECT=gaik INSTANCE=s4 ./deploy.sh data-key new|rotate|retire|status
 ```
 
+`data-key` is the only thing that writes the Secret: it is not in
+`secrets.yaml.example`, and `./deploy.sh secrets` refuses a `secrets.yaml` that
+names it. The Secret is the only copy of the keys in the cluster, and without
+them nothing stored can be read. After every `new` and `rotate`, store a copy of
+`WIZARD_DATA_KEYS` outside the cluster, in the password store the team keeps its
+other deployment secrets in, and check that copy before `retire`.
+
 The keys belong to the GAIK team; how to change them, and how to go back to an
 api from before this, is in the operations guide the team was given.
 

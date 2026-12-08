@@ -406,6 +406,13 @@ deploy_secrets() {
         echo -e "${RED}Error: $f not found (cp secrets.yaml.example secrets.yaml and fill it in)${NC}"
         exit 1
     fi
+    # The data key has one writer, `data-key`. Applied from this file it would
+    # go back to whatever the file holds, and the api could no longer read what
+    # it stored with the key in use.
+    if grep -Eq '^[[:space:]]*name:[[:space:]]*["'"'"']?[A-Za-z0-9_-]*-data-key["'"'"']?[[:space:]]*(#.*)?$' "$f"; then
+        echo -e "${RED}Error: $f holds the data-key Secret. Take it out of the file; ./deploy.sh data-key owns it.${NC}"
+        exit 1
+    fi
     echo -e "${YELLOW}Applying secrets for $NAME to project $PROJECT...${NC}"
     apply_manifest secrets.yaml
     echo -e "${GREEN}Secrets applied.${NC}"
@@ -679,14 +686,17 @@ data_key_ids() { tr ',' '\n' | sed 's/:.*//; s/^ *//' | paste -sd' ' -; }
 data_key_write() {  # <value>: create or replace the Secret, never on a command line
     local dir
     dir="$(mktemp -d)"; chmod 700 "$dir"
-    ( umask 077; printf '%s' "$1" > "$dir/WIZARD_DATA_KEYS" )
-    if oc get secret "$DATA_KEY_SECRET" -n "$PROJECT" >/dev/null 2>&1; then
-        oc create secret generic "$DATA_KEY_SECRET" -n "$PROJECT" --from-file="$dir/WIZARD_DATA_KEYS" \
-            --dry-run=client -o yaml | oc replace -n "$PROJECT" -f - >/dev/null
-    else
-        oc create secret generic "$DATA_KEY_SECRET" -n "$PROJECT" --from-file="$dir/WIZARD_DATA_KEYS" >/dev/null
-    fi
-    rm -rf "$dir"
+    # Runs in a subshell so that the key file goes also when an oc call fails.
+    (
+        trap 'rm -rf "$dir"' EXIT
+        umask 077; printf '%s' "$1" > "$dir/WIZARD_DATA_KEYS"
+        if oc get secret "$DATA_KEY_SECRET" -n "$PROJECT" >/dev/null 2>&1; then
+            oc create secret generic "$DATA_KEY_SECRET" -n "$PROJECT" --from-file="$dir/WIZARD_DATA_KEYS" \
+                --dry-run=client -o yaml | oc replace -n "$PROJECT" -f - >/dev/null
+        else
+            oc create secret generic "$DATA_KEY_SECRET" -n "$PROJECT" --from-file="$dir/WIZARD_DATA_KEYS" >/dev/null
+        fi
+    )
 }
 
 data_key_new_entry() {  # <current keys>: a fresh "<id>:<key>" whose id is not among them
@@ -724,12 +734,14 @@ data_key() {  # new | rotate | retire | status
             oc set env "deployment/$API_DEPLOYMENT" -n "$PROJECT" --containers="$API_DEPLOYMENT" \
                 --from="secret/$DATA_KEY_SECRET" >/dev/null
             echo -e "${GREEN}Key ${entry%%:*} made; the api encrypts with it from this start.${NC}"
+            echo -e "${YELLOW}The Secret is the only copy of the key: store a copy outside the cluster now (README, Encryption at rest).${NC}"
             data_key_wait ;;
         rotate)
             [ -n "$current" ] || { echo -e "${RED}No keys yet: data-key new${NC}"; exit 1; }
             entry="$(data_key_new_entry "$current")"
             data_key_write "$entry,$current"
             echo -e "${GREEN}Key ${entry%%:*} put first; keys now: $(data_key_value | data_key_ids).${NC}"
+            echo -e "${YELLOW}The Secret is the only copy of the key: store a copy outside the cluster now (README, Encryption at rest).${NC}"
             oc rollout restart "deployment/$API_DEPLOYMENT" -n "$PROJECT" >/dev/null
             data_key_wait ;;
         retire)
