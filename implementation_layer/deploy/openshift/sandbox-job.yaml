@@ -165,10 +165,10 @@ spec:
             # deployment have defaults in gaik; they are passed through so a run
             # uses the same deployment as the rest of the project when the
             # Secret sets one. Nothing else from the cluster is exposed — in
-            # particular not the service token or the database URL. One
-            # exception, added when the Job is made and not here: a monitored
-            # run also gets the monitoring stack's address and the toolkit's
-            # token (sandbox_runner._send_spans), which the run's code can read.
+            # particular not the service token or the database URL. A
+            # monitored run (sandbox_runner._send_spans) gets one address more,
+            # a relay on the pod's loopback; the monitoring stack's token is in
+            # that relay's container, added when the Job is made, not in this one.
             - name: AZURE_API_KEY
               valueFrom:
                 secretKeyRef:

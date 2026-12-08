@@ -9,7 +9,8 @@
 #   - DNS (OpenShift serves it on 5353, plain Kubernetes on 53)
 #   - this stack's api on 8100, where the init container fetches the package
 #   - TCP 443 to public addresses, for the model provider and, in a monitored
-#     run, for the monitoring stack's toolkit way in (sandbox_runner._send_spans)
+#     run, for the relay container's connection to the monitoring stack's
+#     toolkit way in (sandbox_runner._send_spans)
 #
 # Nothing may connect to a run pod. Private, shared-address, link-local and
 # loopback ranges are excluded from the 443 rule, so cluster pods, services and
