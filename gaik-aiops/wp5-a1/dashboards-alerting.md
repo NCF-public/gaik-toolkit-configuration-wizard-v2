@@ -51,6 +51,7 @@ the api) and its request spans.
 | WizardTurnStuck | warning | A chat turn running longer than 50 min; its session is locked |
 | WizardTurnFailures | warning | More than 20 % of at least 5 chat turns failed in 15 min |
 | WizardModelProviderErrors | warning | More than 3 agent failures from rate limits, overload, server errors or timeouts in 10 min |
+| WizardProviderBlocks | warning | More than 2 model calls on one path (agent, schema, poc_run, poc_case) that the model provider's safeguard or content filter blocked in 30 min |
 | WizardSandboxFailures | warning | More than 50 % of at least 3 sandbox runs failed in 30 min |
 | WizardSessionsVolumeFilling | warning | Sessions volume above 80 % for 10 min |
 | WizardSessionsVolumeFull | critical | Sessions volume above 90 % for 5 min |

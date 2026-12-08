@@ -149,6 +149,24 @@ tests:
             exp_annotations:
               summary: "wizard-v2-api: 5 agent failures of kind rate_limited in 10 minutes"
 
+  - name: more than two provider blocks on one path in 30 minutes fire, one does not
+    interval: 1m
+    input_series:
+      - series: 'wizard_provider_blocks_total{service_name="wizard-v2-api", path="poc_run", provider="azure"}'
+        values: '0x40 1 2 3x10'
+      - series: 'wizard_provider_blocks_total{service_name="wizard-v2-api", path="agent", provider="foundry"}'
+        values: '0x40 1x12'
+    alert_rule_test:
+      - eval_time: 41m
+        alertname: WizardProviderBlocks
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: WizardProviderBlocks
+        exp_alerts:
+          - exp_labels: {service_name: wizard-v2-api, path: poc_run, severity: warning}
+            exp_annotations:
+              summary: "wizard-v2-api: the model provider blocked 3 model calls on the poc_run path in 30 minutes"
+
   - name: sandbox failures need at least three runs
     interval: 1m
     input_series:

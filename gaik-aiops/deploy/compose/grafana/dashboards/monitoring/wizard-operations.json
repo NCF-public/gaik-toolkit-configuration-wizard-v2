@@ -1112,6 +1112,43 @@
    "id": 26
   },
   {
+   "type": "timeseries",
+   "title": "Model calls the provider blocked per 15 min, by path and provider",
+   "description": "A model call the provider's safeguard or content filter stopped: in the agent's reply, the schema generator, a PoC run or a case run (wizard_provider_blocks_total). One is often a user's wording or a document; several in a row can be text written to steer the model.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 54,
+    "w": 24,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum by (path, provider) (increase(wizard_provider_blocks_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\"}[15m]))",
+     "legendFormat": "{{path}} / {{provider}}"
+    }
+   ],
+   "id": 29
+  },
+  {
    "type": "stat",
    "title": "Sandbox runs use the shared model key",
    "datasource": {
@@ -1120,7 +1157,7 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 54,
+    "y": 62,
     "w": 6,
     "h": 5
    },
@@ -1169,7 +1206,7 @@
    "title": "Active alerts",
    "gridPos": {
     "x": 6,
-    "y": 54,
+    "y": 62,
     "w": 18,
     "h": 6
    },

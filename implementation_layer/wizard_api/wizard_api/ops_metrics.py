@@ -95,6 +95,11 @@ tool_calls = meter.create_counter(
     "wizard.agent.tool_calls",
     description="Agent tool calls the tool guard decided, by kind, decision and reason code",
 )
+provider_blocks = meter.create_counter(
+    "wizard.provider.blocks",
+    description="Model calls the model provider blocked or declined under its content rules, "
+    "by path (agent, schema, poc_run, poc_case) and provider",
+)
 turn_duration = meter.create_histogram(
     "wizard.turn.duration", unit="s", description="Length of a chat turn, start to end"
 )
@@ -152,6 +157,83 @@ def refusal(code: str, status: int | str | None = None) -> None:
     refusals.add(1, {"code": code if _CODE.match(code or "") else "other"})
 
 
+#: Where a blocked model call was made: the agent's own reply, the schema
+#: generator the agent runs, a run of the PoC package, a case run of the PoC.
+PROVIDER_BLOCK_PATHS = ("agent", "schema", "poc_run", "poc_case")
+#: Who blocked it. The agent's model is reached through Anthropic, Foundry,
+#: Bedrock or Vertex; the PoC and the schema generator call the use case's own
+#: provider. ``unknown``: a block whose words name no provider.
+PROVIDER_BLOCK_PROVIDERS = (
+    "anthropic",
+    "foundry",
+    "bedrock",
+    "vertex",
+    "azure",
+    "openai",
+    "google",
+    "unknown",
+)
+
+# What a provider says when its safeguard or content filter stops a call, in an
+# error, a finish reason or a traceback. Matched on lower-cased text; the first
+# match names the provider. Generic words ("blocked", "policy") are left out, so
+# a run that failed for another reason is not counted.
+_BLOCK_MARKERS: tuple[tuple[str, str], ...] = (
+    ("responsibleaipolicyviolation", "azure"),
+    ("content management policy", "azure"),
+    ("content_policy_violation", "openai"),
+    ("violate the usage policy", "anthropic"),
+    ("violate our usage policy", "anthropic"),
+    ("stop_reason='refusal'", "anthropic"),
+    ('"stop_reason": "refusal"', "anthropic"),
+    ("prohibited_content", "google"),
+    ("blockedreason.safety", "google"),
+    ("finishreason.safety", "google"),
+    ("finish_reason: safety", "google"),
+    ("block_reason: safety", "google"),
+    ("contentfilterfinishreasonerror", "unknown"),
+    ("'code': 'content_filter'", "unknown"),
+    ('"code": "content_filter"', "unknown"),
+    ("finish_reason='content_filter'", "unknown"),
+)
+
+
+def provider_block_in(text: str | None) -> str | None:
+    """The provider whose content rules stopped a model call, as ``text`` tells it, or None.
+
+    ``text`` is an error, a tool's output or a run log's tail; only the fixed
+    provider name is kept, never the text.
+    """
+    lowered = (text or "").lower()
+    for marker, provider in _BLOCK_MARKERS:
+        if marker in lowered:
+            return provider
+    return None
+
+
+def agent_provider() -> str:
+    """How the agent reaches its model: the Claude Code provider switch that is on."""
+    for variable, provider in (
+        ("CLAUDE_CODE_USE_FOUNDRY", "foundry"),
+        ("CLAUDE_CODE_USE_BEDROCK", "bedrock"),
+        ("CLAUDE_CODE_USE_VERTEX", "vertex"),
+    ):
+        if os.getenv(variable, "").strip().lower() in ("1", "true", "yes", "on"):
+            return provider
+    return "anthropic"
+
+
+def provider_block(path: str, provider: str) -> None:
+    """Count a model call the provider blocked; a label of neither list is ``unknown``."""
+    provider_blocks.add(
+        1,
+        {
+            "path": path if path in PROVIDER_BLOCK_PATHS else "unknown",
+            "provider": provider if provider in PROVIDER_BLOCK_PROVIDERS else "unknown",
+        },
+    )
+
+
 # Label sets the alerts read, created at zero when export starts. A counter
 # series that first appears at 1 shows no increase to Prometheus, so without
 # this the first failed deletion or the first capacity refusal would not alert.
@@ -207,6 +289,13 @@ _PRIMED = {
     "budget_stops": [{"limit": limit} for limit in ("agent", "usage_cap")],
     "usage_cost": [{}],
     "usage_unreported": [{}],
+    # The agent's own provider is primed where it is known (agent_provider);
+    # the other paths by the providers a use case calls.
+    "provider_blocks": [
+        {"path": p, "provider": v}
+        for p in ("schema", "poc_run", "poc_case")
+        for v in ("azure", "openai", "google", "anthropic", "unknown")
+    ],
     "usage_warnings": [{"scope": s} for s in ("session", "user", "deployment")],
     # Metered calls refused at a limit (agent_tool_guard.METERED_KINDS).
     "tool_calls": [
@@ -223,6 +312,7 @@ def prime() -> None:
         counter = globals()[name]
         for attrs in label_sets:
             counter.add(0, attrs)
+    provider_blocks.add(0, {"path": "agent", "provider": agent_provider()})
 
 
 def agent_error_kind(cause: object) -> str:

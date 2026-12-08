@@ -7,7 +7,7 @@ import posixpath
 import tempfile
 import uuid
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any, Literal
 
@@ -3078,6 +3078,28 @@ def _saved_run_output(session: Any, run_id: str) -> tuple[dict[str, str], dict[s
         return None
 
 
+def _count_provider_block(kind: str | None, phase: str, tail: Iterable[str]) -> None:
+    """Count a PoC run that failed because the model provider blocked a call.
+
+    Only a failed run of the package or of a case is read (a preflight calls no
+    model), and only the end of its log, for the provider's fixed words.
+    """
+    from wizard_api.services import case_service, sandbox_runner
+
+    if phase != "failed" or kind not in (None, "run", sandbox_runner.CASE_KIND):
+        return
+    try:
+        log = case_service.failure_log_tail("\n".join(tail))
+        provider = ops_metrics.provider_block_in(log)
+    except Exception:  # noqa: BLE001 - a metric never breaks the run's result
+        logger.warning("could not read a run's log for a provider block", exc_info=True)
+        return
+    if provider:
+        ops_metrics.provider_block(
+            "poc_case" if kind == sandbox_runner.CASE_KIND else "poc_run", provider
+        )
+
+
 @router.get("/{session_id}/runs/{run_id}/stream")
 async def stream_poc_run(
     session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db)
@@ -3180,6 +3202,7 @@ async def stream_poc_run(
                 if status.phase != "succeeded":
                     span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
             ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": status.phase})
+            _count_provider_block(kind, status.phase, tail)
             # Only a run of the package itself: a preflight calls no model, and a
             # case run ran on one case's inputs, so neither proves the package.
             if status.phase == "succeeded" and kind is None:

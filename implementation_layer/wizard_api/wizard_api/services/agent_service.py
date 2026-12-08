@@ -60,6 +60,13 @@ except ImportError:  # pragma: no cover - exercised only where the SDK is absent
     AssistantMessage = ClaudeAgentOptions = ClaudeSDKClient = ResultMessage = TextBlock = None  # type: ignore
     HookMatcher = SystemMessage = ToolUseBlock = create_sdk_mcp_server = tool = None  # type: ignore
 
+# Tool results come back in a UserMessage; read only to count a schema
+# generation the model provider blocked (ops_metrics.provider_blocks).
+try:
+    from claude_agent_sdk import UserMessage  # type: ignore
+except ImportError:  # pragma: no cover
+    UserMessage = None  # type: ignore
+
 # StreamEvent (token-level partials) lives in the types submodule on some SDK
 # versions, the top level on others. Optional.
 try:
@@ -747,6 +754,7 @@ async def _stream_turn(
     session["query_unfinished"] = True
     tool: str | None = None  # the kind of tool call that is running, if one is
     refused = False  # the provider declined a model call of this turn
+    schema_calls: set[str] = set()  # ids of this turn's generate_schema.py runs
 
     def stopped() -> list[str]:
         """The frames that end a stopped turn; the text on screen is kept."""
@@ -807,6 +815,8 @@ async def _stream_turn(
                 if ToolUseBlock is not None:
                     for block in message.content:
                         if isinstance(block, ToolUseBlock):
+                            if _runs_schema_generator(block):
+                                schema_calls.add(block.id)
                             try:
                                 frame = activity_frame(block)
                             except Exception:  # noqa: BLE001 - never break the reply
@@ -816,6 +826,8 @@ async def _stream_turn(
                                 yield sse(frame)
             elif SystemMessage is not None and isinstance(message, SystemMessage):
                 _note_system_message(message)
+            elif schema_calls and UserMessage is not None and isinstance(message, UserMessage):
+                _count_schema_blocks(message, schema_calls)
             elif isinstance(message, ResultMessage):
                 finished = True
                 session["query_unfinished"] = False
@@ -952,11 +964,58 @@ def _provider_refused(session: dict, reply: str):
     from wizard_api import ops_metrics
 
     ops_metrics.agent_errors.add(1, {"kind": "provider_refused"})
+    ops_metrics.provider_block("agent", ops_metrics.agent_provider())
     logger.warning("the model provider declined a model call of the turn; the agent is ended")
     session["provider_refused"] = True
     if reply.strip():
         yield sse({"narration_end": True})  # what streamed before it is not kept
     yield sse(PROVIDER_REFUSED_FRAME)
+
+
+def _runs_schema_generator(block) -> bool:
+    """True for a shell call that runs the schema generator, which calls a model."""
+    tool_input = getattr(block, "input", None)
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return (
+        getattr(block, "name", None) == "Bash"
+        and isinstance(command, str)
+        and "generate_schema.py" in command
+    )
+
+
+def _tool_result_text(content) -> str:
+    """The text of a tool result, whether a string or a list of content blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            item.get("text", "") if isinstance(item, dict) else str(getattr(item, "text", ""))
+            for item in content
+        )
+    return ""
+
+
+def _count_schema_blocks(message, schema_calls: set[str]) -> None:
+    """Count a schema generation the model provider blocked (path ``schema``).
+
+    Only a failed run of generate_schema.py is read, and only for the
+    provider's fixed words (ops_metrics.provider_block_in); nothing of the
+    output is kept. Each run is counted once.
+    """
+    from wizard_api import ops_metrics
+
+    content = getattr(message, "content", None)
+    for block in content if isinstance(content, list) else []:
+        tool_use_id = getattr(block, "tool_use_id", None)
+        if tool_use_id not in schema_calls or not getattr(block, "is_error", False):
+            continue
+        schema_calls.discard(tool_use_id)
+        try:
+            provider = ops_metrics.provider_block_in(_tool_result_text(block.content))
+        except Exception:  # noqa: BLE001 - a metric never breaks the reply
+            continue
+        if provider:
+            ops_metrics.provider_block("schema", provider)
 
 
 def frame_is_provider_refusal(frame: str) -> bool:
