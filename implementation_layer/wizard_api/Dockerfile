@@ -34,7 +34,7 @@ RUN pip install --no-cache-dir -e /solution_wizard
 # ReportWriter and the rest, and with only gaik[extract] it could not import
 # them to check a call before the user's first run (#256). The two lists are
 # kept equal by a test (test_deploy_instances).
-ARG GAIK_VERSION=0.12.0
+ARG GAIK_VERSION=0.14.0
 # otel is gaik's tracing (0.14 and later): a monitored test run sends its spans
 # to the monitoring stack's toolkit way in (sandbox_runner._send_spans). It adds
 # only the OpenTelemetry API, SDK and OTLP/HTTP exporter, which the api already
