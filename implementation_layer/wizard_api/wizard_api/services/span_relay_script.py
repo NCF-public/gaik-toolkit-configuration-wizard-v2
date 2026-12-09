@@ -29,10 +29,12 @@ read than it is long. A larger one is dropped unread, and so is one of more
 resources than gaik ever sends, since the relay adds its labels to each.
 
 The count is one run's, not one process's. A request is counted before it is
-read, and the count is kept in a small directory of the relay's own
-(``SPAN_RELAY_STATE``, a volume no other container mounts): a relay that ended
-while it read a request, and was started again by the pod, goes on from the
-count it had. A count that cannot be kept or read back passes nothing on.
+read, by its length as sent, and again once it is read, by its length as it is
+passed on (the relay's labels are in it) and by its spans. The count is kept in
+a small directory of the relay's own (``SPAN_RELAY_STATE``, a volume no other
+container mounts): a relay that ended while it read a request, and was started
+again by the pod, goes on from the count it had. A count that cannot be kept or
+read back passes nothing on.
 
 The relay stops the moment it is told to (SIGTERM), so the pod ends with the
 run and not a grace period later.
@@ -211,11 +213,14 @@ def give_back(size):
         return keep() or lost()
 
 
-def take_spans(spans):
+def settle(sent, passed, spans):
+    # Once the request is read: its bytes are counted as they are passed on, with
+    # the relay's labels in them, not as the run sent them, and its spans too.
     with LOCK:
-        if PASSED["spans"] + spans > MAX_SPANS:
-            return full()
+        PASSED["bytes"] += passed - sent
         PASSED["spans"] += spans
+        if PASSED["bytes"] > MAX_BYTES or PASSED["spans"] > MAX_SPANS:
+            return full()
         return keep() or lost()
 
 
@@ -304,7 +309,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
             give_back(size)
             return say_once("not delivered: " + read)
         body, spans = read
-        if take_spans(spans):
+        if settle(size, len(body), spans):
             deliver(body)
 
     def answer(self, status):
