@@ -1285,6 +1285,44 @@ def test_the_relay_is_a_sidecar_of_the_runs_pod_with_the_sandboxs_limits(toolkit
     assert not spec.get("shareProcessNamespace")
 
 
+def _millicores(quantity: str) -> int:
+    return int(quantity[:-1]) if quantity.endswith("m") else int(float(quantity) * 1000)
+
+
+def _mebibytes(quantity: str) -> int:
+    units = {"Mi": 1, "Gi": 1024}
+    return int(quantity[:-2]) * units[quantity[-2:]]
+
+
+def test_every_container_of_a_monitored_run_fits_the_projects_limit_range(toolkit_way_in):
+    """Rahti refuses a pod with a container outside the project's limit range.
+
+    The range of the wizard's project: at least 50m of CPU and 8Mi of memory per
+    container, and a CPU limit of at most eight times the request.
+    """
+    spec = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)["spec"]["template"]["spec"]
+    containers = [*spec["initContainers"], *spec["containers"]]
+
+    assert RELAY_CONTAINER in [c["name"] for c in containers]
+    for container in containers:
+        asked = container["resources"]["requests"]
+        limit = container["resources"]["limits"]
+        assert _millicores(asked["cpu"]) >= 50, container["name"]
+        assert _millicores(limit["cpu"]) <= 8 * _millicores(asked["cpu"]), container["name"]
+        assert _mebibytes(asked["memory"]) >= 8, container["name"]
+        assert _mebibytes(limit["memory"]) >= _mebibytes(asked["memory"]), container["name"]
+
+
+def test_the_relay_asks_for_little_beside_the_run(toolkit_way_in):
+    """It counts against the project's quota beside every monitored run."""
+    relay = _relay(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert relay["resources"] == {
+        "requests": {"cpu": "50m", "memory": "48Mi"},
+        "limits": {"cpu": "250m", "memory": "96Mi"},
+    }
+
+
 def test_a_pod_that_shares_its_processes_is_not_monitored(toolkit_way_in, tmp_path, caplog):
     """In one process namespace the run could read the relay's environment."""
     template = yaml.safe_load(sandbox_runner.resolve_manifest().read_text(encoding="utf-8"))
