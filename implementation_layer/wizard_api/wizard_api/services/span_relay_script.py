@@ -12,6 +12,10 @@ is refused, unreachable or has no token then never shows in the user's run log
 and never holds the run longer than the relay's own timeout; what went wrong is
 in the relay's own log, which the operator reads.
 
+One run passes on a limited number of requests and bytes; past them the relay
+drops the rest and says so once. The run's code can post to the relay as often
+as it likes, and the stack's way in limits only the size of one request.
+
 The relay stops the moment it is told to (SIGTERM), so the pod ends with the
 run and not a grace period later.
 
@@ -28,6 +32,7 @@ RELAY_SCRIPT = r"""
 import http.server
 import os
 import signal
+import threading
 import urllib.error
 import urllib.request
 
@@ -36,6 +41,13 @@ TOKEN = os.environ.get("GAIK_OTLP_TOKEN", "").strip()
 PORT = int(os.environ.get("SPAN_RELAY_PORT", "4318"))
 LIMIT = 4 * 1024 * 1024
 TIMEOUT = 5
+# What one run may pass on in all. gaik sends a batch every few seconds at most,
+# a few hundred small spans in a run; a run's code that posts here in a loop is
+# cut off at these, so it cannot fill the monitoring stack.
+MAX_REQUESTS = int(os.environ.get("SPAN_RELAY_MAX_REQUESTS", "300"))
+MAX_BYTES = int(os.environ.get("SPAN_RELAY_MAX_BYTES", str(16 * 1024 * 1024)))
+PASSED = {"requests": 0, "bytes": 0, "full": False}
+LOCK = threading.Lock()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -51,6 +63,19 @@ def say(message):
     print("span relay: " + message, flush=True)
 
 
+def room(size):
+    # Counted before the delivery, so requests sent side by side cannot pass the limit together.
+    with LOCK:
+        if PASSED["requests"] >= MAX_REQUESTS or PASSED["bytes"] + size > MAX_BYTES:
+            if not PASSED["full"]:
+                PASSED["full"] = True
+                say("this run's limit is reached, the rest of its spans are dropped")
+            return False
+        PASSED["requests"] += 1
+        PASSED["bytes"] += size
+        return True
+
+
 class Relay(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         try:
@@ -62,7 +87,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if size < 0 or size > LIMIT:
             return self.answer(413)
         body = self.rfile.read(size)
-        if TOKEN:
+        if TOKEN and room(len(body)):
             headers = {
                 "Content-Type": self.headers.get("Content-Type") or "application/x-protobuf",
                 "Authorization": "Bearer " + TOKEN,
