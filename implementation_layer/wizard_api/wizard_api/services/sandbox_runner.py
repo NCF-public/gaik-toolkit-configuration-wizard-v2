@@ -19,6 +19,7 @@ import hashlib
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from collections.abc import Iterator
@@ -311,15 +312,16 @@ CREATE_TIMEOUT_S = 30
 
 
 def new_run_id(session_id: str, now: datetime | None = None) -> str:
-    """A DNS-1123-safe run id, matching submit-sandbox-job.sh.
+    """A DNS-1123-safe run id, of the same shape as submit-sandbox-job.sh makes.
 
-    Job names are DNS-1123 labels, so the session id contributes only its
-    lowercase alphanumerics and only its last eight characters — enough to tell
-    two sessions apart in `oc get jobs` without making the name illegal.
+    The time it was made and eight random characters; nothing of the session's
+    id. A run's id is stored in the monitoring stack (on the session's trace and
+    on the run's own spans), where the session is known only by a pseudonym: the
+    last characters of the real id, which this used to end in, would have told
+    the two apart. Which session a run belongs to is in the Job's session label.
     """
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%d%H%M%S")
-    tail = re.sub(r"[^a-z0-9]", "", session_id.lower())[-8:]
-    return f"{stamp}-{tail}" if tail else stamp
+    return f"{stamp}-{secrets.token_hex(4)}"
 
 
 def user_label(user_id: str) -> str:

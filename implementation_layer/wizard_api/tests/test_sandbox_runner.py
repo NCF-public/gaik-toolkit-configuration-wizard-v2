@@ -45,16 +45,10 @@ SESSION = "0b5b7b2b-a9ce-4896-b224-8d73614a9bb7"
 def test_the_run_id_is_a_legal_job_name_component():
     rid = new_run_id(SESSION, now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
 
-    assert rid == "20260929083000-614a9bb7"
+    assert re.fullmatch(r"20260929083000-[0-9a-f]{8}", rid)
     assert job_name(rid).startswith(JOB_NAME_PREFIX)
     # DNS-1123 label: lowercase alphanumerics and dashes only.
     assert all(c.islower() or c.isdigit() or c == "-" for c in job_name(rid))
-
-
-def test_a_session_id_with_nothing_usable_still_yields_a_name():
-    rid = new_run_id("///", now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
-
-    assert rid == "20260929083000"
 
 
 # ---------------------------------------------------------------------------
