@@ -239,7 +239,10 @@ _RELAY_CAN_RUN: bool | None = None
 #: A line of the relay's own log, as its script writes them: fixed words, a
 #: status code or an exception's name. Only such lines are copied to the api's log.
 _RELAY_LINE = re.compile(r"^span relay: [A-Za-z0-9 ,:.'-]{1,120}$")
-_OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
+#: An ``https://`` host on port 443, named or not: the sandbox's network policy
+#: lets a run's pod out on TCP 443 only, so another port would be accepted here
+#: and every span then dropped at the pod's edge.
+_OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:443)?/?$")
 #: The shape the toolkit's way in keeps a resource attribute's value in
 #: (``transform/toolkit`` in gaik-aiops' collector): a value of another shape is
 #: removed there, so it is not sent.
@@ -249,15 +252,18 @@ _OTLP_WORD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$")
 def poc_otlp_endpoint() -> str | None:
     """The toolkit's way in that a run sends to, or None when runs send nothing.
 
-    Only an ``https://`` address with a host and at most a port: the relay
-    beside the run (``_send_spans``) sends the toolkit's token there, and the
-    run container itself gets the relay's loopback address, never this one.
+    Only an ``https://`` address with a host, on port 443: the relay beside the
+    run (``_send_spans``) sends the toolkit's token there, the pod's network
+    policy lets it out on that port only, and the run container itself gets the
+    relay's loopback address, never this one.
     """
     value = os.getenv(POC_OTLP_ENDPOINT_ENV, "").strip()
     if not value:
         return None
     if not _OTLP_ENDPOINT.match(value):
-        raise SandboxNotConfiguredError(f"{POC_OTLP_ENDPOINT_ENV} is not an https:// address")
+        raise SandboxNotConfiguredError(
+            f"{POC_OTLP_ENDPOINT_ENV} is not an https:// address on port 443"
+        )
     return value.rstrip("/")
 
 
