@@ -18,6 +18,10 @@ runner image has OpenTelemetry's own message classes, with ``gaik[otel]``) and
 replaces what the run's code put under those names. A request it cannot read,
 or a compressed one, is dropped.
 
+The relay does not read what a span holds. That gaik's spans hold no text is
+gaik's doing, and what holds any other sender to it is the stack's way in, which
+keeps gaik's own names and values of a fixed shape.
+
 One run passes on a limited number of requests, bytes and spans; from the first
 request that does not fit, the relay drops everything more and says so once.
 The run's code can post to the relay as often as it likes, and the stack's way

@@ -576,7 +576,9 @@ def _run_monitoring(session: Any) -> dict[str, Any]:
     """Whether a test run of this session sends gaik's spans, and its blueprint version.
 
     Only for a session whose user allowed storing its data, as for the session's
-    own traces: a run's spans hold names, models, tokens and cost, never text.
+    own traces. gaik's spans hold names, models, tokens and cost and no text; a
+    run's code can send spans of its own, and what keeps text out of the stack
+    then is the stack's way in, not the relay beside the run (``_send_spans``).
     """
     return {
         "monitored": session.aiops_recording == RECORDING_STORED,

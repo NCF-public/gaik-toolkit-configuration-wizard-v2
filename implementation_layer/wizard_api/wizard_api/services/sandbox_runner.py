@@ -458,8 +458,14 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
     """Have gaik in the run container send its spans, through a relay that holds the token.
 
     gaik (0.14 with ``gaik[otel]``) sends one trace per module run and a span per
-    model call: names, models, tokens, cost and duration, never text. The run's
-    code is written by the agent from a user's description, so the toolkit's
+    model call: names, models, tokens, cost and duration, and no text. Nothing
+    on this side keeps text out, though. A run's code can send the relay spans
+    of its own; the relay sets the run's labels and limits how much passes, and
+    does not read what a span holds. The stack's way in does that for every
+    sender: it keeps gaik's own names, and values of a fixed shape, and drops
+    the rest.
+
+    The run's code is written by the agent from a user's description, so the toolkit's
     token is kept out of its reach: the run container gets only the relay's
     address on the pod's loopback, and a second container (``span_relay_script``)
     holds the token, as a Secret reference, and passes the spans on to the
