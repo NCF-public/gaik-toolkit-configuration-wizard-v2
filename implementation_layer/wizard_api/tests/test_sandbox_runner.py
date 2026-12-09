@@ -241,9 +241,26 @@ class FakeCore:
         return FakeLogStream(self._chunks)
 
 
-def _runner(batch=None, core=None):
+class FakeVersion:
+    """The cluster's version as the API gives it: two strings, the minor sometimes with a plus."""
+
+    def __init__(self, major="1", minor="35", error=None):
+        self.major, self.minor, self.error, self.asked = major, minor, error, 0
+
+    def get_code(self, **kwargs):
+        self.asked += 1
+        if self.error:
+            raise self.error
+        return SimpleNamespace(major=self.major, minor=self.minor)
+
+
+def _runner(batch=None, core=None, version=None):
     return SandboxRunner(
-        namespace="gaik-staging", image=IMAGE, batch=batch or FakeBatch(), core=core or FakeCore([])
+        namespace="gaik-staging",
+        image=IMAGE,
+        batch=batch or FakeBatch(),
+        core=core or FakeCore([]),
+        version=version or FakeVersion(),
     )
 
 
@@ -1127,6 +1144,7 @@ def _run_env(manifest):
 
 @pytest.fixture
 def toolkit_way_in(monkeypatch):
+    monkeypatch.setattr(sandbox_runner, "_RELAY_CAN_RUN", None)
     monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", "https://otlp-toolkit.example.org")
     monkeypatch.delenv("WIZARD_POC_OTLP_SECRET", raising=False)
     monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=s4")

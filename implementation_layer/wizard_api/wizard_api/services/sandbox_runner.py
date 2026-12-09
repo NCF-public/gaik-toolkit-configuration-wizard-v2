@@ -228,6 +228,13 @@ POC_SERVICE_NAME = "wizard-poc-run"
 #: The second container of a monitored run's pod: it holds the toolkit's token
 #: and passes the run's spans on (``span_relay_script``).
 RELAY_CONTAINER = "span-relay"
+#: The Kubernetes from which an init container may restart, which is what keeps
+#: the relay running beside the run. An older cluster drops that setting without
+#: an error and runs the relay as an ordinary init container: it never ends, and
+#: the run would wait for it until its deadline.
+RELAY_KUBERNETES = (1, 29)
+#: Whether this cluster is new enough, once it has been read (``_relay_can_run``).
+_RELAY_CAN_RUN: bool | None = None
 _OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
 #: The shape the toolkit's way in keeps a resource attribute's value in
 #: (``transform/toolkit`` in gaik-aiops' collector): a value of another shape is
@@ -700,12 +707,14 @@ class SandboxRunner:
         batch: Any = None,
         core: Any = None,
         template: Path | None = None,
+        version: Any = None,
     ) -> None:
         self.namespace = namespace or sandbox_namespace()
         self.image = image or runner_image()
         self.template = template
         self._batch = batch
         self._core = core
+        self._version = version
 
     # -- wiring ---------------------------------------------------------------
 
@@ -733,6 +742,26 @@ class SandboxRunner:
             k8s_config.load_kube_config()
         self._batch = self._batch or k8s_client.BatchV1Api()
         self._core = self._core or k8s_client.CoreV1Api()
+
+    def _relay_can_run(self) -> bool:
+        """Whether this cluster keeps the relay running beside a run (``RELAY_KUBERNETES``).
+
+        Read from the cluster once and kept; a version that could not be read is
+        asked for again by the next monitored run, which meanwhile starts unmonitored.
+        """
+        global _RELAY_CAN_RUN
+        if _RELAY_CAN_RUN is None:
+            try:
+                api = self._version or k8s_client.VersionApi()
+                info = api.get_code(_request_timeout=CREATE_TIMEOUT_S)
+                found = tuple(
+                    int(re.sub(r"\D", "", str(part)) or 0) for part in (info.major, info.minor)
+                )
+            except Exception as exc:  # noqa: BLE001 - monitoring never stops a run
+                logger.warning("the cluster's version could not be read: %s", type(exc).__name__)
+                return False
+            _RELAY_CAN_RUN = found >= RELAY_KUBERNETES
+        return _RELAY_CAN_RUN
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -763,6 +792,18 @@ class SandboxRunner:
         rid = run_id or new_run_id(session_id)
         if kind == CHECK_KIND and not rid.endswith("-chk"):
             rid = f"{rid}-chk"
+        if (
+            monitored
+            and kind != CHECK_KIND
+            and os.getenv(POC_OTLP_ENDPOINT_ENV, "").strip()
+            and not self._relay_can_run()
+        ):
+            logger.warning(
+                "run %s starts unmonitored: the relay needs Kubernetes %d.%d or later",
+                rid,
+                *RELAY_KUBERNETES,
+            )
+            monitored = False
         manifest = render_job_manifest(
             session_id,
             rid,
