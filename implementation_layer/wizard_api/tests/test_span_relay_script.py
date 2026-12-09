@@ -59,12 +59,13 @@ class _Stack:
 
 
 class _Relay:
-    def __init__(self, target: str, token: str | None):
+    def __init__(self, target: str, token: str | None, settings: dict[str, str] | None = None):
         self.port = _free_port()
         env = {
             "PATH": os.environ["PATH"],
             "SPAN_RELAY_TARGET": target,
             "SPAN_RELAY_PORT": str(self.port),
+            **(settings or {}),
         }
         if token is not None:
             env["GAIK_OTLP_TOKEN"] = token
@@ -121,8 +122,8 @@ def stack():
 def relay():
     made: list[_Relay] = []
 
-    def make(target: str, token: str | None = TOKEN) -> _Relay:
-        made.append(_Relay(target, token))
+    def make(target: str, token: str | None = TOKEN, **settings: str) -> _Relay:
+        made.append(_Relay(target, token, settings))
         return made[-1]
 
     yield make
@@ -214,8 +215,44 @@ def test_an_oversized_body_is_refused_before_it_is_read(stack, relay):
     assert target.received == []
 
 
+def test_a_run_passes_on_only_so_many_requests(stack, relay):
+    """Past the limit the run is still answered, nothing more is sent, and the log says so once."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_REQUESTS="3")
+
+    assert [sender.post() for _ in range(6)] == [200] * 6
+
+    assert len(target.received) == 3
+    assert sender.close().count("this run's limit is reached") == 1
+
+
+def test_a_run_passes_on_only_so_many_bytes(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_BYTES="100")
+
+    assert sender.post(body=b"x" * 60) == 200
+    assert sender.post(body=b"x" * 60) == 200
+    assert sender.post(body=b"x" * 40) == 200
+
+    assert [len(one["body"]) for one in target.received] == [60, 40]
+    assert "this run's limit is reached" in sender.close()
+
+
+def test_requests_sent_side_by_side_do_not_pass_the_limit_together(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_REQUESTS="5")
+
+    senders = [threading.Thread(target=sender.post) for _ in range(20)]
+    for one in senders:
+        one.start()
+    for one in senders:
+        one.join(timeout=20)
+
+    assert len(target.received) == 5
+
+
 def test_the_relay_stops_at_once_when_told_to(stack, relay):
-    """Its own handler ends it (exit 0): the default one is ignored by a container's first process."""
+    """Its own handler ends it (exit 0): a container's first process ignores the default one."""
     sender = relay(stack().url + RELAY_PATH)
     began = time.monotonic()
 
@@ -231,7 +268,14 @@ def test_the_relay_stops_at_once_while_a_delivery_is_waiting(relay):
         silent.bind(("127.0.0.1", 0))
         silent.listen(1)
         sender = relay(f"http://127.0.0.1:{silent.getsockname()[1]}{RELAY_PATH}")
-        waiting = threading.Thread(target=sender.post, daemon=True)
+
+        def post_and_lose_the_connection() -> None:
+            try:
+                sender.post()
+            except OSError:
+                pass  # the relay ended while this request was waiting
+
+        waiting = threading.Thread(target=post_and_lose_the_connection, daemon=True)
         waiting.start()
         time.sleep(0.5)
         began = time.monotonic()
