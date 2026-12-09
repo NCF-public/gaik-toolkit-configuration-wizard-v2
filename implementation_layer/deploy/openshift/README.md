@@ -98,9 +98,14 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > With the Secret missing, or the stack refusing or out of reach, the relay drops
 > the spans and the user's run shows nothing of it. It says so in its own log
 > (`oc logs <pod> -c span-relay`), which can be read only while the pod is there:
-> an ordinary run's Job is removed as soon as its result is saved. So at the end
-> of a run the api copies the relay's lines into its own log, where they stay
-> (`oc logs deployment/wizard-v2-api | grep "span relay"`).
+> an ordinary run's Job is removed as soon as its result is saved. So the api
+> copies the relay's lines into its own log, where they stay
+> (`oc logs deployment/wizard-v2-api | grep "span relay"`), wherever it reads a
+> finished run or removes its Job: at the end of the run's stream, when a case's
+> run is settled, when the run is read for the agent, and when a run or a
+> session's runs are deleted. A run that none of these touch (its tab was closed
+> and the session was left alone until the Job was reaped, an hour after it
+> ended) leaves no line.
 >
 > The relay is an init container that restarts (a sidecar), which needs
 > Kubernetes 1.29 or later; on an older cluster the api leaves it out and the run
