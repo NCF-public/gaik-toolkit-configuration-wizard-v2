@@ -243,6 +243,12 @@ RELAY_STATE_PATH = "/relay-state"
 RELAY_KUBERNETES = (1, 29)
 #: Whether this cluster keeps the relay running, once it has said so (``_relay_can_run``).
 _RELAY_CAN_RUN: bool | None = None
+#: A cluster that did not answer is asked again only after this long, and until
+#: this moment (``time.monotonic``); runs start unmonitored meanwhile.
+RELAY_ASK_AGAIN_S = 300
+_RELAY_ASK_AFTER = 0.0
+#: How long the api waits for each of the two answers, before a run is made.
+RELAY_ASK_TIMEOUT_S = 5
 #: A line of the relay's own log, as its script writes them: fixed words, a
 #: status code or an exception's name. Only such lines are copied to the api's log.
 _RELAY_LINE = re.compile(r"^span relay: [A-Za-z0-9 ,:.'-]{1,120}$")
@@ -794,32 +800,44 @@ class SandboxRunner:
     def _relay_can_run(self, manifest: dict[str, Any]) -> bool:
         """Whether this cluster keeps the relay running beside a run.
 
+        Yes only once the cluster has said so (``_ask_about_relay``); its answer
+        is kept for good. While it has not answered, runs start unmonitored,
+        which is the safe side: a relay the cluster does not keep running never
+        ends, and the run would wait for it. A cluster that did not answer is
+        asked again after ``RELAY_ASK_AGAIN_S``, not by every run.
+        """
+        global _RELAY_CAN_RUN, _RELAY_ASK_AFTER
+        if _RELAY_CAN_RUN is not None:
+            return _RELAY_CAN_RUN
+        if time.monotonic() < _RELAY_ASK_AFTER:
+            return False
+        answer = self._ask_about_relay(manifest)
+        if answer is None:
+            _RELAY_ASK_AFTER = time.monotonic() + RELAY_ASK_AGAIN_S
+            return False
+        _RELAY_CAN_RUN = answer
+        return answer
+
+    def _ask_about_relay(self, manifest: dict[str, Any]) -> bool | None:
+        """The cluster's own answer; None when it gave none.
+
         Two readings. The cluster's version (``RELAY_KUBERNETES``), and what the
         cluster keeps of ``manifest``, a monitored run's Job, when asked to make
         it as a trial that makes nothing (``_relay_is_kept``): the version alone
-        does not say whether sidecar containers are switched on. Kept once the
-        cluster has answered both; while the version cannot be read the run
-        starts unmonitored, and while the trial cannot be made the version decides.
+        does not say whether sidecar containers are switched on.
         """
-        global _RELAY_CAN_RUN
-        if _RELAY_CAN_RUN is None:
-            try:
-                api = self._version or k8s_client.VersionApi()
-                info = api.get_code(_request_timeout=CREATE_TIMEOUT_S)
-                found = tuple(
-                    int(re.sub(r"\D", "", str(part)) or 0) for part in (info.major, info.minor)
-                )
-            except Exception as exc:  # noqa: BLE001 - monitoring never stops a run
-                logger.warning("the cluster's version could not be read: %s", type(exc).__name__)
-                return False
-            if found < RELAY_KUBERNETES:
-                _RELAY_CAN_RUN = False
-                return False
-            kept = self._relay_is_kept(manifest)
-            if kept is None:
-                return True
-            _RELAY_CAN_RUN = kept
-        return _RELAY_CAN_RUN
+        try:
+            api = self._version or k8s_client.VersionApi()
+            info = api.get_code(_request_timeout=RELAY_ASK_TIMEOUT_S)
+            found = tuple(
+                int(re.sub(r"\D", "", str(part)) or 0) for part in (info.major, info.minor)
+            )
+        except Exception as exc:  # noqa: BLE001 - monitoring never stops a run
+            logger.warning("the cluster's version could not be read: %s", type(exc).__name__)
+            return None
+        if found < RELAY_KUBERNETES:
+            return False
+        return self._relay_is_kept(manifest)
 
     def _relay_is_kept(self, manifest: dict[str, Any]) -> bool | None:
         """Whether the cluster keeps the relay's restart setting; None when it did not say.
@@ -834,7 +852,7 @@ class SandboxRunner:
                 body=manifest,
                 dry_run="All",
                 _preload_content=False,
-                _request_timeout=CREATE_TIMEOUT_S,
+                _request_timeout=RELAY_ASK_TIMEOUT_S,
             )
             stored = json.loads(answer.data)
             inits = stored["spec"]["template"]["spec"].get("initContainers") or []
@@ -897,7 +915,7 @@ class SandboxRunner:
         ):
             logger.warning(
                 "run %s starts unmonitored: the relay needs Kubernetes %d.%d or later"
-                " with sidecar containers on",
+                " with sidecar containers on, and this cluster has not said it has them",
                 rid,
                 *RELAY_KUBERNETES,
             )
