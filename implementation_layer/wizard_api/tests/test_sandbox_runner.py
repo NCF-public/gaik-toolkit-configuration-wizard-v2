@@ -1364,6 +1364,70 @@ def test_creating_a_monitored_run_submits_a_job_that_sends_its_spans(toolkit_way
     )
 
 
+@pytest.mark.parametrize(("major", "minor"), [("1", "28"), ("1", "28+"), ("0", "99")])
+def test_a_cluster_too_old_for_the_relay_gets_the_run_without_it(
+    toolkit_way_in, caplog, major, minor
+):
+    """There the relay would never end and the run would wait for it until its deadline."""
+    batch = FakeBatch()
+
+    with caplog.at_level("WARNING"):
+        run_id = _runner(batch=batch, version=FakeVersion(major, minor)).create_run(
+            SESSION, monitored=True, blueprint_version="2"
+        )
+
+    manifest = batch.created[0]["body"]
+    assert _relay(manifest) is None
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in _run_env(manifest)
+    assert f"run {run_id} starts unmonitored: the relay needs Kubernetes 1.29" in caplog.text
+
+
+@pytest.mark.parametrize(("major", "minor"), [("1", "29"), ("1", "35+"), ("2", "0")])
+def test_a_cluster_new_enough_gets_the_relay(toolkit_way_in, major, minor):
+    batch = FakeBatch()
+
+    _runner(batch=batch, version=FakeVersion(major, minor)).create_run(SESSION, monitored=True)
+
+    assert _relay(batch.created[0]["body"])["restartPolicy"] == "Always"
+
+
+def test_a_version_that_cannot_be_read_starts_the_run_unmonitored_and_is_asked_again(
+    toolkit_way_in, caplog
+):
+    batch = FakeBatch()
+    unreadable = FakeVersion(error=RuntimeError("forbidden"))
+
+    with caplog.at_level("WARNING"):
+        _runner(batch=batch, version=unreadable).create_run(SESSION, monitored=True)
+    _runner(batch=batch, version=FakeVersion()).create_run(SESSION, monitored=True)
+
+    assert _relay(batch.created[0]["body"]) is None
+    assert "the cluster's version could not be read: RuntimeError" in caplog.text
+    assert _relay(batch.created[1]["body"]) is not None
+
+
+def test_the_clusters_version_is_read_once_for_all_runs(toolkit_way_in):
+    version = FakeVersion()
+
+    for _ in range(3):
+        _runner(version=version).create_run(SESSION, monitored=True)
+
+    assert version.asked == 1
+
+
+def test_the_clusters_version_is_not_asked_for_a_run_that_sends_nothing(
+    toolkit_way_in, monkeypatch
+):
+    version = FakeVersion()
+
+    _runner(version=version).create_run(SESSION)
+    _runner(version=version).create_run(SESSION, kind=CHECK_KIND, monitored=True)
+    monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT")
+    _runner(version=version).create_run(SESSION, monitored=True)
+
+    assert version.asked == 0
+
+
 def test_a_run_is_created_unmonitored_unless_asked(toolkit_way_in):
     batch = FakeBatch()
 
