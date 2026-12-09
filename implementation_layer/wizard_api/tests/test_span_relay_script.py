@@ -395,9 +395,33 @@ def test_one_request_with_more_spans_than_a_run_may_send_is_dropped_whole(stack,
     sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_SPANS="10")
 
     assert sender.post(body=_spans(11)) == 200
-    assert sender.post(body=_spans(10)) == 200
 
-    assert [_span_count([one]) for one in target.received] == [10]
+    assert target.received == []
+    assert "this run's limit is reached" in sender.close()
+
+
+def test_once_the_limit_is_reached_nothing_more_of_the_run_is_passed_on(stack, relay):
+    """The relay's line says the rest is dropped: a smaller request does not pass after it."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_SPANS="10")
+
+    assert [sender.post(body=_spans(n)) for n in (6, 6, 1, 1)] == [200] * 4
+
+    assert _span_count(target.received) == 6
+    assert sender.close().count("this run's limit is reached") == 1
+
+
+def test_a_limit_that_was_reached_stays_reached_in_a_relay_started_again(stack, relay, tmp_path):
+    target = stack()
+    settings = {"SPAN_RELAY_STATE": str(tmp_path), "SPAN_RELAY_MAX_SPANS": "10"}
+    first = relay(target.url + RELAY_PATH, **settings)
+    assert [first.post(body=_spans(n)) for n in (6, 6)] == [200, 200]
+    first.kill()
+
+    second = relay(target.url + RELAY_PATH, **settings)
+    assert second.post(body=_spans(1)) == 200
+
+    assert _span_count(target.received) == 6
 
 
 def test_a_run_may_send_two_thousand_spans_unless_told_otherwise(stack, relay):
@@ -434,8 +458,8 @@ def test_the_spans_a_run_passed_on_are_kept_over_a_restart_too(stack, relay, tmp
     first.kill()
 
     second = relay(target.url + RELAY_PATH, **settings)
-    assert second.post(body=_spans(3)) == 200
     assert second.post(body=_spans(2)) == 200
+    assert second.post(body=_spans(1)) == 200
 
     assert _span_count(target.received) == 10
 
@@ -464,13 +488,13 @@ def test_a_request_is_counted_before_the_relay_reads_it(stack, relay, tmp_path):
     assert "this run's limit is reached" in second.close()
 
 
-def test_the_kept_count_is_three_numbers_and_nothing_of_the_run(stack, relay, tmp_path):
+def test_the_kept_count_is_four_numbers_and_nothing_of_the_run(stack, relay, tmp_path):
     target = stack()
     sender = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path))
 
     assert [sender.post(body=_spans(3)) for _ in range(2)] == [200, 200]
 
-    assert (tmp_path / "passed").read_text() == f"2 {2 * len(_spans(3))} 6"
+    assert (tmp_path / "passed").read_text() == f"2 {2 * len(_spans(3))} 6 0"
     assert [one.name for one in tmp_path.iterdir()] == ["passed"]
 
 
@@ -480,10 +504,12 @@ def test_a_request_the_relay_could_not_read_is_taken_out_of_the_kept_count(stack
 
     assert sender.post(body=b"not a trace request") == 200
 
-    assert (tmp_path / "passed").read_text() == "0 0 0"
+    assert (tmp_path / "passed").read_text() == "0 0 0 0"
 
 
-@pytest.mark.parametrize("kept", ["", "many", "1 2", "1 2 3 4", "-1 0 0", "1 x 3"])
+@pytest.mark.parametrize(
+    "kept", ["", "many", "1 2 3", "1 2 3 0 0", "-1 0 0 0", "1 x 3 0", "1 2 3 2"]
+)
 def test_a_count_that_cannot_be_read_back_passes_nothing_on(stack, relay, tmp_path, kept):
     """Better no monitoring for this run than a limit that starts from nothing."""
     (tmp_path / "passed").write_text(kept)
