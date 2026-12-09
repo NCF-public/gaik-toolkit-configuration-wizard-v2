@@ -89,8 +89,11 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > address and passes the run's spans on; the run container gets only that
 > address. The relay sets the run id, the blueprint version, the environment and
 > the sender's name on every span itself, over whatever the run's code put
-> there, and passes on at most 300 requests or 16 MiB of one run. A request it
-> cannot read, or a compressed one, is dropped.
+> there, and passes on at most 300 requests, 16 MiB or 2,000 spans of one run.
+> A request it cannot read, or a compressed one, is dropped. The count is the
+> run's: the relay keeps it in a small volume of its own, so a relay that the
+> pod starts again goes on from it (`started again` in its log), and a count it
+> cannot keep passes nothing on.
 >
 > With the Secret missing, or the stack refusing or out of reach, the relay drops
 > the spans and the user's run shows nothing of it. It says so in its own log
