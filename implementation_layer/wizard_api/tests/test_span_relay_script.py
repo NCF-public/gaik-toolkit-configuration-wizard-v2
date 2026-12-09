@@ -566,6 +566,54 @@ def test_the_spans_a_run_passed_on_are_kept_over_a_restart_too(stack, relay, tmp
     assert _span_count(target.received) == 10
 
 
+def test_a_relay_started_again_says_what_the_one_before_it_said(stack, relay, tmp_path):
+    """The pod keeps the log of its newest relay only, and the api reads that one."""
+    target = stack(401)
+    settings = {"SPAN_RELAY_STATE": str(tmp_path), "SPAN_RELAY_MAX_REQUESTS": "1"}
+    first = relay(target.url + RELAY_PATH, **settings)
+    assert [first.post() for _ in range(2)] == [200, 200]
+    first.kill()
+
+    said = relay(target.url + RELAY_PATH, **settings).close().splitlines()
+
+    assert said == [
+        "span relay: not delivered: the stack answered 401",
+        "span relay: this run's limit is reached, the rest of its spans are dropped",
+        "span relay: started again, this run's count goes on",
+    ]
+
+
+def test_a_third_relay_says_each_line_of_the_run_once(stack, relay, tmp_path):
+    target = stack(401)
+    settings = {"SPAN_RELAY_STATE": str(tmp_path)}
+    for _ in range(2):
+        one = relay(target.url + RELAY_PATH, **settings)
+        assert one.post() == 200
+        one.kill()
+
+    said = relay(target.url + RELAY_PATH, **settings).close().splitlines()
+
+    assert sorted(said) == [
+        "span relay: not delivered: the stack answered 401",
+        "span relay: started again, this run's count goes on",
+    ]
+
+
+def test_only_lines_of_the_relays_own_shape_are_said_again(stack, relay, tmp_path):
+    target = stack()
+    (tmp_path / "passed").write_text("1 10 1 0")
+    (tmp_path / "said").write_text(
+        "no token, spans are dropped\n<script>alert(1)</script>\n" + "x" * 200 + "\n"
+    )
+
+    said = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path)).close().splitlines()
+
+    assert said == [
+        "span relay: no token, spans are dropped",
+        "span relay: started again, this run's count goes on",
+    ]
+
+
 def test_a_request_is_counted_before_the_relay_reads_it(stack, relay, tmp_path):
     """A relay that ends while it reads a request has that request in the count it kept."""
     target = stack()
@@ -598,6 +646,16 @@ def test_the_kept_count_is_four_numbers_and_nothing_of_the_run(stack, relay, tmp
 
     assert (tmp_path / "passed").read_text() == f"2 {2 * len(_passed_on(_spans(3)))} 6 0"
     assert [one.name for one in tmp_path.iterdir()] == ["passed"]
+    sender.close()
+
+
+def test_what_the_relay_says_is_kept_beside_the_count(stack, relay, tmp_path):
+    target = stack(401)
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path))
+
+    assert [sender.post() for _ in range(3)] == [200] * 3
+
+    assert (tmp_path / "said").read_text() == "not delivered: the stack answered 401"
 
 
 def test_a_request_the_relay_could_not_read_is_taken_out_of_the_kept_count(stack, relay, tmp_path):
