@@ -19,8 +19,14 @@ replaces what the run's code put under those names. A request it cannot read,
 or a compressed one, is dropped.
 
 One run passes on a limited number of requests, bytes and spans; from the first
-request that does not fit, the relay drops everything more and says so once. The run's code can post to the relay as often
-as it likes, and the stack's way in limits only the size of one request.
+request that does not fit, the relay drops everything more and says so once.
+The run's code can post to the relay as often as it likes, and the stack's way
+in limits only the size of one request.
+
+One request is read only up to a size at which the worst request still fits the
+relay's memory: a request of very many empty parts takes far more memory to
+read than it is long. A larger one is dropped unread, and so is one of more
+resources than gaik ever sends, since the relay adds its labels to each.
 
 The count is one run's, not one process's. A request is counted before it is
 read, and the count is kept in a small directory of the relay's own
@@ -56,7 +62,17 @@ except Exception:
 TARGET = os.environ["SPAN_RELAY_TARGET"]
 TOKEN = os.environ.get("GAIK_OTLP_TOKEN", "").strip()
 PORT = int(os.environ.get("SPAN_RELAY_PORT", "4318"))
-LIMIT = 4 * 1024 * 1024
+# The most one request may be for the relay to read it. A request of very many
+# empty parts takes far more memory to read than it is long (some ninety times,
+# as measured); at this size the worst of them fits the relay's memory. gaik's
+# own requests are a few KiB, its largest possible batch about this size.
+LIMIT = 256 * 1024
+# A larger request, up to this, is read and forgotten a piece at a time and
+# answered like any other; beyond it the sender is refused unread.
+REFUSED = 4 * 1024 * 1024
+# The resources one request may hold. gaik sends one; the relay adds its labels
+# to every one of them, so a request of very many would grow in its hands.
+MAX_RESOURCES = 16
 TIMEOUT = 5
 # What one run may pass on in all. gaik sends a batch every few seconds at most,
 # a few hundred small spans in a run; a run's code that posts here in a loop is
@@ -205,10 +221,12 @@ def take_spans(spans):
 
 def labelled(body):
     # The request with the relay's labels on every resource, and how many spans
-    # it holds; None when it cannot be read.
+    # it holds; the reason in words when it is not passed on.
     try:
         request = ExportTraceServiceRequest()
         request.ParseFromString(body)
+        if len(request.resource_spans) > MAX_RESOURCES:
+            return "a request of too many resources"
         spans = 0
         for group in request.resource_spans:
             spans += sum(len(scope.spans) for scope in group.scope_spans)
@@ -220,7 +238,7 @@ def labelled(body):
                     group.resource.attributes.add(key=name).value.string_value = LABELS[name]
         return request.SerializeToString(), spans
     except Exception:
-        return None
+        return "not a trace request"
 
 
 def deliver(body):
@@ -248,10 +266,13 @@ class Relay(http.server.BaseHTTPRequestHandler):
             size = -1
         if self.path != "/v1/traces":
             return self.answer(404)
-        if size < 0 or size > LIMIT:
+        if size < 0 or size > REFUSED:
             return self.answer(413)
         with ONE:
-            if (
+            if size > LIMIT:
+                say_once("not delivered: a request too large to read")
+                self.skip(size)
+            elif (
                 TOKEN
                 and ExportTraceServiceRequest is not None
                 and self.readable()
@@ -279,9 +300,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
 
     def pass_on(self, body, size):
         read = labelled(body)
-        if read is None:
+        if isinstance(read, str):
             give_back(size)
-            return say_once("not delivered: not a trace request")
+            return say_once("not delivered: " + read)
         body, spans = read
         if take_spans(spans):
             deliver(body)
