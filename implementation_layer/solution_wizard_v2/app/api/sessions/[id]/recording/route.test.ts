@@ -99,7 +99,7 @@ describe("POST /sessions/[id]/recording", () => {
     );
   });
 
-  it.each([3, 7])("refuses %j as a wording nobody was shown, and answers nothing", async (notice) => {
+  it.each([4, 7])("refuses %j as a wording nobody was shown, and answers nothing", async (notice) => {
     const res = await post({ answer: "stored", notice });
 
     expect(res.status).toBe(400);

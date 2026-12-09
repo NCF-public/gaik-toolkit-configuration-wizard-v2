@@ -1544,6 +1544,7 @@ def test_a_cut_message_and_a_cut_reply_are_told_apart():
     ("switch", "answer", "notice", "recorded"),
     [
         ("1", "stored", 2, True),
+        ("1", "stored", 3, True),  # the notice that also names the audit records
         ("1", "stored", 1, False),  # answered the notice that said text is not stored
         ("1", "not_stored", 2, False),
         ("1", "not_asked", 2, False),

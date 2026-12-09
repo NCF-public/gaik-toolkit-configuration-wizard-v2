@@ -185,6 +185,9 @@ for (const [name, viewport] of [
       await expect(notice).toHaveAttribute("target", "_blank");
       // What is kept with either answer, and that the answer is final.
       await expect(question(page)).toContainText("kerätään kaikista sessioista ilman sessiotunnusta");
+      await expect(question(page)).toContainText(
+        "Vastauksestasi riippumatta tallennetaan lisäksi audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa",
+      );
       await expect(question(page)).toContainText("Vastausta ei voi muuttaa myöhemmin.");
       await expect(question(page).getByRole("button")).toHaveText(["Älä tallenna", "Saa tallentaa"]);
       expect(sent()).toEqual([]);
@@ -237,9 +240,10 @@ for (const [name, viewport] of [
         await expect(question(page)).toHaveCount(0);
         await expect.poll(sent).toEqual([asFirst(TEXT)]);
         expect(given()).toEqual([answer]);
-        // With the version of the wording that was on the page: the one that names the text.
+        // With the version of the wording that was on the page: the one that names the text
+        // and the audit records.
         expect(notices()).toEqual([RECORDING_NOTICE_VERSION]);
-        expect(RECORDING_NOTICE_VERSION).toBe(2);
+        expect(RECORDING_NOTICE_VERSION).toBe(3);
         await expect(bubbles(page)).toHaveCount(1);
         await expect(field(page)).not.toHaveAttribute("readonly", "");
         await expect(field(page)).not.toHaveAttribute("placeholder", "Vastaa ensin yllä olevaan kysymykseen");

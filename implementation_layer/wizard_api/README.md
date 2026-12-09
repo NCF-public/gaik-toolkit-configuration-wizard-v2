@@ -538,8 +538,15 @@ from adding exporters the guard is not in front of.
 
 Not covered by the choice: the metrics, which carry no session id (the
 `wizard.sessions.created` count has the pseudonymous owner id, for the alert on one
-account creating sessions in a burst), and the
-exported log records, in which ids and addresses are replaced before they leave.
+account creating sessions in a burst), the
+exported log records, in which ids and addresses are replaced before they leave, and
+the audit records (`wizard_api/audit.py`). An audit record is kept for every session
+whatever its user answered, `not_stored` and `not_asked` too: it says who did what in
+which session (the session id, the requester's owner id, the step, the gate and its
+status, the outcome and a refusal's code) and never has message text, a file name or
+anything read from a file. The collector turns its session id and owner id into keyed
+hashes. The question in the web app says so (`recordingChoice` in
+`solution_wizard_v2/lib/i18n.ts`), from notice version 3 on.
 A test driver that needs its sessions in MLflow sends `"aiops_recording": "stored"`
 (the use case runner does).
 
@@ -549,9 +556,11 @@ A chat turn's spans carry what the user wrote and what the wizard answered only 
 all of these hold:
 
 - the session's answer is `stored`;
-- the answer was given to a notice that names the text: `aiops_notice_version` is 2.
-  Version 1 is the first wording of the question, which said the text of messages
-  and replies is not stored; a session that answered it never has its text sent. What
+- the answer was given to a notice that names the text: `aiops_notice_version` is 2
+  or 3. Version 1 is the first wording of the question, which said the text of messages
+  and replies is not stored; a session that answered it never has its text sent.
+  Version 3 says of the text what version 2 says, and adds that audit records are kept
+  with either answer. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
@@ -559,7 +568,7 @@ all of these hold:
   token alone was not checked against the session's owner, and records no text.
 
 The web app sends the version of the wording it showed with the answer
-(`{"aiops_recording": "stored", "notice_version": 2}`); a request that names none
+(`{"aiops_recording": "stored", "notice_version": 3}`); a request that names none
 answered version 1. An answer to a version later than 1 is taken only from a request
 that names its user (`X-Wizard-User-Id`), here and in `POST /sessions`; one with the
 service token alone is refused with 400 `notice_needs_user`. The version is set by the same conditional update as the answer, so

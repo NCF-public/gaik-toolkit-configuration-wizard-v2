@@ -16,15 +16,18 @@ RECORDING_NOT_STORED = "not_stored"
 RECORDING_NOT_ASKED = "not_asked"
 
 #: The recording notice the user answered. Version 1 said the text of messages
-#: and replies is not stored; version 2 says it is. A session keeps the version
-#: of its one answer, so text is stored only for a user who was told so.
+#: and replies is not stored; version 2 says it is. Version 3 says the same of
+#: the text, and adds that audit records (``wizard_api.audit``) are kept with
+#: either answer. A session keeps the version of its one answer, so text is
+#: stored only for a user who was told so.
 NOTICE_WITHOUT_TEXT = 1
 NOTICE_WITH_TEXT = 2
+NOTICE_WITH_AUDIT = 3
 #: The newest notice there is; an answer cannot name a later one.
-NOTICE_LATEST = NOTICE_WITH_TEXT
+NOTICE_LATEST = NOTICE_WITH_AUDIT
 #: Whether each notice told the user that the text is stored. A new notice is
 #: added here with what it says: a later number is not by itself a yes to text.
-_NOTICE_NAMES_TEXT = {NOTICE_WITHOUT_TEXT: False, NOTICE_WITH_TEXT: True}
+_NOTICE_NAMES_TEXT = {NOTICE_WITHOUT_TEXT: False, NOTICE_WITH_TEXT: True, NOTICE_WITH_AUDIT: True}
 
 
 def text_may_be_stored(aiops_recording: str, notice_version: int) -> bool:
