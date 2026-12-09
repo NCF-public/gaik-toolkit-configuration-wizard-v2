@@ -52,7 +52,9 @@ RELAY_SCRIPT = r"""
 import http.server
 import os
 import signal
+import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -107,7 +109,9 @@ ONE = threading.Lock()
 # The connections served at once. gaik sends one request after another; more
 # than these at once are closed unread, so they cost the relay no thread each.
 SLOTS = threading.BoundedSemaphore(8)
-# How long a sender may take over one read before its connection is closed.
+# How long a sender may take over its request's headers, and again over its
+# body, before its connection is closed. For all of each, not for one read: a
+# sender that sends a byte now and then would otherwise never run out of time.
 PATIENCE = float(os.environ.get("SPAN_RELAY_PATIENCE", "15"))
 
 
@@ -268,7 +272,25 @@ def deliver(body):
 class Relay(http.server.BaseHTTPRequestHandler):
     timeout = PATIENCE
 
+    def setup(self):
+        super().setup()
+        # Closes the connection of a sender whose headers are not all here in time.
+        self.late = threading.Timer(PATIENCE, self.give_up)
+        self.late.daemon = True
+        self.late.start()
+
+    def give_up(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def finish(self):
+        self.late.cancel()
+        super().finish()
+
     def do_POST(self):
+        self.late.cancel()
         try:
             size = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -278,18 +300,21 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if size < 0 or size > REFUSED:
             return self.answer(413)
         with ONE:
+            # From here, not from the connection's start: waiting for the
+            # requests before this one is not the sender's slowness.
+            by = time.monotonic() + PATIENCE
             if size > LIMIT:
                 say_once("not delivered: a request too large to read")
-                self.skip(size)
+                self.body(size, by, False)
             elif (
                 TOKEN
                 and ExportTraceServiceRequest is not None
                 and self.readable()
                 and take(size)
             ):
-                self.pass_on(self.rfile.read(size), size)
+                self.pass_on(self.body(size, by, True), size)
             else:
-                self.skip(size)
+                self.body(size, by, False)
         self.answer(200)
 
     def readable(self):
@@ -299,13 +324,23 @@ class Relay(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def skip(self, size):
-        # Read and forgotten a piece at a time, so the sender can be answered.
+    def body(self, size, by, wanted):
+        # The request's body, all of it by the time `by`, however its sender
+        # spreads it. Not wanted, it is read and forgotten a piece at a time,
+        # so that its sender can be answered.
+        pieces = []
         while size > 0:
-            piece = self.rfile.read(min(size, 65536))
+            left = by - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("the request's body took too long")
+            self.connection.settimeout(left)
+            piece = self.rfile.read1(min(size, 65536))
             if not piece:
-                return
+                break
             size -= len(piece)
+            if wanted:
+                pieces.append(piece)
+        return b"".join(pieces)
 
     def pass_on(self, body, size):
         read = labelled(body)
