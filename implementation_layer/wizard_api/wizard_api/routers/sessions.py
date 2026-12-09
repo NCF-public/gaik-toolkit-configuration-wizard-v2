@@ -2441,6 +2441,8 @@ def _latest_run_note(session) -> tuple[str | None, str | None]:
         status = runner.status(run_id, session_id=str(session.id))
         if not status.finished:
             return run_context.running_line(run_id), None
+        # A run whose stream nobody followed to its end is read here first.
+        _note_relay(runner, run_id)
         log = runner.read_log(run_id)
         spec = _run_output_spec(session.id)
         return run_context.collect(session.output_dir, run_id, status, log, spec), run_id
@@ -2747,14 +2749,13 @@ def _note_relay(runner: Any, run_id: str) -> None:
 
     The relay's lines are fixed words with a status code or an exception's name
     (``sandbox_runner.relay_notes``); they are the only record of spans that
-    were not delivered.
+    were not delivered. Once for a run, wherever it is read first
+    (``SandboxRunner.log_relay_notes``).
     """
     try:
-        notes = runner.relay_notes(run_id)
+        runner.log_relay_notes(run_id)
     except Exception:  # noqa: BLE001 - monitoring never changes what the run's stream says
         return
-    for note in notes:
-        logger.warning("run %s: %s", run_id, note)
 
 
 def _remove_run_quietly(runner: Any, run_id: str) -> None:

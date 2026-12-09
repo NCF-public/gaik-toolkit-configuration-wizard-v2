@@ -244,6 +244,10 @@ _RELAY_CAN_RUN: bool | None = None
 #: A line of the relay's own log, as its script writes them: fixed words, a
 #: status code or an exception's name. Only such lines are copied to the api's log.
 _RELAY_LINE = re.compile(r"^span relay: [A-Za-z0-9 ,:.'-]{1,120}$")
+#: The runs whose relay lines are in the api's log already (``log_relay_notes``):
+#: a run is read at the end of its stream and again when its Job is removed.
+_RELAY_NOTED: dict[str, None] = {}
+_RELAY_NOTED_MAX = 500
 #: An ``https://`` host on port 443, named or not: the sandbox's network policy
 #: lets a run's pod out on TCP 443 only, so another port would be accepted here
 #: and every span then dropped at the pod's edge.
@@ -1170,6 +1174,26 @@ class SandboxRunner:
         lines = [line.strip() for line in str(text or "").splitlines()]
         return list(dict.fromkeys(line for line in lines if _RELAY_LINE.match(line)))[:5]
 
+    def log_relay_notes(self, run_id: str) -> None:
+        """Put what a run's relay said into the api's log, once for a run. Never raises.
+
+        Called wherever the api reads a finished run or removes its Job: at the
+        end of the run's stream, when a case's run is settled, when the run is
+        read for the agent, and before the Job is deleted. A Job that none of
+        these touch, and that its TTL reaps an hour after it ended, leaves no line.
+        """
+        if run_id in _RELAY_NOTED:
+            return
+        try:
+            notes = self.relay_notes(run_id)
+        except Exception:  # noqa: BLE001 - monitoring never changes what a run does
+            return
+        for note in notes:
+            logger.warning("run %s: %s", run_id, note)
+        _RELAY_NOTED[run_id] = None
+        while len(_RELAY_NOTED) > _RELAY_NOTED_MAX:
+            _RELAY_NOTED.pop(next(iter(_RELAY_NOTED)))
+
     def read_log(self, run_id: str) -> str:
         """The run container's whole log, once the run has finished.
 
@@ -1195,6 +1219,8 @@ class SandboxRunner:
         self._require_config()
         self._load_clients()
         for job in self._jobs(**{SESSION_LABEL: session_id}):
+            # The relay's log goes with the Job's pod: its lines are copied first.
+            self.log_relay_notes(str(job.metadata.name).removeprefix(JOB_NAME_PREFIX))
             try:
                 self._batch.delete_namespaced_job(
                     name=job.metadata.name,
@@ -1206,9 +1232,14 @@ class SandboxRunner:
                     raise
 
     def delete_run(self, run_id: str) -> None:
-        """Remove a Job early. Finished Jobs reap themselves via ttlSecondsAfterFinished."""
+        """Remove a Job early. Finished Jobs reap themselves via ttlSecondsAfterFinished.
+
+        What the run's relay said is put into the api's log first: the relay's
+        own log goes with the pod.
+        """
         self._require_config()
         self._load_clients()
+        self.log_relay_notes(run_id)
         self._batch.delete_namespaced_job(
             name=job_name(run_id), namespace=self.namespace, propagation_policy="Background"
         )

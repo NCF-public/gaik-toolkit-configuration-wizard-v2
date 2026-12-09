@@ -362,6 +362,9 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
         raise _sandbox_unavailable(exc) from exc
     if not status.finished:
         return {**case, "run_phase": status.phase}
+    # A case's run has no stream that ends: what its relay said about the spans
+    # it could not deliver is put into the api's log here, before the Job goes.
+    await asyncio.to_thread(_note_relay_quietly, runner, case["run_id"])
     # Read for a failed run too (#29): its reason is in its own log, and the
     # Job's own words ("reached the specified backoff limit") name no cause.
     log = None
@@ -683,6 +686,13 @@ def submit_case(
         # the case is no longer this request's, so its Job must not run.
         _delete_quietly(runner, run_id)
         raise _state_error(exc) from exc
+
+
+def _note_relay_quietly(runner, run_id: str) -> None:
+    try:
+        runner.log_relay_notes(run_id)
+    except Exception:  # noqa: BLE001 - monitoring never changes how a case settles
+        pass
 
 
 def _delete_quietly(runner, run_id: str) -> None:
