@@ -2742,6 +2742,21 @@ def _save_check_for_agent(runner: Any, output_dir: str, run_id: str, status: Any
     return True
 
 
+def _note_relay(runner: Any, run_id: str) -> None:
+    """Copy what a monitored run's relay said into the api's log, before the pod goes.
+
+    The relay's lines are fixed words with a status code or an exception's name
+    (``sandbox_runner.relay_notes``); they are the only record of spans that
+    were not delivered.
+    """
+    try:
+        notes = runner.relay_notes(run_id)
+    except Exception:  # noqa: BLE001 - monitoring never changes what the run's stream says
+        return
+    for note in notes:
+        logger.warning("run %s: %s", run_id, note)
+
+
 def _remove_run_quietly(runner: Any, run_id: str) -> None:
     """Remove a Job whose result the session holds. The TTL reaps it otherwise."""
     try:
@@ -3219,6 +3234,8 @@ async def stream_poc_run(
                 saved = await asyncio.to_thread(
                     _save_check_for_agent, runner, session.output_dir, run_id, status
                 )
+            if status.finished and kind != sandbox_runner.CHECK_KIND:
+                await asyncio.to_thread(_note_relay, runner, run_id)
             if saved:
                 # The session now holds the result; the Job's log, which every
                 # user of the project can read, has nothing left to give.

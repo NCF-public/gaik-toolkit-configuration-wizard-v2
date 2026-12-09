@@ -235,6 +235,9 @@ RELAY_CONTAINER = "span-relay"
 RELAY_KUBERNETES = (1, 29)
 #: Whether this cluster is new enough, once it has been read (``_relay_can_run``).
 _RELAY_CAN_RUN: bool | None = None
+#: A line of the relay's own log, as its script writes them: fixed words, a
+#: status code or an exception's name. Only such lines are copied to the api's log.
+_RELAY_LINE = re.compile(r"^span relay: [A-Za-z0-9 ,:.'-]{1,120}$")
 _OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
 #: The shape the toolkit's way in keeps a resource attribute's value in
 #: (``transform/toolkit`` in gaik-aiops' collector): a value of another shape is
@@ -1100,6 +1103,37 @@ class SandboxRunner:
                     f"the run container of {run_id} did not start in time"
                 )
             time.sleep(poll_seconds)
+
+    def relay_notes(self, run_id: str) -> list[str]:
+        """What a monitored run's relay said about its deliveries; empty when all went well.
+
+        The relay is the only one who knows that its spans were refused, had no
+        token or went nowhere, and its log goes with the pod: an ordinary run's
+        Job is removed as soon as the session holds its result. The caller puts
+        these lines into the api's own log before that. A run without a relay
+        has none, and its pod's log is not asked for.
+        """
+        self._require_config()
+        self._load_clients()
+        try:
+            pods = self._core.list_namespaced_pod(
+                namespace=self.namespace, label_selector=f"job-name={job_name(run_id)}"
+            )
+            pod = (getattr(pods, "items", None) or [None])[0]
+            inits = getattr(getattr(pod, "spec", None), "init_containers", None) or []
+            if not any(getattr(c, "name", None) == RELAY_CONTAINER for c in inits):
+                return []
+            text = self._core.read_namespaced_pod_log(
+                name=pod.metadata.name,
+                namespace=self.namespace,
+                container=RELAY_CONTAINER,
+                tail_lines=40,
+                limit_bytes=8192,
+            )
+        except Exception:  # noqa: BLE001 - the pod may be gone; monitoring never fails a run
+            return []
+        lines = [line.strip() for line in str(text or "").splitlines()]
+        return list(dict.fromkeys(line for line in lines if _RELAY_LINE.match(line)))[:5]
 
     def read_log(self, run_id: str) -> str:
         """The run container's whole log, once the run has finished.
