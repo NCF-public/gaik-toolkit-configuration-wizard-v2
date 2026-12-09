@@ -14,6 +14,7 @@ The first tests run the services on a stand-in database; the ones marked
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import uuid
 from types import SimpleNamespace
@@ -249,7 +250,9 @@ def test_a_stored_input_record_has_its_kind_and_size_and_not_its_name(records) -
         )
 
 
-def test_a_record_that_cannot_be_written_does_not_fail_the_action(records, monkeypatch) -> None:
+def test_a_record_that_cannot_be_written_does_not_fail_the_action(
+    records, caplog, monkeypatch
+) -> None:
     def broken() -> str:
         raise RuntimeError("no trace id")
 
@@ -261,6 +264,10 @@ def test_a_record_that_cannot_be_written_does_not_fail_the_action(records, monke
     )
 
     assert session.gate_statuses["gate_1"] == "approved"
+    assert records() == []
+    [warning] = [r for r in caplog.records if r.name == audit.logger.name]
+    assert warning.levelno == logging.WARNING
+    assert warning.getMessage() == "an audit record for gate.approve could not be written"
 
 
 def test_the_fields_survive_the_exports_text_scrubbing(records, caplog) -> None:
@@ -278,19 +285,46 @@ def test_the_fields_survive_the_exports_text_scrubbing(records, caplog) -> None:
     assert getattr(out, "gaik.trace_id") == getattr(record, "gaik.trace_id")
 
 
-def test_audit_records_reach_the_collector_at_the_default_level(monkeypatch) -> None:
-    """WIZARD_OTEL_LOG_LEVEL unset sends WARNING and above; audit records go too, once."""
+@contextlib.contextmanager
+def _a_process_of_its_own(monkeypatch):
+    """Logging as a new process has it, with a collector that keeps what it is sent.
+
+    Nothing is on the root, the API's loggers or the audit logger, so a record
+    is printed or sent only by what the code under test installs: pytest's own
+    capturing handlers are away for the block. Yields the collector's exporter.
+    """
     from opentelemetry.exporter.otlp.proto.http import _log_exporter
     from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
-    from opentelemetry.sdk.resources import Resource
 
     memory = InMemoryLogRecordExporter()
     monkeypatch.setattr(_log_exporter, "OTLPLogExporter", lambda **kwargs: memory)
     monkeypatch.delenv("WIZARD_OTEL_LOG_LEVEL", raising=False)
+    monkeypatch.delenv("WIZARD_LOG_LEVEL", raising=False)
     monkeypatch.setattr(telemetry, "_log_provider", None)
-    root, audit_logger = logging.getLogger(), logging.getLogger(telemetry.AUDIT_LOGGER)
-    before = (list(root.handlers), list(audit_logger.handlers))
+    loggers = [
+        logging.getLogger(),
+        logging.getLogger(telemetry.API_LOGGER),
+        logging.getLogger(telemetry.AUDIT_LOGGER),
+    ]
+    kept = [(logger, logger.level, logger.handlers[:]) for logger in loggers]
+    for logger in loggers:
+        logger.handlers = []
     try:
+        yield memory
+    finally:
+        provider = telemetry._log_provider
+        for logger, level, handlers in kept:
+            logger.handlers = handlers
+            logger.setLevel(level)
+        if provider is not None:
+            provider.shutdown()
+
+
+def test_audit_records_reach_the_collector_at_the_default_level(monkeypatch) -> None:
+    """WIZARD_OTEL_LOG_LEVEL unset sends WARNING and above; audit records go too, once."""
+    from opentelemetry.sdk.resources import Resource
+
+    with _a_process_of_its_own(monkeypatch) as memory:
         telemetry._setup_logs(Resource.create({}))
         session_id = uuid.uuid4()
         audit.write(audit.GATE_APPROVE, session_id, audit.from_request(OWNER))
@@ -303,12 +337,169 @@ def test_audit_records_reach_the_collector_at_the_default_level(monkeypatch) -> 
         attributes = dict(exported[0].log_record.attributes)
         assert attributes["gaik.session.id"] == str(session_id)
         assert attributes["enduser.id"] == OWNER
-    finally:
-        provider = telemetry._log_provider
-        root.handlers[:] = before[0]
-        audit_logger.handlers[:] = before[1]
-        if provider is not None:
-            provider.shutdown()
+
+
+@pytest.mark.parametrize("answer", ["not_stored", "not_asked"])
+def test_a_session_that_is_not_stored_still_gets_its_audit_record(monkeypatch, answer) -> None:
+    """The storage answer decides the session's spans, not its audit records.
+
+    Decided: an audit record is sent for every session, and the question in the
+    web app says so (``recordingChoice`` in ``solution_wizard_v2/lib/i18n.ts``)."""
+    from opentelemetry.sdk.resources import Resource
+
+    session = _session()
+    session.aiops_recording = answer
+    with _a_process_of_its_own(monkeypatch) as memory:
+        telemetry._setup_logs(Resource.create({}))
+        # What a request of this session does: its spans stay in the pod.
+        assert telemetry.name_session(session.id, stored=False) is False
+        assert not telemetry.recording.allowed(session.id)
+
+        session_service.update_session(
+            _Db(),
+            session,
+            SessionUpdate(gate_statuses={"gate_1": "approved"}),
+            caller=audit.from_request(OWNER),
+        )
+        telemetry._log_provider.force_flush()
+
+        [exported] = memory.get_finished_logs()
+    assert exported.log_record.body == "audit.gate.approve"
+    attributes = dict(exported.log_record.attributes)
+    assert attributes["gaik.session.id"] == str(session.id)
+    assert attributes["enduser.id"] == OWNER
+    assert (attributes["gaik.gate"], attributes["gaik.gate.to"]) == ("gate_1", "approved")
+
+
+# ---------------------------------------------------------------------------
+# The operator command, a process of its own
+# ---------------------------------------------------------------------------
+
+
+def _an_import_that_only_writes_its_record(monkeypatch) -> uuid.UUID:
+    """Stand in for the import itself, which needs the database; the record is real."""
+    from wizard_api import session_admin
+
+    session_id = uuid.uuid4()
+
+    def imported(path: str, user: str, title: str | None) -> None:
+        audit.write(audit.SESSION_IMPORT, session_id, audit.Caller("operator"))
+
+    monkeypatch.setattr(session_admin, "import_session", imported)
+    return session_id
+
+
+def _without_a_collector(monkeypatch) -> None:
+    for name in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("level", [None, "WARNING"])
+def test_the_import_command_prints_its_audit_record_once(monkeypatch, capsys, level) -> None:
+    """Whatever WIZARD_LOG_LEVEL is, and with no collector to send it to."""
+    from wizard_api import session_admin
+
+    _an_import_that_only_writes_its_record(monkeypatch)
+    _without_a_collector(monkeypatch)
+    with _a_process_of_its_own(monkeypatch) as memory:
+        if level:
+            monkeypatch.setenv("WIZARD_LOG_LEVEL", level)
+
+        session_admin.main(["import", "copy.zip", "--user", OWNER])
+
+        assert telemetry._log_provider is None
+        assert memory.get_finished_logs() == ()
+    lines = [line for line in capsys.readouterr().err.splitlines() if "audit." in line]
+    assert len(lines) == 1
+    assert lines[0].endswith("INFO wizard_api.audit: audit.session.import")
+
+
+def test_the_import_command_sends_its_audit_record_before_it_exits(monkeypatch, capsys) -> None:
+    from wizard_api import session_admin
+
+    session_id = _an_import_that_only_writes_its_record(monkeypatch)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://127.0.0.1:9/v1/logs")
+    with _a_process_of_its_own(monkeypatch) as memory:
+        session_admin.main(["import", "copy.zip", "--user", OWNER])
+
+        # Nothing here flushes: what the command left queued would be lost with it.
+        [exported] = memory.get_finished_logs()
+    assert exported.log_record.body == "audit.session.import"
+    attributes = dict(exported.log_record.attributes)
+    assert attributes["gaik.session.id"] == str(session_id)
+    assert attributes["gaik.audit.caller"] == "operator"
+    assert "audit.session.import" in capsys.readouterr().err
+
+
+def test_an_import_that_fails_still_sends_what_was_recorded(monkeypatch) -> None:
+    from wizard_api import session_admin
+
+    def refused(path: str, user: str, title: str | None) -> None:
+        audit.write(audit.SESSION_IMPORT, uuid.uuid4(), audit.Caller("operator"), outcome="error")
+        raise SystemExit("not imported: the archive is not an export")
+
+    monkeypatch.setattr(session_admin, "import_session", refused)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://127.0.0.1:9/v1/logs")
+    with _a_process_of_its_own(monkeypatch) as memory:
+        with pytest.raises(SystemExit):
+            session_admin.main(["import", "copy.zip", "--user", OWNER])
+
+        assert len(memory.get_finished_logs()) == 1
+
+
+def test_an_export_that_cannot_be_set_up_does_not_fail_the_import(monkeypatch, capsys) -> None:
+    from wizard_api import session_admin
+
+    def broken(resource) -> None:
+        raise RuntimeError("no exporter")
+
+    _an_import_that_only_writes_its_record(monkeypatch)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://127.0.0.1:9/v1/logs")
+    with _a_process_of_its_own(monkeypatch):
+        monkeypatch.setattr(telemetry, "_setup_logs", broken)
+
+        session_admin.main(["import", "copy.zip", "--user", OWNER])
+
+    printed = capsys.readouterr().err
+    assert "the log export could not be set up" in printed
+    assert "audit.session.import" in printed
+
+
+_COMMAND_WITH_A_STAND_IN_IMPORT = """
+from wizard_api import audit, session_admin
+
+def imported(path, user, title):
+    audit.write(audit.SESSION_IMPORT, "s-1", audit.Caller("operator"))
+
+session_admin.import_session = imported
+session_admin.main(["import", "copy.zip", "--user", "someone"])
+"""
+
+
+def test_the_import_command_run_as_a_process_prints_its_audit_record() -> None:
+    """As an operator starts it: a new interpreter, no handler but the ones it installs."""
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("OTEL_") and name != "WIZARD_LOG_LEVEL"
+    }
+    ran = subprocess.run(  # noqa: S603 - this interpreter, a fixed script
+        [sys.executable, "-c", _COMMAND_WITH_A_STAND_IN_IMPORT],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert ran.returncode == 0, ran.stderr
+    lines = [line for line in ran.stderr.splitlines() if "audit." in line]
+    assert len(lines) == 1
+    assert lines[0].endswith("INFO wizard_api.audit: audit.session.import")
 
 
 # ---------------------------------------------------------------------------

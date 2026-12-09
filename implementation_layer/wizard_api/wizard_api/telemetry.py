@@ -543,6 +543,44 @@ def _setup_logs(resource: Any) -> None:
     _log_provider = provider
 
 
+class _AuditPrinter(logging.StreamHandler):
+    """Prints the audit records where the handler of ``configure_logging`` does not."""
+
+
+def setup_for_command(stream: Any = None) -> None:
+    """Give an operator command the audit trail the API process has. Idempotent.
+
+    A command is its own process (``python -m wizard_api.session_admin``): without
+    this its audit records have no handler and are dropped. They are printed to
+    stderr (``stream`` in tests) whatever ``WIZARD_LOG_LEVEL`` is, and sent to the
+    collector when an OTLP endpoint for logs is set, as the API's are. Only the
+    log export is set up: a command serves no requests, and a second sender of
+    the API's metrics would count them twice. An export that cannot be set up is
+    a warning in the command's own output; the command goes on. Call
+    ``shutdown()`` before the command exits, so the record is sent before it does.
+    """
+    configure_logging(stream)
+    audit_logger = logging.getLogger(AUDIT_LOGGER)
+    audit_logger.setLevel(logging.INFO)
+    tree, root = logging.getLogger(API_LOGGER), logging.getLogger()
+    printed = any(
+        isinstance(h, logging.StreamHandler) and h.level <= logging.INFO
+        for h in audit_logger.handlers + tree.handlers + root.handlers
+    )
+    if not printed:
+        printer = _AuditPrinter(stream)
+        printer.setLevel(logging.INFO)
+        printer.setFormatter(logging.Formatter(_LOG_FORMAT))
+        audit_logger.addHandler(printer)
+    if os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        try:
+            from opentelemetry.sdk.resources import Resource
+
+            _setup_logs(Resource.create(resource_attributes()))
+        except Exception:  # noqa: BLE001 - the command's own work must not fail for this
+            logger.warning("the log export could not be set up", exc_info=True)
+
+
 def shutdown() -> None:
     """Flush the spans and metrics still queued; called when the app stops."""
     from wizard_api import ops_metrics
