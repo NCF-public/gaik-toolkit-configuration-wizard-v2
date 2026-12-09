@@ -88,8 +88,9 @@ class _Stack:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-            # A redirect that is followed arrives as a GET: it is kept like a POST.
-            do_GET = do_POST
+            def do_GET(self):
+                # A redirect that is followed arrives as a GET: it is kept like a POST.
+                self.do_POST()
 
             def log_message(self, *args):
                 pass
@@ -362,11 +363,9 @@ def test_a_run_passes_on_only_so_many_requests(stack, relay):
 
 
 def test_a_run_passes_on_only_so_many_bytes(stack, relay):
-    target = stack()
-    relay(target.url + RELAY_PATH).post()
-    size = len(target.received[0]["body"])
+    """Counted as the run sent them, before the relay reads a request."""
     limited = stack()
-    sender = relay(limited.url + RELAY_PATH, SPAN_RELAY_MAX_BYTES=str(2 * size + 1))
+    sender = relay(limited.url + RELAY_PATH, SPAN_RELAY_MAX_BYTES=str(2 * len(SPANS) + 1))
 
     assert [sender.post() for _ in range(4)] == [200] * 4
 
@@ -466,9 +465,7 @@ def test_a_sender_that_stops_in_the_middle_of_a_request_does_not_hold_the_relay(
     sender = relay(target.url + RELAY_PATH, SPAN_RELAY_PATIENCE="0.5")
     stalled = socket.create_connection(("127.0.0.1", sender.port), timeout=5)
     try:
-        stalled.sendall(
-            f"POST {RELAY_PATH} HTTP/1.1\r\nContent-Length: 1000\r\n\r\nhalf".encode()
-        )
+        stalled.sendall(f"POST {RELAY_PATH} HTTP/1.1\r\nContent-Length: 1000\r\n\r\nhalf".encode())
         time.sleep(0.2)
         started = time.monotonic()
 
