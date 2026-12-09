@@ -85,12 +85,23 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > The run's code never holds the token. A monitored run's pod gets a second
 > container, `span-relay`, which holds the token, listens on the pod's loopback
 > address and passes the run's spans on; the run container gets only that
-> address. With the Secret missing, or the stack refusing or out of reach, the
-> relay drops the spans and says so in its own log (`oc logs <pod> -c span-relay`),
-> and the user's run shows nothing of it. The relay is an init container that
-> restarts (a sidecar), which needs Kubernetes 1.29 or later; it asks for 20m CPU
-> and 48Mi beside each monitored run, which counts against the project's quota.
-> The toolkit's way in keeps only gaik's own names and values of a fixed shape from
+> address. The relay sets the run id, the blueprint version, the environment and
+> the sender's name on every span itself, over whatever the run's code put
+> there, and passes on at most 300 requests or 16 MiB of one run. A request it
+> cannot read, or a compressed one, is dropped.
+>
+> With the Secret missing, or the stack refusing or out of reach, the relay drops
+> the spans and the user's run shows nothing of it. It says so in its own log
+> (`oc logs <pod> -c span-relay`), which can be read only while the pod is there:
+> an ordinary run's Job is removed as soon as its result is saved. So at the end
+> of a run the api copies the relay's lines into its own log, where they stay
+> (`oc logs deployment/wizard-v2-api | grep "span relay"`).
+>
+> The relay is an init container that restarts (a sidecar), which needs
+> Kubernetes 1.29 or later; on an older cluster the api leaves it out and the run
+> starts unmonitored, with a line in the api's log. It asks for 20m CPU and 48Mi
+> beside each monitored run, which counts against the project's quota. The
+> toolkit's way in keeps only gaik's own names and values of a fixed shape from
 > any sender. The run's environment name comes from the api's own
 > `OTEL_RESOURCE_ATTRIBUTES`. The runner needs gaik 0.14 or later with `gaik[otel]`.
 
