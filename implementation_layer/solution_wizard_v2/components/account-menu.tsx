@@ -189,6 +189,7 @@ export function AccountMenu({
           </p>
         )}
         {localeSwitcher}
+        <div role="separator" className="mx-1 my-1 h-px bg-border" />
         <button
           type="button"
           data-testid="own-key-open"
@@ -201,7 +202,6 @@ export function AccountMenu({
             <span className="text-xs tabular-nums text-text-muted">••••{ownKeyTail}</span>
           )}
         </button>
-        <div role="separator" className="mx-1 my-1 h-px bg-border" />
         <Link href="/help" data-testid="help-link" className={ACCOUNT_MENU_ITEM}>
           <Icon name="info" size={14} />
           {labels.help}

@@ -2233,7 +2233,7 @@ const fi: Dict = {
     remove: "Poista avain",
     cancel: "Peruuta",
     errors: {
-      format: "Tämä ei ole Anthropic API -avain. Avain alkaa sk-ant-.",
+      format: "Tämä ei ole Anthropic API -avain. Avain alkaa ”sk-ant-”.",
       refused: "Anthropic ei hyväksynyt avainta. Tarkista, että se on voimassa.",
       unreachable: "Anthropiciin ei saatu yhteyttä. Yritä hetken päästä uudelleen.",
       signedOut: "Istunto on päättynyt. Kirjaudu uudelleen sisään.",
@@ -3358,7 +3358,7 @@ const en: Dict = {
     remove: "Remove key",
     cancel: "Cancel",
     errors: {
-      format: "This is not an Anthropic API key. A key starts with sk-ant-.",
+      format: "This is not an Anthropic API key. A key starts with “sk-ant-”.",
       refused: "Anthropic did not accept the key. Check that it is still active.",
       unreachable: "Anthropic could not be reached. Try again in a moment.",
       signedOut: "Your session has ended. Sign in again.",

@@ -464,6 +464,8 @@ test.describe("the sidebar on a desktop", () => {
     await page.keyboard.press("ArrowDown");
     await expect(en).toBeFocused();
     await page.keyboard.press("ArrowDown");
+    await expect(menu.getByTestId("own-key-open")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
     await expect(menu.getByTestId("help-link")).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(menu.getByTestId("privacy-link")).toBeFocused();
@@ -496,14 +498,15 @@ test.describe("the sidebar on a desktop", () => {
     await expect(account.getByRole("button")).toHaveCount(1);
 
     // The menu opens upward from the row, inside the window: the language,
-    // the help page, the privacy notice, the way back to the GAIK demos,
-    // signing out.
+    // the user's own Anthropic key, the help page, the privacy notice, the way
+    // back to the GAIK demos, signing out.
     await opener.click();
     await expect(menu).toBeVisible();
     await expect(menu.getByRole("group", { name: "Kieli" })).toBeVisible();
     await expect(menu.locator("a[href], button")).toHaveText([
       "Suomi",
       "English",
+      "Oma API-avain",
       "Ohje",
       "Tietosuojaseloste",
       "GAIK-demot",
