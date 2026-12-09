@@ -1187,6 +1187,24 @@ def test_a_token_variable_the_manifest_had_is_taken_out_of_a_monitored_run(
     assert "OTEL_EXPORTER_OTLP_HEADERS" not in env
 
 
+def test_the_relay_is_given_the_runs_labels_to_set_itself(toolkit_way_in):
+    """The run container's copy is for gaik; the relay's is the one that counts."""
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="3")
+    env = {e["name"]: e for e in _relay(manifest)["env"]}
+
+    assert env["SPAN_RELAY_LABELS"]["value"] == (
+        "service.name=wizard-poc-run,gaik.run.id=r1,"
+        "gaik.config.blueprint_version=3,deployment.environment.name=s4"
+    )
+
+
+def test_the_relay_gets_no_label_for_a_version_of_another_shape(toolkit_way_in):
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="v 3")
+    env = {e["name"]: e for e in _relay(manifest)["env"]}
+
+    assert "blueprint_version" not in env["SPAN_RELAY_LABELS"]["value"]
+
+
 def test_the_relay_holds_the_token_as_a_secret_reference_and_never_as_a_value(toolkit_way_in):
     manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
     relay = _relay(manifest)

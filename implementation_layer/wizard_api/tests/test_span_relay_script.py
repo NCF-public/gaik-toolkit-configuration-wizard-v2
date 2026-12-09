@@ -243,6 +243,89 @@ def test_an_oversized_body_is_refused_before_it_is_read(stack, relay):
     assert target.received == []
 
 
+def test_the_relay_sets_the_runs_labels_over_what_the_run_sent(stack, relay):
+    """A run's code cannot file its spans as another run, version, environment or sender."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+    forged = {
+        "service.name": "someone-else",
+        "gaik.run.id": "another-run",
+        "gaik.config.blueprint_version": "99",
+        "deployment.environment.name": "staging",
+        "service.version": "0.14.0",
+    }
+
+    assert sender.post(body=_request(forged)) == 200
+
+    assert _resources(target.received[0]["body"]) == [
+        {
+            "service.version": "0.14.0",
+            "service.name": "wizard-poc-run",
+            "gaik.run.id": "run-1",
+            "deployment.environment.name": "s4",
+        }
+    ]
+
+
+def test_every_resource_of_a_request_gets_the_runs_labels(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    assert sender.post(body=_request({"gaik.run.id": "a"}, {}, {"gaik.run.id": "b"})) == 200
+
+    assert [one["gaik.run.id"] for one in _resources(target.received[0]["body"])] == ["run-1"] * 3
+
+
+def test_a_label_set_twice_by_the_run_is_replaced_once(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+    request = ExportTraceServiceRequest()
+    group = request.resource_spans.add()
+    for value in ("first", "second"):
+        group.resource.attributes.add(key="gaik.run.id").value.string_value = value
+
+    assert sender.post(body=request.SerializeToString()) == 200
+
+    sent = ExportTraceServiceRequest()
+    sent.ParseFromString(target.received[0]["body"])
+    ids = [a.value.string_value for a in sent.resource_spans[0].resource.attributes]
+    assert ids.count("run-1") == 1 and "first" not in ids and "second" not in ids
+
+
+@pytest.mark.parametrize(
+    "body", [b"not a trace request", b"\x0a\x05spans", b'{"resourceSpans": []}']
+)
+def test_a_request_the_relay_cannot_read_is_dropped_and_said_once(stack, relay, body):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    assert [sender.post(body=body) for _ in range(3)] == [200] * 3
+
+    assert target.received == []
+    assert sender.close().count("not a trace request") == 1
+
+
+def test_a_compressed_request_is_dropped_and_said_once(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    assert [sender.post(headers={"Content-Encoding": "gzip"}) for _ in range(3)] == [200] * 3
+
+    assert target.received == []
+    assert sender.close().count("a compressed request is not read") == 1
+
+
+def test_a_request_that_was_dropped_does_not_use_up_the_runs_limit(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_REQUESTS="2")
+
+    for _ in range(5):
+        sender.post(body=b"not a trace request")
+    assert [sender.post() for _ in range(2)] == [200, 200]
+
+    assert len(target.received) == 2
+
+
 def test_a_run_passes_on_only_so_many_requests(stack, relay):
     """Past the limit the run is still answered, nothing more is sent, and the log says so once."""
     target = stack()
