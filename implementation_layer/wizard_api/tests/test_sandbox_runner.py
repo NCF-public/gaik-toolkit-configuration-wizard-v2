@@ -195,14 +195,29 @@ def test_finished_covers_every_terminal_phase():
 
 
 class FakeBatch:
-    def __init__(self, job=None, existing=None):
+    def __init__(self, job=None, existing=None, sidecars=True, trial_error=None):
         self.created: list[dict] = []
         self.deleted: list[str] = []
         self._job = job or _job(active=1, conditions=[])
         # Jobs already in the project, as list_namespaced_job returns them.
         self.existing: list = list(existing or [])
+        # Whether the cluster keeps an init container's restart setting, and the
+        # Jobs it was asked to make as a trial (a dry run), which it never makes.
+        self.sidecars, self.trial_error = sidecars, trial_error
+        self.trials: list[dict] = []
 
-    def create_namespaced_job(self, namespace, body, _request_timeout=None):
+    def create_namespaced_job(
+        self, namespace, body, _request_timeout=None, dry_run=None, _preload_content=True
+    ):
+        if dry_run:
+            self.trials.append(body)
+            if self.trial_error:
+                raise self.trial_error
+            stored = json.loads(json.dumps(body))
+            if not self.sidecars:
+                for container in stored["spec"]["template"]["spec"].get("initContainers") or []:
+                    container.pop("restartPolicy", None)
+            return SimpleNamespace(data=json.dumps(stored).encode())
         self.created.append({"namespace": namespace, "body": body, "timeout": _request_timeout})
 
     def list_namespaced_job(self, namespace, label_selector, _request_timeout=None):
@@ -1544,6 +1559,100 @@ def test_the_clusters_version_is_read_once_for_all_runs(toolkit_way_in):
         _runner(version=version).create_run(SESSION, monitored=True)
 
     assert version.asked == 1
+
+
+def test_a_cluster_with_sidecars_switched_off_gets_the_run_without_the_relay(
+    toolkit_way_in, caplog
+):
+    """New enough by its version, and still the relay would never end there."""
+    batch = FakeBatch(sidecars=False)
+
+    with caplog.at_level("WARNING"):
+        run_id = _runner(batch=batch, version=FakeVersion("1", "31")).create_run(
+            SESSION, monitored=True, blueprint_version="2"
+        )
+
+    manifest = batch.created[0]["body"]
+    assert _relay(manifest) is None
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in _run_env(manifest)
+    assert "span-relay-state" not in [
+        v["name"] for v in manifest["spec"]["template"]["spec"]["volumes"]
+    ]
+    assert f"run {run_id} starts unmonitored: the relay needs Kubernetes 1.29" in caplog.text
+    assert "sidecar containers" in caplog.text
+
+
+def test_the_cluster_is_asked_with_the_runs_own_job_and_makes_nothing_of_it(toolkit_way_in):
+    batch = FakeBatch()
+
+    run_id = _runner(batch=batch).create_run(SESSION, monitored=True)
+
+    assert [t["metadata"]["name"] for t in batch.trials] == [job_name(run_id)]
+    assert _relay(batch.trials[0])["restartPolicy"] == "Always"
+    assert len(batch.created) == 1
+
+
+def test_the_cluster_is_asked_once_for_all_runs(toolkit_way_in):
+    batch, version = FakeBatch(), FakeVersion()
+
+    for _ in range(3):
+        _runner(batch=batch, version=version).create_run(SESSION, monitored=True)
+
+    assert (len(batch.trials), version.asked, len(batch.created)) == (1, 1, 3)
+
+
+def test_a_cluster_too_old_by_its_version_is_not_asked_for_a_trial(toolkit_way_in):
+    batch = FakeBatch()
+
+    _runner(batch=batch, version=FakeVersion("1", "28")).create_run(SESSION, monitored=True)
+
+    assert batch.trials == []
+
+
+def test_a_trial_that_cannot_be_made_leaves_the_versions_answer_and_is_tried_again(
+    toolkit_way_in, caplog
+):
+    """A cluster that refuses the dry run is not thereby one without sidecars."""
+    refusing = FakeBatch(trial_error=RuntimeError("forbidden"))
+    answering = FakeBatch(sidecars=False)
+
+    with caplog.at_level("WARNING"):
+        _runner(batch=refusing).create_run(SESSION, monitored=True)
+    _runner(batch=answering).create_run(SESSION, monitored=True)
+
+    assert _relay(refusing.created[0]["body"]) is not None
+    assert "could not be asked whether it keeps the relay: RuntimeError" in caplog.text
+    assert _relay(answering.created[0]["body"]) is None
+
+
+def test_an_answer_without_the_relay_counts_as_no_answer(toolkit_way_in):
+    """An answer the api cannot read says nothing about sidecars either way."""
+
+    class Unreadable(FakeBatch):
+        def create_namespaced_job(self, namespace, body, **kwargs):
+            if kwargs.get("dry_run"):
+                return SimpleNamespace(data=b"not json")
+            return super().create_namespaced_job(namespace, body, **kwargs)
+
+    batch = Unreadable()
+
+    _runner(batch=batch).create_run(SESSION, monitored=True)
+
+    assert _relay(batch.created[0]["body"]) is not None
+
+
+def test_no_trial_is_made_for_a_run_that_sends_nothing(toolkit_way_in, monkeypatch):
+    batch = FakeBatch()
+
+    _runner(batch=batch).create_run(SESSION)
+    _runner(batch=batch).create_run(SESSION, kind=CHECK_KIND, monitored=True)
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", "https://otlp.example.org:4318")
+    _runner(batch=batch).create_run(SESSION, monitored=True)
+    monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT")
+    _runner(batch=batch).create_run(SESSION, monitored=True)
+
+    assert batch.trials == []
+    assert len(batch.created) == 4
 
 
 def test_the_clusters_version_is_not_asked_for_a_run_that_sends_nothing(
