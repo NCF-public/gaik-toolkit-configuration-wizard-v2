@@ -275,11 +275,14 @@ class Relay(http.server.BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         # Closes the connection of a sender whose headers are not all here in time.
+        self.gone = False
         self.late = threading.Timer(PATIENCE, self.give_up)
         self.late.daemon = True
         self.late.start()
 
     def give_up(self):
+        # What was read of its headers until now would read as a whole request.
+        self.gone = True
         try:
             self.connection.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -291,6 +294,8 @@ class Relay(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.late.cancel()
+        if self.gone:
+            return
         try:
             size = int(self.headers.get("Content-Length") or 0)
         except ValueError:
