@@ -250,6 +250,10 @@ _RELAY_LINE = re.compile(r"^span relay: [A-Za-z0-9 ,:.'-]{1,120}$")
 #: a run is read at the end of its stream and again when its Job is removed.
 _RELAY_NOTED: dict[str, None] = {}
 _RELAY_NOTED_MAX = 500
+#: Runs are read from request threads side by side.
+_RELAY_NOTED_LOCK = threading.Lock()
+#: How long the api waits for the cluster when it reads a relay's log.
+RELAY_NOTES_TIMEOUT_S = 5
 #: An ``https://`` host on port 443, named or not: the sandbox's network policy
 #: lets a run's pod out on TCP 443 only, so another port would be accepted here
 #: and every span then dropped at the pod's edge.
@@ -1183,20 +1187,26 @@ class SandboxRunner:
                 )
             time.sleep(poll_seconds)
 
-    def relay_notes(self, run_id: str) -> list[str]:
+    def relay_notes(self, run_id: str) -> list[str] | None:
         """What a monitored run's relay said about its deliveries; empty when all went well.
 
         The relay is the only one who knows that its spans were refused, had no
         token or went nowhere, and its log goes with the pod: an ordinary run's
         Job is removed as soon as the session holds its result. The caller puts
-        these lines into the api's own log before that. A run without a relay
-        has none, and its pod's log is not asked for.
+        these lines into the api's own log before that. A run without a relay,
+        or without a pod, has none, and no log is asked for. None when the
+        cluster could not be read: the lines may still be there to read later.
+
+        Both reads give up after ``RELAY_NOTES_TIMEOUT_S``: they sit on the
+        paths that settle a case and delete a run, which must not wait on them.
         """
         self._require_config()
         self._load_clients()
         try:
             pods = self._core.list_namespaced_pod(
-                namespace=self.namespace, label_selector=f"job-name={job_name(run_id)}"
+                namespace=self.namespace,
+                label_selector=f"job-name={job_name(run_id)}",
+                _request_timeout=RELAY_NOTES_TIMEOUT_S,
             )
             pod = (getattr(pods, "items", None) or [None])[0]
             inits = getattr(getattr(pod, "spec", None), "init_containers", None) or []
@@ -1208,11 +1218,12 @@ class SandboxRunner:
                 container=RELAY_CONTAINER,
                 tail_lines=40,
                 limit_bytes=8192,
+                _request_timeout=RELAY_NOTES_TIMEOUT_S,
             )
-        except Exception:  # noqa: BLE001 - the pod may be gone; monitoring never fails a run
-            return []
+        except Exception:  # noqa: BLE001 - monitoring never fails a run
+            return None
         lines = [line.strip() for line in str(text or "").splitlines()]
-        return list(dict.fromkeys(line for line in lines if _RELAY_LINE.match(line)))[:5]
+        return list(dict.fromkeys(line for line in lines if _RELAY_LINE.match(line)))[:10]
 
     def log_relay_notes(self, run_id: str) -> None:
         """Put what a run's relay said into the api's log, once for a run. Never raises.
@@ -1222,17 +1233,24 @@ class SandboxRunner:
         read for the agent, and before the Job is deleted. A Job that none of
         these touch, and that its TTL reaps an hour after it ended, leaves no line.
         """
-        if run_id in _RELAY_NOTED:
-            return
+        with _RELAY_NOTED_LOCK:
+            if run_id in _RELAY_NOTED:
+                return
         try:
             notes = self.relay_notes(run_id)
         except Exception:  # noqa: BLE001 - monitoring never changes what a run does
             return
+        if notes is None:
+            # Not read: the next place that reads or removes this run tries again.
+            return
+        with _RELAY_NOTED_LOCK:
+            if run_id in _RELAY_NOTED:
+                return
+            _RELAY_NOTED[run_id] = None
+            while len(_RELAY_NOTED) > _RELAY_NOTED_MAX:
+                _RELAY_NOTED.pop(next(iter(_RELAY_NOTED)))
         for note in notes:
             logger.warning("run %s: %s", run_id, note)
-        _RELAY_NOTED[run_id] = None
-        while len(_RELAY_NOTED) > _RELAY_NOTED_MAX:
-            _RELAY_NOTED.pop(next(iter(_RELAY_NOTED)))
 
     def read_log(self, run_id: str) -> str:
         """The run container's whole log, once the run has finished.
