@@ -105,7 +105,11 @@ export OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20toolkit-local-only
 ```
 
 That is the toolkit's own way in, port 4322. It asks for the toolkit's token, which is handed to
-the people who run the toolkit and to no deployment, and it takes traces only. Of what comes in
+the people who run the toolkit and to the relay beside the wizard's test runs (a run's own code
+never holds it), and it takes traces only. A test run
+of a wizard session whose user allowed storing its data sends here as `wizard-poc-run`, with the
+run id and the session's blueprint version (`WIZARD_POC_OTLP_ENDPOINT`, in
+`implementation_layer/deploy/openshift/README.md`). Of what comes in
 there (`filter/toolkit`, `transform/toolkit`, `transform/session`):
 
 - only gaik's own spans are taken: a module's run and a model call, which say which of the two

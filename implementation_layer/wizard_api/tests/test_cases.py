@@ -1453,6 +1453,74 @@ def test_a_running_case_is_settled_even_when_the_bpmn_no_longer_parses(
 
 
 @requires_postgres
+def test_settling_a_cases_run_copies_what_its_relay_said_before_the_job_goes(
+    client, db_session, monkeypatch
+):
+    """A case's run has no stream that ends, and the relay's log goes with the Job."""
+    from wizard_api.services.sandbox_runner import RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={"file": ("report.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    monkeypatch.setattr(SandboxRunner, "create_run", lambda self, *a, **k: "run-9")
+    assert client.post(f"/sessions/{sid}/cases/{case['id']}/submit", json={}).status_code == 200
+    monkeypatch.setattr(
+        SandboxRunner,
+        "status",
+        lambda self, run_id, **k: RunStatus(run_id, "succeeded", exit_code=0),
+    )
+    monkeypatch.setattr(SandboxRunner, "read_log", lambda self, run_id: _log())
+    events: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        SandboxRunner, "log_relay_notes", lambda self, run_id: events.append(("notes", run_id))
+    )
+    monkeypatch.setattr(
+        SandboxRunner, "delete_run", lambda self, run_id: events.append(("delete", run_id))
+    )
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}")
+
+    assert settled.status_code == 200
+    assert events == [("notes", "run-9"), ("delete", "run-9")]
+
+
+@requires_postgres
+def test_a_relay_that_cannot_be_read_does_not_change_how_a_case_settles(
+    client, db_session, monkeypatch
+):
+    from wizard_api.services.sandbox_runner import RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={"file": ("report.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    monkeypatch.setattr(SandboxRunner, "create_run", lambda self, *a, **k: "run-9")
+    assert client.post(f"/sessions/{sid}/cases/{case['id']}/submit", json={}).status_code == 200
+    monkeypatch.setattr(
+        SandboxRunner,
+        "status",
+        lambda self, run_id, **k: RunStatus(run_id, "succeeded", exit_code=0),
+    )
+    monkeypatch.setattr(SandboxRunner, "read_log", lambda self, run_id: _log())
+    monkeypatch.setattr(SandboxRunner, "delete_run", lambda self, run_id: None)
+
+    def broken(self, run_id):
+        raise RuntimeError("the cluster is away")
+
+    monkeypatch.setattr(SandboxRunner, "log_relay_notes", broken)
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}")
+
+    assert settled.status_code == 200
+    assert settled.json()["status"] != "running"
+
+
+@requires_postgres
 def test_a_run_under_a_process_without_a_start_event_goes_to_review(
     client, db_session, monkeypatch
 ):
@@ -1518,8 +1586,24 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     )
     started = {}
 
-    def create_run(self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None):
-        started.update(session_id=session_id, case_id=case_id, user_id=user_id)
+    def create_run(
+        self,
+        session_id,
+        *,
+        run_id=None,
+        kind=None,
+        case_id=None,
+        user_id=None,
+        monitored=False,
+        blueprint_version=None,
+    ):
+        started.update(
+            session_id=session_id,
+            case_id=case_id,
+            user_id=user_id,
+            monitored=monitored,
+            blueprint_version=blueprint_version,
+        )
         return "run-9"
 
     monkeypatch.setattr(SandboxRunner, "create_run", create_run)
@@ -1530,6 +1614,9 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     assert res.json()["status"] == "running"
     assert started["session_id"] == sid and started["case_id"] == case["id"]
     assert started["user_id"]  # the run fetches the package as the session's owner
+    # The session was not asked whether its data may be stored: the run sends nothing.
+    assert started["monitored"] is False
+    assert started["blueprint_version"] == "1"
 
 
 @requires_postgres
@@ -1596,7 +1683,9 @@ def test_a_job_made_after_its_claim_went_stale_is_removed(client, db_session, mo
     out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
     deleted = []
 
-    def slow_create(self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None):
+    def slow_create(
+        self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None, **_monitoring
+    ):
         # Meanwhile the claim goes stale and another submit takes the case.
         case_service.release_submission(out, case_id)
         case_service.claim_submission(out, case_id)

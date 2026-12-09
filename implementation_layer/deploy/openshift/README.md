@@ -62,6 +62,71 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > editor: user-written code (`.py`, `requirements.txt`) and `config.yaml` run
 > only with a separate runner key, so with the shared Secret those files stay
 > read-only.
+>
+> **Test runs in the monitoring stack.** A test run can send gaik's spans (which
+> module and component ran, the model, tokens, cost and duration; gaik sends no
+> text, and it is the stack's way in, not the relay, that drops anything else a
+> run's code sends) to the AIOps stack's toolkit way in, where they show in MLflow's `gaik-toolkit`
+> experiment under the sender name `wizard-poc-run`, with the run id and the
+> blueprint version. It does so only for a session whose user allowed storing its
+> data, and never for the preflight. To turn it on, copy the toolkit's token into a
+> Secret of this project and set two variables on the api Deployment:
+>
+> ```bash
+> oc create secret generic aiops-otlp-toolkit --from-literal=token=<the toolkit's token>
+> oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_ENDPOINT=https://otlp-toolkit-gaik-aiops.2.rahtiapp.fi
+> # Only if the Secret has another name:
+> oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_SECRET=<secret name>
+> ```
+>
+> Unset, runs send nothing. The address is an `https://` host on port 443, the
+> only port the sandbox's network policy lets a run's pod out on. Monitoring
+> never stops a run: with the address or the Secret's name mistyped, or the
+> address on another port, the run starts and sends nothing, and the api's log
+> says which (`starts unmonitored`).
+>
+> The run's code never holds the token. A monitored run's pod gets a second
+> container, `span-relay`, which holds the token, listens on the pod's loopback
+> address and passes the run's spans on; the run container gets only that
+> address. The relay sets the run id, the blueprint version, the environment and
+> the sender's name on every span itself, over whatever the run's code put
+> there, and passes on at most 300 requests, 16 MiB or 2,000 spans of one run;
+> from the first request that does not fit, nothing more of the run is passed
+> on. Bytes are counted as they are passed on, with the relay's labels in them.
+> One request is read up to 256 KiB and 16 resources (gaik sends a few KiB and
+> one), and a sender has fifteen seconds for its headers and fifteen for its
+> body. A request that is larger, cannot be read, holds no spans or is
+> compressed is dropped, and so is any field of a request that the relay does
+> not know. The count is the run's: the relay keeps it in a small volume of its
+> own, so a relay that the pod starts again goes on from it (`started again` in
+> its log) and says once more what the relays before it said, and a count it
+> cannot keep passes nothing on.
+>
+> With the Secret missing, or the stack refusing or out of reach, the relay drops
+> the spans and the user's run shows nothing of it. It says so in its own log
+> (`oc logs <pod> -c span-relay`), which can be read only while the pod is there:
+> an ordinary run's Job is removed as soon as its result is saved. So the api
+> copies the relay's lines into its own log, where they stay
+> (`oc logs deployment/wizard-v2-api | grep "span relay"`), wherever it reads a
+> finished run or removes its Job: at the end of the run's stream, when a case's
+> run is settled, when the run is read for the agent, and when a run or a
+> session's runs are deleted. Each read gives up after five seconds, and a run
+> whose relay could not be read is tried again at the next of these. A run that
+> none of them touch (its tab was closed and the session was left alone until
+> the Job was reaped, an hour after it ended) leaves no line.
+>
+> The relay is an init container that restarts (a sidecar), which needs
+> Kubernetes 1.29 or later with sidecar containers on. The api reads the
+> cluster's version and asks the cluster, with a dry run that makes nothing,
+> whether it keeps the relay's restart setting; on a cluster that does not, or
+> that gives no answer (it is asked again after five minutes), it leaves the
+> relay out and the run starts unmonitored, with a line in the api's log. It asks for 50m CPU and 48Mi
+> (limits 250m and 96Mi) beside each monitored run, which counts against the
+> project's quota and fits its limit range (at least 50m of CPU, a limit of at
+> most eight times the request). The
+> toolkit's way in keeps only gaik's own names and values of a fixed shape from
+> any sender. The run's environment name comes from the api's own
+> `OTEL_RESOURCE_ATTRIBUTES`. The runner needs gaik 0.14 or later with `gaik[otel]`.
 
 ## Deploy
 
