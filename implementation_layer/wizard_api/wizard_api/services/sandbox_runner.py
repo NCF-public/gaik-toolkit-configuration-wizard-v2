@@ -517,6 +517,9 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
         "name": RELAY_CONTAINER,
         "image": run["image"],
         "restartPolicy": "Always",
+        # Not the image's working directory, where the run's own files are in
+        # the run container: the relay starts where there is nothing of a run.
+        "workingDir": "/",
         "command": ["python", "-c", RELAY_SCRIPT],
         "env": [
             {
