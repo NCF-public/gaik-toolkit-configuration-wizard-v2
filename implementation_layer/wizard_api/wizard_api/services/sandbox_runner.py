@@ -428,7 +428,9 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
     of the spans, so a missing Secret, a refusal or an unreachable stack shows in
     the relay's log and never in the user's run. The run id and the blueprint
     version go as resource attributes, the two the toolkit's way in keeps besides
-    the environment and the version, so a run is found by them in MLflow.
+    the environment and the version, so a run is found by them in MLflow. The
+    run container gets them for gaik, and the relay gets them too and sets them
+    itself on every span it passes on, so the run's code cannot change them.
     """
     from wizard_api.services.span_relay_script import RELAY_PATH, RELAY_PORT, RELAY_SCRIPT
 
@@ -476,6 +478,12 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
             },
             {"name": "SPAN_RELAY_TARGET", "value": endpoint + RELAY_PATH},
             {"name": "SPAN_RELAY_PORT", "value": str(RELAY_PORT)},
+            # The relay puts these on every span it passes on, over whatever the
+            # run's own code set: the run cannot file its spans as another run's.
+            {
+                "name": "SPAN_RELAY_LABELS",
+                "value": ",".join([f"service.name={POC_SERVICE_NAME}", *attributes]),
+            },
         ],
         "securityContext": {
             "allowPrivilegeEscalation": False,

@@ -15,10 +15,34 @@ import threading
 import time
 
 import pytest
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from wizard_api.services.span_relay_script import RELAY_PATH, RELAY_SCRIPT
 
 TOKEN = "relay-test-token"
-SPANS = b"\x0a\x05spans"
+LABELS = "service.name=wizard-poc-run,gaik.run.id=run-1,deployment.environment.name=s4"
+
+
+def _request(*resources: dict[str, str]) -> bytes:
+    """A trace request as gaik's exporter sends it: one span under each resource."""
+    request = ExportTraceServiceRequest()
+    for labels in resources or ({},):
+        group = request.resource_spans.add()
+        for name, value in labels.items():
+            group.resource.attributes.add(key=name).value.string_value = value
+        group.scope_spans.add().spans.add(name="gaik.llm_call")
+    return request.SerializeToString()
+
+
+def _resources(body: bytes) -> list[dict[str, str]]:
+    request = ExportTraceServiceRequest()
+    request.ParseFromString(body)
+    return [
+        {one.key: one.value.string_value for one in group.resource.attributes}
+        for group in request.resource_spans
+    ]
+
+
+SPANS = _request()
 
 
 def _free_port() -> int:
@@ -65,6 +89,7 @@ class _Relay:
             "PATH": os.environ["PATH"],
             "SPAN_RELAY_TARGET": target,
             "SPAN_RELAY_PORT": str(self.port),
+            "SPAN_RELAY_LABELS": LABELS,
             **(settings or {}),
         }
         if token is not None:
@@ -136,14 +161,17 @@ def test_the_relay_passes_spans_on_with_the_token_added(stack, relay):
     target = stack()
     sender = relay(target.url + RELAY_PATH)
 
-    assert sender.post(headers={"Content-Encoding": "gzip"}) == 200
+    assert sender.post() == 200
 
     (got,) = target.received
     assert got["path"] == RELAY_PATH
-    assert got["body"] == SPANS
     assert got["headers"]["Authorization"] == f"Bearer {TOKEN}"
     assert got["headers"]["Content-Type"] == "application/x-protobuf"
-    assert got["headers"]["Content-Encoding"] == "gzip"
+    request = ExportTraceServiceRequest()
+    request.ParseFromString(got["body"])
+    assert [s.name for g in request.resource_spans for ss in g.scope_spans for s in ss.spans] == [
+        "gaik.llm_call"
+    ]
 
 
 @pytest.mark.parametrize("token", [None, "", "  "])
@@ -228,13 +256,14 @@ def test_a_run_passes_on_only_so_many_requests(stack, relay):
 
 def test_a_run_passes_on_only_so_many_bytes(stack, relay):
     target = stack()
-    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_BYTES="100")
+    relay(target.url + RELAY_PATH).post()
+    size = len(target.received[0]["body"])
+    limited = stack()
+    sender = relay(limited.url + RELAY_PATH, SPAN_RELAY_MAX_BYTES=str(2 * size + 1))
 
-    assert sender.post(body=b"x" * 60) == 200
-    assert sender.post(body=b"x" * 60) == 200
-    assert sender.post(body=b"x" * 40) == 200
+    assert [sender.post() for _ in range(4)] == [200] * 4
 
-    assert [len(one["body"]) for one in target.received] == [60, 40]
+    assert len(limited.received) == 2
     assert "this run's limit is reached" in sender.close()
 
 
@@ -242,7 +271,13 @@ def test_requests_sent_side_by_side_do_not_pass_the_limit_together(stack, relay)
     target = stack()
     sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_REQUESTS="5")
 
-    senders = [threading.Thread(target=sender.post) for _ in range(20)]
+    def post() -> None:
+        try:
+            sender.post()
+        except OSError:
+            pass  # more at once than the relay's queue of waiting connections takes
+
+    senders = [threading.Thread(target=post) for _ in range(20)]
     for one in senders:
         one.start()
     for one in senders:

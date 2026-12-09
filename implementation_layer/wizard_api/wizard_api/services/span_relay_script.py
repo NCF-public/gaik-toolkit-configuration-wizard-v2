@@ -12,6 +12,12 @@ is refused, unreachable or has no token then never shows in the user's run log
 and never holds the run longer than the relay's own timeout; what went wrong is
 in the relay's own log, which the operator reads.
 
+The run's id, its blueprint version, its environment and the sender's name are
+set by the relay, from what the api gave it: the relay reads each request (the
+runner image has OpenTelemetry's own message classes, with ``gaik[otel]``) and
+replaces what the run's code put under those names. A request it cannot read,
+or a compressed one, is dropped.
+
 One run passes on a limited number of requests and bytes; past them the relay
 drops the rest and says so once. The run's code can post to the relay as often
 as it likes, and the stack's way in limits only the size of one request.
@@ -36,6 +42,11 @@ import threading
 import urllib.error
 import urllib.request
 
+try:
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+except Exception:
+    ExportTraceServiceRequest = None
+
 TARGET = os.environ["SPAN_RELAY_TARGET"]
 TOKEN = os.environ.get("GAIK_OTLP_TOKEN", "").strip()
 PORT = int(os.environ.get("SPAN_RELAY_PORT", "4318"))
@@ -48,6 +59,20 @@ MAX_REQUESTS = int(os.environ.get("SPAN_RELAY_MAX_REQUESTS", "300"))
 MAX_BYTES = int(os.environ.get("SPAN_RELAY_MAX_BYTES", str(16 * 1024 * 1024)))
 PASSED = {"requests": 0, "bytes": 0, "full": False}
 LOCK = threading.Lock()
+# The labels a run's spans are filed under, as "name=value,name=value". The api
+# gives them to the relay; what the run's own code put under these names is
+# replaced, so a run cannot file its spans as another run, version or sender.
+OWN = (
+    "service.name",
+    "gaik.run.id",
+    "gaik.config.blueprint_version",
+    "deployment.environment.name",
+)
+LABELS = dict(
+    item.split("=", 1) for item in os.environ.get("SPAN_RELAY_LABELS", "").split(",") if "=" in item
+)
+# One delivery at a time: the relay then holds one request in memory, not many.
+ONE = threading.Lock()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -63,6 +88,16 @@ def say(message):
     print("span relay: " + message, flush=True)
 
 
+SAID = set()
+
+
+def say_once(message):
+    # For what the run's own code can cause as often as it likes.
+    if message not in SAID:
+        SAID.add(message)
+        say(message)
+
+
 def room(size):
     # Counted before the delivery, so requests sent side by side cannot pass the limit together.
     with LOCK:
@@ -76,6 +111,38 @@ def room(size):
         return True
 
 
+def labelled(body):
+    # The request with the relay's labels on every resource, or None when it cannot be read.
+    try:
+        request = ExportTraceServiceRequest()
+        request.ParseFromString(body)
+        for group in request.resource_spans:
+            kept = [one for one in group.resource.attributes if one.key not in OWN]
+            del group.resource.attributes[:]
+            group.resource.attributes.extend(kept)
+            for name in OWN:
+                if name in LABELS:
+                    group.resource.attributes.add(key=name).value.string_value = LABELS[name]
+        return request.SerializeToString()
+    except Exception:
+        return None
+
+
+def deliver(body):
+    request = urllib.request.Request(
+        TARGET,
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/x-protobuf", "Authorization": "Bearer " + TOKEN},
+    )
+    try:
+        OPENER.open(request, timeout=TIMEOUT).close()
+    except urllib.error.HTTPError as exc:
+        say("not delivered: the stack answered %s" % exc.code)
+    except Exception as exc:
+        say("not delivered: %s" % type(exc).__name__)
+
+
 class Relay(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         try:
@@ -87,21 +154,20 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if size < 0 or size > LIMIT:
             return self.answer(413)
         body = self.rfile.read(size)
-        if TOKEN and room(len(body)):
-            headers = {
-                "Content-Type": self.headers.get("Content-Type") or "application/x-protobuf",
-                "Authorization": "Bearer " + TOKEN,
-            }
-            if self.headers.get("Content-Encoding"):
-                headers["Content-Encoding"] = self.headers["Content-Encoding"]
-            request = urllib.request.Request(TARGET, data=body, method="POST", headers=headers)
-            try:
-                OPENER.open(request, timeout=TIMEOUT).close()
-            except urllib.error.HTTPError as exc:
-                say("not delivered: the stack answered %s" % exc.code)
-            except Exception as exc:
-                say("not delivered: %s" % type(exc).__name__)
+        if TOKEN and ExportTraceServiceRequest is not None:
+            with ONE:
+                self.pass_on(body)
         self.answer(200)
+
+    def pass_on(self, body):
+        encoding = (self.headers.get("Content-Encoding") or "identity").strip().lower()
+        if encoding != "identity":
+            return say_once("not delivered: a compressed request is not read")
+        body = labelled(body)
+        if body is None:
+            return say_once("not delivered: not a trace request")
+        if room(len(body)):
+            deliver(body)
 
     def answer(self, status):
         self.send_response(status)
@@ -123,5 +189,7 @@ def stop(*_):
 signal.signal(signal.SIGTERM, stop)
 if not TOKEN:
     say("no token, spans are dropped")
+if ExportTraceServiceRequest is None:
+    say("this image cannot read a trace request, spans are dropped")
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Relay).serve_forever()
 """
