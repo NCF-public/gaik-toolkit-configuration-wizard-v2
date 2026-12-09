@@ -15,10 +15,14 @@ vi.mock("next/headers", () => ({
 }));
 vi.mock("next/cache", () => ({ revalidatePath: state.revalidatePath }));
 vi.mock("@/lib/current-user", () => ({ getCurrentUser: async () => state.user }));
-vi.mock("@/lib/own-key-check", () => ({ checkOwnKey: state.check }));
+vi.mock("@/lib/own-key-check", async (actual) => ({
+  ...(await actual<typeof import("@/lib/own-key-check")>()),
+  checkOwnKey: state.check,
+}));
 vi.mock("@/lib/audit", () => ({ audit: state.audit }));
 
 import { OWN_KEY_COOKIE, OWN_KEY_MAX_AGE_S, openOwnKey } from "@/lib/own-key";
+import { resetOwnKeyRefusals } from "@/lib/own-key-check";
 import { removeOwnKey, saveOwnKey } from "./own-key-actions";
 
 const KEY = "sk-ant-api03-own-key-for-the-test-000";
@@ -31,6 +35,8 @@ function form(key: string): FormData {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
+  resetOwnKeyRefusals();
   vi.stubEnv("WIZARD_PSEUDONYM_KEY", "secret-one");
   state.user = { email: "alice@example.test" };
   state.check.mockResolvedValue("ok");
@@ -67,6 +73,37 @@ describe("saveOwnKey", () => {
   it("keeps nothing for a caller who is not signed in", async () => {
     state.user = null;
     expect(await saveOwnKey({ error: null }, form(KEY))).toEqual({ error: "signedOut" });
+    expect(state.check).not.toHaveBeenCalled();
+    expect(state.set).not.toHaveBeenCalled();
+  });
+
+  it("after five refused keys asks Anthropic no more for a while, for that account only", async () => {
+    state.check.mockResolvedValue("refused");
+    for (let i = 0; i < 5; i++) {
+      expect(await saveOwnKey({ error: null }, form(KEY))).toEqual({ error: "refused" });
+    }
+
+    expect(await saveOwnKey({ error: null }, form(KEY))).toEqual({ error: "throttled" });
+    expect(state.check).toHaveBeenCalledTimes(5);
+
+    state.user = { email: "bob@example.test" };
+    expect(await saveOwnKey({ error: null }, form(KEY))).toEqual({ error: "refused" });
+    expect(state.check).toHaveBeenCalledTimes(6);
+  });
+
+  it("does not count an unreachable Anthropic against the account", async () => {
+    state.check.mockResolvedValue("unreachable");
+    for (let i = 0; i < 6; i++) await saveOwnKey({ error: null }, form(KEY));
+
+    expect(state.check).toHaveBeenCalledTimes(6);
+  });
+
+  it("keeps nothing on a production server without its secret", async () => {
+    vi.stubEnv("WIZARD_PSEUDONYM_KEY", "");
+    vi.stubEnv("NEXT_SERVER_ACTIONS_ENCRYPTION_KEY", "");
+    vi.stubEnv("NODE_ENV", "production");
+
+    expect(await saveOwnKey({ error: null }, form(KEY))).toEqual({ error: "unavailable" });
     expect(state.check).not.toHaveBeenCalled();
     expect(state.set).not.toHaveBeenCalled();
   });

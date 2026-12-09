@@ -142,6 +142,8 @@ export async function openAgentChatStream(
       ...(written && written !== message ? { written } : {}),
     }),
     cache: "no-store",
+    // The request may carry the user's key: it goes to wizard_api or nowhere.
+    redirect: "error",
   });
 }
 

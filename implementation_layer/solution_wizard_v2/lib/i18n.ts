@@ -1137,7 +1137,10 @@ export type Dict = {
     checking: string;
     remove: string;
     cancel: string;
-    errors: Record<"format" | "refused" | "unreachable" | "signedOut", string>;
+    errors: Record<
+      "format" | "refused" | "unreachable" | "throttled" | "unavailable" | "signedOut",
+      string
+    >;
   };
 
   phases: string[];
@@ -2236,6 +2239,8 @@ const fi: Dict = {
       format: "Tämä ei ole Anthropic API -avain. Avain alkaa ”sk-ant-”.",
       refused: "Anthropic ei hyväksynyt avainta. Tarkista, että se on voimassa.",
       unreachable: "Anthropiciin ei saatu yhteyttä. Yritä hetken päästä uudelleen.",
+      throttled: "Liian monta hylättyä avainta. Yritä uudelleen 10 minuutin päästä.",
+      unavailable: "Omaa avainta ei voi nyt tallentaa tähän palveluun.",
       signedOut: "Istunto on päättynyt. Kirjaudu uudelleen sisään.",
     },
   },
@@ -3361,6 +3366,8 @@ const en: Dict = {
       format: "This is not an Anthropic API key. A key starts with “sk-ant-”.",
       refused: "Anthropic did not accept the key. Check that it is still active.",
       unreachable: "Anthropic could not be reached. Try again in a moment.",
+      throttled: "Too many keys were refused. Try again in 10 minutes.",
+      unavailable: "Your own key cannot be saved on this service right now.",
       signedOut: "Your session has ended. Sign in again.",
     },
   },

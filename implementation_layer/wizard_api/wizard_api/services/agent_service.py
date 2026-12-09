@@ -118,6 +118,14 @@ class AgentCapacityError(RuntimeError):
     """Every agent slot is busy: ``WIZARD_MAX_LIVE_AGENTS`` processes are in a turn."""
 
 
+class AgentKeyBusyError(RuntimeError):
+    """The session's live agent runs on another key than the message's and is in use.
+
+    It is not ended under the request using it, and the message is not answered
+    on a key it did not carry: it is refused as busy.
+    """
+
+
 class AgentUserLimitError(RuntimeError):
     """This user already holds ``WIZARD_MAX_LIVE_AGENTS_PER_USER`` agents, all in use.
 
@@ -157,15 +165,25 @@ def _foundry_configured() -> bool:
 
 
 #: The deployment's own model routing and credentials, which an agent on its
-#: user's own key must not use. The agent container may hold names the api's
-#: environment lacks, so these are listed, besides every ANTHROPIC_ name the api has.
+#: user's own key must not use: a provider switch or another credential would
+#: bill the deployment, and a base URL or headers would send the key elsewhere.
+#: The agent container may hold names the api's environment lacks, so these are
+#: listed, besides every ANTHROPIC_ and CLAUDE_CODE_USE_ name the api has.
 _OWN_KEY_BLANKED = (
     "CLAUDE_CODE_USE_FOUNDRY",
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
     "ANTHROPIC_FOUNDRY_API_KEY",
     "ANTHROPIC_FOUNDRY_RESOURCE",
     "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -183,7 +201,7 @@ def _agent_env(own_key: str | None = None) -> dict[str, str]:
     CLI surfaces a clear error on the first turn instead.
 
     With ``own_key`` (the user's own Anthropic API key, ``wizard_api.own_key``)
-    the agent calls Anthropic's API with it, on ``ANTHROPIC_MODEL``. Every other
+    the agent calls Anthropic's API with it, on ``_model(own_key=True)``. Every other
     Anthropic setting and provider switch is given an empty value, which the CLI
     reads as unset: the SDK and the agent bridge merge this dict over the
     environment the agent inherits, so a name can be emptied but not removed.
@@ -204,9 +222,9 @@ def _agent_env(own_key: str | None = None) -> dict[str, str]:
     if state_dir is not None:
         env.setdefault("CLAUDE_CONFIG_DIR", str(state_dir))
     if own_key:
-        for name in [*env, *_OWN_KEY_BLANKED]:
-            if name.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) and name != "ANTHROPIC_MODEL":
-                env[name] = ""
+        inherited = {name for name in env if name.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))}
+        for name in inherited.union(_OWN_KEY_BLANKED) - {"ANTHROPIC_MODEL"}:
+            env[name] = ""
         env["ANTHROPIC_API_KEY"] = own_key
     return env
 
@@ -243,10 +261,15 @@ def agent_model() -> str:
     return _model()
 
 
-def _model() -> str:
-    return (
-        os.getenv("ANTHROPIC_MODEL") or os.getenv("ANTHROPIC_DEFAULT_SONNET_MODEL") or DEFAULT_MODEL
-    ).strip()
+def _model(own_key: bool = False) -> str:
+    """ANTHROPIC_MODEL, else ANTHROPIC_DEFAULT_SONNET_MODEL, else DEFAULT_MODEL.
+
+    On a user's own key ANTHROPIC_DEFAULT_SONNET_MODEL is skipped: it names a
+    deployment on this deployment's provider (Azure Foundry), which need not be
+    a model id of Anthropic's API.
+    """
+    alias = None if own_key else os.getenv("ANTHROPIC_DEFAULT_SONNET_MODEL")
+    return (os.getenv("ANTHROPIC_MODEL") or alias or DEFAULT_MODEL).strip()
 
 
 def sse(data: dict) -> str:
@@ -870,7 +893,9 @@ async def _stream_turn(
                     else:
                         yield sse(
                             _turn_error_frame(
-                                session, message.result or f"stopped: {message.stop_reason}"
+                                session,
+                                message.result or f"stopped: {message.stop_reason}",
+                                getattr(message, "api_error_status", None),
                             )
                         )
                     break
@@ -1162,8 +1187,10 @@ def _build_options(
     if budget is not None:
         # Counted by the CLI for this agent process from its start or resume.
         extra["max_budget_usd"] = budget
-    model = _model()
-    fallback = config.agent_fallback_model()
+    model = _model(bool(own_key))
+    # The fallback may name a deployment on this deployment's provider, which a
+    # user's own key cannot call.
+    fallback = None if own_key else config.agent_fallback_model()
     if fallback and fallback != model:
         extra["fallback_model"] = fallback
     effort = config.agent_effort()
@@ -1366,11 +1393,16 @@ def _error_frame(cause: object) -> dict:
     }
 
 
-#: The CLI's words when Anthropic refuses a user's own key: "Invalid API key",
-#: "Credit balance is too low", "There's an issue with the selected model", or
-#: an authentication or permission error from the API.
+#: The statuses of Anthropic's API that refuse a key: not valid (401), not
+#: allowed (403) or without access to the model (404). The CLI reports them in
+#: its result (``api_error_status``).
+_OWN_KEY_REFUSED_STATUSES = frozenset({401, 403, 404})
+
+#: The CLI's words when Anthropic refuses a user's own key, for a failure that
+#: comes without a status: "Invalid API key", "Credit balance is too low",
+#: "There's an issue with the selected model", or the API's error types.
 _OWN_KEY_REFUSED = re.compile(
-    r"api[ _-]?key|authenticat|credit balance|billing|permission|selected model",
+    r"invalid api key|credit balance|authentication_error|permission_error|selected model",
     re.IGNORECASE,
 )
 
@@ -1384,17 +1416,25 @@ OWN_KEY_REFUSED_FRAME = {
 }
 
 
-def _turn_error_frame(session: dict, cause: object) -> dict:
+def _turn_error_frame(session: dict, cause: object, status: int | None = None) -> dict:
     """The error frame of a failed turn: ``OWN_KEY_REFUSED_FRAME`` when the agent
     runs on its user's own key and Anthropic refused it, else ``_error_frame``.
 
-    Only the matched words go to the log, never the cause: the user's account is
-    not this deployment's to diagnose.
+    ``status`` is the API's HTTP status the CLI reported, if any. A refused key
+    also marks the agent broken, so stream_turn_for ends it: the next message
+    starts one on the key it carries. Only the status or the matched words go
+    to the log, never the cause: the user's account is not this deployment's to
+    diagnose.
     """
     if session.get("key_digest"):
-        refused = _OWN_KEY_REFUSED.search(str(cause))
+        if status in _OWN_KEY_REFUSED_STATUSES:
+            refused = f"status {status}"
+        else:
+            words = _OWN_KEY_REFUSED.search(str(cause))
+            refused = words.group(0).lower() if words else None
         if refused:
-            logger.warning("Anthropic refused a user's own API key (%s)", refused.group(0).lower())
+            logger.warning("Anthropic refused a user's own API key (%s)", refused)
+            session["broken"] = True
             return dict(OWN_KEY_REFUSED_FRAME)
     return _error_frame(cause)
 
@@ -1499,12 +1539,14 @@ async def get_or_create_session(
     language at bootstrap. Uses ``own_key``, the user's own Anthropic API key,
     when the message carries one; else Azure Foundry when configured, else the
     ambient ``claude`` CLI auth. Raises AgentNotConfiguredError if the Claude Agent
-    SDK/CLI or the wizard assets are missing, AgentUserLimitError when
+    SDK/CLI or the wizard assets are missing, AgentKeyBusyError when the live
+    agent runs on another key and is in use, AgentUserLimitError when
     ``user_id`` already holds as many busy agents as it may, and
     AgentCapacityError when the whole process is full."""
     await _end_if_other_key(session_id, own_key)
     existing = AGENT_SESSIONS.get(session_id)
     if existing is not None:
+        _require_key(existing, own_key)
         existing["last_active"] = time.time()  # keeps _make_room from ending it
         existing["handed_at"] = existing["last_active"]  # and fit_budget
         # The session is already live, so the locale cannot be pinned by
@@ -1524,9 +1566,10 @@ async def get_or_create_session(
     # One request at a time starts the agent of a session. A second one waits
     # here and then finds the agent the first one registered.
     async with _START_LOCKS.setdefault(session_id, asyncio.Lock()):
-        await _end_if_other_key(session_id, own_key)
         existing = AGENT_SESSIONS.get(session_id)
         if existing is not None:
+            # Started while this request waited, by another request that uses it.
+            _require_key(existing, own_key)
             existing["last_active"] = existing["handed_at"] = time.time()
             return existing
         if user_id:
@@ -1554,13 +1597,19 @@ async def _end_if_other_key(session_id: str, own_key: str | None) -> None:
 
     The user added, changed or removed their own key since the agent started:
     the message is answered on the key it carries, by a new agent that resumes
-    this one's conversation. A busy agent is left alone; the message that meets
-    it is refused as busy anyway.
+    this one's conversation. A busy agent is left alone, and ``_require_key``
+    refuses the message that meets it.
     """
     live = AGENT_SESSIONS.get(session_id)
     if live is None or live.get("key_digest") == key_digest(own_key) or is_busy(session_id):
         return
     await end_session(session_id)
+
+
+def _require_key(agent: dict, own_key: str | None) -> None:
+    """Raise AgentKeyBusyError when ``agent`` runs on another key than ``own_key``."""
+    if agent.get("key_digest") != key_digest(own_key):
+        raise AgentKeyBusyError("The wizard is still responding.")
 
 
 async def _start_session(

@@ -1,3 +1,4 @@
+import { FailureCounter } from "@/lib/login-throttle";
 import { proxyAuthEnabled } from "@/lib/proxy-auth";
 import { devAuthActive } from "@/lib/supabase-auth";
 import { wizardApiEnabled } from "@/lib/wizard-api-client";
@@ -7,6 +8,24 @@ export const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models?limit=1
 const CHECK_TIMEOUT_MS = 15_000;
 
 export type OwnKeyVerdict = "ok" | "refused" | "unreachable";
+
+let refusals: FailureCounter | null = null;
+
+/**
+ * Keys Anthropic refused, per account. After as many as a sign-in may fail
+ * (`DEFAULT_THROTTLE` in lib/login-throttle), the account is refused a while
+ * before Anthropic is asked: the check is not a way to try out many keys.
+ * In-memory, as the sign-in counter, for the one web replica.
+ */
+export function ownKeyRefusals(): FailureCounter {
+  refusals ??= new FailureCounter();
+  return refusals;
+}
+
+/** Tests only: start from an empty counter. */
+export function resetOwnKeyRefusals(): void {
+  refusals = null;
+}
 
 /**
  * Asks Anthropic whether it accepts `key`, before the browser keeps it. Neither

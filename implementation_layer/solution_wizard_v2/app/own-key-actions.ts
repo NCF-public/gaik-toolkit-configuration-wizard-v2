@@ -5,11 +5,18 @@ import { revalidatePath } from "next/cache";
 import { getCurrentUser } from "@/lib/current-user";
 import { audit } from "@/lib/audit";
 import { getIncomingTraceId } from "@/lib/request-context";
-import { checkOwnKey } from "@/lib/own-key-check";
-import { OWN_KEY_COOKIE, OWN_KEY_FORMAT, OWN_KEY_MAX_AGE_S, sealOwnKey } from "@/lib/own-key";
+import { accountKey } from "@/lib/login-throttle";
+import { checkOwnKey, ownKeyRefusals } from "@/lib/own-key-check";
+import {
+  OWN_KEY_COOKIE,
+  OWN_KEY_FORMAT,
+  OWN_KEY_MAX_AGE_S,
+  ownKeyAvailable,
+  sealOwnKey,
+} from "@/lib/own-key";
 
 export type OwnKeyState = {
-  error: "format" | "refused" | "unreachable" | "signedOut" | null;
+  error: "format" | "refused" | "unreachable" | "throttled" | "unavailable" | "signedOut" | null;
   /** The key is kept (or removed); the dialog that asked closes. */
   saved?: true;
 };
@@ -21,15 +28,25 @@ export type OwnKeyState = {
 export async function saveOwnKey(_previous: OwnKeyState, formData: FormData): Promise<OwnKeyState> {
   const user = await getCurrentUser();
   if (!user) return { error: "signedOut" };
+  if (!ownKeyAvailable()) return { error: "unavailable" };
 
   const key = String(formData.get("key") ?? "").trim();
   if (!OWN_KEY_FORMAT.test(key)) return { error: "format" };
 
+  const refusals = ownKeyRefusals();
+  const account = accountKey(user.email);
+  const traceId = await getIncomingTraceId();
+  if (refusals.isBlocked(account)) {
+    audit("ownkey.save", { actor: user.email, outcome: "denied", reason: "throttled", traceId });
+    return { error: "throttled" };
+  }
+
   const verdict = await checkOwnKey(key);
+  if (verdict === "refused") refusals.recordFailure(account);
   audit("ownkey.save", {
     actor: user.email,
     outcome: verdict === "ok" ? "success" : verdict === "refused" ? "denied" : "error",
-    traceId: await getIncomingTraceId(),
+    traceId,
   });
   if (verdict !== "ok") return { error: verdict };
 

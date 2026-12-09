@@ -2,11 +2,11 @@
 
 The web app sends the key of a user who added one with each of their messages.
 The agent then calls Anthropic with it, on ANTHROPIC_MODEL, and nothing of the
-deployment's own routing (Foundry) or credentials is left for it to use, also
-in the agent container, whose own variables the bridge overrides. The usage
-caps neither refuse nor count such a turn. A live agent on another key is
-replaced by one on the message's key, and a key Anthropic refuses is said so in
-the chat instead of a reference to the log.
+deployment's own routing (Foundry), endpoint or credentials is left for it to
+use, also in the agent container, whose own variables the bridge overrides. The
+usage caps neither refuse nor count such a turn. An idle live agent on another
+key is replaced by one on the message's key, one in use is not used, and a key
+Anthropic refuses is said so in the chat instead of a reference to the log.
 """
 
 import asyncio
@@ -69,6 +69,10 @@ def test_on_an_own_key_the_agent_calls_anthropic_with_it_and_nothing_else(
         "CLAUDE_CODE_USE_FOUNDRY",
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
         "ANTHROPIC_FOUNDRY_API_KEY",
         "ANTHROPIC_FOUNDRY_RESOURCE",
         "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -76,26 +80,36 @@ def test_on_an_own_key_the_agent_calls_anthropic_with_it_and_nothing_else(
         assert env[name] == "", name
 
 
-def test_the_bridge_overrides_the_agent_containers_own_foundry_settings(
-    deployment_on_foundry, monkeypatch
+def test_the_bridge_overrides_the_settings_only_the_agent_container_has(
+    monkeypatch, tmp_path
 ) -> None:
-    # The agent container has its own Foundry variables; the api's empty values
-    # go over them, so the CLI there runs on the key alone.
+    # The api has none of them; the agent container has its own provider,
+    # endpoint and credentials. The bridge starts the CLI with the container's
+    # variables under the api's, and the api's empty values win.
+    for name in (*agent_service._OWN_KEY_BLANKED, "ANTHROPIC_MODEL", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     passed = agent_bridge.passed_env(agent_service._agent_env(KEY))
     container = {
         "CLAUDE_CODE_USE_FOUNDRY": "1",
+        "CLAUDE_CODE_OAUTH_TOKEN": "deployment-login",
         "ANTHROPIC_FOUNDRY_API_KEY": "deployment-secret",
-        "ANTHROPIC_FOUNDRY_RESOURCE": "gaik-resource",
+        "ANTHROPIC_AUTH_TOKEN": "deployment-token",
+        "ANTHROPIC_BASE_URL": "https://proxy.example",
+        "ANTHROPIC_CUSTOM_HEADERS": "X-Deployment: 1",
         "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deployment-name",
-        "ANTHROPIC_MODEL": "claude-haiku-5-5",
     }
+    for name, value in container.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    monkeypatch.setenv(agent_bridge.ROOTS_ENV, str(tmp_path))
 
-    cli_env = {**container, **passed}
+    _, _, cli_env = agent_bridge._check_request(
+        {"argv": ["claude"], "cwd": str(tmp_path), "env": passed}
+    )
 
     assert cli_env["ANTHROPIC_API_KEY"] == KEY
-    assert cli_env["CLAUDE_CODE_USE_FOUNDRY"] == ""
-    assert cli_env["ANTHROPIC_FOUNDRY_API_KEY"] == ""
-    assert cli_env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == ""
+    for name in container:
+        assert cli_env[name] == "", name
     assert cli_env["ANTHROPIC_MODEL"] == "claude-haiku-5-5"
 
 
@@ -109,6 +123,25 @@ def test_the_agents_options_carry_the_own_key(deployment_on_foundry, tmp_path) -
     assert own.env["ANTHROPIC_API_KEY"] == KEY
     assert own.model == "claude-haiku-5-5"
     assert "ANTHROPIC_API_KEY" not in deployment.env
+
+
+@needs_sdk
+def test_on_an_own_key_the_deployments_model_names_are_not_used(
+    deployment_on_foundry, monkeypatch, tmp_path
+) -> None:
+    # Without ANTHROPIC_MODEL the deployment runs on its Foundry deployment
+    # name, and its fallback may be one too: neither is a model of Anthropic's API.
+    monkeypatch.delenv("ANTHROPIC_MODEL")
+    monkeypatch.setenv("WIZARD_AGENT_FALLBACK_MODEL", "fallback-deployment")
+    guard = ToolGuard(tmp_path, tmp_path)
+
+    own = agent_service._build_options(tmp_path, tmp_path, guard=guard, own_key=KEY)
+    deployment = agent_service._build_options(tmp_path, tmp_path, guard=guard)
+
+    assert own.model == agent_service.DEFAULT_MODEL
+    assert own.fallback_model is None
+    assert deployment.model == "deployment-name"
+    assert deployment.fallback_model == "fallback-deployment"
 
 
 # --- a live agent on another key -----------------------------------------------------
@@ -197,21 +230,42 @@ def test_an_agent_on_the_same_key_is_kept(agents) -> None:
     assert not old["client"].disconnected
 
 
-def test_a_busy_agent_on_another_key_is_not_ended(agents) -> None:
+def test_a_busy_agent_on_another_key_is_neither_ended_nor_used(agents) -> None:
     sessions, started = agents
     busy = _live(None, busy=True)
     sessions["s1"] = busy
 
-    # The chat route refuses the message as busy when it meets this agent.
-    assert _get("s1", KEY) is busy
+    with pytest.raises(agent_service.AgentKeyBusyError):
+        _get("s1", KEY)
     assert not busy["client"].disconnected
     assert started == []
+
+
+def test_an_agent_started_on_another_key_while_waiting_is_not_used(agents) -> None:
+    sessions, started = agents
+
+    async def run() -> None:
+        lock = agent_service._START_LOCKS.setdefault("s1", asyncio.Lock())
+        await lock.acquire()  # another request is starting the session's agent
+        waiting = asyncio.create_task(
+            agent_service.get_or_create_session("s1", "/unused", user_id="ann", own_key=KEY)
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        sessions["s1"] = _live(None)  # ... on the deployment's key, for itself
+        lock.release()
+        with pytest.raises(agent_service.AgentKeyBusyError):
+            await waiting
+
+    asyncio.run(run())
+    assert started == []
+    assert not sessions["s1"]["client"].disconnected
 
 
 # --- a key Anthropic refuses ---------------------------------------------------------
 
 
-def _result(text: str):
+def _result(text: str, status: int | None = None):
     from claude_agent_sdk import ResultMessage
 
     return ResultMessage(
@@ -223,6 +277,7 @@ def _result(text: str):
         session_id="s",
         total_cost_usd=0,
         result=text,
+        api_error_status=status,
     )
 
 
@@ -258,12 +313,15 @@ def _turn(monkeypatch, messages, key):
         "locale": "en",
         "key_digest": key_digest(key),
     }
-    monkeypatch.setattr(agent_service, "AGENT_SESSIONS", {"sid": agent})
+    live = {"sid": agent}
+    monkeypatch.setattr(agent_service, "AGENT_SESSIONS", live)
+    monkeypatch.setattr(agent_service, "_START_LOCKS", {})
 
     async def run() -> list[str]:
         return [f async for f in agent_service.stream_turn_for(agent, "Hei", [])]
 
-    return [json.loads(f.removeprefix("data: ").strip()) for f in asyncio.run(run())]
+    frames = asyncio.run(run())
+    return [json.loads(f.removeprefix("data: ").strip()) for f in frames], live
 
 
 # What the CLI streams, then reports, when Anthropic refuses the key (Claude Code 2.1).
@@ -272,20 +330,34 @@ REFUSED = "Invalid API key · Fix external API key"
 
 @needs_sdk
 @pytest.mark.parametrize(
-    "said", [REFUSED, "Credit balance is too low", "There's an issue with the selected model"]
+    ("said", "status"),
+    [
+        (REFUSED, 401),
+        ("API Error: 403 permission denied", 403),
+        ("API Error: 404 model not found", 404),
+        (REFUSED, None),
+        ("Credit balance is too low", None),
+        ("There's an issue with the selected model", None),
+    ],
 )
-def test_a_refused_own_key_is_named_in_the_chat(monkeypatch, caplog, said) -> None:
+def test_a_refused_own_key_is_named_in_the_chat_and_its_agent_ended(
+    monkeypatch, caplog, said, status
+) -> None:
     caplog.set_level(logging.WARNING, logger="wizard_api.services.agent_service")
+    said = f"{said} ({KEY})"  # what the CLI said is never logged, nor the key
 
-    payloads = _turn(monkeypatch, [_text(said), _result(said)], KEY)
+    payloads, live = _turn(monkeypatch, [_text(said), _result(said, status)], KEY)
 
     assert payloads[-1] == agent_service.OWN_KEY_REFUSED_FRAME
+    assert "refused a user's own API key" in caplog.text
     assert KEY not in caplog.text
+    # The next message starts an agent on the key it carries.
+    assert live == {}
 
 
 @needs_sdk
 def test_on_the_deployment_key_the_same_failure_is_a_plain_error(monkeypatch) -> None:
-    payloads = _turn(monkeypatch, [_text(REFUSED), _result(REFUSED)], None)
+    payloads, _ = _turn(monkeypatch, [_text(REFUSED), _result(REFUSED, 401)], None)
 
     assert payloads[-1]["error"] is True
     assert payloads[-1].get("code") != "own_key_refused"
@@ -293,10 +365,20 @@ def test_on_the_deployment_key_the_same_failure_is_a_plain_error(monkeypatch) ->
 
 
 @needs_sdk
-def test_another_failure_on_an_own_key_is_a_plain_error(monkeypatch) -> None:
-    payloads = _turn(monkeypatch, [_result("Overloaded")], KEY)
+@pytest.mark.parametrize(
+    ("said", "status"),
+    [
+        ("Overloaded", 529),
+        ("Overloaded", None),
+        ("[Errno 13] Permission denied: '/sessions/x'", None),
+        ("API key helper failed", None),
+    ],
+)
+def test_another_failure_on_an_own_key_is_a_plain_error(monkeypatch, said, status) -> None:
+    payloads, live = _turn(monkeypatch, [_result(said, status)], KEY)
 
     assert payloads[-1].get("code") != "own_key_refused"
+    assert "sid" in live
 
 
 def test_the_refusal_frame_is_told_from_other_errors() -> None:
@@ -404,3 +486,79 @@ def test_on_an_own_key_a_reached_cap_neither_refuses_nor_counts_the_turn(
     detail = turn_client.get(f"/sessions/{sid}").json()
     assert detail["metadata"][usage_caps.SESSION_COST_KEY] == pytest.approx(5.0)
     assert "ann" not in usage_caps._RESERVED  # noqa: SLF001 - nothing was held
+
+
+@requires_postgres
+def test_a_message_that_meets_an_agent_in_use_on_another_key_is_refused_as_busy(
+    turn_client, monkeypatch
+) -> None:
+    async def other_key(*args, **kwargs):
+        raise agent_service.AgentKeyBusyError("The wizard is still responding.")
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", other_key)
+    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
+
+    res = turn_client.post(
+        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
+    )
+
+    assert res.status_code == 409
+    assert not agent_service.is_busy(sid)
+
+
+@requires_postgres
+def test_a_refused_turn_does_not_replace_the_remembered_conversation(
+    turn_client, monkeypatch
+) -> None:
+    agent = {"lock": asyncio.Lock(), "sdk_session_id": "refused-setup"}
+
+    async def fake_agent(session_id, output_dir, locale=None, **kwargs):
+        return agent
+
+    async def stream(_agent, message, parts):
+        yield sse(agent_service.OWN_KEY_REFUSED_FRAME)
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", fake_agent)
+    monkeypatch.setattr(agent_service, "stream_turn_for", stream)
+    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
+
+    res = turn_client.post(
+        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
+    )
+    assert res.status_code == 200
+    _wait_for(lambda: not agent_service.is_busy(sid))
+
+    metadata = turn_client.get(f"/sessions/{sid}").json()["metadata"]
+    assert metadata.get("agent_sdk_session_id") != "refused-setup"
+
+
+@requires_postgres
+def test_a_stale_resume_is_retried_on_the_messages_own_key(turn_client, monkeypatch) -> None:
+    given: list[dict] = []
+    streams: list[int] = []
+
+    async def fake_agent(session_id, output_dir, locale=None, **kwargs):
+        given.append(kwargs)
+        return {"lock": asyncio.Lock(), "resumed": "sdk"}
+
+    async def stream(_agent, message, parts):
+        streams.append(1)
+        if len(streams) == 1:
+            yield sse({"error": True, "message": "No conversation found"})
+            return
+        parts.append("Valmis.")
+        yield sse({"delta": "Valmis."})
+        yield sse({"done": True})
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", fake_agent)
+    monkeypatch.setattr(agent_service, "stream_turn_for", stream)
+    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
+
+    res = turn_client.post(
+        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
+    )
+    assert res.status_code == 200
+    _wait_for(lambda: not agent_service.is_busy(sid))
+
+    assert len(streams) == 2
+    assert [call["own_key"] for call in given] == [KEY, KEY]

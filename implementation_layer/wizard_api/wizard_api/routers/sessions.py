@@ -1316,9 +1316,14 @@ def _turn_failed(frame: str) -> bool:
     """Whether a chat frame the user saw says the turn failed.
 
     Stopping at the turn limit carries ``error: true`` for the UI, but it is the
-    agent working as configured, not a failure.
+    agent working as configured, not a failure; so is Anthropic refusing the
+    user's own key, which is theirs to fix.
     """
-    return agent_service.frame_is_error(frame) and not agent_service.frame_is_turn_limit(frame)
+    return (
+        agent_service.frame_is_error(frame)
+        and not agent_service.frame_is_turn_limit(frame)
+        and not agent_service.frame_is_own_key_refusal(frame)
+    )
 
 
 @contextmanager
@@ -1693,7 +1698,7 @@ async def chat(
     payload: ChatRequest,
     request: Request,
     requester: str | None = Depends(requesting_user),
-    key: str | None = Depends(own_key),
+    user_key: str | None = Depends(own_key),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Send a user message to the live V1 wizard agent and stream its reply as
@@ -1725,7 +1730,7 @@ async def chat(
         # and an agent started for it gets what the caps have left as its budget,
         # held against the user's cap until the reply is charged. On the user's
         # own key nothing is held: WIZARD_AGENT_MAX_BUDGET_USD alone bounds the agent.
-        if key:
+        if user_key:
             reservation = usage_caps.Reservation(owner, 0.0, None)
         else:
             caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
@@ -1761,8 +1766,10 @@ async def chat(
                 transcript=metadata.get("messages"),
                 user_id=owner,
                 budget_usd=budget,
-                own_key=key,
+                own_key=user_key,
             )
+        except agent_service.AgentKeyBusyError as exc:
+            raise HTTPException(status_code=409, detail="The wizard is still responding.") from exc
         except agent_service.AgentUserLimitError as exc:
             raise _agent_busy(exc) from exc
         except agent_service.AgentCapacityError as exc:
@@ -1868,7 +1875,7 @@ async def chat(
             ),
             telemetry.BLUEPRINT_VERSION: session.active_version,
             # On the user's own Anthropic account: the turn's cost is not this deployment's.
-            "gaik.own_key": bool(key),
+            "gaik.own_key": bool(user_key),
         }
         # What the user wrote and the reply are recorded too, only where the
         # deployment switched it on and this session's user allowed storing under
@@ -1918,6 +1925,8 @@ async def chat(
         stopped: dict | None = None
         # The agent's reply ended whole (not stopped, not cut at a limit).
         whole = False
+        # Anthropic refused the user's own key (agent_service.OWN_KEY_REFUSED_FRAME).
+        refused = False
         async for frame in agent_service.stream_turn_for(agent, agent_message, parts):
             if (
                 agent.get("resumed") == "sdk"
@@ -1941,9 +1950,9 @@ async def chat(
                         transcript=metadata.get("messages") or [],
                         user_id=owner,
                         budget_usd=budget,
-                        own_key=key,
+                        own_key=user_key,
                     )
-                except agent_service.AgentUserLimitError as exc:
+                except (agent_service.AgentKeyBusyError, agent_service.AgentUserLimitError) as exc:
                     yield agent_service.sse(stream_error("agent_busy", str(exc)))
                     return
                 except agent_service.AgentCapacityError as exc:
@@ -1964,12 +1973,14 @@ async def chat(
                     # one is interrupted as soon as it has the message.
                     agent["stop_requested"] = True
                 async for retry_frame in agent_service.stream_turn_for(agent, agent_message, parts):
+                    refused = refused or agent_service.frame_is_own_key_refusal(retry_frame)
                     stopped = stopped or agent_service.frame_stopped(retry_frame)
                     whole = whole or agent_service.frame_is_whole_reply(retry_frame)
                     yield retry_frame
                 break
             if '"delta"' in frame:
                 replied = True
+            refused = refused or agent_service.frame_is_own_key_refusal(frame)
             stopped = stopped or agent_service.frame_stopped(frame)
             whole = whole or agent_service.frame_is_whole_reply(frame)
             yield frame
@@ -1985,7 +1996,9 @@ async def chat(
             except Exception:  # noqa: BLE001 - the reply is whole; the cause is in the log
                 logger.warning("the review state of a turn could not be saved", exc_info=True)
                 await asyncio.to_thread(turn_db.rollback)
-        sdk_id = agent.get("sdk_session_id")
+        # A turn on a refused key leaves a CLI session that may hold no more than
+        # its refused setup: the next message starts from the one stored before.
+        sdk_id = None if refused else agent.get("sdk_session_id")
         if sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
             # Remembered so the next process can resume this CLI session. A
             # server write: update_session, not the PATCH route that refuses it.
@@ -2121,7 +2134,7 @@ async def chat(
         Its own, so a turn that failed half-way through a write of its database
         session still has its spend counted. Returns the caps to tell the user of.
         """
-        if not turn_cost or key:
+        if not turn_cost or user_key:
             # Nothing spent, or spent on the user's own Anthropic account.
             return []
         usage = open_db()
@@ -2148,7 +2161,7 @@ async def chat(
                     frames(turn_db, turn_session),
                     turn_attributes,
                     turn_agents,
-                    agent_service._model(),
+                    agent_service._model(bool(user_key)),
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,

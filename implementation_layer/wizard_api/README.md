@@ -403,21 +403,27 @@ account: the web app's account menu takes the key, checks it with Anthropic
 message in `X-Wizard-Anthropic-Key` (`own_key.py`). A malformed key is refused
 with `400 own_key_invalid`, without the value. On such a message:
 
-- The agent's environment drops the deployment's provider settings (Foundry,
-  Bedrock, Vertex, base URLs and their model mappings) and sets
-  `ANTHROPIC_API_KEY`, so the CLI calls the Anthropic API with the user's key.
-  The model stays `ANTHROPIC_MODEL`.
+- The agent's environment empties the deployment's provider settings (Foundry,
+  Bedrock, Vertex and their model mappings), base URL, custom headers and other
+  credentials (`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`), also those
+  only the agent container has, and sets `ANTHROPIC_API_KEY`: the CLI calls
+  Anthropic's API with the user's key alone. The model is `ANTHROPIC_MODEL`,
+  else the default; `ANTHROPIC_DEFAULT_SONNET_MODEL` and the fallback model are
+  not used, as they may name Foundry deployments.
 - The usage caps neither refuse nor charge the message, and the agent gets no
   cap budget (`WIZARD_AGENT_MAX_BUDGET_USD` still applies). The agent, rate and
   metered-call limits apply as before, and the PoC test runs and
   `generate_schema.py` still call the deployment's own provider.
 - An idle agent started on another key, or on none, is ended and resumed from
-  its transcript on this one; a busy one finishes its reply first.
-- When Anthropic refuses the key mid-reply (revoked, out of credit, no access to
-  the model), the error frame carries `"code": "own_key_refused"` and the chat
-  says so; the turn is not retried on the deployment's key. The log names only
-  the kind of refusal, never the key, and the `wizard.turn` span marks the turn
-  with `gaik.own_key`.
+  its transcript on this one. One in use on another key is never used for the
+  message, which is refused as busy (409).
+- When Anthropic refuses the key (status 401, 403 or 404, or the CLI's words for
+  a revoked key, no credit or no access to the model), the error frame carries
+  `"code": "own_key_refused"` and the chat says so; the turn is not retried on
+  the deployment's key, is not counted as a failed turn, the agent is ended and
+  its CLI session is not remembered. The log names only the status or the kind
+  of refusal, never the key, and the `wizard.turn` span marks the turn with
+  `gaik.own_key`.
 
 **Fallback model.** With `WIZARD_AGENT_FALLBACK_MODEL` set to a model other than
 the agent's own (see Model below), the SDK's `fallback_model` lets the CLI

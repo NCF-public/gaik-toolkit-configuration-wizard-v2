@@ -22,14 +22,25 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const INFO = "gaik-wizard-own-key-v1";
 
-// Without a configured secret (local dev) a key made for this process: a saved
-// key then lasts until the server restarts. `actorId` already warns of a
-// deployment without the secret.
-let processSecret: Buffer | null = null;
+// Without a configured secret, local dev seals with a key made for this process:
+// a saved key then lasts until the server restarts. It is kept on globalThis,
+// because Next.js may load this module once per route bundle, and a key sealed
+// by the save action must open in the chat route. A production build has no
+// fallback (as `lib/dev-session.ts`): there a key is not kept at all.
+const PROCESS_SECRET = Symbol.for("gaik.wizard.ownKeySecret");
+
+/** Whether this server can keep a user's own key: not in a production build without its secret. */
+export function ownKeyAvailable(): boolean {
+  return pseudonymKey() !== null || process.env.NODE_ENV !== "production";
+}
 
 function sealingKey(): Buffer {
   const secret = pseudonymKey();
-  const material = secret ? Buffer.from(secret, "utf8") : (processSecret ??= randomBytes(32));
+  if (!secret && process.env.NODE_ENV === "production") {
+    throw new Error("WIZARD_PSEUDONYM_KEY or NEXT_SERVER_ACTIONS_ENCRYPTION_KEY is not set");
+  }
+  const store = globalThis as typeof globalThis & { [PROCESS_SECRET]?: Buffer };
+  const material = secret ? Buffer.from(secret, "utf8") : (store[PROCESS_SECRET] ??= randomBytes(32));
   return Buffer.from(hkdfSync("sha256", material, Buffer.alloc(0), INFO, 32));
 }
 

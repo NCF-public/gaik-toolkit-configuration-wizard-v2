@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OWN_KEY_FORMAT, openOwnKey, ownKeyTail, sealOwnKey } from "@/lib/own-key";
+import { OWN_KEY_FORMAT, openOwnKey, ownKeyAvailable, ownKeyTail, sealOwnKey } from "@/lib/own-key";
 
 // A made-up key of the right form; never a real one.
 const KEY = "sk-ant-api03-Abc_def-0123456789abcdefghijXYZ9";
@@ -53,6 +53,27 @@ describe("the sealed own key", () => {
 
   it("shows only the key's last four characters", () => {
     expect(ownKeyTail(KEY)).toBe("XYZ9");
+  });
+});
+
+describe("a server without its secret", () => {
+  beforeEach(() => vi.stubEnv("WIZARD_PSEUDONYM_KEY", ""));
+
+  it("in local dev seals with one key for the process, which every copy of this module uses", async () => {
+    const sealed = sealOwnKey(KEY, ALICE);
+    vi.resetModules();
+    const again = await import("@/lib/own-key");
+
+    expect(ownKeyAvailable()).toBe(true);
+    expect(again.openOwnKey(sealed, ALICE)).toBe(KEY);
+  });
+
+  it("in a production build keeps no key", () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    expect(ownKeyAvailable()).toBe(false);
+    expect(() => sealOwnKey(KEY, ALICE)).toThrow();
+    expect(openOwnKey("v1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ALICE)).toBeNull();
   });
 });
 

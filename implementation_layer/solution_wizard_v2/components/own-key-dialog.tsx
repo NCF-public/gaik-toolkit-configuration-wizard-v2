@@ -30,6 +30,7 @@ export function OwnKeyDialog({
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   // Held here, so a refused key stays in the field to be corrected: a form
   // action empties an uncontrolled field.
   const [key, setKey] = useState("");
@@ -40,6 +41,9 @@ export function OwnKeyDialog({
   useEffect(() => {
     const el = dialog.current;
     if (el && !el.open) el.showModal();
+    // The field, not the first control: with a key in use that is Remove,
+    // which an Enter right after opening would press.
+    input.current?.focus();
   }, []);
   // Kept or removed: the account menu says so, and the question is answered.
   useEffect(() => {
@@ -85,6 +89,7 @@ export function OwnKeyDialog({
             {tail ? labels.replaceLabel : labels.label}
           </label>
           <input
+            ref={input}
             id="own-key-input"
             name="key"
             type="password"

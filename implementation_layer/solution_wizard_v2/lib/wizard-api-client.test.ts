@@ -244,8 +244,9 @@ describe("openAgentChatStream", () => {
       (fetchMock.mock.calls[call][1] as RequestInit & { headers: Record<string, string> }).headers;
     expect(headersOf(0)["X-Wizard-Anthropic-Key"]).toBe("sk-ant-api03-own-key-for-the-test-000");
     expect(headersOf(1)).not.toHaveProperty("X-Wizard-Anthropic-Key");
-    // The key travels in the header alone, never in the body.
+    // The key travels in the header alone, never in the body, and follows no redirect.
     expect(fetchMock.mock.calls[0][1]?.body).not.toContain("sk-ant-");
+    expect(fetchMock.mock.calls[0][1]?.redirect).toBe("error");
   });
 
   it("omits locale from the body when not given", async () => {

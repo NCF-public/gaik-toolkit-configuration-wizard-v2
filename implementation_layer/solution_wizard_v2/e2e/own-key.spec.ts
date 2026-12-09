@@ -64,6 +64,8 @@ test.describe("the own Anthropic API key", () => {
     await menu.getByTestId("own-key-open").click();
     await expect(dialog(page).getByTestId("own-key-current")).toContainText("••••wxyz");
     await expect(dialog(page).getByText("Uusi avain")).toBeVisible();
+    // The field has the focus, not Remove, which an Enter would press.
+    await expect(dialog(page).getByTestId("own-key-input")).toBeFocused();
     await dialog(page).getByRole("button", { name: "Poista avain" }).click();
     await expect(dialog(page)).toBeHidden(AFTER_ACTION);
     await expect(inUse(page)).toHaveCount(0, AFTER_ACTION);
