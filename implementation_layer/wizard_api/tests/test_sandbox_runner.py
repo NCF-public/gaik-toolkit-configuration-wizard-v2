@@ -8,6 +8,7 @@ and that a run cut off at the deadline is not reported as a plain failure.
 
 import json
 import re
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -266,7 +267,7 @@ class FakeCore:
             return _pod()
         return self._pods.pop(0) if len(self._pods) > 1 else self._pods[0]
 
-    def list_namespaced_pod(self, namespace, label_selector):
+    def list_namespaced_pod(self, namespace, label_selector, _request_timeout=None):
         self._calls += 1
         if self._calls <= self._pod_after:
             return SimpleNamespace(items=[])
@@ -1671,11 +1672,15 @@ def test_the_clusters_version_is_not_asked_for_a_run_that_sends_nothing(
 class RelayCore:
     """A cluster whose run pod has, or lacks, a relay with this log."""
 
-    def __init__(self, log="", relay=True, error=None):
-        self.log, self.relay, self.error = log, relay, error
+    def __init__(self, log="", relay=True, error=None, list_error=None):
+        self.log, self.relay, self.error, self.list_error = log, relay, error, list_error
         self.log_args: dict | None = None
+        self.list_timeout = None
 
-    def list_namespaced_pod(self, namespace, label_selector):
+    def list_namespaced_pod(self, namespace, label_selector, _request_timeout=None):
+        self.list_timeout = _request_timeout
+        if self.list_error:
+            raise self.list_error
         inits = [SimpleNamespace(name="fetch-poc")]
         if self.relay:
             inits.append(SimpleNamespace(name=RELAY_CONTAINER))
@@ -1737,10 +1742,29 @@ def test_a_run_without_a_relay_has_no_notes_and_its_log_is_not_asked_for():
     assert core.log_args is None
 
 
-def test_a_relay_log_that_cannot_be_read_gives_no_notes():
-    core = RelayCore(error=RuntimeError("the pod is gone"))
+@pytest.mark.parametrize("where", ["error", "list_error"])
+def test_a_relay_log_that_cannot_be_read_is_told_apart_from_one_that_says_nothing(where):
+    """None, not an empty list: the lines may still be there to read later."""
+    core = RelayCore(**{where: RuntimeError("the cluster is away")})
 
-    assert _runner(core=core).relay_notes("run-1") == []
+    assert _runner(core=core).relay_notes("run-1") is None
+    assert _runner(core=RelayCore("")).relay_notes("run-1") == []
+
+
+def test_reading_a_relays_log_gives_up_after_a_few_seconds():
+    """The reads sit on the paths that settle a case and delete a run."""
+    core = RelayCore("span relay: no token, spans are dropped")
+
+    _runner(core=core).relay_notes("run-1")
+
+    assert core.list_timeout == sandbox_runner.RELAY_NOTES_TIMEOUT_S == 5
+    assert core.log_args["_request_timeout"] == 5
+
+
+def test_up_to_ten_different_lines_of_a_relay_are_copied():
+    log = "".join(f"span relay: not delivered: the stack answered {500 + n}\n" for n in range(14))
+
+    assert len(_runner(core=RelayCore(log)).relay_notes("run-1")) == 10
 
 
 @pytest.fixture
@@ -1770,6 +1794,38 @@ def test_a_relay_that_cannot_be_read_never_stops_the_caller(nothing_noted, caplo
         unconfigured.log_relay_notes("run-2")
 
     assert "span relay" not in caplog.text
+
+
+def test_a_run_whose_relay_could_not_be_read_is_read_again_the_next_time(nothing_noted, caplog):
+    """It is not marked as noted, so the place that reads it next tries again."""
+    core = RelayCore("span relay: no token, spans are dropped", error=RuntimeError("away"))
+    runner = _runner(core=core)
+
+    with caplog.at_level("WARNING"):
+        runner.log_relay_notes("run-1")
+        assert "span relay" not in caplog.text
+        core.error = None
+        runner.log_relay_notes("run-1")
+        runner.log_relay_notes("run-1")
+
+    assert caplog.text.count("run run-1: span relay: no token, spans are dropped") == 1
+
+
+def test_runs_noted_side_by_side_are_each_logged_once(nothing_noted, caplog):
+    runner = _runner(core=RelayCore("span relay: no token, spans are dropped"))
+
+    with caplog.at_level("WARNING"):
+        threads = [
+            threading.Thread(target=runner.log_relay_notes, args=(f"run-{n % 5}",))
+            for n in range(40)
+        ]
+        for one in threads:
+            one.start()
+        for one in threads:
+            one.join()
+
+    for n in range(5):
+        assert caplog.text.count(f"run run-{n}: span relay: no token") == 1
 
 
 def test_only_the_newest_runs_are_remembered_as_noted(nothing_noted, monkeypatch):
