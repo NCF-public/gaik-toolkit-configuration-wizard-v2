@@ -1453,6 +1453,74 @@ def test_a_running_case_is_settled_even_when_the_bpmn_no_longer_parses(
 
 
 @requires_postgres
+def test_settling_a_cases_run_copies_what_its_relay_said_before_the_job_goes(
+    client, db_session, monkeypatch
+):
+    """A case's run has no stream that ends, and the relay's log goes with the Job."""
+    from wizard_api.services.sandbox_runner import RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={"file": ("report.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    monkeypatch.setattr(SandboxRunner, "create_run", lambda self, *a, **k: "run-9")
+    assert client.post(f"/sessions/{sid}/cases/{case['id']}/submit", json={}).status_code == 200
+    monkeypatch.setattr(
+        SandboxRunner,
+        "status",
+        lambda self, run_id, **k: RunStatus(run_id, "succeeded", exit_code=0),
+    )
+    monkeypatch.setattr(SandboxRunner, "read_log", lambda self, run_id: _log())
+    events: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        SandboxRunner, "log_relay_notes", lambda self, run_id: events.append(("notes", run_id))
+    )
+    monkeypatch.setattr(
+        SandboxRunner, "delete_run", lambda self, run_id: events.append(("delete", run_id))
+    )
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}")
+
+    assert settled.status_code == 200
+    assert events == [("notes", "run-9"), ("delete", "run-9")]
+
+
+@requires_postgres
+def test_a_relay_that_cannot_be_read_does_not_change_how_a_case_settles(
+    client, db_session, monkeypatch
+):
+    from wizard_api.services.sandbox_runner import RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={"file": ("report.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    monkeypatch.setattr(SandboxRunner, "create_run", lambda self, *a, **k: "run-9")
+    assert client.post(f"/sessions/{sid}/cases/{case['id']}/submit", json={}).status_code == 200
+    monkeypatch.setattr(
+        SandboxRunner,
+        "status",
+        lambda self, run_id, **k: RunStatus(run_id, "succeeded", exit_code=0),
+    )
+    monkeypatch.setattr(SandboxRunner, "read_log", lambda self, run_id: _log())
+    monkeypatch.setattr(SandboxRunner, "delete_run", lambda self, run_id: None)
+
+    def broken(self, run_id):
+        raise RuntimeError("the cluster is away")
+
+    monkeypatch.setattr(SandboxRunner, "log_relay_notes", broken)
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}")
+
+    assert settled.status_code == 200
+    assert settled.json()["status"] != "running"
+
+
+@requires_postgres
 def test_a_run_under_a_process_without_a_start_event_goes_to_review(
     client, db_session, monkeypatch
 ):
