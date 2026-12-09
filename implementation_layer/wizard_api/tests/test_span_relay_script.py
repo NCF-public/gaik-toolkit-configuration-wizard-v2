@@ -60,6 +60,20 @@ def _span_count(received: list[dict]) -> int:
     return total
 
 
+def _varint(number: int) -> bytes:
+    out = bytearray()
+    while True:
+        low, number = number & 0x7F, number >> 7
+        out.append(low | (0x80 if number else 0))
+        if not number:
+            return bytes(out)
+
+
+def _field(number: int, payload: bytes) -> bytes:
+    """One length-delimited field as it is on the wire, known to the classes or not."""
+    return _varint(number << 3 | 2) + _varint(len(payload)) + payload
+
+
 def _passed_on(body: bytes) -> bytes:
     """``body`` as the relay passes it on: with the run's labels on every resource."""
     request = ExportTraceServiceRequest()
@@ -372,6 +386,27 @@ def test_a_label_set_twice_by_the_run_is_replaced_once(stack, relay):
     sent.ParseFromString(target.received[0]["body"])
     ids = [a.value.string_value for a in sent.resource_spans[0].resource.attributes]
     assert ids.count("run-1") == 1 and "first" not in ids and "second" not in ids
+
+
+def test_a_field_the_relay_does_not_know_is_not_passed_on(stack, relay):
+    """Such a field goes through a parse untouched, and the stack may know spans in it.
+
+    Field 1000 of a resource's spans held spans in older versions of the format.
+    """
+    span = _field(5, b"gaik.llm_call") + _field(99, b"hidden-in-span")
+    scope = _field(2, span) + _field(99, b"hidden-in-scope")
+    resource = _field(2, scope) + _field(1000, _field(2, _field(5, b"hidden-library-span")))
+    body = _field(1, resource) + _field(99, b"hidden-at-the-top")
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    assert sender.post(body=body) == 200
+
+    (received,) = target.received
+    assert b"hidden" not in received["body"]
+    assert b"gaik.llm_call" in received["body"]
+    assert _span_count([received]) == 1
+    assert _resources(received["body"])[0]["gaik.run.id"] == "run-1"
 
 
 @pytest.mark.parametrize(
