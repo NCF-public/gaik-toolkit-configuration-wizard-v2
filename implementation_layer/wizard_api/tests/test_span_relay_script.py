@@ -60,6 +60,17 @@ def _span_count(received: list[dict]) -> int:
     return total
 
 
+def _passed_on(body: bytes) -> bytes:
+    """``body`` as the relay passes it on: with the run's labels on every resource."""
+    request = ExportTraceServiceRequest()
+    request.ParseFromString(body)
+    for group in request.resource_spans:
+        for pair in LABELS.split(","):
+            name, value = pair.split("=", 1)
+            group.resource.attributes.add(key=name).value.string_value = value
+    return request.SerializeToString()
+
+
 SPANS = _request()
 
 
@@ -272,6 +283,46 @@ def test_an_oversized_body_is_refused_before_it_is_read(stack, relay):
     finally:
         connection.close()
     assert target.received == []
+
+
+def test_a_request_too_large_to_read_is_answered_and_dropped_unread(stack, relay, tmp_path):
+    """Reading it could take more memory than the relay has; the run is answered all the same."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path))
+    large = _spans(20000)
+    assert 256 * 1024 < len(large) < 4 * 1024 * 1024
+
+    assert [sender.post(body=large) for _ in range(2)] == [200, 200]
+    assert sender.post() == 200
+
+    assert [one["body"] for one in target.received] == [_passed_on(SPANS)]
+    assert (tmp_path / "passed").read_text().startswith("1 ")
+    assert sender.close().count("not delivered: a request too large to read") == 1
+
+
+def test_the_largest_request_gaik_sends_is_read(stack, relay):
+    """512 spans is the most its exporter puts in one request."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+    batch = _spans(512)
+    assert len(batch) < 256 * 1024
+
+    assert sender.post(body=batch) == 200
+
+    assert _span_count(target.received) == 512
+
+
+def test_a_request_of_more_resources_than_gaik_sends_is_dropped(stack, relay):
+    """The relay adds its labels to every resource: very many would grow in its hands."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    assert sender.post(body=_request(*[{}] * 17)) == 200
+    assert sender.post(body=_request(*[{}] * 17)) == 200
+    assert sender.post(body=_request(*[{}] * 16)) == 200
+
+    assert [len(_resources(one["body"])) for one in target.received] == [16]
+    assert sender.close().count("not delivered: a request of too many resources") == 1
 
 
 def test_the_relay_sets_the_runs_labels_over_what_the_run_sent(stack, relay):
