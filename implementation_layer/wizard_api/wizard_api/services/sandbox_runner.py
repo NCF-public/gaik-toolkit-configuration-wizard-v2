@@ -506,9 +506,12 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
             "readOnlyRootFilesystem": True,
             "capabilities": {"drop": ["ALL"]},
         },
+        # Inside the Rahti project's limit range: a container asks for at least
+        # 50m of CPU, and its limit is at most eight times what it asks for. A
+        # pod with a container outside the range is refused, and the run with it.
         "resources": {
-            "requests": {"cpu": "20m", "memory": "48Mi"},
-            "limits": {"cpu": "200m", "memory": "96Mi"},
+            "requests": {"cpu": "50m", "memory": "48Mi"},
+            "limits": {"cpu": "250m", "memory": "96Mi"},
         },
     }
     others = [c for c in spec.get("initContainers") or [] if c.get("name") != RELAY_CONTAINER]
