@@ -18,8 +18,8 @@ runner image has OpenTelemetry's own message classes, with ``gaik[otel]``) and
 replaces what the run's code put under those names. A request it cannot read,
 or a compressed one, is dropped.
 
-One run passes on a limited number of requests and bytes; past them the relay
-drops the rest and says so once. The run's code can post to the relay as often
+One run passes on a limited number of requests, bytes and spans; past them the
+relay drops the rest and says so once. The run's code can post to the relay as often
 as it likes, and the stack's way in limits only the size of one request.
 
 The relay stops the moment it is told to (SIGTERM), so the pod ends with the
@@ -54,10 +54,13 @@ LIMIT = 4 * 1024 * 1024
 TIMEOUT = 5
 # What one run may pass on in all. gaik sends a batch every few seconds at most,
 # a few hundred small spans in a run; a run's code that posts here in a loop is
-# cut off at these, so it cannot fill the monitoring stack.
+# cut off at these, so it cannot fill the monitoring stack. Spans are counted
+# as well as requests and bytes: the stack keeps a record for each span, and
+# one request of a few bytes a span can hold very many.
 MAX_REQUESTS = int(os.environ.get("SPAN_RELAY_MAX_REQUESTS", "300"))
 MAX_BYTES = int(os.environ.get("SPAN_RELAY_MAX_BYTES", str(16 * 1024 * 1024)))
-PASSED = {"requests": 0, "bytes": 0, "full": False}
+MAX_SPANS = int(os.environ.get("SPAN_RELAY_MAX_SPANS", "2000"))
+PASSED = {"requests": 0, "bytes": 0, "spans": 0, "full": False}
 LOCK = threading.Lock()
 # The labels a run's spans are filed under, as "name=value,name=value". The api
 # gives them to the relay; what the run's own code put under these names is
@@ -104,32 +107,40 @@ def say_once(message):
         say(message)
 
 
-def room(size):
+def room(size, spans):
     # Counted before the delivery, so requests sent side by side cannot pass the limit together.
     with LOCK:
-        if PASSED["requests"] >= MAX_REQUESTS or PASSED["bytes"] + size > MAX_BYTES:
+        if (
+            PASSED["requests"] >= MAX_REQUESTS
+            or PASSED["bytes"] + size > MAX_BYTES
+            or PASSED["spans"] + spans > MAX_SPANS
+        ):
             if not PASSED["full"]:
                 PASSED["full"] = True
                 say("this run's limit is reached, the rest of its spans are dropped")
             return False
         PASSED["requests"] += 1
         PASSED["bytes"] += size
+        PASSED["spans"] += spans
         return True
 
 
 def labelled(body):
-    # The request with the relay's labels on every resource, or None when it cannot be read.
+    # The request with the relay's labels on every resource, and how many spans
+    # it holds; None when it cannot be read.
     try:
         request = ExportTraceServiceRequest()
         request.ParseFromString(body)
+        spans = 0
         for group in request.resource_spans:
+            spans += sum(len(scope.spans) for scope in group.scope_spans)
             kept = [one for one in group.resource.attributes if one.key not in OWN]
             del group.resource.attributes[:]
             group.resource.attributes.extend(kept)
             for name in OWN:
                 if name in LABELS:
                     group.resource.attributes.add(key=name).value.string_value = LABELS[name]
-        return request.SerializeToString()
+        return request.SerializeToString(), spans
     except Exception:
         return None
 
@@ -184,10 +195,11 @@ class Relay(http.server.BaseHTTPRequestHandler):
             size -= len(piece)
 
     def pass_on(self, body):
-        body = labelled(body)
-        if body is None:
+        read = labelled(body)
+        if read is None:
             return say_once("not delivered: not a trace request")
-        if room(len(body)):
+        body, spans = read
+        if room(len(body), spans):
             deliver(body)
 
     def answer(self, status):
