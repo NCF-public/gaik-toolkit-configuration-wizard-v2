@@ -303,7 +303,7 @@ def _served_run(poc, files):
         served.close()
 
 
-@pytest.mark.parametrize("unknown", ["sensor_feed", "transcript", "html", "url", "embeddings"])
+@pytest.mark.parametrize("unknown", ["sensor_feed", "html", "url", "embeddings"])
 def test_an_upload_type_the_page_does_not_know_takes_no_file(tmp_path, unknown):
     bp = _generic(["pdf"])
     bp.artifacts["other_upload"] = Artifact(type=unknown, source="user_upload", optional=False)
@@ -348,6 +348,31 @@ def test_the_generic_loader_looks_for_the_endings_the_page_takes():
     loaders = _build_input_loaders(_generic(["pdf"]))
     assert '_find_input(sample_dir, (".csv",)' in loaders
     assert '_find_input(sample_dir, (".pdf",)' in loaders
+
+
+def test_a_pdf_upload_reads_the_image_its_blueprint_also_declares(tmp_path):
+    # The wizard API takes invoice.jpg for a session whose input types are PDF and
+    # image, so the one document upload finds it and the page takes it.
+    from solution_wizard.scaffolder import _build_input_loaders
+
+    bp = _generic(["audio", "pdf", "image"])
+    loaders = _build_input_loaders(bp)
+    assert '_find_input(sample_dir, (".pdf", ".jpg", ".jpeg", ".png",' in loaders
+    assert '_find_input(sample_dir, (".csv",)' in loaders
+    poc = _scaffold(tmp_path, bp)
+    status, answer = _served_run(poc, [("call.wav", b"audio"), ("invoice.jpg", b"\xff\xd8")])
+    assert status == 200, answer
+    status, refused = _served_run(poc, [("call.wav", b"audio"), ("contract.docx", b"PK")])
+    assert status == 400 and refused["error"]["code"] == "bad_extension", refused
+
+
+def test_a_document_upload_reads_the_text_files_the_wizard_takes_for_it():
+    from solution_wizard.scaffolder import _build_input_loaders
+
+    bp = _generic(["document"])
+    bp.artifacts = {"notes": Artifact(type="document", source="user_upload", optional=False)}
+    loaders = _build_input_loaders(bp)
+    assert '".txt", ".md"' in loaders and '".pdf", ".docx"' in loaders
 
 
 def test_a_promoted_hybrid_page_takes_one_recording_and_one_pdf(tmp_path, monkeypatch):

@@ -947,27 +947,13 @@ def _build_generic_pipeline_skeleton(blueprint: Blueprint) -> str:
 
 def _build_input_loaders(blueprint: Blueprint) -> str:
     """Build input-loading code for each user_upload artifact, by type."""
-    from .blueprint import ArtifactSource
-
-    doc_exts = '(".pdf", ".docx", ".doc", ".jpg", ".jpeg", ".png", ".tiff", ".tif", ".txt", ".md")'
-
     lines: list[str] = []
-    for art_id, art in blueprint.artifacts.items():
-        if art.source != ArtifactSource.USER_UPLOAD:
-            continue
-        # The endings the test page takes for this artifact (_upload_kind), so the
+    for art_id, art, known in _upload_inputs(blueprint):
+        # The endings the test page takes for this artifact (_upload_inputs), so the
         # page and the run agree; a type that names no known kind keeps the
         # document endings.
-        known = _upload_kind(art.type)
-        if known is None:
-            exts = doc_exts
-        else:
-            exts = (
-                "("
-                + ", ".join(f'"{e}"' for e in known[1])
-                + ("," if len(known[1]) == 1 else "")
-                + ")"
-            )
+        endings = _UNKNOWN_UPLOAD_SUFFIXES if known is None else known[1]
+        exts = "(" + ", ".join(f'"{e}"' for e in endings) + ("," if len(endings) == 1 else "") + ")"
         lines.append(f"    # Load user-upload artifact: {art_id} (type={art.type})")
         # The id's words pick between several inputs. A file type ("pdf" in agenda_pdf)
         # is in every file name of that type, so it would pick none.
@@ -1690,24 +1676,55 @@ _INPUT_KINDS = {
     "tabular": ("table", [".csv", ".xlsx"]),
     "json": ("data", [".json"]),
 }
-_IMAGE_SUFFIXES = [".jpg", ".jpeg", ".png", ".tiff", ".tif"]
+_IMAGE_SUFFIXES = [".jpg", ".jpeg", ".png", ".tiff", ".tif", ".gif", ".webp"]
+_TEXT_SUFFIXES = [".txt", ".md", ".markdown"]
+#: What a loader looks for when its artifact's type names no known kind.
+_UNKNOWN_UPLOAD_SUFFIXES = [*_DOCUMENT_SUFFIXES, ".txt", ".md"]
 #: An upload artifact's type -> (input kind, the endings its loader looks for). The
 #: generic run's loaders (``_build_input_loaders``) and the test page both read this,
 #: so the page takes the files the run reads for that artifact and no others.
+#: It knows every word the wizard API takes for an upload
+#: (``input_content._CONTRACT_WORDS``), and each word's endings hold every ending
+#: the PoC tab accepts for it, so a file the tab stored is one a loader finds
+#: (wizard_api/tests/test_input_types_agree_with_the_test_page.py).
 _UPLOAD_KINDS = {
     "audio": ("audio", _AUDIO_SUFFIXES),
     "video": ("audio", _AUDIO_SUFFIXES),
+    "recording": ("audio", _AUDIO_SUFFIXES),
+    "speech": ("audio", _AUDIO_SUFFIXES),
+    "voice": ("audio", _AUDIO_SUFFIXES),
+    "wav": ("audio", [".wav"]),
+    "mp3": ("audio", [".mp3"]),
+    "m4a": ("audio", [".m4a"]),
     "pdf": ("document", [".pdf"]),
     "docx": ("document", [".docx"]),
+    "word": ("document", [".docx"]),
     "image": ("document", _IMAGE_SUFFIXES),
-    "document": ("document", _DOCUMENT_SUFFIXES),
+    "images": ("document", _IMAGE_SUFFIXES),
+    "photo": ("document", _IMAGE_SUFFIXES),
+    "picture": ("document", _IMAGE_SUFFIXES),
+    "scan": ("document", [".pdf", *_IMAGE_SUFFIXES]),
+    "png": ("document", [".png"]),
+    "jpg": ("document", [".jpg", ".jpeg"]),
+    "jpeg": ("document", [".jpg", ".jpeg"]),
+    "gif": ("document", [".gif"]),
+    "webp": ("document", [".webp"]),
+    "tif": ("document", [".tif", ".tiff"]),
+    "tiff": ("document", [".tif", ".tiff"]),
+    "document": ("document", [*_DOCUMENT_SUFFIXES, ".txt", ".md", ".markdown"]),
+    "documents": ("document", [*_DOCUMENT_SUFFIXES, ".txt", ".md", ".markdown"]),
     "document_collection": ("document", [".pdf"]),
-    "text": ("text", [".txt", ".md"]),
+    "text": ("text", _TEXT_SUFFIXES),
+    "transcript": ("text", _TEXT_SUFFIXES),
+    "txt": ("text", [".txt"]),
+    "markdown": ("text", [".md", ".markdown"]),
+    "md": ("text", [".md", ".markdown"]),
     "csv": ("table", [".csv"]),
     "xlsx": ("table", [".xlsx"]),
     "excel": ("table", [".xlsx"]),
     "spreadsheet": ("table", [".csv", ".xlsx"]),
     "tabular": ("table", [".csv", ".xlsx"]),
+    "table": ("table", [".csv", ".xlsx"]),
     "json": ("data", [".json"]),
 }
 #: A promoted template's fixed run, as the page offers it: what each input is, the
@@ -1788,6 +1805,45 @@ def _upload_kind(artifact_type: Any) -> tuple[str, list[str], bool] | None:
     return kinds.pop(), endings, "collection" in parts
 
 
+def _upload_inputs(
+    blueprint: Blueprint,
+) -> list[tuple[str, Any, tuple[str, list[str], bool] | None]]:
+    """Each file the blueprint has the user upload: (artifact id, artifact, what
+    ``_upload_kind`` says of its type, or None).
+
+    The wizard API accepts a file for the session, not for one artifact: every ending
+    an upload's type or a declared input type or format names
+    (``input_content.allowed_kinds``). So an ending that a declared type names and no
+    upload's own type covers is read by the uploads of its input kind as well: a PDF
+    upload of a blueprint whose input types are PDF and image finds the image the PoC
+    tab stored, where it would otherwise end with "no input". A declared type of a
+    kind no upload has adds nothing here (a text beside a PDF upload: the page offers
+    it as an input of its own).
+    """
+    found = [
+        (art_id, art, _upload_kind(art.type))
+        for art_id, art in blueprint.artifacts.items()
+        if art.source == "user_upload"
+    ]
+    covered = {e for _, _, known in found if known for e in known[1]}
+    extra: dict[str, list[str]] = {}
+    spec = blueprint.technical_spec
+    for word in (*_spec_list(spec, "input_types"), *_spec_list(spec, "input_formats")):
+        declared = _upload_kind(word)
+        if declared is None:
+            continue
+        more = extra.setdefault(declared[0], [])
+        more.extend(e for e in declared[1] if e not in covered and e not in more)
+    out = []
+    for art_id, art, known in found:
+        if known is not None:
+            kind, endings, collection = known
+            more = extra.get(kind, [])
+            known = (kind, [*endings, *(e for e in more if e not in endings)], collection)
+        out.append((art_id, art, known))
+    return out
+
+
 def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[dict[str, Any]]:
     """A wired pattern's primary input, a promoted template's inputs, or a generic
     package's inputs: the files its blueprint has the user upload, as its run's
@@ -1821,8 +1877,8 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
     reference_kinds = {"table", "data"}
     input_types = list(_spec_list(blueprint.technical_spec, "input_types"))
     # Generated outputs and packaged/static resources do not invite an upload.
-    upload_types = [a.type for a in blueprint.artifacts.values() if a.source == "user_upload"]
-    uploads = [k for k in map(_upload_kind, upload_types) if k is not None]
+    upload_types = _upload_inputs(blueprint)
+    uploads = [known for _, _, known in upload_types if known is not None]
     lookups = [k for k in uploads if k[0] in reference_kinds]
     if not input_types and len(lookups) != len(upload_types):
         # A generic package that declares no input type takes any file: a lookup
@@ -1846,7 +1902,9 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
     # for a type the page does not know.
     for input_type in input_types:
         kind, suffixes = _INPUT_KINDS.get(str(input_type).lower(), ("file", []))
-        if kind in count:
+        named = _upload_kind(input_type)
+        if kind in count or (named is not None and named[0] in count):
+            # An upload of this kind already reads this type's endings (_upload_inputs).
             continue
         if kind in found:
             merged = found[kind]["extensions"]
