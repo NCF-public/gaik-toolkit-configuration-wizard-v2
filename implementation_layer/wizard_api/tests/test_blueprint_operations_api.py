@@ -73,6 +73,17 @@ def _session(db_session, sid: str):
     return session_service.get_session(db_session, uuid.UUID(sid))
 
 
+def _adopted(db_session, created: dict) -> int:
+    """As after the chat turn that wrote the draft: the sync adopts it as the
+    agent's version. Returns the active version then.
+
+    Without it the seed (``system``) is active and the first edit keeps the
+    agent's file as a version of its own before the edit's."""
+    session = _session(db_session, created["id"])
+    assert artifact_sync.sync_blueprint_from_draft(db_session, session) is True
+    return _session(db_session, created["id"]).active_version
+
+
 @pytest.fixture
 def not_busy(monkeypatch):
     monkeypatch.setattr(agent_service, "is_busy", lambda session_id: False)
@@ -82,7 +93,7 @@ def not_busy(monkeypatch):
 def test_operations_change_the_agents_file_and_add_a_version(client, db_session, not_busy) -> None:
     created = _create(client)
     sid = created["id"]
-    base = created["active_version"]
+    base = _adopted(db_session, created)
 
     res = _post(client, sid, base, RENAME)
 
@@ -137,7 +148,7 @@ def test_a_busy_agent_answers_409_agent_busy_and_changes_nothing(
 def test_a_stale_base_answers_409_changed_elsewhere(client, db_session, not_busy) -> None:
     created = _create(client)
     sid = created["id"]
-    base = created["active_version"]
+    base = _adopted(db_session, created)
     assert _post(client, sid, base, RENAME).status_code == 200
     after_first = _read_bytes(created["output_dir"])
 
@@ -312,8 +323,12 @@ def test_an_edit_after_gate_3_reopens_gate_2(client, db_session, not_busy) -> No
 def test_the_first_edit_of_an_old_session_backs_up_its_draft(client, db_session, not_busy) -> None:
     created = _create(client)
     sid = created["id"]
-    # Saved before migration 004: the active version has no draft.
+    # Saved before migration 004: the active version has no draft, and before
+    # migration 007, no author.
     assert all(v.draft is None for v in _versions(db_session, sid))
+    for version in _versions(db_session, sid):
+        version.author = None
+    db_session.commit()
     before = json.loads(_read_bytes(created["output_dir"]))
 
     assert _post(client, sid, created["active_version"], RENAME).status_code == 200
@@ -338,7 +353,9 @@ def test_a_session_with_a_stored_draft_is_not_backfilled(client, db_session, not
     sid = created["id"]
     stored = {**_draft(), "marker": "kept as stored"}
     session = _session(db_session, sid)
-    blueprint_service.add_version(db_session, session, note="stored", content=None, draft=stored)
+    blueprint_service.add_version(
+        db_session, session, note="stored", content=None, draft=stored, author="agent"
+    )
     db_session.commit()
     base = _session(db_session, sid).active_version
 

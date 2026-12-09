@@ -56,7 +56,9 @@ def test_a_version_without_a_draft_keeps_null(client, db_session) -> None:
     assert seed.draft is None
 
     content = {**seed.content, "name": "Edited by the user"}
-    version = blueprint_service.add_version(db_session, session, note="edit", content=content)
+    version = blueprint_service.add_version(
+        db_session, session, note="edit", content=content, author="user"
+    )
     db_session.commit()
     db_session.refresh(version)
 
@@ -74,7 +76,7 @@ def test_add_version_stores_the_draft_given(client, db_session) -> None:
     seed = blueprint_service.get_active_version(db_session, session)
 
     version = blueprint_service.add_version(
-        db_session, session, note="with draft", content=seed.content, draft=DRAFT
+        db_session, session, note="with draft", content=seed.content, draft=DRAFT, author="agent"
     )
     db_session.commit()
     db_session.refresh(version)
@@ -95,11 +97,15 @@ def test_the_previous_draft_version_skips_versions_without_a_draft(client, db_se
     session = _session(client, db_session)  # v1: the seed, no draft
     content = blueprint_service.get_active_version(db_session, session).content
     first = {**DRAFT, "use_case": {**DRAFT["use_case"], "name": "First"}}
-    blueprint_service.add_version(db_session, session, note="v2", content=content, draft=first)
+    blueprint_service.add_version(
+        db_session, session, note="v2", content=content, draft=first, author="agent"
+    )
     db_session.commit()
-    blueprint_service.add_version(db_session, session, note="v3", content=content)
+    blueprint_service.add_version(db_session, session, note="v3", content=content, author="user")
     db_session.commit()
-    blueprint_service.add_version(db_session, session, note="v4", content=content, draft=DRAFT)
+    blueprint_service.add_version(
+        db_session, session, note="v4", content=content, draft=DRAFT, author="agent"
+    )
     db_session.commit()
 
     previous = blueprint_service.get_previous_draft_version(db_session, session)

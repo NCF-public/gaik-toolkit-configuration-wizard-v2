@@ -154,6 +154,7 @@ def patch_blueprint(
     session_id: uuid.UUID,
     payload: BlueprintPatch,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Save the reduced blueprint the Blueprint form or the flow view edited.
 
@@ -207,6 +208,7 @@ def patch_blueprint(
                 base_version=payload.base_version,
                 operations_for=operations_for,
                 note=payload.note,
+                writer=writer,
             )
         return session_service.session_detail(db, session)
     blueprint_service.add_version(
@@ -214,6 +216,8 @@ def patch_blueprint(
         session,
         note=payload.note,
         content=payload.content,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
@@ -376,6 +380,7 @@ def sync_session_bpmn(
     payload: BpmnSyncRequest,
     data_objects: int = _DATA_OBJECTS_QUERY,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Save the diagram edited on the canvas.
 
@@ -402,7 +407,7 @@ def sync_session_bpmn(
         if _canvas_task_count(payload.xml) > edits.MAX_EDIT_STEPS:
             raise edits.too_many_steps()
         return _sync_bpmn_into_draft(
-            db, session, payload.xml, bool(data_objects), payload.base_version
+            db, session, payload.xml, bool(data_objects), payload.base_version, writer
         )
     detail = session_service.session_detail(db, session)
     current = detail.blueprint.model_dump()
@@ -420,6 +425,8 @@ def sync_session_bpmn(
         session,
         note="BPMN canvas sync",
         content=synced,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
@@ -488,7 +495,12 @@ def _canvas_task_count(xml: str) -> int:
 
 
 def _sync_bpmn_into_draft(
-    db: Session, session, xml: str, include_data_objects: bool, base_version: int
+    db: Session,
+    session,
+    xml: str,
+    include_data_objects: bool,
+    base_version: int,
+    writer: str | None = None,
 ) -> SessionDetailResponse:
     from wizard_api.services import bpmn_service
 
@@ -532,6 +544,7 @@ def _sync_bpmn_into_draft(
         base_version=base_version,
         operations_for=operations_for,
         note="BPMN canvas sync",
+        writer=writer,
     )
     return session_service.session_detail(db, session)
 
@@ -2642,6 +2655,7 @@ def create_blueprint_version(
     session_id: uuid.UUID,
     payload: VersionCreate,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -2651,6 +2665,8 @@ def create_blueprint_version(
         session,
         note=payload.note or f"Vaihe {session.step}",
         content=payload.content,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
