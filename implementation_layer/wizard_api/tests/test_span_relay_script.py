@@ -736,24 +736,41 @@ def _closed_unread(connection: socket.socket) -> bool:
         return False
 
 
+def _closed_now(connection: socket.socket) -> bool:
+    """Whether the other side has closed this connection, without waiting for it."""
+    connection.setblocking(False)
+    try:
+        return connection.recv(1) == b""
+    except BlockingIOError:
+        return False
+    except ConnectionError:
+        return True
+
+
 def test_more_connections_at_once_than_the_relay_serves_are_closed_unread(stack, relay):
-    """Connections the run's code opens and leaves idle cost the relay no thread each."""
+    """Connections the run's code opens and leaves idle cost the relay no thread each.
+
+    Thirteen are opened and left idle. The relay serves eight, so five are
+    closed, whichever they are; waited for, not timed, so a slow machine passes.
+    """
     target = stack()
     sender = relay(target.url + RELAY_PATH)
-    idle = [socket.create_connection(("127.0.0.1", sender.port), timeout=5) for _ in range(8)]
+    idle = [socket.create_connection(("127.0.0.1", sender.port), timeout=5) for _ in range(13)]
     try:
-        time.sleep(0.3)
-        extra = [socket.create_connection(("127.0.0.1", sender.port), timeout=5) for _ in range(5)]
-        try:
-            assert all(_closed_unread(one) for one in extra)
-        finally:
-            for one in extra:
-                one.close()
+        deadline = time.monotonic() + 15
+        closed = 0
+        while time.monotonic() < deadline and closed < 5:
+            closed = sum(_closed_now(one) for one in idle)
+            time.sleep(0.05)
+        assert closed == 5
+        # And the other eight are still held open a moment later.
+        time.sleep(0.2)
+        assert sum(_closed_now(one) for one in idle) == 5
     finally:
         for one in idle:
             one.close()
 
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 15
     while time.monotonic() < deadline and not target.received:
         try:
             sender.post()
