@@ -379,6 +379,7 @@ def test_a_label_set_twice_by_the_run_is_replaced_once(stack, relay):
     group = request.resource_spans.add()
     for value in ("first", "second"):
         group.resource.attributes.add(key="gaik.run.id").value.string_value = value
+    group.scope_spans.add().spans.add(name="gaik.llm_call")
 
     assert sender.post(body=request.SerializeToString()) == 200
 
@@ -420,6 +421,20 @@ def test_a_request_the_relay_cannot_read_is_dropped_and_said_once(stack, relay, 
 
     assert target.received == []
     assert sender.close().count("not a trace request") == 1
+
+
+@pytest.mark.parametrize("body", [b"", _field(1, b""), _field(1, _field(2, b""))])
+def test_a_request_without_spans_is_dropped_and_uses_none_of_the_runs_limit(
+    stack, relay, tmp_path, body
+):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path))
+
+    assert [sender.post(body=body) for _ in range(2)] == [200, 200]
+
+    assert target.received == []
+    assert (tmp_path / "passed").read_text() == "0 0 0 0"
+    assert sender.close().count("not delivered: a request without spans") == 1
 
 
 def test_a_compressed_request_is_dropped_and_said_once(stack, relay):
