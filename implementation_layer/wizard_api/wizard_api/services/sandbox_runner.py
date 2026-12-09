@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import json
 import logging
 import os
 import re
@@ -235,11 +236,12 @@ RELAY_CONTAINER = "span-relay"
 RELAY_STATE_VOLUME = "span-relay-state"
 RELAY_STATE_PATH = "/relay-state"
 #: The Kubernetes from which an init container may restart, which is what keeps
-#: the relay running beside the run. An older cluster drops that setting without
-#: an error and runs the relay as an ordinary init container: it never ends, and
-#: the run would wait for it until its deadline.
+#: the relay running beside the run. An older cluster, or a newer one with
+#: sidecar containers switched off, drops that setting without an error and runs
+#: the relay as an ordinary init container: it never ends, and the run would
+#: wait for it until its deadline.
 RELAY_KUBERNETES = (1, 29)
-#: Whether this cluster is new enough, once it has been read (``_relay_can_run``).
+#: Whether this cluster keeps the relay running, once it has said so (``_relay_can_run``).
 _RELAY_CAN_RUN: bool | None = None
 #: A line of the relay's own log, as its script writes them: fixed words, a
 #: status code or an exception's name. Only such lines are copied to the api's log.
@@ -785,11 +787,15 @@ class SandboxRunner:
         self._batch = self._batch or k8s_client.BatchV1Api()
         self._core = self._core or k8s_client.CoreV1Api()
 
-    def _relay_can_run(self) -> bool:
-        """Whether this cluster keeps the relay running beside a run (``RELAY_KUBERNETES``).
+    def _relay_can_run(self, manifest: dict[str, Any]) -> bool:
+        """Whether this cluster keeps the relay running beside a run.
 
-        Read from the cluster once and kept; a version that could not be read is
-        asked for again by the next monitored run, which meanwhile starts unmonitored.
+        Two readings. The cluster's version (``RELAY_KUBERNETES``), and what the
+        cluster keeps of ``manifest``, a monitored run's Job, when asked to make
+        it as a trial that makes nothing (``_relay_is_kept``): the version alone
+        does not say whether sidecar containers are switched on. Kept once the
+        cluster has answered both; while the version cannot be read the run
+        starts unmonitored, and while the trial cannot be made the version decides.
         """
         global _RELAY_CAN_RUN
         if _RELAY_CAN_RUN is None:
@@ -802,8 +808,39 @@ class SandboxRunner:
             except Exception as exc:  # noqa: BLE001 - monitoring never stops a run
                 logger.warning("the cluster's version could not be read: %s", type(exc).__name__)
                 return False
-            _RELAY_CAN_RUN = found >= RELAY_KUBERNETES
+            if found < RELAY_KUBERNETES:
+                _RELAY_CAN_RUN = False
+                return False
+            kept = self._relay_is_kept(manifest)
+            if kept is None:
+                return True
+            _RELAY_CAN_RUN = kept
         return _RELAY_CAN_RUN
+
+    def _relay_is_kept(self, manifest: dict[str, Any]) -> bool | None:
+        """Whether the cluster keeps the relay's restart setting; None when it did not say.
+
+        Asked with a dry run: the cluster answers with the Job as it would store
+        it and stores nothing. Read from the answer's own JSON, not through the
+        client's classes, which would drop a field they do not know.
+        """
+        try:
+            answer = self._batch.create_namespaced_job(
+                namespace=self.namespace,
+                body=manifest,
+                dry_run="All",
+                _preload_content=False,
+                _request_timeout=CREATE_TIMEOUT_S,
+            )
+            stored = json.loads(answer.data)
+            inits = stored["spec"]["template"]["spec"].get("initContainers") or []
+            relay = next(c for c in inits if c.get("name") == RELAY_CONTAINER)
+        except Exception as exc:  # noqa: BLE001 - monitoring never stops a run
+            logger.warning(
+                "the cluster could not be asked whether it keeps the relay: %s", type(exc).__name__
+            )
+            return None
+        return relay.get("restartPolicy") == "Always"
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -834,30 +871,33 @@ class SandboxRunner:
         rid = run_id or new_run_id(session_id)
         if kind == CHECK_KIND and not rid.endswith("-chk"):
             rid = f"{rid}-chk"
-        if (
-            monitored
-            and kind != CHECK_KIND
-            and os.getenv(POC_OTLP_ENDPOINT_ENV, "").strip()
-            and not self._relay_can_run()
+
+        def render(monitored: bool) -> dict[str, Any]:
+            return render_job_manifest(
+                session_id,
+                rid,
+                self.image,
+                self.template,
+                kind,
+                case_id=case_id,
+                user_id=user_id,
+                version=version,
+                monitored=monitored,
+                blueprint_version=blueprint_version,
+            )
+
+        manifest = render(monitored)
+        inits = manifest["spec"]["template"]["spec"].get("initContainers") or []
+        if any(c.get("name") == RELAY_CONTAINER for c in inits) and not self._relay_can_run(
+            manifest
         ):
             logger.warning(
-                "run %s starts unmonitored: the relay needs Kubernetes %d.%d or later",
+                "run %s starts unmonitored: the relay needs Kubernetes %d.%d or later"
+                " with sidecar containers on",
                 rid,
                 *RELAY_KUBERNETES,
             )
-            monitored = False
-        manifest = render_job_manifest(
-            session_id,
-            rid,
-            self.image,
-            self.template,
-            kind,
-            case_id=case_id,
-            user_id=user_id,
-            version=version,
-            monitored=monitored,
-            blueprint_version=blueprint_version,
-        )
+            manifest = render(False)
         # Count and create as one step: two requests that both counted before
         # either Job existed would both get one (8 of 8 did in a test).
         with _CREATE_LOCK:
