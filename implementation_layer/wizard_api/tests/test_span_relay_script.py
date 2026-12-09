@@ -404,5 +404,26 @@ def test_the_relay_stops_at_once_while_a_delivery_is_waiting(relay):
         assert time.monotonic() - began < 2
 
 
-def test_the_relay_listens_on_the_pods_loopback_address_only():
-    assert '("127.0.0.1", PORT)' in RELAY_SCRIPT
+def _other_address() -> str | None:
+    """An address of this machine that is not the loopback one, if it has any."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))  # nothing is sent: it only picks the interface
+            address = probe.getsockname()[0]
+    except OSError:
+        return None
+    return None if address.startswith("127.") or address == "0.0.0.0" else address
+
+
+def test_the_relay_listens_on_the_pods_loopback_address_only(stack, relay):
+    """Reached on 127.0.0.1 and refused on the machine's other address: only the pod reaches it."""
+    sender = relay(stack().url + RELAY_PATH)
+    socket.create_connection(("127.0.0.1", sender.port), timeout=2).close()
+
+    other = _other_address()
+    if other is None:
+        # A machine with the loopback address alone: the script's own line is all there is.
+        assert '("127.0.0.1", PORT)' in RELAY_SCRIPT
+        return
+    with pytest.raises(OSError):
+        socket.create_connection((other, sender.port), timeout=2).close()
