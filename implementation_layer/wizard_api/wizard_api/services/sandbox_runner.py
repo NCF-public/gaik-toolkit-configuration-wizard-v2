@@ -248,8 +248,9 @@ _OTLP_WORD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$")
 def poc_otlp_endpoint() -> str | None:
     """The toolkit's way in that a run sends to, or None when runs send nothing.
 
-    Only an ``https://`` address with a host and at most a port: the value goes
-    into the run's environment as it is, and a run sends its token there.
+    Only an ``https://`` address with a host and at most a port: the relay
+    beside the run (``_send_spans``) sends the toolkit's token there, and the
+    run container itself gets the relay's loopback address, never this one.
     """
     value = os.getenv(POC_OTLP_ENDPOINT_ENV, "").strip()
     if not value:
@@ -260,7 +261,10 @@ def poc_otlp_endpoint() -> str | None:
 
 
 def poc_otlp_secret() -> str:
-    """The Secret a run reads the toolkit's token from (key ``token``)."""
+    """The Secret the relay beside a run reads the toolkit's token from (key ``token``).
+
+    The run container never refers to it.
+    """
     name = os.getenv(POC_OTLP_SECRET_ENV, "").strip()
     if not name:
         return DEFAULT_POC_OTLP_SECRET
