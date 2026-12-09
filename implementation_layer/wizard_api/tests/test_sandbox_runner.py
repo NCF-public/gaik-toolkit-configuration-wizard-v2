@@ -1207,6 +1207,7 @@ def _run_env(manifest):
 @pytest.fixture
 def toolkit_way_in(monkeypatch):
     monkeypatch.setattr(sandbox_runner, "_RELAY_CAN_RUN", None)
+    monkeypatch.setattr(sandbox_runner, "_RELAY_ASK_AFTER", 0.0)
     monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", "https://otlp-toolkit.example.org")
     monkeypatch.delenv("WIZARD_POC_OTLP_SECRET", raising=False)
     monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=s4")
@@ -1538,19 +1539,24 @@ def test_a_cluster_new_enough_gets_the_relay(toolkit_way_in, major, minor):
     assert _relay(batch.created[0]["body"])["restartPolicy"] == "Always"
 
 
-def test_a_version_that_cannot_be_read_starts_the_run_unmonitored_and_is_asked_again(
-    toolkit_way_in, caplog
+def test_a_version_that_cannot_be_read_starts_runs_unmonitored_until_it_is_asked_again(
+    toolkit_way_in, monkeypatch, caplog
 ):
     batch = FakeBatch()
     unreadable = FakeVersion(error=RuntimeError("forbidden"))
 
     with caplog.at_level("WARNING"):
         _runner(batch=batch, version=unreadable).create_run(SESSION, monitored=True)
+        _runner(batch=batch, version=unreadable).create_run(SESSION, monitored=True)
+    # Five minutes later.
+    monkeypatch.setattr(sandbox_runner, "_RELAY_ASK_AFTER", 0.0)
     _runner(batch=batch, version=FakeVersion()).create_run(SESSION, monitored=True)
 
-    assert _relay(batch.created[0]["body"]) is None
-    assert "the cluster's version could not be read: RuntimeError" in caplog.text
-    assert _relay(batch.created[1]["body"]) is not None
+    assert [_relay(one["body"]) is None for one in batch.created] == [True, True, False]
+    # Not by every run: the second one did not ask.
+    assert unreadable.asked == 1
+    assert caplog.text.count("the cluster's version could not be read: RuntimeError") == 1
+    assert caplog.text.count("this cluster has not said it has them") == 2
 
 
 def test_the_clusters_version_is_read_once_for_all_runs(toolkit_way_in):
@@ -1610,24 +1616,45 @@ def test_a_cluster_too_old_by_its_version_is_not_asked_for_a_trial(toolkit_way_i
     assert batch.trials == []
 
 
-def test_a_trial_that_cannot_be_made_leaves_the_versions_answer_and_is_tried_again(
-    toolkit_way_in, caplog
+def test_a_trial_that_cannot_be_made_starts_runs_unmonitored_until_it_is_tried_again(
+    toolkit_way_in, monkeypatch, caplog
 ):
-    """A cluster that refuses the dry run is not thereby one without sidecars."""
+    """Unmonitored is the safe side: a relay the cluster does not keep running never ends."""
     refusing = FakeBatch(trial_error=RuntimeError("forbidden"))
-    answering = FakeBatch(sidecars=False)
+    version = FakeVersion()
 
     with caplog.at_level("WARNING"):
+        for _ in range(3):
+            _runner(batch=refusing, version=version).create_run(SESSION, monitored=True)
+    # Five minutes later the cluster answers.
+    monkeypatch.setattr(sandbox_runner, "_RELAY_ASK_AFTER", 0.0)
+    answering = FakeBatch()
+    _runner(batch=answering, version=version).create_run(SESSION, monitored=True)
+
+    assert [_relay(one["body"]) for one in refusing.created] == [None] * 3
+    assert (len(refusing.trials), version.asked) == (1, 2)
+    assert caplog.text.count("could not be asked whether it keeps the relay: RuntimeError") == 1
+    assert _relay(answering.created[0]["body"]) is not None
+
+
+def test_the_cluster_is_asked_again_only_after_five_minutes(toolkit_way_in, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(sandbox_runner.time, "monotonic", lambda: now[0])
+    refusing = FakeBatch(trial_error=RuntimeError("forbidden"))
+
+    def run() -> int:
         _runner(batch=refusing).create_run(SESSION, monitored=True)
-    _runner(batch=answering).create_run(SESSION, monitored=True)
+        return len(refusing.trials)
 
-    assert _relay(refusing.created[0]["body"]) is not None
-    assert "could not be asked whether it keeps the relay: RuntimeError" in caplog.text
-    assert _relay(answering.created[0]["body"]) is None
+    assert run() == 1
+    now[0] += 299
+    assert run() == 1
+    now[0] += 2
+    assert run() == 2
 
 
-def test_an_answer_without_the_relay_counts_as_no_answer(toolkit_way_in):
-    """An answer the api cannot read says nothing about sidecars either way."""
+def test_an_answer_the_api_cannot_read_starts_the_run_unmonitored(toolkit_way_in):
+    """It says nothing about sidecars either way, and nothing is not a yes."""
 
     class Unreadable(FakeBatch):
         def create_namespaced_job(self, namespace, body, **kwargs):
@@ -1639,7 +1666,28 @@ def test_an_answer_without_the_relay_counts_as_no_answer(toolkit_way_in):
 
     _runner(batch=batch).create_run(SESSION, monitored=True)
 
-    assert _relay(batch.created[0]["body"]) is not None
+    assert _relay(batch.created[0]["body"]) is None
+
+
+def test_the_cluster_is_given_five_seconds_for_each_answer(toolkit_way_in):
+    """Both are asked before a run is made, and a case's claim waits on that."""
+    asked: dict = {}
+
+    class Version(FakeVersion):
+        def get_code(self, **kwargs):
+            asked["version"] = kwargs
+            return super().get_code(**kwargs)
+
+    class Batch(FakeBatch):
+        def create_namespaced_job(self, namespace, body, **kwargs):
+            if kwargs.get("dry_run"):
+                asked["trial"] = kwargs
+            return super().create_namespaced_job(namespace, body, **kwargs)
+
+    _runner(batch=Batch(), version=Version()).create_run(SESSION, monitored=True)
+
+    assert asked["version"]["_request_timeout"] == 5
+    assert asked["trial"]["_request_timeout"] == 5
 
 
 def test_no_trial_is_made_for_a_run_that_sends_nothing(toolkit_way_in, monkeypatch):
