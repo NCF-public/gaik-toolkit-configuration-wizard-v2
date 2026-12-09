@@ -420,9 +420,10 @@ def test_a_run_passes_on_only_so_many_requests(stack, relay):
 
 
 def test_a_run_passes_on_only_so_many_bytes(stack, relay):
-    """Counted as the run sent them, before the relay reads a request."""
+    """Counted as the relay passes them on, with its labels in them."""
     limited = stack()
-    sender = relay(limited.url + RELAY_PATH, SPAN_RELAY_MAX_BYTES=str(2 * len(SPANS) + 1))
+    size = len(_passed_on(SPANS))
+    sender = relay(limited.url + RELAY_PATH, SPAN_RELAY_MAX_BYTES=str(2 * size + 1))
 
     assert [sender.post() for _ in range(4)] == [200] * 4
 
@@ -545,7 +546,7 @@ def test_the_kept_count_is_four_numbers_and_nothing_of_the_run(stack, relay, tmp
 
     assert [sender.post(body=_spans(3)) for _ in range(2)] == [200, 200]
 
-    assert (tmp_path / "passed").read_text() == f"2 {2 * len(_spans(3))} 6 0"
+    assert (tmp_path / "passed").read_text() == f"2 {2 * len(_passed_on(_spans(3)))} 6 0"
     assert [one.name for one in tmp_path.iterdir()] == ["passed"]
 
 
@@ -581,6 +582,20 @@ def test_a_count_that_cannot_be_kept_passes_nothing_on(stack, relay, tmp_path):
 
     assert target.received == []
     assert "this run's count cannot be kept, spans are dropped" in sender.close()
+
+
+def test_the_bytes_the_relay_adds_are_in_the_runs_count(stack, relay):
+    """Sixteen empty resources are a few bytes as sent and many more with the labels on each."""
+    target = stack()
+    small = _request(*[{}] * 16)
+    grown = len(_passed_on(small))
+    assert grown > 4 * len(small)
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_BYTES=str(grown + len(small)))
+
+    assert [sender.post(body=small) for _ in range(3)] == [200] * 3
+
+    assert sum(len(one["body"]) for one in target.received) == grown
+    assert "this run's limit is reached" in sender.close()
 
 
 def test_requests_sent_side_by_side_do_not_pass_the_limit_together(stack, relay):
