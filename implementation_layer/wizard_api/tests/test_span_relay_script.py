@@ -214,5 +214,33 @@ def test_an_oversized_body_is_refused_before_it_is_read(stack, relay):
     assert target.received == []
 
 
+def test_the_relay_stops_at_once_when_told_to(stack, relay):
+    """Its own handler ends it (exit 0): the default one is ignored by a container's first process."""
+    sender = relay(stack().url + RELAY_PATH)
+    began = time.monotonic()
+
+    sender.process.terminate()
+
+    assert sender.process.wait(timeout=5) == 0
+    assert time.monotonic() - began < 2
+
+
+def test_the_relay_stops_at_once_while_a_delivery_is_waiting(relay):
+    """A stack that never answers does not hold the pod past the run's end."""
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        sender = relay(f"http://127.0.0.1:{silent.getsockname()[1]}{RELAY_PATH}")
+        waiting = threading.Thread(target=sender.post, daemon=True)
+        waiting.start()
+        time.sleep(0.5)
+        began = time.monotonic()
+
+        sender.process.terminate()
+
+        assert sender.process.wait(timeout=5) == 0
+        assert time.monotonic() - began < 2
+
+
 def test_the_relay_listens_on_the_pods_loopback_address_only():
     assert '("127.0.0.1", PORT)' in RELAY_SCRIPT
