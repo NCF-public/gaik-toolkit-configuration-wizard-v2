@@ -23,6 +23,7 @@ from wizard_api.session_state import (
     GATE_KEY_TO_STEP,
     GATE_KEYS,
     MAX_STEP,
+    NOTICE_WITHOUT_TEXT,
     RECORDING_NOT_ASKED,
     check_gates_for_step_change,
     default_gate_statuses,
@@ -31,6 +32,8 @@ from wizard_api.session_state import (
 from wizard_api.storage import ensure_output_dir
 
 logger = logging.getLogger(__name__)
+
+MAX_PROCESS_REFERENCE_PROBLEM_CHARS = 200
 
 # Metadata keys the server writes as a record of what happened: the chat
 # transcript, the refinement history, the run the deployable package is gated
@@ -170,6 +173,7 @@ def _to_response(session: WizardSession) -> dict:
         "output_dir": session.output_dir,
         "active_version": session.active_version,
         "aiops_recording": session.aiops_recording,
+        "aiops_notice_version": session.aiops_notice_version,
         "created_at": session.created_at,
         "updated_at": session.updated_at,
     }
@@ -284,21 +288,72 @@ def process_reference_problems(data: dict | None) -> list[tuple[str, str, str]]:
     process = data.get("business_process")
     workflow = data.get("workflow")
     steps = _dicts(workflow.get("steps")) if isinstance(workflow, dict) else []
-    if not isinstance(process, dict) or not steps:
+    if not steps:
         return []
+    if not isinstance(process, dict):
+        process = {}
     step_ids = {_ref(s.get("id")) for s in steps + _dicts(process.get("manual_steps"))}
     step_ids.discard("")
+    # Steps of type "decision", and each step's dependents, for a choice written twice.
+    decision_steps = {_ref(s.get("id")) for s in steps if _text(s.get("type")) == "decision"}
+    dependents: dict[str, set[str]] = {}
+    for s in steps:
+        deps = s.get("depends_on")
+        for dep in deps if isinstance(deps, list) else []:
+            if isinstance(dep, str):
+                dependents.setdefault(dep, set()).add(_ref(s.get("id")))
+    seen_after: set[str] = set()
 
     problems: list[tuple[str, str, str]] = []
     for i, decision in enumerate(_dicts(process.get("decision_points"))):
         path = f"business_process.decision_points[{i}]"
         name = _text(decision.get("name")) or _text(decision.get("id"))
         after = _ref(decision.get("after"))
+        branches = _dicts(decision.get("branches"))
+        # "end" is kept: a point that lets some cases end is not a decision step's choice.
+        targets = {_ref(b.get("target")) for b in branches} - {""}
         if not after.strip():
             problems.append((path, name, "after is empty"))
         elif after not in step_ids:
             problems.append((path, name, f'after names no step: "{after}"'))
-        branches = _dicts(decision.get("branches"))
+        elif after in decision_steps:
+            # Right after a decision step: the step's own gateway is left with one
+            # way out, into this point's. One of them is enough.
+            problems.append(
+                (
+                    path,
+                    name,
+                    f'comes right after the step of type "decision" "{after}", which already '
+                    "decides there: write the choice once, as that step or as this decision point",
+                )
+            )
+        else:
+            # The same choice written twice is drawn twice (the point is its own
+            # gateway): the point leads to two or more of the very steps a
+            # decision step right after it chooses between, and nowhere else.
+            repeated = next(
+                (
+                    d
+                    for d in sorted(dependents.get(after, set()))
+                    if d in decision_steps
+                    and len(targets) >= 2
+                    and targets <= dependents.get(d, set())
+                ),
+                None,
+            )
+            if repeated is not None:
+                problems.append(
+                    (
+                        path,
+                        name,
+                        f'repeats the choice of the step of type "decision" "{repeated}": '
+                        "write the choice once, as that step or as this decision point",
+                    )
+                )
+        if after.strip() and after in step_ids:
+            if after in seen_after:
+                problems.append((path, name, f'another decision point is already after "{after}"'))
+            seen_after.add(after)
         if len(branches) < 2:
             problems.append((path, name, f"has {len(branches)} branches, needs at least two"))
         for n, branch in enumerate(branches, start=1):
@@ -318,6 +373,63 @@ def process_reference_problems(data: dict | None) -> list[tuple[str, str, str]]:
         outcome = _ref(path_item.get("outcome"))
         if outcome.startswith("loop_to:") and outcome.split(":", 1)[1].strip() not in step_ids:
             problems.append((path, name, f'outcome names no step: "{outcome}"'))
+    try:
+        problems.extend(_integration_marker_problems(data, steps))
+    except Exception:  # the marker check never takes the decision and path problems with it
+        logger.warning("integration marker check failed", exc_info=True)
+    return problems
+
+
+def _integration_marker_problems(data: dict, steps: list[dict]) -> list[tuple[str, str, str]]:
+    """Markers that name no integration target.
+
+    A step that sends to an integration target itself says so in
+    ``parameters.integration_target``, with the target's exact name, and the
+    diagram then draws no generated "Submit to …" task beside it
+    (solution_wizard's bpmn_generator, ``integration_marker``). A marker that
+    matches no name in ``technical_spec.integration_targets`` is not read, so
+    the exact names are quoted for the agent to copy. Without solution_wizard
+    there is no diagram, and nothing to check.
+    """
+    try:
+        from solution_wizard.bpmn_generator import integration_marker
+    except ImportError:  # pragma: no cover - optional in minimal installs
+        return []
+    spec = data.get("technical_spec")
+    spec = spec if isinstance(spec, dict) else {}
+    raw_targets = spec.get("integration_targets")
+    targets = [str(t) for t in raw_targets] if isinstance(raw_targets, list) else []
+    exact = ", ".join(f'"{t}"' for t in targets)
+    problems: list[tuple[str, str, str]] = []
+    for i, step in enumerate(steps):
+        marker = integration_marker(step)
+        if marker is None or marker in targets:
+            continue
+        problem = (
+            f'names no integration target: "{marker}"; use one of the exact names '
+            f"in technical_spec.integration_targets: {exact}"
+            if targets
+            else f'names no integration target: "{marker}"; '
+            "technical_spec.integration_targets is empty"
+        )
+        if len(problem) > MAX_PROCESS_REFERENCE_PROBLEM_CHARS:
+            prefix = 'names no integration target: "'
+            suffix = (
+                '". Read technical_spec.integration_targets '
+                f"in {artifact_sync.DRAFT_BLUEPRINT_FILE} and copy an exact name."
+                if targets
+                else '"; technical_spec.integration_targets is empty'
+            )
+            room = MAX_PROCESS_REFERENCE_PROBLEM_CHARS - len(prefix) - len(suffix)
+            preview = marker if len(marker) <= room else marker[: room - 1] + "…"
+            problem = prefix + preview + suffix
+        problems.append(
+            (
+                f"workflow.steps[{i}].parameters.integration_target",
+                _text(step.get("name")) or _text(step.get("id")),
+                problem,
+            )
+        )
     return problems
 
 
@@ -388,6 +500,7 @@ def session_detail(
         output_dir=session.output_dir,
         active_version=session.active_version,
         aiops_recording=session.aiops_recording,
+        aiops_notice_version=session.aiops_notice_version,
         versions=[
             {"version": v.version, "note": v.note, "created_at": v.created_at} for v in versions
         ],
@@ -421,6 +534,10 @@ def create_session(db: Session, payload: SessionCreate) -> WizardSession:
         output_dir=output_dir,
         session_metadata=metadata,
         aiops_recording=payload.aiops_recording or RECORDING_NOT_ASKED,
+        # A notice version without an answer says nothing: the chat still asks.
+        aiops_notice_version=(
+            payload.aiops_notice_version if payload.aiops_recording else NOTICE_WITHOUT_TEXT
+        ),
     )
     db.add(session)
     db.flush()
@@ -430,12 +547,18 @@ def create_session(db: Session, payload: SessionCreate) -> WizardSession:
     return session
 
 
-def answer_recording(db: Session, session: WizardSession, answer: str) -> str:
+def answer_recording(
+    db: Session, session: WizardSession, answer: str, notice_version: int = NOTICE_WITHOUT_TEXT
+) -> str:
     """Give ``session`` its recording answer, once; returns the answer in force.
 
     One conditional UPDATE, so two answers given at the same moment cannot both
     be taken: only the first finds the row ``not_asked``. The other reads back
     the answer that stands, which the caller compares with its own.
+
+    ``notice_version`` is the notice that answer was given to and is set with it,
+    so the same answer given again to a later notice does not change what the
+    user agreed to.
     """
     db.execute(
         update(WizardSession)
@@ -443,7 +566,7 @@ def answer_recording(db: Session, session: WizardSession, answer: str) -> str:
             WizardSession.id == session.id,
             WizardSession.aiops_recording == RECORDING_NOT_ASKED,
         )
-        .values(aiops_recording=answer)
+        .values(aiops_recording=answer, aiops_notice_version=notice_version)
     )
     db.commit()
     db.refresh(session)

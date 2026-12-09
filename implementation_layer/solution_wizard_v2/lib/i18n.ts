@@ -257,6 +257,7 @@ export type Dict = {
   bpmnDecisionTarget: string;
   /** The target that ends the process as done, when nothing follows the end. */
   bpmnDecisionEnd: string;
+  bpmnDecisionStopNote: string;
   /** The same, when the end passes the PDF report and the delivery (send task) first. */
   bpmnDecisionEndReportDelivery: string;
   bpmnDecisionEndReport: string;
@@ -265,6 +266,11 @@ export type Dict = {
   bpmnDecisionEndNoteReportDelivery: string;
   bpmnDecisionEndNoteReport: string;
   bpmnDecisionEndNoteDelivery: string;
+  bpmnDecisionEndNoteSuccess: string;
+  bpmnDecisionEndReportComplete: string;
+  bpmnDecisionEndReportConditional: string;
+  bpmnDecisionEndDeliveryComplete: string;
+  bpmnDecisionEndDeliveryConditional: string;
   bpmnDecisionAddBranch: string;
   bpmnDecisionRemoveBranch: string;
   /** Every branch leads to one place: the decision decides nothing. */
@@ -461,7 +467,11 @@ export type Dict = {
   startFailed: string;
   /** The account has started as many sessions as it may (429 session_limit). */
   sessionLimit: string;
-  /** Asked as a session starts: may its usage data be stored for monitoring. */
+  /**
+   * Asked as a session starts: may its usage data, and the text of its messages
+   * and replies, be stored for monitoring. A change to what `title` and `body`
+   * say is stored needs a new RECORDING_NOTICE_VERSION (lib/recording-notice.ts).
+   */
   recordingChoice: {
     title: string;
     body: string;
@@ -471,6 +481,10 @@ export type Dict = {
     waiting: string;
     /** The session already had the other answer: which one stands. */
     inForceStored: string;
+    /** It stands, and was given to a wording that says message text is stored too. */
+    inForceStoredText: string;
+    /** It stands, and was given to a wording this app does not know: nothing is said of the text. */
+    inForceStoredUnknown: string;
     inForceNotStored: string;
   };
   sessionNotFound: string;
@@ -815,7 +829,7 @@ export type Dict = {
   pocUploadNoPackage: string;
   pocUploadSampleNotSupported: string;
   /** An upload refused for one reason, from the api's `detail.reason`; `other` when it names none. */
-  pocUploadRejected: Record<"name" | "empty" | "storage" | "unreadable" | "other", string>;
+  pocUploadRejected: Record<"name" | "empty" | "storage" | "unreadable" | "too_many" | "other", string>;
   /** The test input the run lacks, by the kind of file: {list} is its accepted extensions. */
   pocRunInputKind: Record<"audio" | "document" | "file", string>;
   /** {kind}: what the solution needs. */
@@ -1316,7 +1330,8 @@ const fi: Dict = {
   bpmnDecisionBranch: "Haara {n}",
   bpmnDecisionCondition: "Ehto",
   bpmnDecisionTarget: "Johtaa vaiheeseen",
-  bpmnDecisionEnd: "Valmis",
+  bpmnDecisionEnd: "Päätä käsittely",
+  bpmnDecisionStopNote: "Päättää koko käsittelyn heti, myös rinnakkaiset haarat. Myöhempiä raportti- tai vientivaiheita ei suoriteta.",
   bpmnDecisionEndReportDelivery: "Valmis: raportti ja vienti",
   bpmnDecisionEndReport: "Valmis: raportti",
   bpmnDecisionEndDelivery: "Valmis: vienti",
@@ -1324,6 +1339,11 @@ const fi: Dict = {
     "Valmis kulkee raportin ja viennin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
   bpmnDecisionEndNoteReport: "Valmis kulkee raportin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
   bpmnDecisionEndNoteDelivery: "Valmis kulkee viennin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
+  bpmnDecisionEndNoteSuccess: "Valmis päättää käsittelyn onnistuneesti. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
+  bpmnDecisionEndReportComplete: "Raportti on jo valmis tässä kohdassa.",
+  bpmnDecisionEndReportConditional: "Jos haara ohittaa raporttivaiheen, raportti voidaan lisätä loppuun.",
+  bpmnDecisionEndDeliveryComplete: "Työnkulun omat vientivaiheet on jo tehty tässä kohdassa.",
+  bpmnDecisionEndDeliveryConditional: "Jos haara ohittaa vientivaiheen, vienti voidaan lisätä loppuun.",
   bpmnDecisionAddBranch: "Lisää haara",
   bpmnDecisionRemoveBranch: "Poista haara {n}",
   bpmnDecisionSameTarget: "Kaikki haarat johtavat samaan paikkaan: valitse ainakin yhdelle toinen vaihe.",
@@ -1497,14 +1517,16 @@ const fi: Dict = {
   sessionLimit:
     "Tunnuksellasi on jo niin monta keskeneräistä sessiota kuin se sallii. Vie yksi loppuun (hyväksy sen viimeinen gate) tai poista sessio, jota et enää tarvitse.",
   recordingChoice: {
-    title: "Saako tämän session käyttötiedot tallentaa?",
-    body: "Käyttötiedoilla seurataan ja kehitetään wizardia: kestot, token-määrät, kustannukset ja vaiheiden tilat. Viestiesi tai wizardin vastausten tekstiä ei tallenneta. Palvelun yleiset mittarit ja virhelokit kerätään kaikista sessioista ilman sessiotunnusta. Vastausta ei voi muuttaa myöhemmin.",
+    title: "Saako tämän session tiedot ja viestit tallentaa?",
+    body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Palvelun yleiset mittarit ja virhelokit kerätään kaikista sessioista ilman sessiotunnusta. Vastausta ei voi muuttaa myöhemmin.",
     allow: "Saa tallentaa",
     decline: "Älä tallenna",
     failed: "Vastauksen tallennus ei onnistunut. Yritä uudelleen.",
     waiting: "Vastaa ensin yllä olevaan kysymykseen",
-    inForceStored: "Tähän sessioon on jo vastattu: käyttötiedot tallennetaan. Vastausta ei voi muuttaa.",
-    inForceNotStored: "Tähän sessioon on jo vastattu: käyttötietoja ei tallenneta. Vastausta ei voi muuttaa.",
+    inForceStored: "Tähän sessioon on jo vastattu: käyttötiedot tallennetaan, viestien tekstiä ei. Vastausta ei voi muuttaa.",
+    inForceStoredText: "Tähän sessioon on jo vastattu: tiedot ja viestien teksti tallennetaan. Vastausta ei voi muuttaa.",
+    inForceStoredUnknown: "Tähän sessioon on jo vastattu: tallennus on sallittu. Vastausta ei voi muuttaa.",
+    inForceNotStored: "Tähän sessioon on jo vastattu: tietoja ja viestejä ei tallenneta. Vastausta ei voi muuttaa.",
   },
   sessionNotFound: "Sessiota ei löytynyt.",
   done: "Valmis",
@@ -1558,6 +1580,7 @@ const fi: Dict = {
     "bpmn:CallActivity": "Aliprosessi",
     "bpmn:ExclusiveGateway": "Valinta",
     "bpmn:ParallelGateway": "Rinnakkaiset haarat",
+    "bpmn:InclusiveGateway": "Aktiivisten haarojen yhdistäminen",
     "bpmn:StartEvent": "Alku",
     "bpmn:EndEvent": "Loppu",
     "bpmn:IntermediateThrowEvent": "Välitapahtuma",
@@ -1831,6 +1854,7 @@ const fi: Dict = {
     empty: "Tiedosto on tyhjä.",
     storage: "Tiedostoa ei voitu tallentaa testiaineistoon.",
     unreadable: "Tiedostoa ei voitu lukea. Tarkista, että se on ehjä ja oikeaa tyyppiä.",
+    too_many: "Testiaineistossa on jo niin monta omaa tiedostoasi kuin siihen mahtuu. Poista ensin jokin niistä.",
     other: "Tiedostoa ei voitu lisätä testiaineistoon.",
   },
   pocRunInputKind: {
@@ -2198,7 +2222,7 @@ const fi: Dict = {
     unavailable: "Kirjautuminen ei ole nyt käytettävissä.",
     signup: "Rekisteröinti epäonnistui.",
     pending:
-      "Tunnuksellasi ei vielä ole pääsyä wizardiin. Vahvista sähköpostiosoitteesi ja odota, että GAIK-demon ylläpito hyväksyy tunnuksen.",
+      "Tunnuksellasi ei ole nyt pääsyä wizardiin. Pääsy avautuu, kun sähköpostiosoite on vahvistettu ja GAIK-demon ylläpito on hyväksynyt tunnuksen. Aiemmat sessiosi säilyvät.",
   },
   loginMessages: {
     "signed-up":
@@ -2408,7 +2432,8 @@ const en: Dict = {
   bpmnDecisionBranch: "Branch {n}",
   bpmnDecisionCondition: "Condition",
   bpmnDecisionTarget: "Leads to",
-  bpmnDecisionEnd: "Done",
+  bpmnDecisionEnd: "End case",
+  bpmnDecisionStopNote: "Ends the whole case immediately, including parallel work. No later report or delivery steps run.",
   bpmnDecisionEndReportDelivery: "Done: report and delivery",
   bpmnDecisionEndReport: "Done: report",
   bpmnDecisionEndDelivery: "Done: delivery",
@@ -2417,6 +2442,11 @@ const en: Dict = {
   bpmnDecisionEndNoteReport: "Done goes through the report. If handling ends without a result, add a rejection path.",
   bpmnDecisionEndNoteDelivery:
     "Done goes through the delivery. If handling ends without a result, add a rejection path.",
+  bpmnDecisionEndNoteSuccess: "Done completes the process successfully. To end without a result, add a rejection path.",
+  bpmnDecisionEndReportComplete: "The report is already complete at this point.",
+  bpmnDecisionEndReportConditional: "If this branch skips the report step, a report can be added at the end.",
+  bpmnDecisionEndDeliveryComplete: "The workflow’s own delivery steps have already run at this point.",
+  bpmnDecisionEndDeliveryConditional: "If this branch skips a delivery step, a delivery can be added at the end.",
   bpmnDecisionAddBranch: "Add a branch",
   bpmnDecisionRemoveBranch: "Remove branch {n}",
   bpmnDecisionSameTarget: "Every branch leads to the same place: pick another step for at least one.",
@@ -2590,14 +2620,16 @@ const en: Dict = {
   sessionLimit:
     "Your account has as many sessions in progress as it allows. Finish one (approve its last gate) or remove one you no longer need.",
   recordingChoice: {
-    title: "May this session's usage data be stored?",
-    body: "Usage data helps monitor and improve the wizard: durations, token counts, costs and step statuses. The text of your messages and the wizard's replies is not stored. The service's general metrics and error logs are collected for every session, without a session id. The answer cannot be changed later.",
+    title: "May this session's data and messages be stored?",
+    body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. The service's general metrics and error logs are collected for every session, without a session id. The answer cannot be changed later.",
     allow: "Store it",
     decline: "Do not store",
     failed: "The answer could not be saved. Try again.",
     waiting: "Answer the question above first",
-    inForceStored: "This session was already answered: its usage data is stored. The answer cannot be changed.",
-    inForceNotStored: "This session was already answered: its usage data is not stored. The answer cannot be changed.",
+    inForceStored: "This session was already answered: its usage data is stored, the text of messages is not. The answer cannot be changed.",
+    inForceStoredText: "This session was already answered: its data and the text of messages are stored. The answer cannot be changed.",
+    inForceStoredUnknown: "This session was already answered: storing is allowed. The answer cannot be changed.",
+    inForceNotStored: "This session was already answered: its data and messages are not stored. The answer cannot be changed.",
   },
   sessionNotFound: "Session not found.",
   done: "Done",
@@ -2651,6 +2683,7 @@ const en: Dict = {
     "bpmn:CallActivity": "Subprocess",
     "bpmn:ExclusiveGateway": "Decision",
     "bpmn:ParallelGateway": "Parallel branches",
+    "bpmn:InclusiveGateway": "Merge active branches",
     "bpmn:StartEvent": "Start",
     "bpmn:EndEvent": "End",
     "bpmn:IntermediateThrowEvent": "Intermediate event",
@@ -2923,6 +2956,7 @@ const en: Dict = {
     empty: "The file is empty.",
     storage: "The file could not be stored in the test data.",
     unreadable: "The file could not be read. Check that it is intact and of the right type.",
+    too_many: "The test data already holds as many of your files as it may. Remove one first.",
     other: "The file could not be added to the test data.",
   },
   pocRunInputKind: {
@@ -3289,7 +3323,7 @@ const en: Dict = {
     unavailable: "Signing in is not available right now.",
     signup: "Sign-up failed.",
     pending:
-      "Your account does not have access to the wizard yet. Confirm your email address and wait for the GAIK demo's administrators to approve the account.",
+      "Your account does not have access to the wizard now. Access opens once the email address is confirmed and the GAIK demo's administrators have approved the account. Any sessions you have are kept.",
   },
   loginMessages: {
     "signed-up":

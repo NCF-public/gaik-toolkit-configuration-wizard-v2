@@ -10,7 +10,7 @@ same configuration.
 |---|---|
 | `base/` | Workloads, Services, PVCs and NetworkPolicies, environment-neutral (no namespace, no secrets) |
 | `overlays/local/` | Local k3s: namespace, locally built images, local-only secrets, an OpenShift-like UID |
-| `overlays/rahti/` | Rahti: its own project, images built on Rahti, Routes for Grafana and MLflow (behind basic auth), secrets created on Rahti ([README](overlays/rahti/README.md)) |
+| `overlays/rahti/` | Rahti: its own project, images built on Rahti, Routes for Grafana and MLflow (behind basic auth), secrets created on Rahti |
 | `test.sh` | Deploys to k3s, checks the network policies, runs the stack tests through port-forwards |
 
 ## Run locally (k3s)
@@ -43,13 +43,34 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 - **Locked-down containers:** `runAsNonRoot`, no privilege escalation, all capabilities dropped,
   `RuntimeDefault` seccomp, and requests and limits on every container.
 - **Network policies:** ingress is denied unless allowed. Pods in the namespace talk to each other.
-  Other namespaces reach only the collector's OTLP ports (4317, 4318), and only when labelled
-  `gaik-aiops/producer=true`.
+  Other namespaces reach only the collector's OTLP ports (4317, 4318, and 4321, the wizard API's own
+  way in, which asks for its token on top), and only when labelled `gaik-aiops/producer=true`.
+  Port 4322, the toolkit's own way in, is left out on purpose: toolkit runs come from outside the
+  cluster, so on Rahti only the router reaches it (`overlays/rahti/otlp-toolkit.yaml`).
+- **A Secret for each token, made first:** the collector reads the wizard API's token from the Secret
+  `aiops-otlp-wizard-api` and the toolkit's from `aiops-otlp-toolkit`, and its pod does not start
+  while either is missing. Create a new one (`overlays/rahti/create-secrets.sh`) before applying a
+  collector that asks for it.
 - **No public endpoints in the base:** MLflow has no sign-in of its own and gets no Route there.
   Routes, TLS and the sign-in in front of MLflow belong in the environment overlay (`overlays/rahti`).
+- **MLflow without its server-side jobs:** `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`, in compose
+  too. With them on, `mlflow server` starts a job runner and seven queue consumers, about 200 MiB each,
+  for the judges and prompt optimisation that are started from its UI and for its periodic jobs
+  (online scoring with registered scorers, trace archival). The stack uses none of them:
+  sessions are scored by its own CronJob (`wp5-a1/session_scores`). Those actions in the UI now answer
+  with an error that names the setting. On Rahti those processes took the
+  container over its memory limit, and each restart left a job queue in the pod's 64 MiB `/dev/shm`,
+  which outlives the container, until it was full and the consumers failed in a loop (issue 461). A
+  stack deployed before this gets it with
+  `oc -n gaik-aiops set env deployment/mlflow MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`: the new pod
+  starts with an empty `/dev/shm`. Before turning the jobs on, size the memory limit for the eight processes
+  and give the job queue another home (`MLFLOW_SERVER_JOB_HUEY_REDIS_URL`): in `/dev/shm` every
+  container start in the same pod leaves one more queue behind, whatever the memory limit.
 
 ## Not yet covered
 
-- The collector's OTLP Route for producers in other projects (M2; designed in `overlays/rahti/README.md`)
+- The collector's OTLP Route for producers in other projects (M2)
 - OpenBao on Kubernetes; the pseudonymisation key comes from a Secret here
-- MLflow runs two workers within a 2 GiB limit; size it against real use before the hackathon
+- MLflow runs two workers within a 2 GiB limit. Without the job processes the rest add up to about
+  0.9 GiB at rest, going by their sizes on Rahti before the change; the container has not been read
+  after it, nor with many users at once

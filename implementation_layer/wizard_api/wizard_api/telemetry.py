@@ -3,8 +3,12 @@
 The API sends its spans over OTLP/HTTP to the collector named by the standard
 ``OTEL_EXPORTER_OTLP_ENDPOINT`` or ``OTEL_EXPORTER_OTLP_TRACES_ENDPOINT``
 (locally ``http://127.0.0.1:4318``) and nowhere else. Spans carry numbers,
-statuses and the session id only: never what the user or the agent wrote, and
-never who the user is (no e-mail address, no ``enduser.id``).
+statuses and the session id, and never who the user is (no e-mail address, no
+``enduser.id``). What the user wrote in a chat message and what the wizard
+answered is on a turn's spans only where the deployment switched it on and the
+session's user allowed storing under the notice that names the text
+(``text_recorded``); nothing else anyone wrote is recorded. A request's span also
+carries a fixed name of what the request did (``REQUEST_NAME``), chosen by its route.
 
 Without an endpoint ``setup()`` installs nothing and every span is a no-op, so
 tests and deployments that have not been pointed at a collector behave as before.
@@ -15,6 +19,7 @@ The ``gaik.*`` attribute names are a draft until the WP5 event schema v1.
 import asyncio
 import contextvars
 import functools
+import json
 import logging
 import os
 import re
@@ -23,10 +28,13 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
 from typing import Any
+from urllib.parse import parse_qsl, urlencode
 
 from fastapi import HTTPException
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
+
+from wizard_api.session_state import text_may_be_stored
 
 SERVICE_NAME = "wizard-v2-api"
 
@@ -70,10 +78,37 @@ def resource_attributes() -> dict[str, str]:
     return attributes
 
 
+#: The OTLP header variables. A header is how the collector knows the sender (a bearer
+#: token), so their values are the API's own, like the secrets ``config`` consumes.
+HEADER_ENV = (
+    "OTEL_EXPORTER_OTLP_HEADERS",
+    "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+    "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+)
+
+
 def setup() -> None:
-    """Export spans to the collector when an OTLP endpoint is set. Idempotent."""
+    """Export spans to the collector when an OTLP endpoint is set. Idempotent.
+
+    The exporters read their headers from the environment when they are built.
+    After that the header variables are taken out of ``os.environ``, set up or
+    not: the agent's subprocess inherits this process's environment where it has
+    no container of its own, and must not get the token the collector knows the
+    API by.
+    """
+    if _provider is not None:
+        return
+    try:
+        _setup()
+    finally:
+        for name in HEADER_ENV:
+            os.environ.pop(name, None)
+
+
+def _setup() -> None:
     global _provider
-    if _provider is not None or not enabled():
+    if not enabled():
         return
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
     from opentelemetry.sdk.resources import Resource
@@ -155,15 +190,31 @@ def session_in_path(path: str) -> tuple[str, str] | None:
     return session_id, path[: match.start(1)] + SESSION_ID_IN_PATH + path[match.end(1) :]
 
 
-class SessionPathMiddleware:
-    """Take the session id out of the request span's ``url.path``.
+def query_names_only(query_string: bytes | str) -> str:
+    """A query string with its values taken out: ``path=&user_id=``.
 
-    FastAPI puts the raw path on the request's span, and a session's id leads
-    to its owner's row in the wizard's database. The collector pseudonymises
-    ``gaik.session.id`` only, so the id must not leave the pod anywhere else:
-    the path keeps its shape, with ``{session_id}`` where the id was. The
-    recording guard is told which session the request names, so it still keeps
-    a session that is not stored in the pod (``Recording.name_in_path``).
+    A value can be a file's path or name (``/poc/file?path=``) or the owner's
+    pseudonym (``GET /sessions?user_id=``), and the privacy notice promises
+    neither."""
+    if isinstance(query_string, bytes):
+        query_string = query_string.decode("latin-1")
+    return urlencode([(name, "") for name, _ in parse_qsl(query_string, keep_blank_values=True)])
+
+
+class SessionPathMiddleware:
+    """Keep the session id, file names and query values out of the request span.
+
+    FastAPI puts the raw path and query on the request's span. A session's id
+    leads to its owner's row in the wizard's database, and the collector
+    pseudonymises ``gaik.session.id`` only, so the id must not leave the pod
+    anywhere else. Paths and queries also carry file names (``/poc/input/{filename}``,
+    ``?path=``), which the privacy notice does not promise to send.
+
+    So ``url.path`` becomes the matched route's template (``http.route``), and a
+    path that matched no route keeps its shape with ``{session_id}`` where the
+    id was. ``url.query`` keeps its parameter names only. The recording guard is
+    told which session the request names, so it still keeps a session that is
+    not stored in the pod (``Recording.name_in_path``).
 
     Outermost, so it also covers a request another middleware refuses.
     """
@@ -172,13 +223,38 @@ class SessionPathMiddleware:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http":
-            span = trace.get_current_span()
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        span = trace.get_current_span()
+        if span.is_recording():
             found = session_in_path(str(scope.get("path") or ""))
-            if found and span.is_recording():
+            if found:
                 session_id, without_id = found
                 recording.name_in_path(span, session_id)
                 span.set_attribute("url.path", without_id)
+            if scope.get("query_string"):
+                span.set_attribute("url.query", query_names_only(scope["query_string"]))
+
+            # The route is known once the request has been routed, and FastAPI
+            # ends the span when the response's last body is sent: set the path
+            # when the response starts.
+            def name_route() -> None:
+                route = getattr(scope.get("route"), "path_format", None)
+                if route and span.is_recording():
+                    span.set_attribute("url.path", str(route))
+
+            async def send_with_route(message: Any) -> None:
+                if message.get("type") == "http.response.start":
+                    name_route()
+                await send(message)
+
+            try:
+                await self.app(scope, receive, send_with_route)
+            except BaseException:
+                name_route()  # no response went out; the error middleware answers
+                raise
+            return
         await self.app(scope, receive, send)
 
 
@@ -609,6 +685,167 @@ def name_agent(model: str, effort: str | None, span: Span | None = None) -> None
     span.set_attributes({AGENT_MODEL: model, AGENT_REASONING: effort or DEFAULT_REASONING})
 
 
+#: What the user wrote and what the wizard answered in a chat turn, under MLflow's
+#: own names for a span's input and output: MLflow shows them as they are, and the
+#: root span's as the trace's request and response. The collector lets these two
+#: through from this service only; every ``gen_ai.*`` content attribute is still
+#: dropped there, the wizard's too.
+MESSAGE_TEXT = "mlflow.spanInputs"
+REPLY_TEXT = "mlflow.spanOutputs"
+#: The longest text recorded, in characters: the default limit of one chat message
+#: (``WIZARD_MAX_CHAT_MESSAGE_CHARS``), so a message is normally whole.
+TEXT_MAX_CHARS = 20_000
+#: Set when the recorded message, or the recorded reply, was cut at ``TEXT_MAX_CHARS``.
+MESSAGE_TRUNCATED = "gaik.content.message.truncated"
+REPLY_TRUNCATED = "gaik.content.reply.truncated"
+
+
+def text_recorded(aiops_recording: str, notice_version: int) -> bool:
+    """Whether a session's message and reply text go on its spans.
+
+    Only when the deployment switched it on (``config.trace_text_enabled``) and
+    the session's user allowed storing under a notice that names the text
+    (``session_state.text_may_be_stored``). A session that answered the earlier
+    notice was told its text is not stored, and stays without it.
+    """
+    from wizard_api import config
+
+    return config.trace_text_enabled() and text_may_be_stored(aiops_recording, notice_version)
+
+
+def _text_attributes(name: str, role: str, text: str, truncated: str) -> dict:
+    """``text`` as one chat message under ``name``, in the shape MLflow reads as
+    a conversation. Cut before it is encoded, so the JSON stays whole; a cut text
+    sets ``truncated``."""
+    kept = text[:TEXT_MAX_CHARS]
+    attributes: dict = {
+        name: json.dumps({"messages": [{"role": role, "content": kept}]}, ensure_ascii=False)
+    }
+    if len(kept) < len(text):
+        attributes[truncated] = True
+    return attributes
+
+
+def message_attributes(text: str) -> dict:
+    """The span attributes for what the user wrote in a turn."""
+    return _text_attributes(MESSAGE_TEXT, "user", text, MESSAGE_TRUNCATED)
+
+
+def reply_attributes(text: str) -> dict:
+    """The span attributes for what the wizard answered in a turn."""
+    return _text_attributes(REPLY_TEXT, "assistant", text, REPLY_TRUNCATED)
+
+
+def record_on_request(attributes: dict) -> None:
+    """Set ``attributes`` on the request's own span, which is where MLflow reads
+    a trace's request and response. A request that has already ended (a turn
+    outlives its request) is left as it was.
+
+    The request's own span or none: unlike ``request_span`` this does not fall
+    back to the span that is current, so text never lands on some other span
+    when it is called outside a request."""
+    span = _request_span.get()
+    if span is not None and span.is_recording():
+        span.set_attributes(attributes)
+
+
+#: A short fixed name for what a request did ("Test file uploaded"), on the
+#: request's own span. Only a chat turn has text, so MLflow's list of a session's
+#: requests shows every other one blank; the collector shows this name there
+#: instead. Never anything a person wrote: a value is one of ``REQUEST_NAMES`` or of
+#: the constants below, chosen by the request's method and route, or by which
+#: gate status it set.
+REQUEST_NAME = "gaik.request.name"
+#: The shape the collector accepts as a request's name, so the shape of every name
+#: here: letters, spaces and commas, at most 60 characters.
+REQUEST_NAME_SHAPE = re.compile(r"[A-Za-z][A-Za-z ,]{1,59}")
+#: A request that approves a gate is named for the approval it asks for, and
+#: renamed ``STEP_APPROVED`` once the approval has gone through: a refused one
+#: (Gate 3 without a successful run, 409) keeps the first name.
+STEP_APPROVAL_REQUESTED = "Step approval requested"
+STEP_APPROVED = "Step approved"
+STEP_STATUS_CHANGED = "Step status changed"
+#: A chat turn whose text is not recorded (``text_recorded``), so its row says why
+#: it has none.
+CHAT_WITHOUT_TEXT = "Chat message, text not stored"
+
+_SESSION = "/sessions/{session_id}"
+_CASE = _SESSION + "/cases/{case_id}"
+_RUN = _SESSION + "/runs/{run_id}"
+#: The name of each request that is made for one session, by method and route.
+#: ``tests/test_telemetry.py`` fails when a route under ``/sessions/{session_id}``
+#: has none.
+REQUEST_NAMES: dict[tuple[str, str], str] = {
+    ("GET", _SESSION): "Session opened",
+    ("PATCH", _SESSION): "Session details saved",
+    ("DELETE", _SESSION): "Session deleted",
+    ("POST", _SESSION + "/recording"): "Storing choice answered",
+    ("GET", _SESSION + "/export"): "Session export downloaded",
+    ("POST", _SESSION + "/gates/{gate}/reopen"): "Approved step reopened",
+    ("POST", _SESSION + "/messages"): "Messages added to the transcript",
+    ("POST", _SESSION + "/chat"): "Chat message",
+    ("POST", _SESSION + "/chat/stop"): "Reply stopped",
+    ("GET", _SESSION + "/chat/stream"): "Reply in progress joined",
+    ("POST", _SESSION + "/agent/end"): "Agent released",
+    ("POST", _SESSION + "/versions"): "Blueprint version saved",
+    ("PATCH", _SESSION + "/blueprint"): "Blueprint edited in the form",
+    ("POST", _SESSION + "/blueprint/operations"): "Blueprint edited",
+    ("POST", _SESSION + "/blueprint/undo"): "Blueprint edit undone",
+    ("GET", _SESSION + "/blueprint/full"): "Full blueprint opened",
+    ("PUT", _SESSION + "/blueprint/full"): "Full blueprint replaced",
+    ("GET", _SESSION + "/bpmn"): "Process diagram opened",
+    ("GET", _SESSION + "/bpmn/mapping"): "Process diagram mapping read",
+    ("POST", _SESSION + "/bpmn/sync"): "Process diagram saved",
+    ("PUT", _SESSION + "/bpmn/layout"): "Process diagram layout saved",
+    ("POST", _SESSION + "/poc/generate"): "Package generated",
+    ("GET", _SESSION + "/poc"): "Package downloaded",
+    ("GET", _SESSION + "/poc/deployable"): "Deployable package downloaded",
+    ("GET", _SESSION + "/poc/files"): "Package files listed",
+    ("GET", _SESSION + "/poc/file"): "Package file opened",
+    ("PUT", _SESSION + "/poc/file"): "Package file edited",
+    ("GET", _SESSION + "/solution/file"): "Solution file opened",
+    ("POST", _SESSION + "/poc/input"): "Test file uploaded",
+    ("GET", _SESSION + "/poc/input"): "Test files listed",
+    ("POST", _SESSION + "/poc/input/sample"): "Sample test file created",
+    ("DELETE", _SESSION + "/poc/input/{filename}"): "Test file removed",
+    ("POST", _SESSION + "/poc/check"): "Package check started",
+    ("POST", _SESSION + "/runs"): "Test run started",
+    ("GET", _RUN): "Test run status read",
+    ("GET", _RUN + "/stream"): "Test run followed live",
+    ("GET", _RUN + "/output"): "Test run output read",
+    ("GET", _RUN + "/files/{name}"): "Test run file downloaded",
+    ("POST", _RUN + "/feedback"): "Feedback on a test run given",
+    ("GET", _SESSION + "/refinements"): "Refinements listed",
+    ("GET", _SESSION + "/cases/model"): "Case form read",
+    ("GET", _SESSION + "/cases"): "Cases listed",
+    ("POST", _SESSION + "/cases"): "Case created",
+    ("GET", _CASE): "Case opened",
+    ("DELETE", _CASE): "Case removed",
+    ("POST", _CASE + "/inputs"): "Case file uploaded",
+    ("POST", _CASE + "/inputs/from-poc"): "Test file copied into a case",
+    ("GET", _CASE + "/inputs/{filename}"): "Case file opened",
+    ("DELETE", _CASE + "/inputs/{filename}"): "Case file removed",
+    ("POST", _CASE + "/submit"): "Case sent for processing",
+    ("POST", _CASE + "/step"): "Case input step completed",
+    ("POST", _CASE + "/review"): "Case reviewed",
+}
+
+
+def name_request(method: str, route: str | None) -> None:
+    """Put the name of what this request does on its own span, by its method and
+    route template. A request with no name in ``REQUEST_NAMES`` gets none."""
+    label = REQUEST_NAMES.get((method.upper(), route or ""))
+    if label is not None:
+        record_on_request({REQUEST_NAME: label})
+
+
+def gate_request_name(changes: dict[str, tuple[str, str]]) -> str:
+    """The name of a request that sets gate statuses (gate -> (before, after)),
+    before it is known whether an approval among them goes through."""
+    approves = any(after == "approved" for _, after in changes.values())
+    return STEP_APPROVAL_REQUESTED if approves else STEP_STATUS_CHANGED
+
+
 def gate_attributes(session_id: Any, changes: dict[str, tuple[str, str]]) -> dict:
     """What a ``wizard.gate`` span says of ``changes`` (gate -> (status before, after))."""
     return {
@@ -694,13 +931,19 @@ def sandbox_start_span(kind: str):
 def query_cost(agent: dict, result: Any) -> float | None:
     """What this one query cost, in USD.
 
-    The SDK's ``total_cost_usd`` is a running total for the agent's client, not
-    the price of the last query: each query's cost is the difference from the
-    previous total, which is kept on the agent. A new client starts from zero.
+    The SDK's ``total_cost_usd`` is a running total, not the price of the last
+    query: each query's cost is the difference from the previous total, which is
+    kept on the agent. A new conversation starts from zero. A resumed one goes on
+    from what it had cost before (``resumed_cost_usd``), which was charged then, so
+    it is taken off: ``cost_total_usd`` is what this agent has spent since it was
+    started, as its budget is counted too.
     """
     total = getattr(result, "total_cost_usd", None)
     if total is None:
         return None
+    if total < agent.get("resumed_cost_usd", 0.0):
+        agent["resumed_cost_usd"] = 0.0  # it did not go on from there after all
+    total -= agent.get("resumed_cost_usd", 0.0)
     before = agent.get("cost_total_usd", 0.0)
     agent["cost_total_usd"] = total
     return total - before if total >= before else total

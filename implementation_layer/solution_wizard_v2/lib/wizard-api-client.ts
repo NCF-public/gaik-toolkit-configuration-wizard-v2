@@ -1,4 +1,5 @@
 import { TRACE_HEADER, getIncomingTraceId, getTraceId } from "@/lib/request-context";
+import { withoutStartLines } from "@/lib/chat-background";
 
 const DEFAULT_API_URL = "http://localhost:8100";
 
@@ -117,6 +118,11 @@ export async function openAgentChatStream(
   locale?: string,
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  // A session's first message starts with the app's own lines (lib/chat-background.ts).
+  // `written` names the user's words without them: what wizard_api records as the
+  // message where the user allowed storing its text. Named here, on the server, and
+  // only when the message has such lines.
+  const written = withoutStartLines(message);
   return fetch(`${base}/sessions/${encodeURIComponent(id)}/chat`, {
     method: "POST",
     headers: {
@@ -125,7 +131,11 @@ export async function openAgentChatStream(
       ...(await outgoingHeaders()),
     },
     // `locale` pins the agent's reply language to the UI locale (fi/en).
-    body: JSON.stringify(locale ? { message, locale } : { message }),
+    body: JSON.stringify({
+      message,
+      ...(locale ? { locale } : {}),
+      ...(written && written !== message ? { written } : {}),
+    }),
     cache: "no-store",
   });
 }
@@ -158,15 +168,20 @@ export async function stopAgentChat(id: string): Promise<Response> {
 }
 
 /**
- * Gives the session's recording answer, which wizard_api takes once. Raw
- * Response: the caller tells "already answered" (409) from a failure.
+ * Gives the session's recording answer, which wizard_api takes once, with the
+ * version of the wording it was given to. Raw Response: the caller tells
+ * "already answered" (409) from a failure.
  */
-export async function apiAnswerRecording(id: string, answer: SessionRecording): Promise<Response> {
+export async function apiAnswerRecording(
+  id: string,
+  answer: SessionRecording,
+  notice: number,
+): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   return fetch(`${base}/sessions/${encodeURIComponent(id)}/recording`, {
     method: "POST",
     headers: { ...(await outgoingHeaders()), "Content-Type": "application/json" },
-    body: JSON.stringify({ aiops_recording: answer }),
+    body: JSON.stringify({ aiops_recording: answer, notice_version: notice }),
     cache: "no-store",
   });
 }
@@ -504,6 +519,19 @@ export async function apiGetPocFiles(id: string): Promise<ApiPocFiles> {
 export async function apiGetPocFile(id: string, path: string): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   return fetch(`${base}/sessions/${encodeURIComponent(id)}/poc/file?path=${encodeURIComponent(path)}`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
+/**
+ * One file the deployable package carries beside poc/ (`docs/user_guide.md`,
+ * `AI-GENERATED.json`), read only, for the PoC tab's viewer. `path` is the
+ * file's name in the package. Raw Response, as for a package file.
+ */
+export async function apiGetSolutionFile(id: string, path: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/solution/file?path=${encodeURIComponent(path)}`, {
     headers: await outgoingHeaders(),
     cache: "no-store",
   });
