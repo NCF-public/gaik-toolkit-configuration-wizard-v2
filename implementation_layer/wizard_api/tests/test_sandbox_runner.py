@@ -1634,7 +1634,96 @@ def test_a_relay_log_that_cannot_be_read_gives_no_notes():
     assert _runner(core=core).relay_notes("run-1") == []
 
 
-def test_the_api_logs_what_the_relay_said_and_survives_a_runner_without_one(caplog):
+@pytest.fixture
+def nothing_noted(monkeypatch):
+    monkeypatch.setattr(sandbox_runner, "_RELAY_NOTED", {})
+
+
+def test_what_the_relay_said_is_logged_once_however_often_the_run_is_read(nothing_noted, caplog):
+    """A run is read at the end of its stream, for the agent, and when its Job is removed."""
+    runner = _runner(core=RelayCore("span relay: no token, spans are dropped"))
+
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            runner.log_relay_notes("run-1")
+        runner.log_relay_notes("run-2")
+
+    assert caplog.text.count("run run-1: span relay: no token, spans are dropped") == 1
+    assert caplog.text.count("run run-2: span relay: no token, spans are dropped") == 1
+
+
+def test_a_relay_that_cannot_be_read_never_stops_the_caller(nothing_noted, caplog):
+    runner = _runner(core=RelayCore(error=RuntimeError("gone")))
+    unconfigured = SandboxRunner(namespace=None, image=None)
+
+    with caplog.at_level("WARNING"):
+        runner.log_relay_notes("run-1")
+        unconfigured.log_relay_notes("run-2")
+
+    assert "span relay" not in caplog.text
+
+
+def test_only_the_newest_runs_are_remembered_as_noted(nothing_noted, monkeypatch):
+    monkeypatch.setattr(sandbox_runner, "_RELAY_NOTED_MAX", 3)
+    runner = _runner(core=RelayCore())
+
+    for number in range(5):
+        runner.log_relay_notes(f"run-{number}")
+
+    assert list(sandbox_runner._RELAY_NOTED) == ["run-2", "run-3", "run-4"]
+
+
+class _Ordered:
+    """A cluster that keeps the order in which a relay's log was read and Jobs were deleted."""
+
+    def __init__(self, jobs=()):
+        self.events: list[str] = []
+        self.core = RelayCore("span relay: not delivered: the stack answered 401")
+        self.batch = FakeBatch(existing=list(jobs))
+        read, delete = self.core.read_namespaced_pod_log, self.batch.delete_namespaced_job
+        self.core.read_namespaced_pod_log = lambda **k: self.events.append("log") or read(**k)
+        self.batch.delete_namespaced_job = lambda **k: (
+            self.events.append("delete " + k["name"]) or delete(**k)
+        )
+
+
+def test_removing_a_run_copies_what_its_relay_said_first(nothing_noted, caplog):
+    """The relay's own log goes with the pod, and the pod goes with the Job."""
+    cluster = _Ordered()
+
+    with caplog.at_level("WARNING"):
+        _runner(batch=cluster.batch, core=cluster.core).delete_run("run-1")
+
+    assert cluster.events == ["log", f"delete {job_name('run-1')}"]
+    assert "run run-1: span relay: not delivered: the stack answered 401" in caplog.text
+
+
+def test_removing_a_sessions_runs_copies_what_each_relay_said_first(nothing_noted, caplog):
+    labels = {
+        sandbox_runner.APP_LABEL: sandbox_runner.APP_NAME,
+        sandbox_runner.INSTANCE_LABEL: sandbox_runner.instance_name(),
+        sandbox_runner.SESSION_LABEL: SESSION,
+    }
+    jobs = [
+        SimpleNamespace(metadata=SimpleNamespace(name=job_name(run), labels=labels))
+        for run in ("run-1", "run-2")
+    ]
+    cluster = _Ordered(jobs)
+
+    with caplog.at_level("WARNING"):
+        _runner(batch=cluster.batch, core=cluster.core).delete_session_runs(SESSION)
+
+    assert cluster.events == [
+        "log",
+        f"delete {job_name('run-1')}",
+        "log",
+        f"delete {job_name('run-2')}",
+    ]
+    for run in ("run-1", "run-2"):
+        assert f"run {run}: span relay: not delivered: the stack answered 401" in caplog.text
+
+
+def test_the_api_logs_what_the_relay_said_and_survives_a_runner_without_one(nothing_noted, caplog):
     from wizard_api.routers.sessions import _note_relay
 
     with caplog.at_level("WARNING"):
