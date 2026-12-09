@@ -108,8 +108,11 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > ended) leaves no line.
 >
 > The relay is an init container that restarts (a sidecar), which needs
-> Kubernetes 1.29 or later; on an older cluster the api leaves it out and the run
-> starts unmonitored, with a line in the api's log. It asks for 50m CPU and 48Mi
+> Kubernetes 1.29 or later with sidecar containers on. The api reads the
+> cluster's version and asks the cluster, with a dry run that makes nothing,
+> whether it keeps the relay's restart setting; on a cluster that does not, it
+> leaves the relay out and the run starts unmonitored, with a line in the api's
+> log. It asks for 50m CPU and 48Mi
 > (limits 250m and 96Mi) beside each monitored run, which counts against the
 > project's quota and fits its limit range (at least 50m of CPU, a limit of at
 > most eight times the request). The
