@@ -1313,6 +1313,8 @@ def test_the_relay_is_a_sidecar_of_the_runs_pod_with_the_sandboxs_limits(toolkit
     assert relay["restartPolicy"] == "Always"
     assert relay["image"] == _run_container(manifest)["image"] == IMAGE
     assert relay["command"][:2] == ["python", "-c"]
+    # Python looks for modules where it starts: not among a run's files.
+    assert relay["workingDir"] == "/"
     # Kubernetes would fill in a $(NAME) in the command from the environment.
     assert "$(" not in relay["command"][2]
     assert relay["securityContext"] == {
