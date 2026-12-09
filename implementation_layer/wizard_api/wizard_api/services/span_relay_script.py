@@ -12,6 +12,9 @@ is refused, unreachable or has no token then never shows in the user's run log
 and never holds the run longer than the relay's own timeout; what went wrong is
 in the relay's own log, which the operator reads.
 
+The relay stops the moment it is told to (SIGTERM), so the pod ends with the
+run and not a grace period later.
+
 It lives here as text because the pod runs it with ``python -c`` in the runner
 image, like the preflight: nothing is baked into that image for it.
 """
@@ -24,6 +27,7 @@ RELAY_PATH = "/v1/traces"
 RELAY_SCRIPT = r"""
 import http.server
 import os
+import signal
 import urllib.error
 import urllib.request
 
@@ -84,6 +88,14 @@ class Relay(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def stop(*_):
+    # The first process of a container ignores a stop signal it has no handler
+    # for, and the pod would then wait out its whole grace period (30 s) after
+    # the run ended: longer than the api waits for a finished run to settle.
+    os._exit(0)
+
+
+signal.signal(signal.SIGTERM, stop)
 if not TOKEN:
     say("no token, spans are dropped")
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Relay).serve_forever()
