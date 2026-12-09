@@ -70,6 +70,9 @@ class _Stack:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
+            # A redirect that is followed arrives as a GET: it is kept like a POST.
+            do_GET = do_POST
+
             def log_message(self, *args):
                 pass
 
@@ -208,15 +211,18 @@ def test_an_unreachable_stack_never_reaches_the_run(relay):
     assert TOKEN not in log
 
 
-def test_the_token_does_not_follow_a_redirect(stack, relay):
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_the_token_does_not_follow_a_redirect(stack, relay, status):
+    """301 to 303 are the ones Python follows after a POST unless told not to."""
     elsewhere = stack()
-    target = stack(307, location=elsewhere.url + RELAY_PATH)
+    target = stack(status, location=elsewhere.url + RELAY_PATH)
     sender = relay(target.url + RELAY_PATH)
 
     assert sender.post() == 200
 
     assert len(target.received) == 1
     assert elsewhere.received == []
+    assert f"not delivered: the stack answered {status}" in sender.close()
 
 
 def test_only_the_traces_path_is_taken(stack, relay):
