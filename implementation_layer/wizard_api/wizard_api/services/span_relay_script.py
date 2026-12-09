@@ -34,7 +34,8 @@ passed on (the relay's labels are in it) and by its spans. The count is kept in
 a small directory of the relay's own (``SPAN_RELAY_STATE``, a volume no other
 container mounts): a relay that ended while it read a request, and was started
 again by the pod, goes on from the count it had. A count that cannot be kept or
-read back passes nothing on.
+read back passes nothing on. The relay's own lines are kept there too, and a
+relay started again says them once more: the pod keeps only its newest log.
 
 The relay stops the moment it is told to (SIGTERM), so the pod ends with the
 run and not a grace period later.
@@ -51,6 +52,7 @@ RELAY_PATH = "/v1/traces"
 RELAY_SCRIPT = r"""
 import http.server
 import os
+import re
 import signal
 import socket
 import threading
@@ -124,8 +126,43 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
-def say(message):
+# The lines said in this run so far, by this relay and by those before it.
+KEPT = []
+# A line of the relay's own: fixed words, a status code or an exception's name.
+OWN_WORDS = re.compile(r"^[A-Za-z0-9 ,:.'-]{1,108}$")
+
+
+def say(message, kept=True):
     print("span relay: " + message, flush=True)
+    if kept:
+        remember(message)
+
+
+def remember(message):
+    # Kept beside the count. The pod keeps the log of its newest relay only, so
+    # a relay that is started again says the lines of those before it once more.
+    if not STATE or message in KEPT or len(KEPT) >= 20:
+        return
+    KEPT.append(message)
+    try:
+        path = os.path.join(STATE, "said")
+        with open(path + ".new", "w") as out:
+            out.write("\n".join(KEPT))
+        os.replace(path + ".new", path)
+    except Exception:
+        pass
+
+
+def say_again():
+    try:
+        with open(os.path.join(STATE, "said")) as kept:
+            lines = kept.read().split("\n")[:20]
+    except Exception:
+        return
+    for line in lines:
+        if OWN_WORDS.match(line) and line not in KEPT:
+            KEPT.append(line)
+            print("span relay: " + line, flush=True)
 
 
 SAID = set()
@@ -186,7 +223,9 @@ def recall():
         if min(requests, size, spans) < 0 or reached not in (0, 1):
             raise ValueError(path)
         PASSED.update(requests=requests, bytes=size, spans=spans, full=bool(reached))
-        say("started again, this run's count goes on")
+        say_again()
+        # Not kept: every relay that is started again says it for itself.
+        say("started again, this run's count goes on", False)
     except Exception:
         lost()
 
@@ -378,11 +417,12 @@ def stop(*_):
 
 
 signal.signal(signal.SIGTERM, stop)
+# Before anything is said: what the relays before this one said is read first.
+recall()
 if not TOKEN:
     say("no token, spans are dropped")
 if ExportTraceServiceRequest is None:
     say("this image cannot read a trace request, spans are dropped")
-recall()
 
 
 class Server(http.server.ThreadingHTTPServer):
