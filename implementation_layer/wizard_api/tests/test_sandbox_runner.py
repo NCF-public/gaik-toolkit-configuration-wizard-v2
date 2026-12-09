@@ -42,6 +42,32 @@ SESSION = "0b5b7b2b-a9ce-4896-b224-8d73614a9bb7"
 # ---------------------------------------------------------------------------
 
 
+def test_a_run_id_holds_nothing_of_the_sessions_id():
+    """The id is stored in the monitoring stack, which knows the session by a pseudonym only."""
+    letters = SESSION.replace("-", "")
+    ids = [new_run_id(SESSION) for _ in range(50)]
+
+    for rid in ids:
+        tail = rid.split("-", 1)[1]
+        assert tail != letters[-8:]
+        assert tail not in letters
+    assert len(set(ids)) == 50  # two runs of one session in the same second get two names
+
+
+def test_a_monitored_run_sends_the_stack_no_piece_of_the_sessions_id(toolkit_way_in):
+    batch = FakeBatch()
+
+    _runner(batch=batch).create_run(SESSION, monitored=True, blueprint_version="2")
+
+    manifest = batch.created[0]["body"]
+    sent = (
+        _run_env(manifest)["OTEL_RESOURCE_ATTRIBUTES"]["value"]
+        + {e["name"]: e for e in _relay(manifest)["env"]}["SPAN_RELAY_LABELS"]["value"]
+    )
+    assert SESSION not in sent
+    assert SESSION.replace("-", "")[-8:] not in sent
+
+
 def test_the_run_id_is_a_legal_job_name_component():
     rid = new_run_id(SESSION, now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
 
