@@ -78,9 +78,11 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_SECRET=<secret name>
 > ```
 >
-> Unset, runs send nothing. Monitoring never stops a run: with the address or the
-> Secret's name mistyped the run starts and sends nothing, and the api's log says
-> which (`starts unmonitored`).
+> Unset, runs send nothing. The address is an `https://` host on port 443, the
+> only port the sandbox's network policy lets a run's pod out on. Monitoring
+> never stops a run: with the address or the Secret's name mistyped, or the
+> address on another port, the run starts and sends nothing, and the api's log
+> says which (`starts unmonitored`).
 >
 > The run's code never holds the token. A monitored run's pod gets a second
 > container, `span-relay`, which holds the token, listens on the pod's loopback
