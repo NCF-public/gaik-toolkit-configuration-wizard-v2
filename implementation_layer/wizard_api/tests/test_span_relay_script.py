@@ -708,6 +708,81 @@ def test_a_sender_that_stops_in_the_middle_of_a_request_does_not_hold_the_relay(
         stalled.close()
 
 
+def _trickle(connection: socket.socket, seconds: float) -> threading.Thread:
+    """Send a byte every 0.2 s for ``seconds``: never so far apart that one read times out."""
+
+    def send() -> None:
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            try:
+                connection.sendall(b"x")
+            except OSError:
+                return
+            time.sleep(0.2)
+
+    thread = threading.Thread(target=send, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_a_sender_that_trickles_a_body_does_not_hold_the_relay(stack, relay):
+    """Each of its bytes comes in time; the whole body does not."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_PATIENCE="1")
+    slow = socket.create_connection(("127.0.0.1", sender.port), timeout=5)
+    try:
+        slow.sendall(f"POST {RELAY_PATH} HTTP/1.1\r\nContent-Length: 1000\r\n\r\n".encode())
+        trickling = _trickle(slow, 8)
+        time.sleep(0.3)
+        started = time.monotonic()
+
+        assert sender.post() == 200
+
+        assert time.monotonic() - started < 4
+        assert len(target.received) == 1
+    finally:
+        slow.close()
+        trickling.join(timeout=5)
+
+
+def test_a_sender_that_trickles_its_headers_is_let_go_of(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_PATIENCE="1")
+    slow = socket.create_connection(("127.0.0.1", sender.port), timeout=5)
+    try:
+        slow.sendall(f"POST {RELAY_PATH} HTTP/1.1\r\nX-Slow: ".encode())
+        trickling = _trickle(slow, 8)
+        started = time.monotonic()
+        slow.settimeout(6)
+        try:
+            closed = slow.recv(1) == b""
+        except ConnectionError:
+            closed = True
+
+        assert closed
+        assert time.monotonic() - started < 4
+    finally:
+        slow.close()
+        trickling.join(timeout=5)
+    assert target.received == []
+
+
+def test_a_request_that_waited_its_turn_still_has_its_whole_time(stack, relay):
+    """The clock for a body starts when the relay turns to it, not while it waits in line."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_PATIENCE="1")
+    slow = socket.create_connection(("127.0.0.1", sender.port), timeout=5)
+    try:
+        slow.sendall(f"POST {RELAY_PATH} HTTP/1.1\r\nContent-Length: 1000\r\n\r\n".encode())
+        time.sleep(0.2)
+
+        assert [sender.post() for _ in range(2)] == [200, 200]
+    finally:
+        slow.close()
+
+    assert len(target.received) == 2
+
+
 def test_the_relay_stops_at_once_when_told_to(stack, relay):
     """Its own handler ends it (exit 0): a container's first process ignores the default one."""
     sender = relay(stack().url + RELAY_PATH)
