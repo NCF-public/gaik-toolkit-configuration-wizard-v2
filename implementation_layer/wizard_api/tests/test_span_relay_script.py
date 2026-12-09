@@ -42,6 +42,24 @@ def _resources(body: bytes) -> list[dict[str, str]]:
     ]
 
 
+def _spans(count: int) -> bytes:
+    """One trace request with ``count`` spans under one resource."""
+    request = ExportTraceServiceRequest()
+    scope = request.resource_spans.add().scope_spans.add()
+    for _ in range(count):
+        scope.spans.add(name="gaik.llm_call")
+    return request.SerializeToString()
+
+
+def _span_count(received: list[dict]) -> int:
+    total = 0
+    for one in received:
+        request = ExportTraceServiceRequest()
+        request.ParseFromString(one["body"])
+        total += sum(len(s.spans) for g in request.resource_spans for s in g.scope_spans)
+    return total
+
+
 SPANS = _request()
 
 
@@ -354,6 +372,36 @@ def test_a_run_passes_on_only_so_many_bytes(stack, relay):
 
     assert len(limited.received) == 2
     assert "this run's limit is reached" in sender.close()
+
+
+def test_a_run_passes_on_only_so_many_spans(stack, relay):
+    """Counted over all of a run's requests, however the spans are spread over them."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_SPANS="10")
+
+    assert [sender.post(body=_spans(4)) for _ in range(4)] == [200] * 4
+
+    assert _span_count(target.received) == 8
+    assert sender.close().count("this run's limit is reached") == 1
+
+
+def test_one_request_with_more_spans_than_a_run_may_send_is_dropped_whole(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_MAX_SPANS="10")
+
+    assert sender.post(body=_spans(11)) == 200
+    assert sender.post(body=_spans(10)) == 200
+
+    assert [_span_count([one]) for one in target.received] == [10]
+
+
+def test_a_run_may_send_two_thousand_spans_unless_told_otherwise(stack, relay):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+
+    assert [sender.post(body=_spans(500)) for _ in range(5)] == [200] * 5
+
+    assert _span_count(target.received) == 2000
 
 
 def test_requests_sent_side_by_side_do_not_pass_the_limit_together(stack, relay):
