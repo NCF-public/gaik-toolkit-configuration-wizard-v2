@@ -375,6 +375,64 @@ def test_requests_sent_side_by_side_do_not_pass_the_limit_together(stack, relay)
     assert len(target.received) == 5
 
 
+def _closed_unread(connection: socket.socket) -> bool:
+    """Whether the relay closed this connection without waiting for a request."""
+    connection.settimeout(3)
+    try:
+        return connection.recv(1) == b""
+    except ConnectionError:
+        return True
+    except TimeoutError:
+        return False
+
+
+def test_more_connections_at_once_than_the_relay_serves_are_closed_unread(stack, relay):
+    """Connections the run's code opens and leaves idle cost the relay no thread each."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH)
+    idle = [socket.create_connection(("127.0.0.1", sender.port), timeout=5) for _ in range(8)]
+    try:
+        time.sleep(0.3)
+        extra = [socket.create_connection(("127.0.0.1", sender.port), timeout=5) for _ in range(5)]
+        try:
+            assert all(_closed_unread(one) for one in extra)
+        finally:
+            for one in extra:
+                one.close()
+    finally:
+        for one in idle:
+            one.close()
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not target.received:
+        try:
+            sender.post()
+        except OSError:
+            time.sleep(0.1)
+    assert len(target.received) == 1
+
+
+def test_a_sender_that_stops_in_the_middle_of_a_request_does_not_hold_the_relay(stack, relay):
+    """The relay takes one request at a time: one that never ends is let go of."""
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_PATIENCE="0.5")
+    stalled = socket.create_connection(("127.0.0.1", sender.port), timeout=5)
+    try:
+        stalled.sendall(
+            f"POST {RELAY_PATH} HTTP/1.1\r\nContent-Length: 1000\r\n\r\nhalf".encode()
+        )
+        time.sleep(0.2)
+        started = time.monotonic()
+
+        assert sender.post() == 200
+
+        assert time.monotonic() - started < 5
+        assert len(target.received) == 1
+        assert _closed_unread(stalled)
+    finally:
+        stalled.close()
+
+
 def test_the_relay_stops_at_once_when_told_to(stack, relay):
     """Its own handler ends it (exit 0): a container's first process ignores the default one."""
     sender = relay(stack().url + RELAY_PATH)
