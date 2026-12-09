@@ -1119,12 +1119,37 @@ def test_the_address_runs_send_to_is_read_without_its_trailing_slash(monkeypatch
         "https://otlp.example.org,OTEL_X=y",
         "https://otlp.example.org\nOTEL_X=y",
         "otlp.example.org",
+        "https://otlp.example.org:4318",  # the pod's network policy lets out 443 only
+        "https://otlp.example.org:8443/",
+        "https://otlp.example.org:4430",
+        "https://otlp.example.org:",
     ],
 )
 def test_an_address_that_is_not_a_plain_https_host_is_refused(monkeypatch, value):
     monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", value)
     with pytest.raises(SandboxNotConfiguredError, match="WIZARD_POC_OTLP_ENDPOINT"):
         sandbox_runner.poc_otlp_endpoint()
+
+
+@pytest.mark.parametrize("value", ["https://otlp.example.org:443", "https://otlp.example.org:443/"])
+def test_an_address_that_names_port_443_is_taken(monkeypatch, value):
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", value)
+    assert sandbox_runner.poc_otlp_endpoint() == "https://otlp.example.org:443"
+
+
+def test_the_only_port_an_address_may_name_is_one_the_network_policy_lets_out():
+    """The check and the policy are two files: this holds them together."""
+    path = sandbox_runner.resolve_manifest().parent / "networkpolicy-sandbox.yaml"
+    policy = yaml.safe_load(path.read_text(encoding="utf-8"))
+    public = [
+        port["port"]
+        for rule in policy["spec"]["egress"]
+        if any("ipBlock" in to for to in rule.get("to") or [])
+        for port in rule["ports"]
+        if port["protocol"] == "TCP"
+    ]
+
+    assert public == [443]
 
 
 def test_the_token_comes_from_the_toolkit_secret_unless_another_is_named(monkeypatch):
@@ -1360,6 +1385,7 @@ def test_no_run_sends_anything_while_no_way_in_is_set(monkeypatch):
     [
         ("WIZARD_POC_OTLP_ENDPOINT", "http://otlp-toolkit.example.org"),
         ("WIZARD_POC_OTLP_ENDPOINT", "https://otlp.example.org/v1/traces"),
+        ("WIZARD_POC_OTLP_ENDPOINT", "https://otlp.example.org:4318"),
         ("WIZARD_POC_OTLP_SECRET", "Not_A_Secret"),
     ],
 )
