@@ -229,6 +229,11 @@ POC_SERVICE_NAME = "wizard-poc-run"
 #: The second container of a monitored run's pod: it holds the toolkit's token
 #: and passes the run's spans on (``span_relay_script``).
 RELAY_CONTAINER = "span-relay"
+#: The relay's own volume and where it mounts it: the count of what the run has
+#: passed on is kept there, so a relay the pod starts again goes on from it. No
+#: other container of the pod mounts it.
+RELAY_STATE_VOLUME = "span-relay-state"
+RELAY_STATE_PATH = "/relay-state"
 #: The Kubernetes from which an init container may restart, which is what keeps
 #: the relay running beside the run. An older cluster drops that setting without
 #: an error and runs the relay as an ordinary init container: it never ends, and
@@ -453,6 +458,10 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
     the environment and the version, so a run is found by them in MLflow. The
     run container gets them for gaik, and the relay gets them too and sets them
     itself on every span it passes on, so the run's code cannot change them.
+
+    The relay also gets a volume of its own (``RELAY_STATE_VOLUME``), where it
+    keeps the count of what the run has passed on: the pod starts a relay that
+    ended again, and the run's limit must not start from nothing with it.
     """
     from wizard_api.services.span_relay_script import RELAY_PATH, RELAY_PORT, RELAY_SCRIPT
 
@@ -500,6 +509,7 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
             },
             {"name": "SPAN_RELAY_TARGET", "value": endpoint + RELAY_PATH},
             {"name": "SPAN_RELAY_PORT", "value": str(RELAY_PORT)},
+            {"name": "SPAN_RELAY_STATE", "value": RELAY_STATE_PATH},
             # The relay puts these on every span it passes on, over whatever the
             # run's own code set: the run cannot file its spans as another run's.
             {
@@ -507,6 +517,7 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
                 "value": ",".join([f"service.name={POC_SERVICE_NAME}", *attributes]),
             },
         ],
+        "volumeMounts": [{"name": RELAY_STATE_VOLUME, "mountPath": RELAY_STATE_PATH}],
         "securityContext": {
             "allowPrivilegeEscalation": False,
             "readOnlyRootFilesystem": True,
@@ -522,6 +533,15 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
     }
     others = [c for c in spec.get("initContainers") or [] if c.get("name") != RELAY_CONTAINER]
     spec["initContainers"] = [*others, relay]
+    # In memory and a few bytes: three numbers, gone with the pod like the rest.
+    volumes = [v for v in spec.get("volumes") or [] if v.get("name") != RELAY_STATE_VOLUME]
+    state = {"name": RELAY_STATE_VOLUME, "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}}
+    spec["volumes"] = [*volumes, state]
+    # Whatever the manifest had: no other container reaches the relay's count.
+    for container in [*others, *(spec.get("containers") or [])]:
+        mounts = container.get("volumeMounts")
+        if mounts:
+            container["volumeMounts"] = [m for m in mounts if m.get("name") != RELAY_STATE_VOLUME]
 
 
 def _use_runner_secret(manifest: dict[str, Any], secret: str) -> None:
