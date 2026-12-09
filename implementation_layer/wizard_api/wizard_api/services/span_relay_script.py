@@ -232,6 +232,10 @@ def labelled(body):
         request.ParseFromString(body)
         if len(request.resource_spans) > MAX_RESOURCES:
             return "a request of too many resources"
+        # Only what the relay can read is passed on. A field it does not know
+        # would otherwise go through as it came, uncounted: the stack may know
+        # a field, and the spans in it, that this image's classes do not.
+        request.DiscardUnknownFields()
         spans = 0
         for group in request.resource_spans:
             spans += sum(len(scope.spans) for scope in group.scope_spans)
