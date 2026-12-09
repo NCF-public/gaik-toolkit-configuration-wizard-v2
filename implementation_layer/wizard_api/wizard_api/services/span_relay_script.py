@@ -18,8 +18,8 @@ runner image has OpenTelemetry's own message classes, with ``gaik[otel]``) and
 replaces what the run's code put under those names. A request it cannot read,
 or a compressed one, is dropped.
 
-One run passes on a limited number of requests, bytes and spans; past them the
-relay drops the rest and says so once. The run's code can post to the relay as often
+One run passes on a limited number of requests, bytes and spans; from the first
+request that does not fit, the relay drops everything more and says so once. The run's code can post to the relay as often
 as it likes, and the stack's way in limits only the size of one request.
 
 The count is one run's, not one process's. A request is counted before it is
@@ -123,7 +123,10 @@ def keep():
     try:
         path = os.path.join(STATE, "passed")
         with open(path + ".new", "w") as out:
-            out.write("%d %d %d" % (PASSED["requests"], PASSED["bytes"], PASSED["spans"]))
+            out.write(
+                "%d %d %d %d"
+                % (PASSED["requests"], PASSED["bytes"], PASSED["spans"], PASSED["full"])
+            )
         os.replace(path + ".new", path)
         return True
     except Exception:
@@ -139,9 +142,12 @@ def lost():
 
 
 def full():
+    # Once reached, the limit stays reached: nothing more of this run is passed
+    # on, also by a relay started again, so the line below says what happens.
     if not PASSED["full"]:
         PASSED["full"] = True
         say("this run's limit is reached, the rest of its spans are dropped")
+        keep() or lost()
     return False
 
 
@@ -154,10 +160,10 @@ def recall():
         if not os.path.exists(path):
             return keep() or lost()
         with open(path) as kept:
-            requests, size, spans = (int(one) for one in kept.read().split())
-        if min(requests, size, spans) < 0:
+            requests, size, spans, reached = (int(one) for one in kept.read().split())
+        if min(requests, size, spans) < 0 or reached not in (0, 1):
             raise ValueError(path)
-        PASSED.update(requests=requests, bytes=size, spans=spans)
+        PASSED.update(requests=requests, bytes=size, spans=spans, full=bool(reached))
         say("started again, this run's count goes on")
     except Exception:
         lost()
@@ -168,7 +174,7 @@ def take(size):
     # is then in the count of the relay started after it. Under the lock, so
     # requests sent side by side cannot pass the limit together.
     with LOCK:
-        if PASSED["lost"]:
+        if PASSED["lost"] or PASSED["full"]:
             return False
         if (
             PASSED["requests"] >= MAX_REQUESTS
