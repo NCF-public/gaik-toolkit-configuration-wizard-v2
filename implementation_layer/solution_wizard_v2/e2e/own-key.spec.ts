@@ -1,0 +1,122 @@
+import { test, expect, type Page } from "@playwright/test";
+import { loginAsDev, openAccountMenu, signOutDev } from "./helpers/auth";
+import { resetMockSessions } from "./helpers/mock";
+import { hydrated } from "./helpers/session";
+
+/**
+ * The user's own Anthropic API key, from the account menu. In the mock store
+ * these runs use, a key of the right form is taken without asking Anthropic
+ * (lib/own-key-check.ts), so the keys here are made up.
+ */
+
+// Saving is a server action: on a busy dev server it takes a few seconds.
+const AFTER_ACTION = { timeout: 20_000 };
+const KEY = "sk-ant-api03-e2e-made-up-key-0000000000000000wxyz";
+
+const dialog = (page: Page) => page.getByTestId("own-key-dialog");
+const inUse = (page: Page) => page.locator('[data-testid="own-key-in-use"]:visible');
+
+async function openDialog(page: Page) {
+  const menu = await openAccountMenu(page);
+  await menu.getByTestId("own-key-open").click();
+  await expect(dialog(page)).toBeVisible();
+}
+
+async function saveKey(page: Page, key: string) {
+  await dialog(page).getByTestId("own-key-input").fill(key);
+  await dialog(page).getByRole("button", { name: "Tallenna" }).click();
+}
+
+test.beforeEach(async ({ request }) => {
+  await resetMockSessions(request);
+});
+
+test.describe("the own Anthropic API key", () => {
+  test("is set, shown by its end only, and removed from the account menu", async ({ page }) => {
+    await loginAsDev(page);
+    await hydrated(page);
+    await expect(inUse(page)).toHaveCount(0);
+
+    await openDialog(page);
+    await expect(dialog(page).getByRole("heading", { name: "Oma Anthropic API -avain" })).toBeVisible();
+    // Nothing typed, nothing to save; the field has the cursor.
+    await expect(dialog(page).getByRole("button", { name: "Tallenna" })).toBeDisabled();
+    await expect(dialog(page).getByTestId("own-key-input")).toBeFocused();
+    await expect(dialog(page).getByTestId("own-key-input")).toHaveAttribute("type", "password");
+
+    // A key of the wrong form is refused, and stays in the field to be corrected.
+    await saveKey(page, "sk-proj-not-an-anthropic-key-0000000000");
+    await expect(dialog(page).getByRole("alert")).toContainText("Tämä ei ole Anthropic API -avain", AFTER_ACTION);
+    await expect(dialog(page).getByTestId("own-key-input")).toHaveValue("sk-proj-not-an-anthropic-key-0000000000");
+
+    await saveKey(page, KEY);
+    await expect(dialog(page)).toBeHidden(AFTER_ACTION);
+    // The account row says the key is in use, and the focus is back on it.
+    await expect(inUse(page)).toHaveCount(1, AFTER_ACTION);
+    const account = page.locator('[data-testid="account-menu"]:visible');
+    await expect(account).toHaveAccessibleName(/Oma Anthropic API -avain käytössä/);
+    await expect(account).toBeFocused();
+    // The page holds the key's end, never the key.
+    expect(await page.content()).not.toContain(KEY);
+    const menu = await openAccountMenu(page);
+    await expect(menu.getByTestId("own-key-open")).toContainText("••••wxyz");
+
+    await menu.getByTestId("own-key-open").click();
+    await expect(dialog(page).getByTestId("own-key-current")).toContainText("••••wxyz");
+    await expect(dialog(page).getByText("Uusi avain")).toBeVisible();
+    await dialog(page).getByRole("button", { name: "Poista avain" }).click();
+    await expect(dialog(page)).toBeHidden(AFTER_ACTION);
+    await expect(inUse(page)).toHaveCount(0, AFTER_ACTION);
+  });
+
+  test("lasts over a reload and leaves with the sign-in", async ({ page }) => {
+    await loginAsDev(page);
+    await hydrated(page);
+    await openDialog(page);
+    await saveKey(page, KEY);
+    await expect(dialog(page)).toBeHidden(AFTER_ACTION);
+
+    await page.reload();
+    await expect(inUse(page)).toHaveCount(1);
+    const cookie = (await page.context().cookies()).find((c) => c.name === "wizard_anthropic_key");
+    expect(cookie?.httpOnly).toBe(true);
+    expect(cookie?.value).not.toContain("sk-ant");
+
+    await signOutDev(page);
+    expect((await page.context().cookies()).some((c) => c.name === "wizard_anthropic_key")).toBe(false);
+    await loginAsDev(page);
+    await expect(inUse(page)).toHaveCount(0);
+  });
+
+  test("Esc closes the dialog and keeps nothing", async ({ page }) => {
+    await loginAsDev(page);
+    await hydrated(page);
+    await openDialog(page);
+    await dialog(page).getByTestId("own-key-input").fill(KEY);
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toBeHidden();
+    await expect(page.locator('[data-testid="account-menu"]:visible')).toBeFocused();
+    await page.reload();
+    await expect(inUse(page)).toHaveCount(0);
+  });
+});
+
+test.describe("the own Anthropic API key on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("opens over the drawer, inside the window, and the drawer stays", async ({ page }) => {
+    await loginAsDev(page);
+    await hydrated(page);
+    await page.getByTestId("sidebar-open").click();
+    await openDialog(page);
+    const box = (await dialog(page).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    expect(box.y + box.height).toBeLessThanOrEqual(844);
+
+    await saveKey(page, KEY);
+    await expect(dialog(page)).toBeHidden(AFTER_ACTION);
+    await expect(page.getByTestId("sidebar")).toBeVisible();
+    await expect(inUse(page)).toHaveCount(1, AFTER_ACTION);
+  });
+});

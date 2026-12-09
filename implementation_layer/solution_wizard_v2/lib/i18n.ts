@@ -1118,6 +1118,26 @@ export type Dict = {
     usageSession: string;
     usageUser: string;
     usageDeployment: string;
+    /** Anthropic refused the user's own API key mid-turn (error frame own_key_refused). */
+    ownKeyRefused: string;
+  };
+  /** The user's own Anthropic API key, set in the account menu (components/own-key-dialog.tsx). */
+  ownKey: {
+    menu: string;
+    /** Beside the account row while a key is in use. */
+    inUse: string;
+    title: string;
+    body: string;
+    /** "{tail}": the key's last four characters. */
+    current: string;
+    label: string;
+    replaceLabel: string;
+    getKey: string;
+    save: string;
+    checking: string;
+    remove: string;
+    cancel: string;
+    errors: Record<"format" | "refused" | "unreachable" | "signedOut", string>;
   };
 
   phases: string[];
@@ -2191,9 +2211,33 @@ const fi: Dict = {
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
     usageSession:
-      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa.",
-    usageUser: "Tunnuksesi käyttöraja on täynnä. Pyydä uusi tunnus ylläpitäjältä.",
-    usageDeployment: "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
+      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai tässä omalla Anthropic API -avaimella (tilivalikko).",
+    usageUser:
+      "Tunnuksesi käyttöraja on täynnä. Jatka omalla Anthropic API -avaimella (tilivalikko) tai pyydä uusi tunnus ylläpitäjältä.",
+    usageDeployment:
+      "Wizardin tämän kuun käyttöraja on täynnä. Jatka omalla Anthropic API -avaimella (tilivalikko) tai ota yhteys ylläpitäjään.",
+    ownKeyRefused:
+      "Anthropic ei hyväksynyt API-avaintasi: se voi olla poistettu, saldo loppu tai mallin käyttö estetty. Vaihda tai poista avain tilivalikosta.",
+  },
+  ownKey: {
+    menu: "Oma API-avain",
+    inUse: "Oma Anthropic API -avain käytössä",
+    title: "Oma Anthropic API -avain",
+    body: "Agentti käyttää avaintasi, ja Anthropic laskuttaa viestit tililtäsi. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
+    current: "Käytössä avain, joka päättyy {tail}",
+    label: "API-avain",
+    replaceLabel: "Uusi avain",
+    getKey: "Luo avain Claude Consolessa",
+    save: "Tallenna",
+    checking: "Tarkistetaan…",
+    remove: "Poista avain",
+    cancel: "Peruuta",
+    errors: {
+      format: "Tämä ei ole Anthropic API -avain. Avain alkaa sk-ant-.",
+      refused: "Anthropic ei hyväksynyt avainta. Tarkista, että se on voimassa.",
+      unreachable: "Anthropiciin ei saatu yhteyttä. Yritä hetken päästä uudelleen.",
+      signedOut: "Istunto on päättynyt. Kirjaudu uudelleen sisään.",
+    },
   },
 
   phases: [
@@ -3292,9 +3336,33 @@ const en: Dict = {
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
     usageSession:
-      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session.",
-    usageUser: "Your account has reached its usage limit. Ask the administrator for a new account.",
-    usageDeployment: "The wizard has reached its usage limit for this month. Contact the administrator.",
+      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or here with your own Anthropic API key (account menu).",
+    usageUser:
+      "Your account has reached its usage limit. Continue with your own Anthropic API key (account menu) or ask the administrator for a new account.",
+    usageDeployment:
+      "The wizard has reached its usage limit for this month. Continue with your own Anthropic API key (account menu) or contact the administrator.",
+    ownKeyRefused:
+      "Anthropic did not accept your API key: it may be revoked, out of credit or without access to the model. Change or remove it in the account menu.",
+  },
+  ownKey: {
+    menu: "Own API key",
+    inUse: "Your own Anthropic API key is in use",
+    title: "Your own Anthropic API key",
+    body: "The agent uses your key, and Anthropic bills the messages to your account. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
+    current: "In use: the key ending in {tail}",
+    label: "API key",
+    replaceLabel: "New key",
+    getKey: "Create a key in the Claude Console",
+    save: "Save",
+    checking: "Checking…",
+    remove: "Remove key",
+    cancel: "Cancel",
+    errors: {
+      format: "This is not an Anthropic API key. A key starts with sk-ant-.",
+      refused: "Anthropic did not accept the key. Check that it is still active.",
+      unreachable: "Anthropic could not be reached. Try again in a moment.",
+      signedOut: "Your session has ended. Sign in again.",
+    },
   },
 
   phases: [

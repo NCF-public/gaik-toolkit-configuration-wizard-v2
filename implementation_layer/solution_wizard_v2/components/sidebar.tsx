@@ -6,6 +6,7 @@ import { useParams, usePathname } from "next/navigation";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AccountMenu } from "@/components/account-menu";
 import { DeleteSessionDialog } from "@/components/delete-session-dialog";
+import { OwnKeyDialog, type OwnKeyLabels } from "@/components/own-key-dialog";
 import { Icon } from "@/components/icons";
 import {
   SidebarSessions,
@@ -27,6 +28,7 @@ export type SidebarLabels = {
   privacy: string;
   help: string;
   demos: string;
+  ownKey: OwnKeyLabels;
   sessions: SessionListLabels;
 };
 
@@ -46,6 +48,7 @@ export function Sidebar({
   defaultCollapsed,
   loadFailed,
   demoUrl,
+  ownKeyTail,
   localeSwitcher,
   signOut,
 }: {
@@ -58,6 +61,8 @@ export function Sidebar({
   loadFailed: boolean;
   /** The GAIK demos the account menu links back to; null leaves the link out. */
   demoUrl: string | null;
+  /** The last characters of the user's own Anthropic key in use; null when none is. */
+  ownKeyTail: string | null;
   localeSwitcher: ReactNode;
   signOut: ReactNode;
 }) {
@@ -184,6 +189,23 @@ export function Sidebar({
     privacy: labels.privacy,
     help: labels.help,
     demos: labels.demos,
+    ownKey: labels.ownKey.menu,
+    ownKeyInUse: labels.ownKey.inUse,
+  };
+  // --- The own Anthropic API key, asked from the account menu.
+  // The dialog is drawn over the drawer too, which stays open behind it. Its
+  // menu item went with the menu, so the account's own button takes the focus
+  // back when the dialog closes.
+  const [askingKey, setAskingKey] = useState(false);
+  const keyAnswered = () => {
+    setAskingKey(false);
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const shown = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="account-menu"]'),
+      ).find((button) => button.getClientRects().length > 0);
+      shown?.focus();
+    });
   };
 
   return (
@@ -305,6 +327,8 @@ export function Sidebar({
               variant="row"
               labels={accountLabels}
               demoUrl={demoUrl}
+              ownKeyTail={ownKeyTail}
+              onOwnKey={() => setAskingKey(true)}
               localeSwitcher={localeSwitcher}
               signOut={signOut}
             />
@@ -349,6 +373,8 @@ export function Sidebar({
               variant="rail"
               labels={accountLabels}
               demoUrl={demoUrl}
+              ownKeyTail={ownKeyTail}
+              onOwnKey={() => setAskingKey(true)}
               localeSwitcher={localeSwitcher}
               signOut={signOut}
             />
@@ -365,6 +391,13 @@ export function Sidebar({
           labels={labels.sessions.remove}
           // Cancel and Esc: the browser puts the focus back on the row's button.
           onClose={() => setDeleting(null)}
+        />
+      )}
+      {askingKey && (
+        <OwnKeyDialog
+          tail={ownKeyTail}
+          labels={labels.ownKey}
+          onClose={keyAnswered}
         />
       )}
     </>

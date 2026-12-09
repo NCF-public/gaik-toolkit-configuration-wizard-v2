@@ -12,6 +12,7 @@ import {
   wizardAgentChatEnabled,
 } from "@/lib/wizard-api-client";
 import { withLogging } from "@/lib/with-logging";
+import { readOwnKey } from "@/lib/own-key";
 import { chatMessageTooLong } from "@/lib/chat-limits";
 import { STOPPED_NOTE, withStoppedNote } from "@/lib/chat-stopped";
 import { beginMockReply, endMockReply, mockReplyPace } from "@/lib/mock-sessions";
@@ -76,7 +77,8 @@ export const POST = withLogging("chat.post", async (
   if (wizardAgentChatEnabled()) {
     const json = { "Content-Type": "application/json" };
     try {
-      const upstream = await openAgentChatStream(id, userMessage, locale);
+      const ownKey = await readOwnKey(owned.user.email);
+      const upstream = await openAgentChatStream(id, userMessage, locale, ownKey);
       if (upstream.ok && upstream.body) {
         return new Response(upstream.body, { headers: SSE_HEADERS });
       }

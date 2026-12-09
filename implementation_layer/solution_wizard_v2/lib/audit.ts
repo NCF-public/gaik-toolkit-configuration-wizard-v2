@@ -37,7 +37,9 @@ export type AuditEvent =
   | "case.input.delete"
   | "case.submit"
   | "case.step"
-  | "case.review";
+  | "case.review"
+  | "ownkey.save"
+  | "ownkey.remove";
 
 export type AuditFields = {
   /**

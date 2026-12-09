@@ -396,6 +396,29 @@ not the provider's bill, which keeps its own cap as the hard limit.
 - The values are read when a message or a session comes in, so a changed variable
   applies once the process has it (a restart, on Kubernetes and Azure).
 
+**Own Anthropic API key.** A user can run the agent on their own Anthropic
+account: the web app's account menu takes the key, checks it with Anthropic
+(`GET /v1/models`) and keeps it sealed in an HttpOnly cookie of that browser
+(`solution_wizard_v2/lib/own-key.ts`), and its chat route sends it with each
+message in `X-Wizard-Anthropic-Key` (`own_key.py`). A malformed key is refused
+with `400 own_key_invalid`, without the value. On such a message:
+
+- The agent's environment drops the deployment's provider settings (Foundry,
+  Bedrock, Vertex, base URLs and their model mappings) and sets
+  `ANTHROPIC_API_KEY`, so the CLI calls the Anthropic API with the user's key.
+  The model stays `ANTHROPIC_MODEL`.
+- The usage caps neither refuse nor charge the message, and the agent gets no
+  cap budget (`WIZARD_AGENT_MAX_BUDGET_USD` still applies). The agent, rate and
+  metered-call limits apply as before, and the PoC test runs and
+  `generate_schema.py` still call the deployment's own provider.
+- An idle agent started on another key, or on none, is ended and resumed from
+  its transcript on this one; a busy one finishes its reply first.
+- When Anthropic refuses the key mid-reply (revoked, out of credit, no access to
+  the model), the error frame carries `"code": "own_key_refused"` and the chat
+  says so; the turn is not retried on the deployment's key. The log names only
+  the kind of refusal, never the key, and the `wizard.turn` span marks the turn
+  with `gaik.own_key`.
+
 **Fallback model.** With `WIZARD_AGENT_FALLBACK_MODEL` set to a model other than
 the agent's own (see Model below), the SDK's `fallback_model` lets the CLI
 switch to it when the agent's model is not found, not permitted, overloaded or

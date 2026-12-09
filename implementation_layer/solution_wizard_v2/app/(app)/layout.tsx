@@ -11,6 +11,7 @@ import type { SessionRow } from "@/components/sidebar-sessions";
 import { getCurrentUser } from "@/lib/current-user";
 import { gaikDemoUrl } from "@/lib/gaik-demo";
 import { getI18n } from "@/lib/i18n";
+import { ownKeyTail, readOwnKey } from "@/lib/own-key";
 import { logger } from "@/lib/logger";
 import { sessionRows } from "@/lib/session-rows";
 import { SIDEBAR_COOKIE } from "@/lib/shell";
@@ -36,6 +37,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     logger.error({ err }, "session.list failed");
   }
   const collapsed = (await cookies()).get(SIDEBAR_COOKIE)?.value === "collapsed";
+  // The page gets only the end of the user's own Anthropic key, never the key.
+  const ownKey = await readOwnKey(user.email);
   // Whose Blueprint form drafts this browser keeps (lib/unsent-blueprint): a pseudonym, not the address.
   const draftsOwner = actorId(user.email);
 
@@ -49,6 +52,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         defaultCollapsed={collapsed}
         loadFailed={loadFailed}
         demoUrl={gaikDemoUrl()}
+        ownKeyTail={ownKey ? ownKeyTail(ownKey) : null}
         localeSwitcher={<LocaleSwitcher locale={locale} variant="menu" label={t.languageLabel} />}
         signOut={
           <form action={signOut}>
@@ -68,6 +72,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           privacy: t.privacyLink,
           help: t.helpLink,
           demos: t.gaikDemosLink,
+          ownKey: t.ownKey,
           sessions: {
             nav: t.sessionsNav,
             days: {

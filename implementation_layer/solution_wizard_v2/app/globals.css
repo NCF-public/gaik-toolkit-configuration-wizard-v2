@@ -1149,9 +1149,18 @@ form [data-testid="chat-ai-notice"] {
     transform: translateY(4px);
   }
 }
+/* A dialog the account menu opens (the own API key): in as the diagram's is. */
+.modal-dialog[open] {
+  animation: chat-dialog-in 180ms ease-out;
+}
+.modal-dialog::backdrop {
+  animation: chat-backdrop-in 180ms ease-out;
+}
 @media (prefers-reduced-motion: reduce) {
   .chat-diagram-dialog[open],
   .chat-diagram-dialog::backdrop,
+  .modal-dialog[open],
+  .modal-dialog::backdrop,
   .chat-chip-in {
     animation: none;
   }

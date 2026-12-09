@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { Icon } from "@/components/icons";
+import { AnthropicMark, Icon } from "@/components/icons";
 import { ACCOUNT_MENU_ITEM } from "@/components/menu-item";
 import { MENU_ITEMS, nextMenuIndex } from "@/lib/menu-keys";
 
@@ -12,6 +12,9 @@ export type AccountMenuLabels = {
   privacy: string;
   help: string;
   demos: string;
+  /** The own Anthropic API key's menu item, and what the row says while one is in use. */
+  ownKey: string;
+  ownKeyInUse: string;
 };
 
 const GAP = 4;
@@ -36,6 +39,8 @@ export function AccountMenu({
   variant,
   labels,
   demoUrl,
+  ownKeyTail,
+  onOwnKey,
   localeSwitcher,
   signOut,
 }: {
@@ -45,6 +50,10 @@ export function AccountMenu({
   labels: AccountMenuLabels;
   /** The GAIK demos; null leaves the link out. */
   demoUrl: string | null;
+  /** The last characters of the user's own Anthropic key in use; null when none is. */
+  ownKeyTail: string | null;
+  /** Opens the own key's dialog, which the sidebar renders outside the menu. */
+  onOwnKey: () => void;
   localeSwitcher: ReactNode;
   signOut: ReactNode;
 }) {
@@ -105,7 +114,11 @@ export function AccountMenu({
   };
 
   const initial = email.trim().charAt(0).toUpperCase() || "?";
-  const name = `${labels.account}: ${email}`;
+  const name = `${labels.account}: ${email}${ownKeyTail ? ` (${labels.ownKeyInUse})` : ""}`;
+  const openOwnKey = () => {
+    menu.current?.hidePopover();
+    onOwnKey();
+  };
 
   return (
     <>
@@ -129,6 +142,12 @@ export function AccountMenu({
           <span data-testid="user-email" className="min-w-0 flex-1 truncate text-[13px] text-text">
             {email}
           </span>
+          {/* The messages run on the user's own Anthropic account. */}
+          {ownKeyTail && (
+            <span data-testid="own-key-in-use" title={labels.ownKeyInUse} className="text-text-muted">
+              <AnthropicMark size={12} />
+            </span>
+          )}
           {/* The menu opens upward. */}
           <Icon name="chevronDown" size={14} className="rotate-180 text-text-muted" />
         </button>
@@ -141,9 +160,17 @@ export function AccountMenu({
           aria-label={name}
           title={email}
           onKeyDown={openByArrow}
-          className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-soft text-[11px] font-semibold text-brand-text transition-transform duration-150 active:scale-95"
+          className="relative flex h-7 w-7 items-center justify-center rounded-full bg-brand-soft text-[11px] font-semibold text-brand-text transition-transform duration-150 active:scale-95"
         >
           {initial}
+          {ownKeyTail && (
+            <span
+              data-testid="own-key-in-use"
+              className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-surface text-text-strong ring-1 ring-border"
+            >
+              <AnthropicMark size={8} />
+            </span>
+          )}
         </button>
       )}
       <div
@@ -162,6 +189,18 @@ export function AccountMenu({
           </p>
         )}
         {localeSwitcher}
+        <button
+          type="button"
+          data-testid="own-key-open"
+          onClick={openOwnKey}
+          className={ACCOUNT_MENU_ITEM}
+        >
+          <AnthropicMark size={14} />
+          <span className="flex-1">{labels.ownKey}</span>
+          {ownKeyTail && (
+            <span className="text-xs tabular-nums text-text-muted">••••{ownKeyTail}</span>
+          )}
+        </button>
         <div role="separator" className="mx-1 my-1 h-px bg-border" />
         <Link href="/help" data-testid="help-link" className={ACCOUNT_MENU_ITEM}>
           <Icon name="info" size={14} />

@@ -2,6 +2,8 @@ import { TRACE_HEADER, getIncomingTraceId, getTraceId } from "@/lib/request-cont
 import { withoutStartLines } from "@/lib/chat-background";
 
 const DEFAULT_API_URL = "http://localhost:8100";
+/** Carries the user's own Anthropic API key to the chat route (wizard_api/own_key.py). */
+const OWN_KEY_HEADER = "X-Wizard-Anthropic-Key";
 
 /**
  * traceId for the outgoing wizard_api call (S3-10): prefer the
@@ -116,6 +118,7 @@ export async function openAgentChatStream(
   id: string,
   message: string,
   locale?: string,
+  ownKey?: string | null,
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   // A session's first message starts with the app's own lines (lib/chat-background.ts).
@@ -129,6 +132,8 @@ export async function openAgentChatStream(
       "Content-Type": "application/json",
       Accept: "text/event-stream",
       ...(await outgoingHeaders()),
+      // The user's own Anthropic API key (lib/own-key.ts): the agent runs on it.
+      ...(ownKey ? { [OWN_KEY_HEADER]: ownKey } : {}),
     },
     // `locale` pins the agent's reply language to the UI locale (fi/en).
     body: JSON.stringify({

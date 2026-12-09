@@ -9,6 +9,7 @@ import { devAuthActive, hasWizardAccess } from "@/lib/supabase-auth";
 import { audit } from "@/lib/audit";
 import { DEV_SESSION_MAX_AGE_S, signDevSession, verifyDevSession } from "@/lib/dev-session";
 import { getIncomingTraceId } from "@/lib/request-context";
+import { OWN_KEY_COOKIE } from "@/lib/own-key";
 import { accountKey, addressKey, clientAddress, devLoginCounter } from "@/lib/login-throttle";
 import {
   ACCESS_TOKEN_HEADER,
@@ -124,6 +125,8 @@ export async function login(formData: FormData) {
 
 export async function signOut() {
   const traceId = await getIncomingTraceId();
+  // The user's own Anthropic key (lib/own-key.ts) does not outlast the sign-in.
+  (await cookies()).delete(OWN_KEY_COOKIE);
   if (proxyAuthEnabled()) {
     const user = await verifyAccessToken((await headers()).get(ACCESS_TOKEN_HEADER));
     if (user) audit("auth.logout", { actor: user.email, outcome: "success", traceId, mode: "proxy" });

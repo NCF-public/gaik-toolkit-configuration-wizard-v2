@@ -37,6 +37,7 @@ from wizard_api.errors import (
     public_run_message,
     stream_error,
 )
+from wizard_api.own_key import own_key
 from wizard_api.owner_id import is_owner_id
 from wizard_api.ownership import (
     requesting_user,
@@ -1692,11 +1693,16 @@ async def chat(
     payload: ChatRequest,
     request: Request,
     requester: str | None = Depends(requesting_user),
+    key: str | None = Depends(own_key),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Send a user message to the live V1 wizard agent and stream its reply as
     SSE (UI chat contract). On turn end the exchange is persisted to the
     session's ``metadata["messages"]`` so a reload shows the full transcript.
+
+    A message with the user's own Anthropic API key (``X-Wizard-Anthropic-Key``,
+    ``wizard_api.own_key``) is answered on that key, and the usage caps neither
+    refuse it nor count its cost: they bound what this deployment pays.
 
     The turn runs as its own task (``agent_service.Turn``), not inside this
     response: a page that reloads or closes mid-reply does not stop it, and
@@ -1717,9 +1723,13 @@ async def chat(
     try:
         # A reached usage cap refuses the message before an agent is woken,
         # and an agent started for it gets what the caps have left as its budget,
-        # held against the user's cap until the reply is charged.
-        caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
-        reservation = usage_caps.reserve(owner, caps)
+        # held against the user's cap until the reply is charged. On the user's
+        # own key nothing is held: WIZARD_AGENT_MAX_BUDGET_USD alone bounds the agent.
+        if key:
+            reservation = usage_caps.Reservation(owner, 0.0, None)
+        else:
+            caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
+            reservation = usage_caps.reserve(owner, caps)
     except usage_caps.UsageCapError as exc:
         raise _usage_cap(exc) from exc
     except usage_caps.UsageReservedError as exc:
@@ -1751,6 +1761,7 @@ async def chat(
                 transcript=metadata.get("messages"),
                 user_id=owner,
                 budget_usd=budget,
+                own_key=key,
             )
         except agent_service.AgentUserLimitError as exc:
             raise _agent_busy(exc) from exc
@@ -1856,6 +1867,8 @@ async def chat(
                 f"{key}={value}" for key, value in sorted(session.gate_statuses.items())
             ),
             telemetry.BLUEPRINT_VERSION: session.active_version,
+            # On the user's own Anthropic account: the turn's cost is not this deployment's.
+            "gaik.own_key": bool(key),
         }
         # What the user wrote and the reply are recorded too, only where the
         # deployment switched it on and this session's user allowed storing under
@@ -1912,6 +1925,7 @@ async def chat(
                 and not replied
                 and agent_service.frame_is_error(frame)
                 and not agent_service.frame_is_turn_limit(frame)
+                and not agent_service.frame_is_own_key_refusal(frame)
             ):
                 # The resumed CLI session was not there after all (its file is
                 # gone): drop the id, start again from the stored transcript,
@@ -1927,6 +1941,7 @@ async def chat(
                         transcript=metadata.get("messages") or [],
                         user_id=owner,
                         budget_usd=budget,
+                        own_key=key,
                     )
                 except agent_service.AgentUserLimitError as exc:
                     yield agent_service.sse(stream_error("agent_busy", str(exc)))
@@ -2106,7 +2121,8 @@ async def chat(
         Its own, so a turn that failed half-way through a write of its database
         session still has its spend counted. Returns the caps to tell the user of.
         """
-        if not turn_cost:
+        if not turn_cost or key:
+            # Nothing spent, or spent on the user's own Anthropic account.
             return []
         usage = open_db()
         try:

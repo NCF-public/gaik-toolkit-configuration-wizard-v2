@@ -18,6 +18,7 @@ export type ChatErrorLabels = {
   usageSession: string;
   usageUser: string;
   usageDeployment: string;
+  ownKeyRefused: string;
 };
 
 /**
