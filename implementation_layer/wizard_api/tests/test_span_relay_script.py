@@ -151,6 +151,12 @@ class _Relay:
         output, _ = self.process.communicate(timeout=10)
         return output
 
+    def kill(self) -> str:
+        """Ended as the kernel ends a container that ran out of memory: no chance to tidy up."""
+        self.process.kill()
+        output, _ = self.process.communicate(timeout=10)
+        return output
+
 
 @pytest.fixture
 def stack():
@@ -401,6 +407,103 @@ def test_a_run_may_send_two_thousand_spans_unless_told_otherwise(stack, relay):
     assert [sender.post(body=_spans(500)) for _ in range(5)] == [200] * 5
 
     assert _span_count(target.received) == 2000
+
+
+def test_a_relay_started_again_goes_on_from_the_runs_count(stack, relay, tmp_path):
+    """The pod starts a relay that ended again; the limit is the run's, not one process's."""
+    target = stack()
+    settings = {"SPAN_RELAY_STATE": str(tmp_path), "SPAN_RELAY_MAX_REQUESTS": "3"}
+    first = relay(target.url + RELAY_PATH, **settings)
+    assert [first.post() for _ in range(2)] == [200, 200]
+    first.kill()
+
+    second = relay(target.url + RELAY_PATH, **settings)
+    assert [second.post() for _ in range(4)] == [200] * 4
+
+    assert len(target.received) == 3
+    said = second.close()
+    assert "started again, this run's count goes on" in said
+    assert said.count("this run's limit is reached") == 1
+
+
+def test_the_spans_a_run_passed_on_are_kept_over_a_restart_too(stack, relay, tmp_path):
+    target = stack()
+    settings = {"SPAN_RELAY_STATE": str(tmp_path), "SPAN_RELAY_MAX_SPANS": "10"}
+    first = relay(target.url + RELAY_PATH, **settings)
+    assert first.post(body=_spans(8)) == 200
+    first.kill()
+
+    second = relay(target.url + RELAY_PATH, **settings)
+    assert second.post(body=_spans(3)) == 200
+    assert second.post(body=_spans(2)) == 200
+
+    assert _span_count(target.received) == 10
+
+
+def test_a_request_is_counted_before_the_relay_reads_it(stack, relay, tmp_path):
+    """A relay that ends while it reads a request has that request in the count it kept."""
+    target = stack()
+    settings = {"SPAN_RELAY_STATE": str(tmp_path), "SPAN_RELAY_MAX_REQUESTS": "1"}
+    first = relay(target.url + RELAY_PATH, **settings)
+    unfinished = socket.create_connection(("127.0.0.1", first.port), timeout=5)
+    try:
+        unfinished.sendall(f"POST {RELAY_PATH} HTTP/1.1\r\nContent-Length: 1000\r\n\r\n".encode())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (tmp_path / "passed").read_text().startswith(
+            "1 "
+        ):
+            time.sleep(0.05)
+        first.kill()
+    finally:
+        unfinished.close()
+
+    second = relay(target.url + RELAY_PATH, **settings)
+    assert second.post() == 200
+
+    assert target.received == []
+    assert "this run's limit is reached" in second.close()
+
+
+def test_the_kept_count_is_three_numbers_and_nothing_of_the_run(stack, relay, tmp_path):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path))
+
+    assert [sender.post(body=_spans(3)) for _ in range(2)] == [200, 200]
+
+    assert (tmp_path / "passed").read_text() == f"2 {2 * len(_spans(3))} 6"
+    assert [one.name for one in tmp_path.iterdir()] == ["passed"]
+
+
+def test_a_request_the_relay_could_not_read_is_taken_out_of_the_kept_count(stack, relay, tmp_path):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path))
+
+    assert sender.post(body=b"not a trace request") == 200
+
+    assert (tmp_path / "passed").read_text() == "0 0 0"
+
+
+@pytest.mark.parametrize("kept", ["", "many", "1 2", "1 2 3 4", "-1 0 0", "1 x 3"])
+def test_a_count_that_cannot_be_read_back_passes_nothing_on(stack, relay, tmp_path, kept):
+    """Better no monitoring for this run than a limit that starts from nothing."""
+    (tmp_path / "passed").write_text(kept)
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path))
+
+    assert [sender.post() for _ in range(2)] == [200, 200]
+
+    assert target.received == []
+    assert sender.close().count("this run's count cannot be kept, spans are dropped") == 1
+
+
+def test_a_count_that_cannot_be_kept_passes_nothing_on(stack, relay, tmp_path):
+    target = stack()
+    sender = relay(target.url + RELAY_PATH, SPAN_RELAY_STATE=str(tmp_path / "missing"))
+
+    assert sender.post() == 200
+
+    assert target.received == []
+    assert "this run's count cannot be kept, spans are dropped" in sender.close()
 
 
 def test_requests_sent_side_by_side_do_not_pass_the_limit_together(stack, relay):
