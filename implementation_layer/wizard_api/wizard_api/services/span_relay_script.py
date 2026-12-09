@@ -240,9 +240,13 @@ def labelled(body):
         # would otherwise go through as it came, uncounted: the stack may know
         # a field, and the spans in it, that this image's classes do not.
         request.DiscardUnknownFields()
-        spans = 0
+        spans = sum(
+            len(scope.spans) for group in request.resource_spans for scope in group.scope_spans
+        )
+        if not spans:
+            # Nothing for the stack to keep, and not what gaik sends.
+            return "a request without spans"
         for group in request.resource_spans:
-            spans += sum(len(scope.spans) for scope in group.scope_spans)
             kept = [one for one in group.resource.attributes if one.key not in OWN]
             del group.resource.attributes[:]
             group.resource.attributes.extend(kept)
