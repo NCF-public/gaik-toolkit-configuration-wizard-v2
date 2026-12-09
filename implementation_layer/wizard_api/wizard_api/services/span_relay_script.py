@@ -22,6 +22,12 @@ One run passes on a limited number of requests, bytes and spans; past them the
 relay drops the rest and says so once. The run's code can post to the relay as often
 as it likes, and the stack's way in limits only the size of one request.
 
+The count is one run's, not one process's. A request is counted before it is
+read, and the count is kept in a small directory of the relay's own
+(``SPAN_RELAY_STATE``, a volume no other container mounts): a relay that ended
+while it read a request, and was started again by the pod, goes on from the
+count it had. A count that cannot be kept or read back passes nothing on.
+
 The relay stops the moment it is told to (SIGTERM), so the pod ends with the
 run and not a grace period later.
 
@@ -60,8 +66,11 @@ TIMEOUT = 5
 MAX_REQUESTS = int(os.environ.get("SPAN_RELAY_MAX_REQUESTS", "300"))
 MAX_BYTES = int(os.environ.get("SPAN_RELAY_MAX_BYTES", str(16 * 1024 * 1024)))
 MAX_SPANS = int(os.environ.get("SPAN_RELAY_MAX_SPANS", "2000"))
-PASSED = {"requests": 0, "bytes": 0, "spans": 0, "full": False}
+PASSED = {"requests": 0, "bytes": 0, "spans": 0, "full": False, "lost": False}
 LOCK = threading.Lock()
+# Where the count is kept, so that it is the run's and outlives this process.
+# Unset (outside a pod), the count is this process's own.
+STATE = os.environ.get("SPAN_RELAY_STATE", "").strip()
 # The labels a run's spans are filed under, as "name=value,name=value". The api
 # gives them to the relay; what the run's own code put under these names is
 # replaced, so a run cannot file its spans as another run, version or sender.
@@ -107,22 +116,85 @@ def say_once(message):
         say(message)
 
 
-def room(size, spans):
-    # Counted before the delivery, so requests sent side by side cannot pass the limit together.
+def keep():
+    # Written beside the old count and moved over it: never half a count.
+    if not STATE:
+        return True
+    try:
+        path = os.path.join(STATE, "passed")
+        with open(path + ".new", "w") as out:
+            out.write("%d %d %d" % (PASSED["requests"], PASSED["bytes"], PASSED["spans"]))
+        os.replace(path + ".new", path)
+        return True
+    except Exception:
+        return False
+
+
+def lost():
+    # Without a count that is kept, a relay started again would start from nothing.
+    if not PASSED["lost"]:
+        PASSED["lost"] = True
+        say("this run's count cannot be kept, spans are dropped")
+    return False
+
+
+def full():
+    if not PASSED["full"]:
+        PASSED["full"] = True
+        say("this run's limit is reached, the rest of its spans are dropped")
+    return False
+
+
+def recall():
+    # The count a relay before this one kept for the same run, if there was one.
+    if not STATE:
+        return
+    path = os.path.join(STATE, "passed")
+    try:
+        if not os.path.exists(path):
+            return keep() or lost()
+        with open(path) as kept:
+            requests, size, spans = (int(one) for one in kept.read().split())
+        if min(requests, size, spans) < 0:
+            raise ValueError(path)
+        PASSED.update(requests=requests, bytes=size, spans=spans)
+        say("started again, this run's count goes on")
+    except Exception:
+        lost()
+
+
+def take(size):
+    # Counted and kept before the request is read: a request that ends the relay
+    # is then in the count of the relay started after it. Under the lock, so
+    # requests sent side by side cannot pass the limit together.
     with LOCK:
+        if PASSED["lost"]:
+            return False
         if (
             PASSED["requests"] >= MAX_REQUESTS
             or PASSED["bytes"] + size > MAX_BYTES
-            or PASSED["spans"] + spans > MAX_SPANS
+            or PASSED["spans"] >= MAX_SPANS
         ):
-            if not PASSED["full"]:
-                PASSED["full"] = True
-                say("this run's limit is reached, the rest of its spans are dropped")
-            return False
+            return full()
         PASSED["requests"] += 1
         PASSED["bytes"] += size
+        return keep() or lost()
+
+
+def give_back(size):
+    # A request that was read and could not be passed on did not use the limit.
+    with LOCK:
+        PASSED["requests"] -= 1
+        PASSED["bytes"] -= size
+        return keep() or lost()
+
+
+def take_spans(spans):
+    with LOCK:
+        if PASSED["spans"] + spans > MAX_SPANS:
+            return full()
         PASSED["spans"] += spans
-        return True
+        return keep() or lost()
 
 
 def labelled(body):
@@ -173,8 +245,13 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if size < 0 or size > LIMIT:
             return self.answer(413)
         with ONE:
-            if TOKEN and ExportTraceServiceRequest is not None and self.readable():
-                self.pass_on(self.rfile.read(size))
+            if (
+                TOKEN
+                and ExportTraceServiceRequest is not None
+                and self.readable()
+                and take(size)
+            ):
+                self.pass_on(self.rfile.read(size), size)
             else:
                 self.skip(size)
         self.answer(200)
@@ -194,12 +271,13 @@ class Relay(http.server.BaseHTTPRequestHandler):
                 return
             size -= len(piece)
 
-    def pass_on(self, body):
+    def pass_on(self, body, size):
         read = labelled(body)
         if read is None:
+            give_back(size)
             return say_once("not delivered: not a trace request")
         body, spans = read
-        if room(len(body), spans):
+        if take_spans(spans):
             deliver(body)
 
     def answer(self, status):
@@ -224,6 +302,7 @@ if not TOKEN:
     say("no token, spans are dropped")
 if ExportTraceServiceRequest is None:
     say("this image cannot read a trace request, spans are dropped")
+recall()
 
 
 class Server(http.server.ThreadingHTTPServer):
