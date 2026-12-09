@@ -1305,9 +1305,55 @@ def test_the_relay_is_a_sidecar_of_the_runs_pod_with_the_sandboxs_limits(toolkit
     }
     assert set(relay["resources"]["limits"]) == {"cpu", "memory"}
     assert set(relay["resources"]["requests"]) == {"cpu", "memory"}
-    # It shares the pod's network with the run and nothing else.
-    assert "volumeMounts" not in relay
+    # It shares the pod's network with the run and nothing else: its one volume is its own.
+    assert relay["volumeMounts"] == [{"name": "span-relay-state", "mountPath": "/relay-state"}]
     assert not spec.get("shareProcessNamespace")
+
+
+def test_the_relay_keeps_the_runs_count_in_a_volume_no_other_container_mounts(toolkit_way_in):
+    """The pod starts a relay that ended again, and the run's limit must not start over."""
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    spec = manifest["spec"]["template"]["spec"]
+    relay = _relay(manifest)
+    env = {e["name"]: e.get("value") for e in relay["env"]}
+
+    assert env["SPAN_RELAY_STATE"] == relay["volumeMounts"][0]["mountPath"]
+    assert [v for v in spec["volumes"] if v["name"] == "span-relay-state"] == [
+        {"name": "span-relay-state", "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}}
+    ]
+    for container in [*spec["initContainers"], *spec["containers"]]:
+        if container["name"] != RELAY_CONTAINER:
+            mounted = [m["name"] for m in container.get("volumeMounts") or []]
+            assert "span-relay-state" not in mounted, container["name"]
+
+
+def test_a_mount_of_the_relays_volume_the_manifest_had_is_taken_out_of_the_run(
+    toolkit_way_in, tmp_path
+):
+    """With it the run's code could write the count of what it has passed on."""
+    template = yaml.safe_load(sandbox_runner.resolve_manifest().read_text(encoding="utf-8"))
+    spec = template["spec"]["template"]["spec"]
+    spec["volumes"].append({"name": "span-relay-state", "emptyDir": {}})
+    for container in [*spec["initContainers"], *spec["containers"]]:
+        container.setdefault("volumeMounts", []).append(
+            {"name": "span-relay-state", "mountPath": "/count"}
+        )
+    path = tmp_path / "job.yaml"
+    path.write_text(yaml.safe_dump(template), encoding="utf-8")
+
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, path, monitored=True)
+    rendered = manifest["spec"]["template"]["spec"]
+
+    assert [v["name"] for v in rendered["volumes"]].count("span-relay-state") == 1
+    for container in [*rendered["initContainers"], *rendered["containers"]]:
+        mounted = [m["name"] for m in container.get("volumeMounts") or []]
+        assert ("span-relay-state" in mounted) == (container["name"] == RELAY_CONTAINER)
+
+
+def test_a_run_that_sends_nothing_has_no_relay_volume(toolkit_way_in):
+    spec = render_job_manifest(SESSION, "r1", IMAGE)["spec"]["template"]["spec"]
+
+    assert "span-relay-state" not in [v["name"] for v in spec["volumes"]]
 
 
 def _millicores(quantity: str) -> int:
