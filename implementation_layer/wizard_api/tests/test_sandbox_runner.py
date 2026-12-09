@@ -7,6 +7,7 @@ and that a run cut off at the deadline is not reported as a plain failure.
 """
 
 import json
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -1426,6 +1427,92 @@ def test_the_clusters_version_is_not_asked_for_a_run_that_sends_nothing(
     _runner(version=version).create_run(SESSION, monitored=True)
 
     assert version.asked == 0
+
+
+class RelayCore:
+    """A cluster whose run pod has, or lacks, a relay with this log."""
+
+    def __init__(self, log="", relay=True, error=None):
+        self.log, self.relay, self.error = log, relay, error
+        self.log_args: dict | None = None
+
+    def list_namespaced_pod(self, namespace, label_selector):
+        inits = [SimpleNamespace(name="fetch-poc")]
+        if self.relay:
+            inits.append(SimpleNamespace(name=RELAY_CONTAINER))
+        pod = SimpleNamespace(
+            metadata=SimpleNamespace(name="pod-1"), spec=SimpleNamespace(init_containers=inits)
+        )
+        return SimpleNamespace(items=[pod])
+
+    def read_namespaced_pod_log(self, **kwargs):
+        self.log_args = kwargs
+        if self.error:
+            raise self.error
+        return self.log
+
+
+def test_what_the_relay_could_not_deliver_is_read_from_its_own_container():
+    core = RelayCore(
+        "span relay: not delivered: the stack answered 401\n"
+        "span relay: not delivered: the stack answered 401\n"
+        "span relay: this run's limit is reached, the rest of its spans are dropped\n"
+    )
+
+    notes = _runner(core=core).relay_notes("run-1")
+
+    assert notes == [
+        "span relay: not delivered: the stack answered 401",
+        "span relay: this run's limit is reached, the rest of its spans are dropped",
+    ]
+    assert core.log_args["container"] == RELAY_CONTAINER
+    assert core.log_args["name"] == "pod-1"
+
+
+def test_every_line_the_relay_script_can_write_is_kept():
+    """The shape the notes are held to takes all of the script's own lines."""
+    from wizard_api.services.span_relay_script import RELAY_SCRIPT
+
+    said = re.findall(r'say(?:_once)?\("([^"%]+)', RELAY_SCRIPT)
+    assert len(said) >= 6
+    for words in said:
+        line = f"span relay: {words}".rstrip() + " ConnectionRefusedError"
+        assert _runner(core=RelayCore(line)).relay_notes("run-1") == [line], words
+
+
+def test_a_line_of_another_shape_is_not_copied_from_the_relays_log():
+    core = RelayCore(
+        "Traceback (most recent call last):\n"
+        "span relay: not delivered: <script>alert(1)</script>\n"
+        "span relay: " + "x" * 200 + "\n"
+        "span relay: no token, spans are dropped\n"
+    )
+
+    assert _runner(core=core).relay_notes("run-1") == ["span relay: no token, spans are dropped"]
+
+
+def test_a_run_without_a_relay_has_no_notes_and_its_log_is_not_asked_for():
+    core = RelayCore("span relay: no token, spans are dropped", relay=False)
+
+    assert _runner(core=core).relay_notes("run-1") == []
+    assert core.log_args is None
+
+
+def test_a_relay_log_that_cannot_be_read_gives_no_notes():
+    core = RelayCore(error=RuntimeError("the pod is gone"))
+
+    assert _runner(core=core).relay_notes("run-1") == []
+
+
+def test_the_api_logs_what_the_relay_said_and_survives_a_runner_without_one(caplog):
+    from wizard_api.routers.sessions import _note_relay
+
+    with caplog.at_level("WARNING"):
+        _note_relay(_runner(core=RelayCore("span relay: no token, spans are dropped")), "run-7")
+        _note_relay(object(), "run-8")
+
+    assert "run run-7: span relay: no token, spans are dropped" in caplog.text
+    assert "run-8" not in caplog.text
 
 
 def test_a_run_is_created_unmonitored_unless_asked(toolkit_way_in):
