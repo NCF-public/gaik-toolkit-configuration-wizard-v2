@@ -71,8 +71,14 @@ OWN = (
 LABELS = dict(
     item.split("=", 1) for item in os.environ.get("SPAN_RELAY_LABELS", "").split(",") if "=" in item
 )
-# One delivery at a time: the relay then holds one request in memory, not many.
+# One request at a time, from reading its body to its delivery: the relay then
+# holds one request in memory, not as many as the run's code sends side by side.
 ONE = threading.Lock()
+# The connections served at once. gaik sends one request after another; more
+# than these at once are closed unread, so they cost the relay no thread each.
+SLOTS = threading.BoundedSemaphore(8)
+# How long a sender may take over one read before its connection is closed.
+PATIENCE = float(os.environ.get("SPAN_RELAY_PATIENCE", "15"))
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -144,6 +150,8 @@ def deliver(body):
 
 
 class Relay(http.server.BaseHTTPRequestHandler):
+    timeout = PATIENCE
+
     def do_POST(self):
         try:
             size = int(self.headers.get("Content-Length") or 0)
@@ -153,16 +161,29 @@ class Relay(http.server.BaseHTTPRequestHandler):
             return self.answer(404)
         if size < 0 or size > LIMIT:
             return self.answer(413)
-        body = self.rfile.read(size)
-        if TOKEN and ExportTraceServiceRequest is not None:
-            with ONE:
-                self.pass_on(body)
+        with ONE:
+            if TOKEN and ExportTraceServiceRequest is not None and self.readable():
+                self.pass_on(self.rfile.read(size))
+            else:
+                self.skip(size)
         self.answer(200)
 
-    def pass_on(self, body):
+    def readable(self):
         encoding = (self.headers.get("Content-Encoding") or "identity").strip().lower()
         if encoding != "identity":
-            return say_once("not delivered: a compressed request is not read")
+            say_once("not delivered: a compressed request is not read")
+            return False
+        return True
+
+    def skip(self, size):
+        # Read and forgotten a piece at a time, so the sender can be answered.
+        while size > 0:
+            piece = self.rfile.read(min(size, 65536))
+            if not piece:
+                return
+            size -= len(piece)
+
+    def pass_on(self, body):
         body = labelled(body)
         if body is None:
             return say_once("not delivered: not a trace request")
@@ -191,5 +212,26 @@ if not TOKEN:
     say("no token, spans are dropped")
 if ExportTraceServiceRequest is None:
     say("this image cannot read a trace request, spans are dropped")
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Relay).serve_forever()
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def process_request(self, request, client_address):
+        if not SLOTS.acquire(blocking=False):
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            SLOTS.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            SLOTS.release()
+
+
+Server(("127.0.0.1", PORT), Relay).serve_forever()
 """
