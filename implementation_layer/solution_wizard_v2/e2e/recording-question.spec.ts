@@ -184,9 +184,8 @@ for (const [name, viewport] of [
       await expect(notice).toHaveAttribute("href", "/privacy");
       await expect(notice).toHaveAttribute("target", "_blank");
       // What is kept with either answer, and that the answer is final.
-      await expect(question(page)).toContainText("kerätään kaikista sessioista ilman sessiotunnusta");
       await expect(question(page)).toContainText(
-        "Vastauksestasi riippumatta tallennetaan lisäksi audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa",
+        "Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa",
       );
       await expect(question(page)).toContainText("Vastausta ei voi muuttaa myöhemmin.");
       await expect(question(page).getByRole("button")).toHaveText(["Älä tallenna", "Saa tallentaa"]);
@@ -409,6 +408,7 @@ for (const [name, viewport] of [
       await expectQuestionAboveField(page);
       await expect(question(page)).toContainText("May this session's data and messages be stored?");
       await expect(question(page)).toContainText("so is the text of your messages and the wizard's replies");
+      await expect(question(page)).toContainText("audit records of who did what in which session");
       await expect(question(page)).toContainText("The answer cannot be changed later.");
       await expect(question(page).getByRole("button")).toHaveText(["Do not store", "Store it"]);
       await expect(field(page)).toHaveAttribute("placeholder", "Answer the question above first");

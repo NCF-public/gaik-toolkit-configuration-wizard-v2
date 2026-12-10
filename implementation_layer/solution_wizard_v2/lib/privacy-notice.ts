@@ -45,12 +45,13 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
             "Documents and cases you upload",
             "Generated packages and run results",
             "Technical logs",
+            "Audit records, kept whatever you answer when the session's chat asks about storing: for each approval decision and each stored input file, who acted (your user id), in which session, the step and the approval status, the file's type and size, and the code of a refusal; never the text of messages, file names or file content. In the monitoring system the user id and the session id are pseudonymised",
             "Usage data for monitoring the service, if you allow it when the session's chat asks: durations, token counts, costs and step statuses, and the text of your chat messages and the wizard's replies, under a pseudonymised session id. A session whose question did not yet mention the text is stored without it",
           ],
         },
         {
           heading: "Purpose and legal basis",
-          text: `The data is used to design and test your solution. Usage data you allowed to be stored is also used to monitor and improve the service. Legal basis: ${legalBasis ?? pending}`,
+          text: `The data is used to design and test your solution. Usage data you allowed to be stored is also used to monitor and improve the service. Audit records are kept so that it can be shown afterwards who approved or changed what. Legal basis: ${legalBasis ?? pending}`,
         },
         {
           heading: "AI processing",
@@ -58,11 +59,11 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
         },
         {
           heading: "Recipients and location",
-          text: "The application and its data run on CSC's Rahti service in Finland. Sign-in goes through the sign-in service configured for this service, which keeps your account email address; its location is confirmed by the organisation running this service. Model calls go to the provider configured for this service, which processes them under a data processing agreement. The region of the model service is confirmed by the organisation running this service. Usage data you allowed to be stored is kept in the service's monitoring system, which also runs on CSC's Rahti.",
+          text: "The application and its data run on CSC's Rahti service in Finland. Sign-in goes through the sign-in service configured for this service, which keeps your account email address; its location is confirmed by the organisation running this service. Model calls go to the provider configured for this service, which processes them under a data processing agreement. The region of the model service is confirmed by the organisation running this service. Usage data you allowed to be stored, and the audit records, are kept in the service's monitoring system, which also runs on CSC's Rahti.",
         },
         {
           heading: "How long data is kept",
-          text: "A session and its files are removed in the nightly clean-up once nobody has changed the session for 90 days; a chat message, a gate decision or an edit counts as a change, opening the session does not. Before that you can download the session's data from the session list. Finished sandbox runs and their logs are removed from the cluster after one hour. Retention periods for logs are confirmed by the organisation running this service. Usage data stored for monitoring is kept in the monitoring system, apart from the session: removing the session does not remove it, but its session id is pseudonymised and leads to no session once that is removed. Its retention period is confirmed by the organisation running this service. The stored text of messages and replies stays as it was written, and a reply can quote a document you uploaded; to have that text removed, use the contact above.",
+          text: "A session and its files are removed in the nightly clean-up once nobody has changed the session for 90 days; a chat message, a gate decision or an edit counts as a change, opening the session does not. Before that you can download the session's data from the session list. Finished sandbox runs and their logs are removed from the cluster after one hour. Retention periods for logs are confirmed by the organisation running this service. Usage data stored for monitoring is kept in the monitoring system, apart from the session: removing the session does not remove it, but its session id is pseudonymised and leads to no session once that is removed. Its retention period is confirmed by the organisation running this service. Audit records are kept there the same way, apart from the session and under pseudonymised ids, for a period the organisation running this service confirms. The stored text of messages and replies stays as it was written, and a reply can quote a document you uploaded; to have that text removed, use the contact above.",
         },
         {
           heading: "Your rights",
@@ -100,12 +101,13 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
           "Lataamasi dokumentit ja tapaukset",
           "Tuotetut paketit ja ajojen tulokset",
           "Tekniset lokit",
+          "Audit-tapahtumat, jotka tallennetaan riippumatta siitä, mitä vastaat session chatin tallennuskysymykseen: jokaisesta hyväksyntäpäätöksestä ja tallennetusta syötetiedostosta kuka teki (käyttäjätunnisteesi), missä sessiossa, vaihe ja hyväksynnän tila, tiedoston tyyppi ja koko sekä hylkäyksen koodi; ei koskaan viestien tekstiä, tiedostonimiä tai tiedostojen sisältöä. Seurantajärjestelmässä käyttäjätunniste ja sessiotunnus ovat pseudonymisoituja",
           "Palvelun seurannan käyttötiedot, jos sallit sen, kun session chat kysyy: kestot, token-määrät, kustannukset ja vaiheiden tilat sekä chat-viestiesi ja wizardin vastausten teksti pseudonymisoidulla sessiotunnuksella. Sessiosta, jonka kysymyksessä tekstiä ei vielä mainittu, tekstiä ei tallenneta",
         ],
       },
       {
         heading: "Käsittelyn tarkoitus ja oikeusperuste",
-        text: `Tietoja käytetään ratkaisusi suunnitteluun ja testaamiseen. Käyttötietoja, joiden tallennuksen sallit, käytetään myös palvelun seurantaan ja kehittämiseen. Oikeusperuste: ${legalBasis ?? pending}`,
+        text: `Tietoja käytetään ratkaisusi suunnitteluun ja testaamiseen. Käyttötietoja, joiden tallennuksen sallit, käytetään myös palvelun seurantaan ja kehittämiseen. Audit-tapahtumat tallennetaan, jotta jälkikäteen voidaan osoittaa, kuka hyväksyi tai muutti mitä. Oikeusperuste: ${legalBasis ?? pending}`,
       },
       {
         heading: "Tekoälyn käyttö",
@@ -113,11 +115,11 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
       },
       {
         heading: "Vastaanottajat ja sijainti",
-        text: "Sovellus ja sen data toimivat CSC:n Rahti-palvelussa Suomessa. Kirjautuminen kulkee palveluun määritetyn kirjautumispalvelun kautta, joka säilyttää tilisi sähköpostiosoitteen; sen sijainnin vahvistaa palvelua ylläpitävä organisaatio. Mallikutsut menevät palveluun määritetylle tarjoajalle, joka käsittelee niitä tietojenkäsittelysopimuksen mukaisesti. Palvelua ylläpitävä organisaatio vahvistaa mallipalvelun alueen. Käyttötiedot, joiden tallennuksen sallit, säilytetään palvelun seurantajärjestelmässä, joka toimii myös CSC:n Rahti-palvelussa.",
+        text: "Sovellus ja sen data toimivat CSC:n Rahti-palvelussa Suomessa. Kirjautuminen kulkee palveluun määritetyn kirjautumispalvelun kautta, joka säilyttää tilisi sähköpostiosoitteen; sen sijainnin vahvistaa palvelua ylläpitävä organisaatio. Mallikutsut menevät palveluun määritetylle tarjoajalle, joka käsittelee niitä tietojenkäsittelysopimuksen mukaisesti. Palvelua ylläpitävä organisaatio vahvistaa mallipalvelun alueen. Käyttötiedot, joiden tallennuksen sallit, ja audit-tapahtumat säilytetään palvelun seurantajärjestelmässä, joka toimii myös CSC:n Rahti-palvelussa.",
       },
       {
         heading: "Kuinka kauan tietoja säilytetään",
-        text: "Sessio ja sen tiedostot poistetaan yöllisessä siivouksessa, kun sessiota ei ole muutettu 90 päivään; muutokseksi lasketaan chat-viesti, gate-päätös tai muokkaus, pelkkä avaaminen ei. Sitä ennen voit ladata session tiedot session listalta. Valmiit sandbox-ajot ja niiden lokit poistuvat klusterista tunnin kuluttua. Palvelua ylläpitävä organisaatio vahvistaa lokien säilytysajat. Seurantaa varten tallennetut käyttötiedot säilytetään seurantajärjestelmässä erillään sessiosta: session poistaminen ei poista niitä, mutta niiden sessiotunnus on pseudonymisoitu eikä johda mihinkään sessioon, kun sessio on poistettu. Palvelua ylläpitävä organisaatio vahvistaa niiden säilytysajan. Viestien ja vastausten teksti säilyy sellaisenaan, ja vastaus voi lainata lataamaasi dokumenttia; jos haluat tekstin poistettavaksi, käytä yllä olevaa yhteystietoa.",
+        text: "Sessio ja sen tiedostot poistetaan yöllisessä siivouksessa, kun sessiota ei ole muutettu 90 päivään; muutokseksi lasketaan chat-viesti, gate-päätös tai muokkaus, pelkkä avaaminen ei. Sitä ennen voit ladata session tiedot session listalta. Valmiit sandbox-ajot ja niiden lokit poistuvat klusterista tunnin kuluttua. Palvelua ylläpitävä organisaatio vahvistaa lokien säilytysajat. Seurantaa varten tallennetut käyttötiedot säilytetään seurantajärjestelmässä erillään sessiosta: session poistaminen ei poista niitä, mutta niiden sessiotunnus on pseudonymisoitu eikä johda mihinkään sessioon, kun sessio on poistettu. Palvelua ylläpitävä organisaatio vahvistaa niiden säilytysajan. Audit-tapahtumat säilytetään samalla tavalla seurantajärjestelmässä, erillään sessiosta ja pseudonymisoiduilla tunnisteilla, palvelua ylläpitävän organisaation vahvistaman ajan. Viestien ja vastausten teksti säilyy sellaisenaan, ja vastaus voi lainata lataamaasi dokumenttia; jos haluat tekstin poistettavaksi, käytä yllä olevaa yhteystietoa.",
       },
       {
         heading: "Oikeutesi",

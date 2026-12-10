@@ -62,7 +62,10 @@ def session_belongs_to_requester(
     and neither is one without the header, whose session nothing has checked.
 
     That is for a session whose user allowed storing its data. Any other
-    session's requests are named nowhere, and their traces stay in the pod."""
+    session's requests are not named in a trace, and their traces stay in the
+    pod. The audit records are apart from this: each gate decision and stored
+    input is recorded with its session whatever the user answered
+    (``wizard_api.audit``)."""
     raw = request.path_params.get("session_id")
     if raw is None:
         return
