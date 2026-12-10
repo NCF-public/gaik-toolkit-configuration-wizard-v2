@@ -543,8 +543,9 @@ exported log records, in which ids and addresses are replaced before they leave,
 the audit records (`wizard_api/audit.py`). An audit record is kept for a session whose
 user answered the question from notice version 3 on, with either answer; a session
 that answered an earlier notice, or that nobody has asked (`not_asked`), is named in
-none, since its user was told that nothing with its id is kept unless allowed. Only
-the operator's `session.import` is recorded regardless. A record says who did what in
+none, since its user was told that nothing with its id is kept unless allowed. The
+operator's `session.import` is recorded regardless, and the records of the account's use
+leave such a session's id out ("Audit events" below). A record says who did what in
 which session (the session id, the requester's owner id, the step, the gate and its
 status, the outcome and a refusal's code) and never has message text, a file name or
 anything read from a file. The collector turns its session id and owner id into keyed
@@ -634,34 +635,41 @@ the API's lines even where the pod prints warnings only.
 
 ### Audit events
 
-`wizard_api/audit.py` sends an audit record (`gaik.event.class=audit`) through the same
-log export, for every session whether or not its user allowed storing usage data: who
-did what to which session, and what it cost. The collection sink keeps them apart from
-the logs, for the audit retention period, and they cannot be changed
-(`gaik-aiops/shared/collection`). Each carries `event.name`, `gaik.audit.outcome`
-(`success`, `denied`, `error`), the owner id as `enduser.id` and the session as
-`gaik.session.id` (the collector pseudonymises both), `gaik.request.id` (the request's
-`x-trace-id`, which the web app's own log lines carry too, for following one request
-across both) and only the fields listed in `audit.FIELDS`: fixed codes, ids and numbers.
-An owner that is no owner id (`o_…`), a field outside the list, or a value with `@` or
-over 64 characters is left out.
+`wizard_api/audit.py` writes the audit records, through the same log export
+(`gaik.event.class=audit` and `event.name`, which the collection sink needs to keep them
+apart from the logs, for the audit retention period, and unchangeable:
+`gaik-aiops/shared/collection`). Each carries `gaik.audit.outcome` (`success`, `denied`,
+`error`), who acted as `gaik.audit.caller` (`user`, `service`, `agent`, `system`,
+`operator`, `unknown`) with the user's owner id as `enduser.id`, the session as
+`gaik.session.id` (the collector pseudonymises both ids), a refusal's code as
+`gaik.audit.code` and `gaik.trace_id` (the request's `x-trace-id`, which the web app's
+own log lines carry too, for following one request across both). Values are fixed codes,
+ids and numbers: never an address, a title, a file name or anything a user or the agent
+wrote.
+
+Two kinds of record:
+
+- **What is decided inside a session** (`audit.write`): a gate approved, rejected or
+  reopened and an input file stored or refused. Written only for a session whose user
+  answered the storing question from notice version 3 on (see "Not covered by the choice"
+  above).
+- **The account's use** (`audit.write_account`): the events below. Written for every
+  session and for requests that have none; the record names the session only where its
+  user was told, and otherwise says who and what without the session.
 
 | Event | When | Fields |
 |---|---|---|
-| `session.create` | created, or refused at the session limit | `gaik.audit.reason` `session_limit` when denied |
+| `session.create` | created, or refused at the session limit | code `session_limit` when denied |
 | `session.delete` | removed, or the removal failed | `gaik.audit.reason`: `owner`, `data-subject-request`, `owner-left`, `retention`, `other` |
-| `gate.change` | a gate set from the panel (also refused), or reopened | `gaik.gate`, `.from`, `.to`, `.by` (`user`, `agent`, `change`), reason when refused |
-| `authz.denied` | a session asked for by someone else | the requester as `enduser.id`; reason `not_owner` |
-| `auth.token_rejected` | a request without the service token | reason `missing_token` or `bad_token`, `gaik.http.method` |
-| `upload.refused` | an upload refused by its content or scan | reason `input_unsafe` or `scanner_unavailable` |
+| `authz.denied` | a session asked for by someone else | the requester as `enduser.id`; code `not_owner`, `gaik.http.method` |
+| `auth.token_rejected` | a request without the service token | code `missing_token` or `bad_token`, `gaik.http.method`; no user and no session |
 | `usage.cost` | each turn's cost added to the caps | `gaik.cost.usd`, the session's, user's and month's totals, `gaik.cost.period` |
-| `usage.cap_reached` | a message refused at a cap | reason: `session`, `user` or `deployment` |
-| `usage.budget_stop` | the agent stopped at its budget | `gaik.usage.limit`: `agent` or `usage_cap` |
-| `sandbox.start` | a run, check or case started or refused | `gaik.sandbox.kind`, reason when refused (no run id: it would lead to the session) |
-| `operator.session_admin` | each `session_admin` command | `gaik.operator.command`, `gaik.operator.apply`, reason (delete reason, protect on/off) |
+| `usage.cap_reached` | a message refused at a cap | code: `session`, `user` or `deployment` |
+| `usage.budget_stop` | the agent stopped at its budget | `gaik.usage.limit`: `agent` or `usage_cap`; no session |
+| `operator.session_admin` | each `session_admin` command | `gaik.operator.command`, `gaik.operator.apply`, `gaik.audit.reason` (delete reason, protect on/off); no session |
 
-The pod's log gets one `INFO` line per event (`audit <name> <outcome>`). Without an OTLP
-endpoint nothing is sent. `session_admin` sends its own event from the pod with the
+The pod's log gets one `INFO` line per record (`audit.<event>`) where its log level lets
+INFO through. `session_admin` prints and sends its own records from the pod with the
 container's OTLP settings; who ran the command is not known to the pod.
 
 No metric or log label carries an e-mail address or what anyone wrote. Checks that read

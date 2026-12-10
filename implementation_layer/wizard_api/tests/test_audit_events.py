@@ -470,6 +470,117 @@ def test_a_session_that_is_not_stored_still_gets_its_audit_record(monkeypatch) -
 
 
 # ---------------------------------------------------------------------------
+# Records of the account's use
+# ---------------------------------------------------------------------------
+
+
+def test_an_account_record_names_the_session_only_where_its_user_was_told(records) -> None:
+    told = _session(answer="stored", notice=3)
+    earlier = _session(answer="not_stored", notice=2)
+    caller = audit.from_request(OWNER)
+
+    for session in (told, earlier, None):
+        audit.write_account(audit.USAGE_COST, session, caller, **{"gaik.cost.usd": 0.25})
+
+    first, second, third = records("usage.cost")
+    assert first["gaik.session.id"] == str(told.id)
+    for record in (second, third):
+        # Who and what, but not in which session.
+        assert "gaik.session.id" not in record
+        assert record["enduser.id"] == OWNER and record["gaik.cost.usd"] == 0.25
+
+
+def test_a_removed_session_is_recorded_from_what_was_read_before(records) -> None:
+    """Once removed, the row cannot say whether its user was told; ``ref`` is read first."""
+    session = _session(answer="not_stored", notice=3)
+    removed = audit.ref(session)
+    del session.aiops_recording, session.aiops_notice_version
+
+    audit.write_account(
+        audit.SESSION_DELETE,
+        removed,
+        audit.from_request(OWNER),
+        **{"gaik.audit.reason": "owner"},
+    )
+
+    [record] = records("session.delete")
+    assert record["gaik.session.id"] == str(removed.id)
+    assert record["gaik.audit.reason"] == "owner"
+    assert audit.ref(None) is None
+
+
+def test_a_record_without_a_user_or_a_session_names_neither(records) -> None:
+    audit.write_account(
+        audit.TOKEN_REJECTED,
+        None,
+        audit.Caller("unknown"),
+        outcome="denied",
+        code="bad_token",
+        **{"gaik.http.method": "GET"},
+    )
+
+    [record] = records("auth.token_rejected")
+    assert record["gaik.audit.caller"] == "unknown" and record["gaik.audit.code"] == "bad_token"
+    assert "gaik.session.id" not in record and "enduser.id" not in record
+
+
+def test_the_agents_budget_stop_is_recorded_without_its_session(records) -> None:
+    from wizard_api.services import agent_service
+
+    list(agent_service._budget_stop({"budget_from_caps": True}, "", []))
+
+    [record] = records("usage.budget_stop")
+    assert record["gaik.usage.limit"] == "usage_cap" and record["gaik.audit.outcome"] == "denied"
+    assert record["gaik.audit.caller"] == "agent" and "gaik.session.id" not in record
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["purge", "--apply"], {"gaik.operator.command": "purge", "gaik.operator.apply": True}),
+        (["prune-runs"], {"gaik.operator.command": "prune-runs", "gaik.operator.apply": False}),
+        (
+            ["delete", "0b0b0b0b-0000-4000-8000-000000000000", "--reason", "owner-left"],
+            {"gaik.operator.command": "delete", "gaik.audit.reason": "owner-left"},
+        ),
+    ],
+)
+def test_an_operators_command_is_recorded_without_what_it_was_given(
+    monkeypatch, records, argv, expected
+) -> None:
+    """Which command, whether it changed anything and a delete's reason; never a session."""
+    from wizard_api import session_admin
+
+    monkeypatch.setattr(session_admin, "_run", lambda parser, args: None)
+    monkeypatch.setattr(telemetry, "setup_for_command", lambda: None)
+    monkeypatch.setattr(session_admin, "_flush_records", lambda: None)
+
+    session_admin.main(argv)
+
+    [record] = records("operator.session_admin")
+    assert expected.items() <= record.items()
+    assert record["gaik.audit.outcome"] == "success" and record["gaik.audit.caller"] == "operator"
+    assert "gaik.session.id" not in record and "enduser.id" not in record
+
+
+def test_an_operators_command_that_fails_is_recorded_as_an_error(monkeypatch, records) -> None:
+    from wizard_api import session_admin
+
+    def refused(parser, args) -> None:
+        raise SystemExit("not deleted: session_busy")
+
+    monkeypatch.setattr(session_admin, "_run", refused)
+    monkeypatch.setattr(telemetry, "setup_for_command", lambda: None)
+    monkeypatch.setattr(session_admin, "_flush_records", lambda: None)
+
+    with pytest.raises(SystemExit):
+        session_admin.main(["protect", "0b0b0b0b-0000-4000-8000-000000000000", "--off"])
+
+    [record] = records("operator.session_admin")
+    assert record["gaik.audit.outcome"] == "error" and record["gaik.audit.reason"] == "off"
+
+
+# ---------------------------------------------------------------------------
 # The operator command, a process of its own
 # ---------------------------------------------------------------------------
 
@@ -513,8 +624,12 @@ def test_the_import_command_prints_its_audit_record_once(monkeypatch, capsys, le
         assert telemetry._log_provider is None
         assert memory.get_finished_logs() == ()
     lines = [line for line in capsys.readouterr().err.splitlines() if "audit." in line]
-    assert len(lines) == 1
-    assert lines[0].endswith("INFO wizard_api.audit: audit.session.import")
+    # The import's own record, then the record of the operator's command.
+    assert [line.rsplit(" ", 1)[-1] for line in lines] == [
+        "audit.session.import",
+        "audit.operator.session_admin",
+    ]
+    assert all(" INFO wizard_api.audit: " in line for line in lines)
 
 
 def test_the_import_command_sends_its_audit_record_before_it_exits(monkeypatch, capsys) -> None:
@@ -526,12 +641,19 @@ def test_the_import_command_sends_its_audit_record_before_it_exits(monkeypatch, 
         session_admin.main(["import", "copy.zip", "--user", OWNER])
 
         # Nothing here flushes: what the command left queued would be lost with it.
-        [exported] = memory.get_finished_logs()
+        exported, command = memory.get_finished_logs()
     assert exported.log_record.body == "audit.session.import"
     attributes = dict(exported.log_record.attributes)
     assert attributes["gaik.session.id"] == str(session_id)
     assert attributes["gaik.audit.caller"] == "operator"
     assert "audit.session.import" in capsys.readouterr().err
+    # The command's own record names the command and no session.
+    assert command.log_record.body == "audit.operator.session_admin"
+    of_command = dict(command.log_record.attributes)
+    assert of_command["gaik.operator.command"] == "import"
+    assert of_command["gaik.audit.outcome"] == "success"
+    assert of_command["gaik.audit.caller"] == "operator"
+    assert "gaik.session.id" not in of_command and "enduser.id" not in of_command
 
 
 def test_an_import_that_fails_still_sends_what_was_recorded(monkeypatch) -> None:
@@ -553,7 +675,8 @@ def test_an_import_that_fails_still_sends_what_was_recorded(monkeypatch) -> None
         with pytest.raises(SystemExit):
             session_admin.main(["import", "copy.zip", "--user", OWNER])
 
-        assert len(memory.get_finished_logs()) == 1
+        _, command = memory.get_finished_logs()
+    assert dict(command.log_record.attributes)["gaik.audit.outcome"] == "error"
 
 
 def test_an_export_that_cannot_be_set_up_does_not_fail_the_import(monkeypatch, capsys) -> None:
@@ -608,8 +731,10 @@ def test_the_import_command_run_as_a_process_prints_its_audit_record() -> None:
 
     assert ran.returncode == 0, ran.stderr
     lines = [line for line in ran.stderr.splitlines() if "audit." in line]
-    assert len(lines) == 1
-    assert lines[0].endswith("INFO wizard_api.audit: audit.session.import")
+    assert [line.rsplit(" ", 1)[-1] for line in lines] == [
+        "audit.session.import",
+        "audit.operator.session_admin",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -836,3 +961,64 @@ def test_an_import_records_the_gates_it_copied(client, db_session, records, tmp_
         "gate_3=pending",
         "gate_4=pending",
     ]
+
+
+# ---------------------------------------------------------------------------
+# The account's use, through the routes
+# ---------------------------------------------------------------------------
+
+OTHER = "o_" + "6f" * 16
+
+
+@requires_postgres
+def test_starting_a_session_is_recorded_without_the_session_until_its_user_is_told(
+    client, records
+) -> None:
+    res = client.post("/sessions", json={"user_id": OWNER, "title": "Audit"}, headers=AS_OWNER)
+    assert res.status_code == 201, res.text
+
+    [record] = records("session.create")
+    assert record["enduser.id"] == OWNER and record["gaik.audit.outcome"] == "success"
+    # Nobody has answered the storing question of a session this new.
+    assert "gaik.session.id" not in record
+
+
+@requires_postgres
+def test_a_request_for_someone_elses_session_is_recorded_on_the_requester(client, records) -> None:
+    sid = _created(client)["id"]
+
+    res = client.get(f"/sessions/{sid}", headers={USER_HEADER: OTHER})
+
+    assert res.status_code == 404
+    [record] = records("authz.denied")
+    assert record["enduser.id"] == OTHER and record["gaik.audit.code"] == "not_owner"
+    assert record["gaik.audit.outcome"] == "denied" and record["gaik.http.method"] == "GET"
+    assert record["gaik.session.id"] == sid
+
+
+@requires_postgres
+def test_removing_a_session_is_recorded_with_its_reason(client, records) -> None:
+    sid = _created(client)["id"]
+
+    res = client.delete(f"/sessions/{sid}", headers=AS_OWNER)
+
+    assert res.status_code == 204, res.text
+    [record] = records("session.delete")
+    assert record["gaik.session.id"] == sid and record["enduser.id"] == OWNER
+    assert record["gaik.audit.reason"] == "owner" and record["gaik.audit.outcome"] == "success"
+
+
+@requires_postgres
+def test_a_turns_cost_is_recorded_with_the_totals_it_brought(client, db_session, records) -> None:
+    from wizard_api.services import usage_caps
+
+    sid = _created(client)["id"]
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+
+    usage_caps.record_cost(db_session, OWNER, 0.5, session=session)
+
+    [record] = records("usage.cost")
+    assert record["gaik.session.id"] == sid and record["enduser.id"] == OWNER
+    assert record["gaik.cost.usd"] == 0.5 and record["gaik.cost.session_total_usd"] == 0.5
+    assert record["gaik.cost.user_total_usd"] >= 0.5
+    assert record["gaik.cost.deployment_total_usd"] >= 0.5

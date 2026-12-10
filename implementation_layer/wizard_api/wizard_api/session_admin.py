@@ -62,7 +62,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from wizard_api import config, owner_id, telemetry
+from wizard_api import audit, config, owner_id, telemetry
 from wizard_api.db import SessionLocal
 from wizard_api.models import WizardSession
 from wizard_api.ownership import USER_HEADER
@@ -356,6 +356,33 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("owner-id").add_argument("email")
     commands.add_parser("move-owners").add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
+    # Each command leaves an audit record of the operator's act: which command,
+    # whether it changed anything, and a delete's reason; never a session, an
+    # address or a path. This process has to print and send it itself.
+    telemetry.setup_for_command()
+    fields = {"gaik.operator.command": args.command}
+    if hasattr(args, "apply"):
+        fields["gaik.operator.apply"] = bool(args.apply)
+    if args.command == "delete":
+        fields["gaik.audit.reason"] = args.reason
+    if args.command == "protect":
+        fields["gaik.audit.reason"] = "off" if args.off else "on"
+    outcome = "error"
+    try:
+        _run(parser, args)
+        outcome = "success"
+    except SystemExit as exc:
+        # sys.exit(0) is a finished command; any other exit is not.
+        outcome = "success" if exc.code in (None, 0) else "error"
+        raise
+    finally:
+        audit.write_account(
+            audit.OPERATOR_COMMAND, None, audit.Caller("operator"), outcome=outcome, **fields
+        )
+        _flush_records()
+
+
+def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "owner-id":
         print(owner_id.owner_id(args.email, _key_or_exit()))
         return
@@ -369,12 +396,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "export":
         export(args.user_id, args.out)
     elif args.command == "import":
-        # The import writes an audit record; this process has to print and send it itself.
-        telemetry.setup_for_command()
-        try:
-            import_session(args.zip, args.user, args.title)
-        finally:
-            _flush_records()
+        import_session(args.zip, args.user, args.title)
     elif args.command == "prune-runs":
         if args.keep < 1:
             parser.error("--keep must be at least 1")

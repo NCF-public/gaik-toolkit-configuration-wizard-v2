@@ -1156,6 +1156,13 @@ def create_session(
         # it commits: a refused one leaves nothing behind.
         usage_caps.claim_session(db, payload.user_id)
     except usage_caps.SessionLimitError as exc:
+        audit.write_account(
+            audit.SESSION_CREATE,
+            None,
+            audit.from_request(user_id),
+            outcome="denied",
+            code="session_limit",
+        )
         raise api_error(429, "session_limit", str(exc)) from exc
     try:
         session = session_service.create_session(db, payload)
@@ -1165,6 +1172,7 @@ def create_session(
     ops_metrics.sessions_created.add(
         1, {"owner": session.user_id if is_owner_id(session.user_id) else "legacy"}
     )
+    audit.write_account(audit.SESSION_CREATE, session, audit.from_request(user_id))
     return session_service.session_detail(db, session)
 
 
@@ -1278,6 +1286,9 @@ async def delete_session(
     if agent_service.is_busy(str(session_id)):
         raise api_error(409, "session_busy", "The wizard is still responding. Try again soon.")
     await agent_service.end_session(str(session_id))
+    # Read now: once removed, the row cannot say whether its user was told.
+    removed = audit.ref(session)
+    by = audit.from_request(requester)
     try:
         await asyncio.to_thread(session_removal.remove, db, session)
     except session_removal.ProtectedSessionError as exc:
@@ -1285,12 +1296,16 @@ async def delete_session(
     except Exception as exc:  # noqa: BLE001 - what is left stays listed and can be removed again
         db.rollback()
         ops_metrics.session_deletes.add(1, {"reason": reason, "outcome": "failed"})
+        audit.write_account(
+            audit.SESSION_DELETE, removed, by, outcome="error", **{"gaik.audit.reason": reason}
+        )
         raise internal_error(
             503, "session_delete_failed", "The session could not be deleted. Try again.", exc
         ) from exc
     # Warning level: the deployed API drops info lines, and this record must stay.
     logger.warning("session.delete session=%s reason=%s", session_id, reason)
     ops_metrics.session_deletes.add(1, {"reason": reason, "outcome": "deleted"})
+    audit.write_account(audit.SESSION_DELETE, removed, by, **{"gaik.audit.reason": reason})
     return Response(status_code=204)
 
 
