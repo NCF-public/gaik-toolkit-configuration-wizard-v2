@@ -284,6 +284,17 @@ def test_ascii85_data_is_decoded_in_memory_in_step_with_the_file():
     assert _peak(data) < 4 * len(data)
 
 
+@pytest.mark.parametrize("size", [5, 6, 7, 64])
+def test_ascii85_data_read_in_pieces_decodes_as_in_one(monkeypatch, size):
+    # Groups, "z" groups and a short last group, cut at every place a piece can end.
+    monkeypatch.setattr(pdf_content, "_A85_PIECE", size)
+    for tail in (b"", b"\x01", b"\x01\x02", b"\x01\x02\x03"):
+        plain = b"abcd" + bytes(8) + b"efgh" * 5 + bytes(4) + b"ijklmnop" + tail
+        budgets = pdf_content._Budgets()
+        encoded = base64.a85encode(plain) + b"~>"
+        assert pdf_content._ascii85(encoded, 0, budgets, {}, None) == plain
+
+
 def test_name_escapes_are_read_in_memory_in_step_with_the_file():
     data = _pdf(catalog_extra=b"/#41" * 500_000 + b" ")
     assert _peak(data) < 4 * len(data)

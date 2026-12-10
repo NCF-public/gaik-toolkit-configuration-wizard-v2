@@ -538,6 +538,8 @@ def _until(data: bytes, start: int, marker: bytes, raw: _Budget | None) -> bytes
 #: (``bytes.translate``) rather than piece by piece.
 _NOT_HEX = bytes(set(range(256)) - set(b"0123456789ABCDEFabcdef"))
 _A85_WHITE = b"\x00\t\n\x0c\r "
+#: Characters of ASCII85 data decoded at a time; more than one group.
+_A85_PIECE = 64 * 1024
 
 
 def _ascii_hex(
@@ -556,7 +558,7 @@ _A85_RUN = re.compile(rb"[!-uz\x00\t\n\x0c\r ]*+")
 
 def _ascii85(
     data: bytes, start: int, budgets: _Budgets, parms: dict[bytes, int], raw: _Budget | None
-) -> bytes:
+) -> bytearray:
     begin = _A85_PREFIX.match(data, start).end()  # type: ignore[union-attr]
     end = _A85_RUN.match(data, begin).end()  # type: ignore[union-attr]
     _take(raw, end - start)
@@ -568,8 +570,19 @@ def _ascii85(
     if (len(body) - body.count(b"z")) % 5 == 1:  # a "z" stands for a whole group
         body = body[:-1]  # a lone last character holds no byte
     budgets.decoded.take(len(body) * 4 + body.count(b"z") * 4)
+    # A piece at a time: a85decode may keep an object for each group it reads.
+    out = bytearray()
+    i = 0
     try:
-        return base64.a85decode(body, foldspaces=False, adobe=False)
+        while i < len(body):
+            piece = body[i : i + _A85_PIECE]
+            if i + len(piece) < len(body):
+                # Cut where a group ends: every five characters, counted from the
+                # last "z", which stands alone for a whole group.
+                piece = piece[: len(piece) - (len(piece) - piece.rfind(b"z") - 1) % 5]
+            out += base64.a85decode(piece, foldspaces=False, adobe=False)
+            i += len(piece)
+        return out
     except ValueError:
         # A viewer reads such data its own way; what it reads is not known here.
         raise _UndecodableError(NOT_CHECKABLE) from None
