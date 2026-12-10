@@ -49,16 +49,18 @@ waited for the account's Anthropic model access, step 1). Sign-in goes through i
 - **The PoC test runs** use gaik's `azure` provider, which reads `AZURE_*` from the Secret
   `gaik-demo-api-keys`. Here that points at an in-cluster [LiteLLM](https://docs.litellm.ai)
   gateway, which offers the Azure OpenAI API and calls Bedrock with the instance role. A run
-  holds only the gateway's key, and an extra NetworkPolicy lets the run pods reach the gateway
-  on port 4000. The sandbox policy itself is unchanged and still blocks the metadata address
+  holds only the gateway's key, and the gateway serves only the model `POC_MODEL` names, so that
+  key reaches that model alone. The gateway has no database, so it keeps no per-run keys and no
+  spend limit; the cost alarm and `aws/wizard-power.sh` bound the spend. An extra NetworkPolicy
+  lets the run pods reach the gateway on port 4000. The sandbox policy itself is unchanged and still blocks the metadata address
   and private ranges.
 - Speech to text does not go through the gateway (Bedrock has no Whisper), so PoCs that
   transcribe audio fail here.
 
-Defaults: agent `eu.anthropic.claude-sonnet-4-6`, its small model and the PoC runs Claude Haiku
-4.5 (`eu.anthropic.claude-haiku-4-5-20251001-v1:0`), region `eu-north-1`. The `eu.` profiles keep
-the requests in EU regions. Change them with the variables at the top of `deploy.sh`; a model
-that is not in `litellm.yaml` needs a line there too. Check the
+Defaults: agent Claude Sonnet 5.5 (`eu.anthropic.claude-sonnet-5-5`), its small model and the
+PoC runs Claude Haiku 5.5 (`eu.anthropic.claude-haiku-5-5`), region `eu-north-1`. The `eu.`
+profiles keep the requests in EU regions. Change them with the variables at the top of `deploy.sh`; a
+`POC_MODEL` that is not in `litellm.yaml` needs an entry there too, or `deploy.sh` stops. Check the
 [Bedrock model list](https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html)
 for current IDs.
 
@@ -101,7 +103,7 @@ aws ec2 create-key-pair --key-name gaik-wizard --key-type ed25519 --query KeyMat
 chmod 600 ~/.ssh/gaik-wizard.pem
 SG=$(aws ec2 create-security-group --group-name gaik-wizard --description "gaik wizard k3s" \
   --vpc-id <vpc id> --query GroupId --output text)
-for p in 22 80 443; do
+for p in 22 443; do
   aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port $p --cidr "$MYIP/32"
 done
 aws ec2 run-instances --image-id <Ubuntu 24.04 AMI of the region> --instance-type t3.large \
@@ -142,7 +144,8 @@ implementation_layer/deploy/k3s/deploy.sh
 
 Run both with the same version (the default is the checkout's tag). `deploy.sh` can be run
 again: it keeps the Secrets it made and applies the rest anew. The site is then at
-`https://<address>` (self-signed certificate) or `http://<address>`.
+`https://<address>` (self-signed certificate). Nothing is served on port 80, so the sign-in
+and the session never travel unencrypted, and the security group opens 443 only.
 
 ## Monitoring with CloudWatch
 
@@ -166,7 +169,7 @@ Bedrock publishes each model's calls, tokens, latency and refusals to CloudWatch
      -c file:$PWD/implementation_layer/deploy/k3s/aws/cloudwatch-agent.json
    ```
 
-   Each component gets its own log stream (`<instance>-api`, `-web`, `-db`, `-scanner`, `-gateway`, `-poc-runs`, `-retention`), kept 14 days. The logs are the wizard's own; keep test data synthetic.
+   Each component gets its own log stream (`<instance>-api`, `-web`, `-db`, `-scanner`, `-gateway`, `-retention`), kept 14 days. The PoC runs' output is not sent: it can hold content from a user's files. The copy in CloudWatch is outside the wizard's own clean-up, so deleting a session or the retention CronJob does not reach it. Keep test data synthetic; before real use, the privacy notice and deletion on request have to cover this copy, or the agent is left out.
 
 3. Create the dashboard (on your machine):
 
@@ -233,15 +236,39 @@ Then start a session in the web app, and once the blueprint is approved, a PoC t
 ## Cost
 
 Roughly, per month: the instance with its disk and address 60 to 80 USD when it runs all the
-time (stop it when not in use), plus the model use. Bedrock bills per token; in eu-north-1 Haiku
-4.5 costs about a third of Sonnet 4.6. A managed cluster (EKS) would add its control plane fee
-on top, which is not needed for one node.
+time (stop it when not in use), plus the model use. Bedrock bills per token; in eu-north-1
+Claude Haiku 5.5 costs about a twentieth of Claude Sonnet 5.5 (0.11 and 0.55 against 2.20 and 11
+USD per million input and output tokens, for prompts up to 100 000 tokens).
+`aws/token-cost-alarm.json` uses these prices; change them, and its model IDs, with the models. A
+managed cluster (EKS) would add its control plane fee on top, which is not needed for one node. A normal full session through the gates with a PoC
+run costs about 1.5 USD on Rahti; the one street-works session run here cost more, because its
+PoC was run several times while faults of this install were fixed in the same session.
+
+### Turn it off between uses
+
+`aws/wizard-power.sh` switches the instance and the model access separately, so that neither
+runs up a bill by accident:
+
+```bash
+aws/wizard-power.sh status      # instance state, model access, Bedrock calls today
+aws/wizard-power.sh off         # model access off, then the instance stopped
+aws/wizard-power.sh on          # the instance started; model access stays off
+aws/wizard-power.sh model on    # model access on, only when you are about to use it
+aws/wizard-power.sh model off
+```
+
+Model access is turned off with an explicit Deny on the instance role (inline policy
+`bedrock-off`), which wins over the policy that allows the calls. While it is off, the web
+app works but the agent and the PoC runs get no answer from the model. A stopped instance
+costs its disk and its Elastic IP only, about 10 USD a month; k3s brings the pods back when it
+starts. The switch covers the instance only: IAM users with Bedrock rights of their own can
+still call the models.
 
 ## What differs from the OpenShift install
 
 | | OpenShift (Rahti) | k3s (this folder) |
 |---|---|---|
-| Images | BuildConfigs into the project registry | built on the node, imported into k3s |
+| Images | BuildConfigs into the project registry | built on the node, imported into k3s as `wizard.invalid/wizard-*` with pull policy `Never` |
 | Pod user | assigned by OpenShift | set to 1001 by `deploy.sh` |
 | Public address | Route with TLS | Traefik Ingress, self-signed certificate |
 | Agent model | Claude on Azure Foundry | Claude on Bedrock, instance role |
