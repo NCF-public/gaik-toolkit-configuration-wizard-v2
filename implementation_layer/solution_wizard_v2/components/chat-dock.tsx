@@ -15,6 +15,7 @@ import { ChatPanel, type ChatGateAction } from "./chat-panel";
 import type { RecordingChoiceLabels } from "./recording-choice";
 import { Icon } from "./icons";
 import type { ChatActivityLabels } from "@/lib/chat-activity";
+import type { ChatAttachLabels } from "@/lib/chat-attachments";
 import type { ChatErrorLabels } from "@/lib/chat-limits";
 import {
   CHAT_REFERENCE_EVENT,
@@ -88,6 +89,7 @@ export function ChatDock({
   busyLabel,
   activityLabels,
   errorLabels,
+  attachLabels,
   questionLabels,
   pendingTurn = null,
   gateAction,
@@ -133,6 +135,8 @@ export function ChatDock({
   busyLabel: string;
   activityLabels?: ChatActivityLabels;
   errorLabels?: ChatErrorLabels;
+  /** Labels for files attached to a message; without them the chat takes no files. */
+  attachLabels?: ChatAttachLabels;
   /** Labels for answering a round of questions one by one. */
   questionLabels?: ChatQuestionLabels;
   /** The message the wizard is answering as the page loads (a reload mid-reply). */
@@ -639,6 +643,7 @@ export function ChatDock({
             autoSendWake={autoSendWake}
             busyLabel={busyLabel}
             errorLabels={errorLabels}
+            attachLabels={attachLabels}
             questionLabels={questionLabels}
             activityLabels={activityLabels}
             hideChatLabel={hideChatLabel}

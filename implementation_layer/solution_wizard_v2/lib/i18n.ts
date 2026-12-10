@@ -777,6 +777,22 @@ export type Dict = {
   pocTestPageHint: string;
   /** In its place for a package without the test page (app.py). */
   pocRunLocalReadme: string;
+  /** Before the message for a coding assistant, the way that needs no programming. */
+  pocAssistantLead: string;
+  /** The message a coding assistant is given, as the package README's "Start here" has it: the test page. */
+  pocAssistantMessagePage: string;
+  /** The same for a package without the test page: run_poc.py on its inputs. */
+  pocAssistantMessageRun: string;
+  pocAssistantCopy: string;
+  pocAssistantCopied: string;
+  /** No clipboard: the message is selected instead, for the user to copy. */
+  pocAssistantSelected: string;
+  /** The disclosure of the commands, for starting the package by hand. */
+  pocStartYourself: string;
+  /** Beside a provider's section in the .env form: the page where its key is made. */
+  pocEnvGetKey: string;
+  /** That link's name for a screen reader: whose page it is, and that it opens a new tab. */
+  pocEnvGetKeyFrom: string;
   /** Step 4's two ways to try the package: in the wizard, and on one's own computer. */
   pocTryHereTitle: string;
   pocRunLocalTitle: string;
@@ -1115,6 +1131,22 @@ export type Dict = {
     };
   };
   chatBusy: string;
+  /** Files attached to a chat message (lib/chat-attachments). */
+  chatAttach: {
+    attach: string;
+    remove: string;
+    uploading: string;
+    onlyFiles: string;
+    reminder: string;
+    perMessage: string;
+    sessionFull: string;
+    sessionBytesFull: string;
+    missing: string;
+    failed: string;
+    tooLarge: string;
+    unreadable: string;
+    removeFailed: string;
+  };
   chatErrors: {
     tooLong: string;
     capacity: string;
@@ -1825,8 +1857,20 @@ const fi: Dict = {
   pocUseReady: "Testiajo onnistui.",
   pocUseCheck: "Testiajossa jäi tarkistettavaa: katso tulos ja kokeile sitten ratkaisua omilla tapauksilla tai aja testi uudelleen.",
   pocTestPageHint:
-    "Tarvitset Python 3.11:n tai uudemman. Pura paketti, aja nämä komennot kansiossa poc ja avaa sitten selaimessa http://127.0.0.1:8000.",
-  pocRunLocalReadme: "Pura paketti: sen README kertoo, miten ratkaisu ajetaan.",
+    "Tarvitset Python 3.11:n tai uudemman. Pura paketti ja avaa sen kansio poc. Jos siinä ei ole .env-tiedostoa, kopioi .env.example nimelle .env ja kirjoita avaimet siihen. Aja sitten nämä komennot ja avaa selaimessa http://127.0.0.1:8000.",
+  pocRunLocalReadme: "Itse käynnistäessäsi seuraa paketin README-ohjetta (kansiossa poc).",
+  pocAssistantLead:
+    "Helpoin tapa: pura paketti, avaa kansio koodiavustajassa (Claude Code, Codex tai GitHub Copilot VS Codessa) ja anna sille tämä viesti.",
+  pocAssistantMessagePage:
+    "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, mitkä config.yaml:n tarvitsemat avaimet .env-tiedostosta puuttuvat: katso vain nimet, älä lue tai näytä arvoja äläkä korvaa .env-tiedostoa. Kerro puuttuvat ja mistä kunkin saa; lisään ne itse .env-tiedostoon. Käynnistä sitten testisivu komennolla python app.py ja kerro osoite, jonka avaan selaimessa.",
+  pocAssistantMessageRun:
+    "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, mitkä config.yaml:n tarvitsemat avaimet .env-tiedostosta puuttuvat: katso vain nimet, älä lue tai näytä arvoja äläkä korvaa .env-tiedostoa. Kerro puuttuvat ja mistä kunkin saa; lisään ne itse .env-tiedostoon. Laita sitten syötetiedostoni run_poc.py:n viereen kansioon sample_input (kysy ne minulta), aja python run_poc.py ja kerro, mihin tulokset tallentuivat.",
+  pocAssistantCopy: "Kopioi viesti",
+  pocAssistantCopied: "Kopioitu",
+  pocAssistantSelected: "Viesti on valittuna: kopioi se näppäimillä Ctrl+C (Macissa Cmd+C).",
+  pocStartYourself: "Käynnistä itse",
+  pocEnvGetKey: "Hae avain",
+  pocEnvGetKeyFrom: "Hae avain: {provider} (avautuu uuteen välilehteen)",
   pocTryHereTitle: "Täällä wizardissa",
   pocRunLocalTitle: "Omalla koneella",
   pocDownloadHint: "Paketti esimerkkisyötteineen omalle koneelle ajettavaksi.",
@@ -1951,7 +1995,7 @@ const fi: Dict = {
   pocFileRetest: "Tallennus muuttaa pakettia: se tarkistetaan uudelleen, eikä aiempi testiajo enää päde.",
   pocFileReopens:
     "Tallennus avaa portin 3 uudelleen: paketti testataan ja hyväksytään uudestaan ennen käyttöönottoa.",
-  pocEnvTitle: "Ympäristömuuttujat (.env)",
+  pocEnvTitle: "Avaimet ja asetukset (.env)",
   pocEnvNote:
     "Avaimet pysyvät omalla koneellasi: ne lisätään ladattavaan pakettiin selaimessasi, eikä niitä lähetetä palvelimelle.",
   pocEnvOptional: "valinnainen",
@@ -2215,6 +2259,21 @@ const fi: Dict = {
   },
   chatBusy:
     "Wizard vastaa vielä edelliseen viestiin — hetki, ja lähetä uudelleen.",
+  chatAttach: {
+    attach: "Liitä tiedosto",
+    remove: "Poista liite",
+    uploading: "Lähetetään",
+    onlyFiles: "Katso liitteet.",
+    reminder: "Älä liitä henkilötietoja, ellei se ole tarpeen.",
+    perMessage: "Viestiin voi liittää enintään {n} tiedostoa.",
+    sessionFull: "Sessiossa on jo {n} liitettä, joten uusia ei voi lisätä.",
+    sessionBytesFull: "Session liitteet voivat viedä yhteensä enintään {mb} Mt, joten tätä tiedostoa ei voi lisätä.",
+    missing: "Liitettä ei enää löydy. Liitä tiedosto uudelleen.",
+    failed: "Tiedostoa ei saatu liitettyä. Yritä uudelleen.",
+    tooLarge: "Tiedosto on liian suuri. Enimmäiskoko on {mb} Mt.",
+    unreadable: "Tiedostoa ei voitu lukea. Tallenna se uudelleen ja liitä sitten.",
+    removeFailed: "Liitettä ei saatu poistettua. Yritä uudelleen.",
+  },
   chatErrors: {
     tooLong: "Viesti on liian pitkä. Lyhennä viestiä tai lataa aineisto PoC-välilehdellä.",
     capacity: "Wizard palvelee juuri nyt muita sessioita. Yritä hetken kuluttua uudelleen.",
@@ -2956,8 +3015,20 @@ const en: Dict = {
   pocUseReady: "The test run succeeded.",
   pocUseCheck: "The test run left things to check: look at the result, then try the solution on your own cases or run the test again.",
   pocTestPageHint:
-    "You need Python 3.11 or newer. Unzip the package, run these commands in its poc folder, then open http://127.0.0.1:8000 in a browser.",
-  pocRunLocalReadme: "Unzip the package: its README says how to run the solution.",
+    "You need Python 3.11 or newer. Unzip the package and open its poc folder. If it has no .env file, copy .env.example to .env and write the keys in it. Then run these commands and open http://127.0.0.1:8000 in a browser.",
+  pocRunLocalReadme: "To start it yourself, follow the package README (in the poc folder).",
+  pocAssistantLead:
+    "The easiest way: unzip the package, open the folder in a coding assistant (Claude Code, Codex or GitHub Copilot in VS Code) and give it this message.",
+  pocAssistantMessagePage:
+    "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check which of the keys config.yaml needs are missing from .env: look at the names only, never read or show a value, and do not overwrite .env. Tell me which are missing and where to get each; I will add them to .env myself. Then start the test page with python app.py and tell me the address to open in my browser.",
+  pocAssistantMessageRun:
+    "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check which of the keys config.yaml needs are missing from .env: look at the names only, never read or show a value, and do not overwrite .env. Tell me which are missing and where to get each; I will add them to .env myself. Then put my input files in a folder named sample_input next to run_poc.py (ask me for them), run python run_poc.py and tell me where the results are.",
+  pocAssistantCopy: "Copy message",
+  pocAssistantCopied: "Copied",
+  pocAssistantSelected: "The message is selected: copy it with Ctrl+C (Cmd+C on a Mac).",
+  pocStartYourself: "Start it yourself",
+  pocEnvGetKey: "Get a key",
+  pocEnvGetKeyFrom: "Get a key: {provider} (opens in a new tab)",
   pocTryHereTitle: "Here in the wizard",
   pocRunLocalTitle: "On your own computer",
   pocDownloadHint: "The package with its sample input, to run on your own machine.",
@@ -3081,7 +3152,7 @@ const en: Dict = {
   pocFileSaveFailed: "The file could not be saved. Try again.",
   pocFileRetest: "Saving changes the package: it is checked again, and an earlier test run no longer counts.",
   pocFileReopens: "Saving reopens Gate 3: the package is tested and approved again before it is taken into use.",
-  pocEnvTitle: "Environment variables (.env)",
+  pocEnvTitle: "Keys and settings (.env)",
   pocEnvNote:
     "The keys stay on your own machine: they are added to the downloaded package in your browser and are not sent to the server.",
   pocEnvOptional: "optional",
@@ -3345,6 +3416,21 @@ const en: Dict = {
   },
   chatBusy:
     "The wizard is still finishing the previous reply — please wait a moment and resend.",
+  chatAttach: {
+    attach: "Attach a file",
+    remove: "Remove attachment",
+    uploading: "Uploading",
+    onlyFiles: "See the attached files.",
+    reminder: "Do not attach personal data unless it is needed.",
+    perMessage: "A message can carry at most {n} files.",
+    sessionFull: "The session already holds {n} attached files, so no more can be added.",
+    sessionBytesFull: "A session's attached files can take {mb} MB in all, so this file cannot be added.",
+    missing: "An attached file is no longer there. Attach it again.",
+    failed: "The file could not be attached. Try again.",
+    tooLarge: "The file is too large. The limit is {mb} MB.",
+    unreadable: "The file could not be read. Save it again, then attach it.",
+    removeFailed: "The attachment could not be removed. Try again.",
+  },
   chatErrors: {
     tooLong: "The message is too long. Shorten it or upload the material on the PoC tab.",
     capacity: "The wizard is busy with other sessions right now. Please try again in a minute.",

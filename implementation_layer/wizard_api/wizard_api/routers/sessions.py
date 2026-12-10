@@ -10,7 +10,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -38,6 +38,7 @@ from wizard_api.errors import (
     public_run_message,
     stream_error,
 )
+from wizard_api.models.wizard_session import WizardSession
 from wizard_api.owner_id import is_owner_id
 from wizard_api.ownership import (
     requesting_user,
@@ -57,6 +58,7 @@ from wizard_api.services import (
     artifact_sync,
     blueprint_ops,
     blueprint_service,
+    chat_attachments,
     gate_approval,
     org_settings,
     session_service,
@@ -113,6 +115,10 @@ class ChatRequest(BaseModel):
     #: The message tells the agent of this gate, which another person approved
     #: (``approval.wake`` of the session). It is taken once.
     wake: int | None = Field(default=None, ge=1, le=4)
+    #: Files attached to this message (``POST /attachments``), by their stored names.
+    attachments: list[Annotated[str, Field(max_length=255)]] = Field(
+        default_factory=list, max_length=chat_attachments.MAX_PER_MESSAGE
+    )
 
 
 def _written_by_user(message: str, written: str | None) -> str:
@@ -1912,6 +1918,9 @@ async def _answer(
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
+    # Before anything is counted or started: a message that names a file the
+    # session does not hold is refused, so the agent is never told of one.
+    attached = _attachments(session.output_dir, payload.attachments)
 
     # Limits count per session owner: the ownership dependency has already
     # checked that the requesting user (X-Wizard-User-Id) is this owner.
@@ -1979,10 +1988,15 @@ async def _answer(
 
         if agent["lock"].locked() or agent_service.running_turn(str(session_id)) is not None:
             raise HTTPException(status_code=409, detail="The wizard is still responding.")
+        # Again where nothing awaits until the turn holds the files: one taken
+        # off in another tab while the agent started is not told of. The
+        # removal runs on this loop too (``delete_chat_attachment``).
+        attached = _attachments(session.output_dir, payload.attachments)
         agent_service.record_chat_turn(owner)
         # Registered before the next await, so a second message that arrives while
         # this one is being prepared is refused instead of starting beside it.
         turn = agent_service.begin_turn(str(session_id), payload.message)
+        turn.attachments = [item.name for item in attached]
     except BaseException:
         # Refused before its turn began: the budget goes back.
         reservation.release()
@@ -2062,6 +2076,7 @@ async def _answer(
                 blueprint_edits_note,
                 view_note,
                 blueprint_note,
+                chat_attachments.note(attached),
             )
             if note
         ]
@@ -2261,6 +2276,7 @@ async def _answer(
                 user_message,
                 assistant_text,
                 stopped=mark,
+                attachments=[item.name for item in attached],
             )
             if seen_run:
                 # Told once: the next message does not repeat the same run.
@@ -3662,6 +3678,117 @@ def delete_poc_input(
         raise api_error(422, "input_rejected", str(exc)) from exc
     if not removed:
         raise HTTPException(status_code=404, detail="no such input file")
+    return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------
+# Files attached to a chat message
+# ---------------------------------------------------------------------------
+
+
+@router.post("/{session_id}/attachments", status_code=201)
+async def upload_chat_attachment(
+    session_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Keep one file for the next chat message, which names it (``chat_attachments``).
+
+    Checked as a case input is before it is written: the name, the type from its
+    bytes (only the types the agent can read), the malware scan, and an image's
+    metadata. Nothing reaches the agent here; a message that names the file does.
+    """
+    from wizard_api.services import input_content, malware_scan, poc_service
+
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if not session.output_dir:
+        raise HTTPException(status_code=409, detail="the session has no folder yet")
+
+    try:
+        await asyncio.to_thread(chat_attachments.check_room, session.output_dir)
+        data = await poc_service.read_upload(file, chat_attachments.MAX_BYTES)
+        kind = await input_content.check_in_pool(file.filename or "", data, chat_attachments.KINDS)
+        # A file the scanner reports, or one it could not check, is never written.
+        await malware_scan.check_upload(data)
+        # The agent sees the picture, not the text its file carries besides it.
+        data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
+        name = await asyncio.to_thread(
+            chat_attachments.save, session.output_dir, file.filename or "", data, kind
+        )
+    except poc_service.InputTooLargeError as exc:
+        raise api_error(413, "input_too_large", str(exc)) from exc
+    except input_content.UnsupportedInputError as exc:
+        raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
+        raise api_error(422, "input_unsafe", str(exc)) from exc
+    except malware_scan.ScannerUnavailableError as exc:
+        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+    except poc_service.InputRejectedError as exc:
+        raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
+
+    return {"name": name, "bytes": len(data), "kind": kind, "metadata_removed": list(removed)}
+
+
+def _attachments(output_dir: str | None, names: list[str]) -> list[chat_attachments.Attached]:
+    """The files a message names, each one the session holds; 422 otherwise."""
+    if not names:
+        return []
+    try:
+        if not output_dir:
+            raise chat_attachments.AttachmentNotFoundError(names[0])
+        return chat_attachments.resolve(output_dir, names)
+    except chat_attachments.AttachmentNotFoundError as exc:
+        raise api_error(
+            422,
+            "attachment_not_found",
+            "an attached file is no longer in this session; attach it again",
+        ) from exc
+
+
+def _sent_attachments(session: WizardSession) -> set[str]:
+    """The attachments a message took: stored, or in the turn that runs."""
+    turn = agent_service.running_turn(str(session.id))
+    messages = (session.session_metadata or {}).get("messages") or []
+    return chat_attachments.sent(messages, turn.attachments if turn is not None else ())
+
+
+@router.get("/{session_id}/attachments")
+def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+    """The attached files no message took yet: the next message's, after a reload."""
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if not session.output_dir:
+        return {"files": []}
+    return {"files": chat_attachments.drafts(session.output_dir, _sent_attachments(session))}
+
+
+class AttachmentRemoval(BaseModel):
+    #: In the body, not the path: a request's path is logged, and a file's name
+    #: can carry personal data.
+    name: str = Field(min_length=1, max_length=255)
+
+
+@router.delete("/{session_id}/attachments", status_code=204)
+async def delete_chat_attachment(
+    session_id: uuid.UUID, payload: AttachmentRemoval, db: Session = Depends(get_db)
+) -> Response:
+    """Remove an attached file that was not sent (the user took it off the message).
+
+    A file a message took stays (409): the transcript names it, and a later file
+    could otherwise be kept under its name. On the event loop and with no await,
+    so a message's turn takes its files (``chat``) wholly before or after this;
+    the removal waits on no upload (``chat_attachments.remove``).
+    """
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if payload.name in _sent_attachments(session):
+        raise api_error(409, "attachment_sent", "the file went with a message and stays with it")
+    if not session.output_dir or not chat_attachments.remove(session.output_dir, payload.name):
+        raise HTTPException(status_code=404, detail="no such attachment")
     return Response(status_code=204)
 
 

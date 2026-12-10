@@ -106,6 +106,8 @@ export type ChatMessage = {
   stopped?: boolean;
   /** The note the stored text of a stopped reply ends with ("(Pysäytetty)"). */
   stoppedNote?: string;
+  /** Files the user attached to the message (lib/chat-attachments), by name. */
+  attachments?: string[];
 };
 
 export type SessionRecordingState = "stored" | "not_stored" | "not_asked";
@@ -181,7 +183,8 @@ export type WizardSession = {
   reachedStep?: number | null;
 };
 
-export type PendingTurn = { userMessage: string; startedAt: string };
+/** A message the wizard is answering; `attachments` are the files it carries. */
+export type PendingTurn = { userMessage: string; startedAt: string; attachments?: string[] };
 
 /** A gate whose approval was taken back for a change; set until it is approved again. */
 export type GateReopened = {

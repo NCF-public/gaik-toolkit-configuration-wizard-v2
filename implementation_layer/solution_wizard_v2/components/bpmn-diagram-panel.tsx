@@ -167,6 +167,14 @@ export function BpmnDiagramPanel({
 
   const [shownXml, setShownXml] = useState(xml);
   const [importKey, setImportKey] = useState(0);
+  // The import asked for last, set before React draws: until the canvas has
+  // ended it, no tool works on the diagram it replaces.
+  const askedImport = useRef(0);
+  /** The canvas imports its diagram again, also when the text is the same. */
+  function drawAgain() {
+    askedImport.current += 1;
+    setImportKey(askedImport.current);
+  }
   // The server's diagram on the canvas: a diagram the page brings that is
   // this one changes nothing.
   const propXml = useRef(xml);
@@ -270,6 +278,8 @@ export function BpmnDiagramPanel({
   function opsContext() {
     const current = mappingRef.current;
     if (!current || busy.current || typing.current || current.forXml !== propXml.current) return null;
+    // A diagram handed to the canvas and not drawn yet: an edit started now would go with the one it replaces.
+    if (modelerRef.current?.drawnImportKey() !== askedImport.current) return null;
     if (!mappingFitsSteps(current.mapping, stepsRef.current)) return null;
     return { mapping: current.mapping, steps: stepsRef.current };
   }
@@ -340,7 +350,7 @@ export function BpmnDiagramPanel({
     takeMapping(next.xml, next);
     setShownXml(next.xml);
     // Also when the text is the same: what was drawn on the canvas meanwhile goes.
-    setImportKey((k) => k + 1);
+    drawAgain();
     modelerRef.current?.refreshOps();
   }
 
@@ -351,7 +361,7 @@ export function BpmnDiagramPanel({
     waitingXml.current = null;
     propXml.current = next;
     setShownXml(next);
-    setImportKey((k) => k + 1);
+    drawAgain();
     loadMapping(next);
   }
 
@@ -365,7 +375,11 @@ export function BpmnDiagramPanel({
   // reload is on its way (it reads the newest one) or a name is being typed.
   useEffect(() => {
     if (xml === propXml.current) return;
-    if (busy.current) return;
+    if (busy.current) {
+      // Kept for a reload that fails (redraw): the canvas then draws this one.
+      waitingXml.current = xml;
+      return;
+    }
     if (modelerRef.current?.isEditing()) {
       waitingXml.current = xml;
       return;
@@ -382,23 +396,52 @@ export function BpmnDiagramPanel({
     else latest.current?.flushPending();
   }
 
-  /** The server's diagram goes back on the canvas: after a refused edit, or a change no operation describes. */
-  async function revert() {
+  /**
+   * The server's diagram goes back on the canvas: after a change no operation
+   * describes, or the Retry of a diagram that did not come. True when it was read.
+   */
+  async function revert(): Promise<boolean> {
     // An edit on its way draws the server's diagram itself when it is answered.
-    if (busy.current) return;
+    if (busy.current) return false;
+    busy.current = true;
+    setWorking(true);
+    modelerRef.current?.refreshOps();
+    let read = false;
+    try {
+      read = await redraw();
+    } finally {
+      busy.current = false;
+      setWorking(false);
+      modelerRef.current?.refreshOps();
+    }
+    latest.current?.flushPending();
+    return read;
+  }
+
+  /**
+   * Reads the server's diagram and hands it to the canvas; true when it was
+   * read. The caller keeps edits out (`busy`) until then, and the canvas
+   * after it until it has drawn the diagram (`opsContext`, `aria-busy`): an
+   * edit started on the diagram this replaces would go with it, half typed or
+   * on another element.
+   */
+  async function redraw(): Promise<boolean> {
     // Until the server's diagram is back, a kept rename would be matched against the old one.
     reverting.current = true;
     try {
       // A drag made before it is kept, and the diagram read back has it.
       await flushLayout();
       showDiagram(await readServerDiagram());
+      return true;
     } catch {
-      // The diagram the canvas stood on, drawn again.
-      setImportKey((k) => k + 1);
+      // The diagram the page brought meanwhile, or the one the canvas stood on, drawn again.
+      const page = waitingXml.current;
+      if (page) showPageDiagram(page);
+      else drawAgain();
+      return false;
     } finally {
       reverting.current = false;
     }
-    latest.current?.flushPending();
   }
 
   /** What a refused edit says, in the UI language: never wizard_api's own (English) words. */
@@ -476,6 +519,8 @@ export function BpmnDiagramPanel({
       }
       busy.current = false;
       if (next) showDiagram(next);
+      // A page diagram that came meanwhile may lack this edit: the error's retry reads the server's.
+      else waitingXml.current = null;
       onSynced({ blueprint: result.blueprint, xml: next?.xml ?? null, version: result.version, via: result.via });
       // Made, but its diagram did not come: the way to read it again.
       const warnings = "warnings" in result ? result.warnings : [];
@@ -484,11 +529,16 @@ export function BpmnDiagramPanel({
           ? kind === "undo"
             ? { kind: "undone" }
             : { kind: "saved", ...(warnings.length ? { warnings } : {}) }
-          : { kind: "error", message: t.wsBpmnError, retry: () => void latest.current?.revert() },
+          : {
+              kind: "error",
+              message: t.wsBpmnError,
+              // Once the diagram is read, the error line and its Retry go.
+              retry: () => void latest.current?.revert().then((read) => read && setStatus({ kind: "idle" })),
+            },
       );
       return true;
     } catch (err) {
-      busy.current = false;
+      // `busy` stays until the server's diagram is back (redraw below): no edit starts on the one it replaces.
       if (err instanceof OperationRefused && err.code === "no_draft") {
         // The agent has not written its blueprint yet: the editor waits for it, as the note says.
         setStatus({ kind: "idle" });
@@ -511,7 +561,7 @@ export function BpmnDiagramPanel({
         lastRefusal.current = refusalMessage(err);
         setStatus({ kind: "error", message: lastRefusal.current });
       }
-      await revert();
+      await redraw();
       return false;
     } finally {
       busy.current = false;
@@ -622,9 +672,8 @@ export function BpmnDiagramPanel({
       showDiagram(next);
       setStatus({ kind: "layout_reset" });
     } catch {
-      busy.current = false;
       setStatus({ kind: "error", message: t.wsBpmnSaveError });
-      await revert();
+      await redraw();
     } finally {
       busy.current = false;
       setWorking(false);
@@ -774,6 +823,8 @@ export function BpmnDiagramPanel({
     if (!m) return;
     setCanvasLanes(m.lanes());
     if (pendingFocus.current && m.focusElement(pendingFocus.current, propsCover())) pendingFocus.current = null;
+    // A kept edit waited for the canvas to draw the diagram it goes on.
+    flushPending();
   }
 
   /**
@@ -994,6 +1045,7 @@ export function BpmnDiagramPanel({
           ref={modelerRef}
           xml={shownXml}
           importKey={importKey}
+          busy={working}
           readOnly={readOnly}
           ariaLabel={t.wsTabFlow}
           loadErrorLabel={t.wsBpmnError}
