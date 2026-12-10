@@ -36,6 +36,8 @@ if ! printf '%s' "$RUNNER_SECRET" | grep -Eq '^[a-z0-9]([-a-z0-9]{0,251}[a-z0-9]
 fi
 
 # Job names must be DNS-1123 labels, so keep the run id lowercase alphanumeric.
+# The time and eight random characters, as sandbox_runner.new_run_id makes it:
+# nothing of the session's id, which the Job's session label carries instead.
 RUN_ID="$(date +%Y%m%d%H%M%S)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
 render() {

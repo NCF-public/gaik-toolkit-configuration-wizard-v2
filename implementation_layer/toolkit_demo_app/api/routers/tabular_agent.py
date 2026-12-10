@@ -57,16 +57,16 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 try:
-    from utils.upload_check import upload_problem
+    from utils.upload_check import upload_problem, without_image_metadata
 except ImportError:
-    from api.utils.upload_check import upload_problem
+    from api.utils.upload_check import upload_problem, without_image_metadata
 
 router = APIRouter()
 
 ALLOWED_EXTENSIONS = {".csv", ".tsv", ".txt", ".xlsx", ".xlsm", ".xls", ".parquet", ".json"}
 # Uploads are throwaway. Keeping a handful alive is enough for the demo, and
 # bounding both count and age stops a public page from filling the pod's disk.
-MAX_SESSIONS = 20
+MAX_SESSIONS = 60
 # Counted from the last question, not from the upload: a session in use stays.
 SESSION_TTL_SECONDS = 30 * 60
 SESSION_SWEEP_SECONDS = 300
@@ -276,6 +276,7 @@ async def upload_file(
     content = await validate_file_size(file)
     if (problem := await upload_problem(suffix, content)) is not None:
         raise HTTPException(status_code=problem.status, detail=problem.message)
+    content = await without_image_metadata(suffix, content)
     if not await _evict_stale(make_room=True):
         raise _TOO_MANY_SESSIONS
 

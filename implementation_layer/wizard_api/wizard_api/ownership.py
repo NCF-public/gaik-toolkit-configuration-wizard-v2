@@ -62,7 +62,10 @@ def session_belongs_to_requester(
     and neither is one without the header, whose session nothing has checked.
 
     That is for a session whose user allowed storing its data. Any other
-    session's requests are named nowhere, and their traces stay in the pod."""
+    session's requests are not named in a trace, and their traces stay in the
+    pod. The audit records are apart from this: once the user has answered a
+    question that names them, each gate decision and stored input is recorded
+    with its session, whichever answer it was (``wizard_api.audit``)."""
     raw = request.path_params.get("session_id")
     if raw is None:
         return
@@ -93,6 +96,9 @@ def session_belongs_to_requester(
     if not stored:
         return
     telemetry.name_session(session_id, stored=True)
+    # What the request does, by its route alone: MLflow's list of the session's
+    # requests shows the name where a request has no text.
+    telemetry.name_request(request.method, getattr(request.scope.get("route"), "path", None))
     telemetry.name_blueprint_version(getattr(session, "active_version", None))
     from wizard_api.services import agent_service
 

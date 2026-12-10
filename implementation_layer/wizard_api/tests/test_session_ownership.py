@@ -67,7 +67,11 @@ def _checked(monkeypatch, owner: str | None, user_id: str | None):
         else None
     )
     monkeypatch.setattr(session_service, "get_session", lambda db, session_id: found)
-    request = SimpleNamespace(path_params={"session_id": str(sid)})
+    request = SimpleNamespace(
+        path_params={"session_id": str(sid)},
+        method="GET",
+        scope={"route": SimpleNamespace(path="/sessions/{session_id}/poc")},
+    )
     tracer = TracerProvider().get_tracer("t")
     with tracer.start_as_current_span("GET /sessions/{session_id}/poc") as span:
         try:
