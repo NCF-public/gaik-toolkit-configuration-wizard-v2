@@ -1,0 +1,7 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "InvokeRuntime", "Effect": "Allow", "Action": "bedrock-agentcore:InvokeAgentRuntime", "Resource": "AGENT_RUNTIME_ARN*"},
+    {"Sid": "Logs", "Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "arn:aws:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda/gaik-invoke-agent*"}
+  ]
+}

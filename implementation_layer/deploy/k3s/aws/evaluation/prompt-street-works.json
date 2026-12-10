@@ -1,0 +1,27 @@
+{
+  "name": "street-works-notice-fields",
+  "description": "Reads a Finnish street-works notice into the fields of a road-work message: work type (Digitraffic ROAD_WORK class), restriction, street, start and end date.",
+  "defaultVariant": "sonnet",
+  "variants": [
+    {
+      "name": "sonnet",
+      "templateType": "TEXT",
+      "modelId": "eu.anthropic.claude-sonnet-4-6",
+      "inferenceConfiguration": {"text": {"maxTokens": 300, "temperature": 0}},
+      "templateConfiguration": {"text": {
+        "inputVariables": [{"name": "notice"}],
+        "text": "Read the street-works notice below and answer with JSON only:\n{\"work_type\": one of BRIDGE, BURIED_CABLES, CRASH_BARRIER, CULVERT_REPLACEMENT, FINISHING_WORK, JUNCTION, LIGHTING, MAINTENANCE, MEASUREMENT, OTHER, PEDESTRIAN_AND_BICYCLE_PATH, RESURFACING, ROAD_CONSTRUCTION, ROAD_SURFACE_MARKING, BLASTING_WORK, STRUCTURAL_IMPROVEMENT, TREE_AND_VEGETATION_CUTTING,\n \"restriction\": one of ROAD_CLOSED, LANE_CLOSED, SPEED_LIMIT, DETOUR, NARROW_LANES, NONE,\n \"street\": the street name as written, \"start\": \"YYYY-MM-DD\", \"end\": \"YYYY-MM-DD\"}\nUse null for a value the notice does not give.\n\nNotice:\n{{notice}}"
+      }}
+    },
+    {
+      "name": "haiku",
+      "templateType": "TEXT",
+      "modelId": "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "inferenceConfiguration": {"text": {"maxTokens": 300, "temperature": 0}},
+      "templateConfiguration": {"text": {
+        "inputVariables": [{"name": "notice"}],
+        "text": "Read the street-works notice below and answer with JSON only:\n{\"work_type\": one of BRIDGE, BURIED_CABLES, CRASH_BARRIER, CULVERT_REPLACEMENT, FINISHING_WORK, JUNCTION, LIGHTING, MAINTENANCE, MEASUREMENT, OTHER, PEDESTRIAN_AND_BICYCLE_PATH, RESURFACING, ROAD_CONSTRUCTION, ROAD_SURFACE_MARKING, BLASTING_WORK, STRUCTURAL_IMPROVEMENT, TREE_AND_VEGETATION_CUTTING,\n \"restriction\": one of ROAD_CLOSED, LANE_CLOSED, SPEED_LIMIT, DETOUR, NARROW_LANES, NONE,\n \"street\": the street name as written, \"start\": \"YYYY-MM-DD\", \"end\": \"YYYY-MM-DD\"}\nUse null for a value the notice does not give.\n\nNotice:\n{{notice}}"
+      }}
+    }
+  ]
+}
