@@ -783,3 +783,18 @@ def test_backup_key_refuses_a_private_key_and_a_key_that_cannot_encrypt(
         assert result.returncode != 0
         assert reason in result.stdout
         assert "create secret" not in calls
+
+
+def _millicores(cpu: str) -> int:
+    return int(cpu[:-1]) if cpu.endswith("m") else int(float(cpu) * 1000)
+
+
+def test_the_retention_job_asks_for_cpu_the_cluster_admits() -> None:
+    """Rahti's limit range refuses a container whose cpu limit is over 8 times its request."""
+    job = yaml.safe_load(render("cronjob-session-retention.yaml", SECOND))
+    resources = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"]
+    request = _millicores(resources["requests"]["cpu"])
+    limit = _millicores(resources["limits"]["cpu"])
+
+    assert request >= 50
+    assert limit <= 8 * request

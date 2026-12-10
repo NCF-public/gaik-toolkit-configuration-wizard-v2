@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from collections.abc import Iterator
@@ -215,6 +217,103 @@ def runs_use_shared_key() -> bool:
         return True
 
 
+#: Where a run sends gaik's spans: the monitoring stack's toolkit way in
+#: (``gaik-aiops``, port 4322 behind its Route). Unset, a run sends nothing.
+POC_OTLP_ENDPOINT_ENV = "WIZARD_POC_OTLP_ENDPOINT"
+#: The Secret, in the runs' namespace, whose ``token`` key holds the toolkit's token.
+POC_OTLP_SECRET_ENV = "WIZARD_POC_OTLP_SECRET"
+DEFAULT_POC_OTLP_SECRET = "aiops-otlp-toolkit"
+#: The name a run sends as its own. The toolkit's way in stores every run as
+#: ``gaik-toolkit`` and keeps this beside it (``gaik.producer.service_name``),
+#: so the wizard's test runs can be told apart from other toolkit runs.
+POC_SERVICE_NAME = "wizard-poc-run"
+#: The second container of a monitored run's pod: it holds the toolkit's token
+#: and passes the run's spans on (``span_relay_script``).
+RELAY_CONTAINER = "span-relay"
+#: The relay's own volume and where it mounts it: the count of what the run has
+#: passed on is kept there, so a relay the pod starts again goes on from it. No
+#: other container of the pod mounts it.
+RELAY_STATE_VOLUME = "span-relay-state"
+RELAY_STATE_PATH = "/relay-state"
+#: The Kubernetes from which an init container may restart, which is what keeps
+#: the relay running beside the run. An older cluster, or a newer one with
+#: sidecar containers switched off, drops that setting without an error and runs
+#: the relay as an ordinary init container: it never ends, and the run would
+#: wait for it until its deadline.
+RELAY_KUBERNETES = (1, 29)
+#: Whether this cluster keeps the relay running, once it has said so (``_relay_can_run``).
+_RELAY_CAN_RUN: bool | None = None
+#: A cluster that did not answer is asked again only after this long, and until
+#: this moment (``time.monotonic``); runs start unmonitored meanwhile.
+RELAY_ASK_AGAIN_S = 300
+_RELAY_ASK_AFTER = 0.0
+#: How long the api waits for each of the two answers, before a run is made.
+RELAY_ASK_TIMEOUT_S = 5
+#: A line of the relay's own log, as its script writes them: fixed words, a
+#: status code or an exception's name. Only such lines are copied to the api's log.
+_RELAY_LINE = re.compile(r"^span relay: [A-Za-z0-9 ,:.'-]{1,120}$")
+#: The runs whose relay lines are in the api's log already (``log_relay_notes``):
+#: a run is read at the end of its stream and again when its Job is removed.
+_RELAY_NOTED: dict[str, None] = {}
+_RELAY_NOTED_MAX = 500
+#: Runs are read from request threads side by side.
+_RELAY_NOTED_LOCK = threading.Lock()
+#: How long the api waits for the cluster when it reads a relay's log.
+RELAY_NOTES_TIMEOUT_S = 5
+#: An ``https://`` host on port 443, named or not: the sandbox's network policy
+#: lets a run's pod out on TCP 443 only, so another port would be accepted here
+#: and every span then dropped at the pod's edge.
+_OTLP_ENDPOINT = re.compile(r"^https://[A-Za-z0-9.-]+(:443)?/?$")
+#: The shape the toolkit's way in keeps a resource attribute's value in
+#: (``transform/toolkit`` in gaik-aiops' collector): a value of another shape is
+#: removed there, so it is not sent.
+_OTLP_WORD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,99}$")
+
+
+def poc_otlp_endpoint() -> str | None:
+    """The toolkit's way in that a run sends to, or None when runs send nothing.
+
+    Only an ``https://`` address with a host, on port 443: the relay beside the
+    run (``_send_spans``) sends the toolkit's token there, the pod's network
+    policy lets it out on that port only, and the run container itself gets the
+    relay's loopback address, never this one.
+    """
+    value = os.getenv(POC_OTLP_ENDPOINT_ENV, "").strip()
+    if not value:
+        return None
+    if not _OTLP_ENDPOINT.match(value):
+        raise SandboxNotConfiguredError(
+            f"{POC_OTLP_ENDPOINT_ENV} is not an https:// address on port 443"
+        )
+    return value.rstrip("/")
+
+
+def poc_otlp_secret() -> str:
+    """The Secret the relay beside a run reads the toolkit's token from (key ``token``).
+
+    The run container never refers to it.
+    """
+    name = os.getenv(POC_OTLP_SECRET_ENV, "").strip()
+    if not name:
+        return DEFAULT_POC_OTLP_SECRET
+    if not _SECRET_NAME.match(name):
+        raise SandboxNotConfiguredError(f"{POC_OTLP_SECRET_ENV} is not a Secret name")
+    return name
+
+
+def deployment_environment() -> str | None:
+    """``deployment.environment.name`` from the api's own ``OTEL_RESOURCE_ATTRIBUTES``.
+
+    A run is then filed under the same environment (s4, staging) as the session
+    that started it.
+    """
+    for item in os.getenv("OTEL_RESOURCE_ATTRIBUTES", "").split(","):
+        key, _, value = item.partition("=")
+        if key.strip() == "deployment.environment.name" and _OTLP_WORD.match(value.strip()):
+            return value.strip()
+    return None
+
+
 def instance_name() -> str:
     """Resource-name prefix of this stack (``wizard-v2`` or ``wizard-v2-<instance>``).
 
@@ -240,15 +339,16 @@ CREATE_TIMEOUT_S = 30
 
 
 def new_run_id(session_id: str, now: datetime | None = None) -> str:
-    """A DNS-1123-safe run id, matching submit-sandbox-job.sh.
+    """A DNS-1123-safe run id, of the same shape as submit-sandbox-job.sh makes.
 
-    Job names are DNS-1123 labels, so the session id contributes only its
-    lowercase alphanumerics and only its last eight characters — enough to tell
-    two sessions apart in `oc get jobs` without making the name illegal.
+    The time it was made and eight random characters; nothing of the session's
+    id. A run's id is stored in the monitoring stack (on the session's trace and
+    on the run's own spans), where the session is known only by a pseudonym: the
+    last characters of the real id, which this used to end in, would have told
+    the two apart. Which session a run belongs to is in the Job's session label.
     """
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%d%H%M%S")
-    tail = re.sub(r"[^a-z0-9]", "", session_id.lower())[-8:]
-    return f"{stamp}-{tail}" if tail else stamp
+    return f"{stamp}-{secrets.token_hex(4)}"
 
 
 def user_label(user_id: str) -> str:
@@ -300,11 +400,17 @@ def render_job_manifest(
     case_id: str | None = None,
     user_id: str | None = None,
     version: str | None = None,
+    monitored: bool = False,
+    blueprint_version: str | None = None,
 ) -> dict[str, Any]:
     """The Job for one run, rendered from the manifest the reviewer approved.
 
     Substitution is textual and identical to the shell script's `sed`, so the
     two paths cannot drift into producing different Jobs from the same file.
+
+    ``monitored`` sends gaik's spans of the run to the toolkit's way in, when
+    one is configured: for a session whose user allowed storing its data. A
+    preflight calls no model and is never monitored.
     """
     path = template or resolve_manifest()
     if path is None or not path.is_file():
@@ -343,7 +449,124 @@ def render_job_manifest(
     if user_id:
         _set_user(manifest, user_id)
     _use_runner_secret(manifest, runner_secret())
+    if monitored and kind != CHECK_KIND:
+        _send_spans(manifest, run_id, blueprint_version)
     return manifest
+
+
+def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | None) -> None:
+    """Have gaik in the run container send its spans, through a relay that holds the token.
+
+    gaik (0.14 with ``gaik[otel]``) sends one trace per module run and a span per
+    model call: names, models, tokens, cost and duration, and no text. Nothing
+    on this side keeps text out, though. A run's code can send the relay spans
+    of its own; the relay sets the run's labels and limits how much passes, and
+    does not read what a span holds. The stack's way in does that for every
+    sender: it keeps gaik's own names, and values of a fixed shape, and drops
+    the rest.
+
+    The run's code is written by the agent from a user's description, so the toolkit's
+    token is kept out of its reach: the run container gets only the relay's
+    address on the pod's loopback, and a second container (``span_relay_script``)
+    holds the token, as a Secret reference, and passes the spans on to the
+    toolkit's way in. Containers of a pod share its network and nothing else.
+
+    The relay is an init container that restarts (a sidecar, Kubernetes 1.29 and
+    later): it is up before the run starts, is stopped when the run ends, and its
+    own exit never decides the pod's. It answers the run with 200 whatever became
+    of the spans, so a missing Secret, a refusal or an unreachable stack shows in
+    the relay's log and never in the user's run. The run id and the blueprint
+    version go as resource attributes, the two the toolkit's way in keeps besides
+    the environment and the version, so a run is found by them in MLflow. The
+    run container gets them for gaik, and the relay gets them too and sets them
+    itself on every span it passes on, so the run's code cannot change them.
+
+    The relay also gets a volume of its own (``RELAY_STATE_VOLUME``), where it
+    keeps the count of what the run has passed on: the pod starts a relay that
+    ended again, and the run's limit must not start from nothing with it.
+    """
+    from wizard_api.services.span_relay_script import RELAY_PATH, RELAY_PORT, RELAY_SCRIPT
+
+    try:
+        endpoint = poc_otlp_endpoint()
+        secret = poc_otlp_secret()
+    except SandboxNotConfiguredError as exc:
+        # Monitoring never stops a run: a mistyped address or Secret name would
+        # otherwise fail the runs of the users who allowed storing, and only theirs.
+        logger.warning("run %s starts unmonitored: %s", run_id, exc)
+        return
+    if endpoint is None:
+        return
+    spec = manifest["spec"]["template"]["spec"]
+    run = next((c for c in spec.get("containers") or [] if c.get("name") == RUN_CONTAINER), None)
+    if run is None or not run.get("image"):
+        return
+    if spec.get("shareProcessNamespace"):
+        # With one process namespace the run could read the relay's environment.
+        logger.warning("run %s starts unmonitored: its pod shares a process namespace", run_id)
+        return
+    attributes = [f"gaik.run.id={run_id}"]
+    if blueprint_version and _OTLP_WORD.match(blueprint_version):
+        attributes.append(f"gaik.config.blueprint_version={blueprint_version}")
+    environment = deployment_environment()
+    if environment:
+        attributes.append(f"deployment.environment.name={environment}")
+    added = [
+        {"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": f"http://127.0.0.1:{RELAY_PORT}"},
+        {"name": "OTEL_SERVICE_NAME", "value": POC_SERVICE_NAME},
+        {"name": "OTEL_RESOURCE_ATTRIBUTES", "value": ",".join(attributes)},
+    ]
+    # Nothing of the token in the run container, whatever the manifest had there.
+    dropped = {entry["name"] for entry in added} | {"OTEL_EXPORTER_OTLP_HEADERS", "GAIK_OTLP_TOKEN"}
+    run["env"] = [e for e in run.get("env") or [] if e.get("name") not in dropped] + added
+    relay = {
+        "name": RELAY_CONTAINER,
+        "image": run["image"],
+        "restartPolicy": "Always",
+        # Not the image's working directory, where the run's own files are in
+        # the run container: the relay starts where there is nothing of a run.
+        "workingDir": "/",
+        "command": ["python", "-c", RELAY_SCRIPT],
+        "env": [
+            {
+                "name": "GAIK_OTLP_TOKEN",
+                "valueFrom": {"secretKeyRef": {"name": secret, "key": "token", "optional": True}},
+            },
+            {"name": "SPAN_RELAY_TARGET", "value": endpoint + RELAY_PATH},
+            {"name": "SPAN_RELAY_PORT", "value": str(RELAY_PORT)},
+            {"name": "SPAN_RELAY_STATE", "value": RELAY_STATE_PATH},
+            # The relay puts these on every span it passes on, over whatever the
+            # run's own code set: the run cannot file its spans as another run's.
+            {
+                "name": "SPAN_RELAY_LABELS",
+                "value": ",".join([f"service.name={POC_SERVICE_NAME}", *attributes]),
+            },
+        ],
+        "volumeMounts": [{"name": RELAY_STATE_VOLUME, "mountPath": RELAY_STATE_PATH}],
+        "securityContext": {
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+        },
+        # Inside the Rahti project's limit range: a container asks for at least
+        # 50m of CPU, and its limit is at most eight times what it asks for. A
+        # pod with a container outside the range is refused, and the run with it.
+        "resources": {
+            "requests": {"cpu": "50m", "memory": "48Mi"},
+            "limits": {"cpu": "250m", "memory": "96Mi"},
+        },
+    }
+    others = [c for c in spec.get("initContainers") or [] if c.get("name") != RELAY_CONTAINER]
+    spec["initContainers"] = [*others, relay]
+    # In memory and a few bytes: three numbers, gone with the pod like the rest.
+    volumes = [v for v in spec.get("volumes") or [] if v.get("name") != RELAY_STATE_VOLUME]
+    state = {"name": RELAY_STATE_VOLUME, "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}}
+    spec["volumes"] = [*volumes, state]
+    # Whatever the manifest had: no other container reaches the relay's count.
+    for container in [*others, *(spec.get("containers") or [])]:
+        mounts = container.get("volumeMounts")
+        if mounts:
+            container["volumeMounts"] = [m for m in mounts if m.get("name") != RELAY_STATE_VOLUME]
 
 
 def _use_runner_secret(manifest: dict[str, Any], secret: str) -> None:
@@ -547,12 +770,14 @@ class SandboxRunner:
         batch: Any = None,
         core: Any = None,
         template: Path | None = None,
+        version: Any = None,
     ) -> None:
         self.namespace = namespace or sandbox_namespace()
         self.image = image or runner_image()
         self.template = template
         self._batch = batch
         self._core = core
+        self._version = version
 
     # -- wiring ---------------------------------------------------------------
 
@@ -581,6 +806,73 @@ class SandboxRunner:
         self._batch = self._batch or k8s_client.BatchV1Api()
         self._core = self._core or k8s_client.CoreV1Api()
 
+    def _relay_can_run(self, manifest: dict[str, Any]) -> bool:
+        """Whether this cluster keeps the relay running beside a run.
+
+        Yes only once the cluster has said so (``_ask_about_relay``); its answer
+        is kept for good. While it has not answered, runs start unmonitored,
+        which is the safe side: a relay the cluster does not keep running never
+        ends, and the run would wait for it. A cluster that did not answer is
+        asked again after ``RELAY_ASK_AGAIN_S``, not by every run.
+        """
+        global _RELAY_CAN_RUN, _RELAY_ASK_AFTER
+        if _RELAY_CAN_RUN is not None:
+            return _RELAY_CAN_RUN
+        if time.monotonic() < _RELAY_ASK_AFTER:
+            return False
+        answer = self._ask_about_relay(manifest)
+        if answer is None:
+            _RELAY_ASK_AFTER = time.monotonic() + RELAY_ASK_AGAIN_S
+            return False
+        _RELAY_CAN_RUN = answer
+        return answer
+
+    def _ask_about_relay(self, manifest: dict[str, Any]) -> bool | None:
+        """The cluster's own answer; None when it gave none.
+
+        Two readings. The cluster's version (``RELAY_KUBERNETES``), and what the
+        cluster keeps of ``manifest``, a monitored run's Job, when asked to make
+        it as a trial that makes nothing (``_relay_is_kept``): the version alone
+        does not say whether sidecar containers are switched on.
+        """
+        try:
+            api = self._version or k8s_client.VersionApi()
+            info = api.get_code(_request_timeout=RELAY_ASK_TIMEOUT_S)
+            found = tuple(
+                int(re.sub(r"\D", "", str(part)) or 0) for part in (info.major, info.minor)
+            )
+        except Exception as exc:  # noqa: BLE001 - monitoring never stops a run
+            logger.warning("the cluster's version could not be read: %s", type(exc).__name__)
+            return None
+        if found < RELAY_KUBERNETES:
+            return False
+        return self._relay_is_kept(manifest)
+
+    def _relay_is_kept(self, manifest: dict[str, Any]) -> bool | None:
+        """Whether the cluster keeps the relay's restart setting; None when it did not say.
+
+        Asked with a dry run: the cluster answers with the Job as it would store
+        it and stores nothing. Read from the answer's own JSON, not through the
+        client's classes, which would drop a field they do not know.
+        """
+        try:
+            answer = self._batch.create_namespaced_job(
+                namespace=self.namespace,
+                body=manifest,
+                dry_run="All",
+                _preload_content=False,
+                _request_timeout=RELAY_ASK_TIMEOUT_S,
+            )
+            stored = json.loads(answer.data)
+            inits = stored["spec"]["template"]["spec"].get("initContainers") or []
+            relay = next(c for c in inits if c.get("name") == RELAY_CONTAINER)
+        except Exception as exc:  # noqa: BLE001 - monitoring never stops a run
+            logger.warning(
+                "the cluster could not be asked whether it keeps the relay: %s", type(exc).__name__
+            )
+            return None
+        return relay.get("restartPolicy") == "Always"
+
     # -- lifecycle ------------------------------------------------------------
 
     def create_run(
@@ -592,12 +884,15 @@ class SandboxRunner:
         case_id: str | None = None,
         user_id: str | None = None,
         version: str | None = None,
+        monitored: bool = False,
+        blueprint_version: str | None = None,
     ) -> str:
         """Submit one run and return its id. The Job fetches the package itself.
 
         ``kind="check"`` submits the preflight instead of a run of the package;
         ``case_id`` runs the package on that case's inputs; ``version`` labels a
-        preflight with the package version it checks.
+        preflight with the package version it checks. ``monitored`` sends the
+        run's gaik spans to the toolkit's way in (``render_job_manifest``).
 
         Raises ``RunLimitError`` when this stack or this user already has
         ``max_active_runs`` / ``max_active_runs_per_user`` runs unfinished.
@@ -607,16 +902,33 @@ class SandboxRunner:
         rid = run_id or new_run_id(session_id)
         if kind == CHECK_KIND and not rid.endswith("-chk"):
             rid = f"{rid}-chk"
-        manifest = render_job_manifest(
-            session_id,
-            rid,
-            self.image,
-            self.template,
-            kind,
-            case_id=case_id,
-            user_id=user_id,
-            version=version,
-        )
+
+        def render(monitored: bool) -> dict[str, Any]:
+            return render_job_manifest(
+                session_id,
+                rid,
+                self.image,
+                self.template,
+                kind,
+                case_id=case_id,
+                user_id=user_id,
+                version=version,
+                monitored=monitored,
+                blueprint_version=blueprint_version,
+            )
+
+        manifest = render(monitored)
+        inits = manifest["spec"]["template"]["spec"].get("initContainers") or []
+        if any(c.get("name") == RELAY_CONTAINER for c in inits) and not self._relay_can_run(
+            manifest
+        ):
+            logger.warning(
+                "run %s starts unmonitored: the relay needs Kubernetes %d.%d or later"
+                " with sidecar containers on, and this cluster has not said it has them",
+                rid,
+                *RELAY_KUBERNETES,
+            )
+            manifest = render(False)
         # Count and create as one step: two requests that both counted before
         # either Job existed would both get one (8 of 8 did in a test).
         with _CREATE_LOCK:
@@ -902,6 +1214,71 @@ class SandboxRunner:
                 )
             time.sleep(poll_seconds)
 
+    def relay_notes(self, run_id: str) -> list[str] | None:
+        """What a monitored run's relay said about its deliveries; empty when all went well.
+
+        The relay is the only one who knows that its spans were refused, had no
+        token or went nowhere, and its log goes with the pod: an ordinary run's
+        Job is removed as soon as the session holds its result. The caller puts
+        these lines into the api's own log before that. A run without a relay,
+        or without a pod, has none, and no log is asked for. None when the
+        cluster could not be read: the lines may still be there to read later.
+
+        Both reads give up after ``RELAY_NOTES_TIMEOUT_S``: they sit on the
+        paths that settle a case and delete a run, which must not wait on them.
+        """
+        self._require_config()
+        self._load_clients()
+        try:
+            pods = self._core.list_namespaced_pod(
+                namespace=self.namespace,
+                label_selector=f"job-name={job_name(run_id)}",
+                _request_timeout=RELAY_NOTES_TIMEOUT_S,
+            )
+            pod = (getattr(pods, "items", None) or [None])[0]
+            inits = getattr(getattr(pod, "spec", None), "init_containers", None) or []
+            if not any(getattr(c, "name", None) == RELAY_CONTAINER for c in inits):
+                return []
+            text = self._core.read_namespaced_pod_log(
+                name=pod.metadata.name,
+                namespace=self.namespace,
+                container=RELAY_CONTAINER,
+                tail_lines=40,
+                limit_bytes=8192,
+                _request_timeout=RELAY_NOTES_TIMEOUT_S,
+            )
+        except Exception:  # noqa: BLE001 - monitoring never fails a run
+            return None
+        lines = [line.strip() for line in str(text or "").splitlines()]
+        return list(dict.fromkeys(line for line in lines if _RELAY_LINE.match(line)))[:10]
+
+    def log_relay_notes(self, run_id: str) -> None:
+        """Put what a run's relay said into the api's log, once for a run. Never raises.
+
+        Called wherever the api reads a finished run or removes its Job: at the
+        end of the run's stream, when a case's run is settled, when the run is
+        read for the agent, and before the Job is deleted. A Job that none of
+        these touch, and that its TTL reaps an hour after it ended, leaves no line.
+        """
+        with _RELAY_NOTED_LOCK:
+            if run_id in _RELAY_NOTED:
+                return
+        try:
+            notes = self.relay_notes(run_id)
+        except Exception:  # noqa: BLE001 - monitoring never changes what a run does
+            return
+        if notes is None:
+            # Not read: the next place that reads or removes this run tries again.
+            return
+        with _RELAY_NOTED_LOCK:
+            if run_id in _RELAY_NOTED:
+                return
+            _RELAY_NOTED[run_id] = None
+            while len(_RELAY_NOTED) > _RELAY_NOTED_MAX:
+                _RELAY_NOTED.pop(next(iter(_RELAY_NOTED)))
+        for note in notes:
+            logger.warning("run %s: %s", run_id, note)
+
     def read_log(self, run_id: str) -> str:
         """The run container's whole log, once the run has finished.
 
@@ -927,6 +1304,8 @@ class SandboxRunner:
         self._require_config()
         self._load_clients()
         for job in self._jobs(**{SESSION_LABEL: session_id}):
+            # The relay's log goes with the Job's pod: its lines are copied first.
+            self.log_relay_notes(str(job.metadata.name).removeprefix(JOB_NAME_PREFIX))
             try:
                 self._batch.delete_namespaced_job(
                     name=job.metadata.name,
@@ -938,9 +1317,14 @@ class SandboxRunner:
                     raise
 
     def delete_run(self, run_id: str) -> None:
-        """Remove a Job early. Finished Jobs reap themselves via ttlSecondsAfterFinished."""
+        """Remove a Job early. Finished Jobs reap themselves via ttlSecondsAfterFinished.
+
+        What the run's relay said is put into the api's log first: the relay's
+        own log goes with the pod.
+        """
         self._require_config()
         self._load_clients()
+        self.log_relay_notes(run_id)
         self._batch.delete_namespaced_job(
             name=job_name(run_id), namespace=self.namespace, propagation_policy="Background"
         )

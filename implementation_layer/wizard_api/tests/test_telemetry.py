@@ -1368,7 +1368,7 @@ def test_a_request_that_makes_a_blueprint_version_names_the_new_one(client, db_s
 
     with telemetry.tracer.start_as_current_span("PATCH /sessions/{session_id}/blueprint"):
         telemetry.name_blueprint_version(session.active_version)
-        blueprint_service.add_version(db_session, session, note="saved")
+        blueprint_service.add_version(db_session, session, note="saved", author="user")
         db_session.commit()
 
     (request,) = spans("PATCH /sessions/{session_id}/blueprint")
@@ -1416,7 +1416,7 @@ def test_a_blueprint_version_rolled_back_is_not_named(client, db_session, spans)
 
     with telemetry.tracer.start_as_current_span("PATCH /sessions/{session_id}/blueprint"):
         telemetry.name_blueprint_version(session.active_version)
-        blueprint_service.add_version(db_session, session, note="saved")
+        blueprint_service.add_version(db_session, session, note="saved", author="user")
         db_session.rollback()
         db_session.commit()  # a later commit does not bring the version back
 
@@ -1439,7 +1439,7 @@ def test_a_saved_version_stays_saved_when_naming_it_fails(
         raise RuntimeError("telemetry broke")
 
     with telemetry.tracer.start_as_current_span("PATCH /sessions/{session_id}/blueprint"):
-        blueprint_service.add_version(db_session, session, note="saved")
+        blueprint_service.add_version(db_session, session, note="saved", author="user")
         monkeypatch.setattr(telemetry, "name_blueprint_version", broken)
         db_session.commit()
 
@@ -1588,3 +1588,205 @@ def test_text_goes_on_no_span_when_there_is_no_request(spans):
 
     (other,) = spans("wizard.sandbox.start")
     assert "mlflow.spanInputs" not in other.attributes
+
+
+def _session_routes() -> set[tuple[str, str]]:
+    """Every (method, route) the API serves for one session."""
+    from wizard_api.main import app
+
+    # From the API's own description, which lists a route under its full path
+    # however its router was included.
+    return {
+        (method.upper(), path)
+        for path, methods in app.openapi()["paths"].items()
+        if "{session_id}" in path
+        for method in methods
+    }
+
+
+def test_the_api_has_requests_for_a_session_to_name():
+    assert ("POST", "/sessions/{session_id}/chat") in _session_routes()
+
+
+def test_every_request_of_a_session_has_a_request_name():
+    # A route added without one would be a blank row in MLflow's list of a
+    # session's requests.
+    assert _session_routes() - set(telemetry.REQUEST_NAMES) == set()
+
+
+def test_no_request_name_is_left_for_a_route_that_is_gone():
+    assert set(telemetry.REQUEST_NAMES) - _session_routes() == set()
+
+
+def test_every_request_name_has_the_shape_the_collector_accepts():
+    # The collector shows a request's name only in this shape (transform/session in
+    # gaik-aiops/deploy/compose/otel-collector.yaml); any other is left out there.
+    names = [
+        *telemetry.REQUEST_NAMES.values(),
+        telemetry.STEP_APPROVAL_REQUESTED,
+        telemetry.STEP_APPROVED,
+        telemetry.STEP_STATUS_CHANGED,
+        telemetry.CHAT_WITHOUT_TEXT,
+    ]
+    assert [name for name in names if not telemetry.REQUEST_NAME_SHAPE.fullmatch(name)] == []
+
+
+@pytest.mark.parametrize(
+    "changes, name",
+    [
+        ({"gate_1": ("pending", "approved")}, "Step approval requested"),
+        ({"gate_1": ("approved", "pending")}, "Step status changed"),
+        (
+            {"gate_1": ("approved", "pending"), "gate_2": ("pending", "approved")},
+            "Step approval requested",
+        ),
+    ],
+)
+def test_a_gate_change_is_named_by_whether_it_asks_for_an_approval(changes, name):
+    assert telemetry.gate_request_name(changes) == name
+
+
+def _stored_session(client, user: str = "step-user", **session) -> tuple[str, dict]:
+    """A session of ``user`` that allowed storing; its id and the user's headers."""
+    headers = {"X-Wizard-User-Id": user}
+    created = client.post(
+        "/sessions",
+        json={"user_id": user, "title": "S", "aiops_recording": "stored", **session},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    return created.json()["id"], headers
+
+
+@requires_postgres
+def test_a_request_of_a_stored_session_is_named_by_what_it_does(client, spans):
+    sid, headers = _stored_session(client)
+
+    client.get(f"/sessions/{sid}", headers=headers)
+    client.get(f"/sessions/{sid}/refinements", headers=headers)
+
+    opened = _request_root(spans, "GET /sessions/{session_id}")
+    assert opened.attributes["gaik.request.name"] == "Session opened"
+    listed = _request_root(spans, "GET /sessions/{session_id}/refinements")
+    assert listed.attributes["gaik.request.name"] == "Refinements listed"
+    # A name and nothing else: the row shows no text of anyone's.
+    for root in (opened, listed):
+        assert "mlflow.spanInputs" not in root.attributes
+        assert "mlflow.spanOutputs" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_that_names_no_user_gets_no_request_name(client, monkeypatch, spans):
+    # Like its session id: nobody checked whose request this is.
+    monkeypatch.delenv("WIZARD_REQUIRE_USER_HEADER", raising=False)
+    sid, _ = _stored_session(client)
+
+    assert client.get(f"/sessions/{sid}").status_code == 200
+
+    root = _request_root(spans, "GET /sessions/{session_id}")
+    assert "gaik.session.id" not in root.attributes
+    assert "gaik.request.name" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_of_another_users_session_gets_no_request_name(client, spans):
+    sid, _ = _stored_session(client)
+
+    refused = client.get(f"/sessions/{sid}", headers={"X-Wizard-User-Id": "someone-else"})
+
+    assert refused.status_code == 404
+    root = _request_root(spans, "GET /sessions/{session_id}")
+    assert "gaik.request.name" not in root.attributes
+
+
+@requires_postgres
+def test_a_request_that_approves_a_gate_is_named_step_approved(client, db_session, spans):
+    from helpers import write_gate_artifacts
+    from wizard_api.services import session_service
+
+    sid, headers = _stored_session(client)
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    write_gate_artifacts(session.output_dir, through="gate_1")
+
+    approved = client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=headers
+    )
+
+    assert approved.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.request.name"] == "Step approved"
+
+
+@requires_postgres
+def test_a_gate_change_that_names_no_user_gets_no_request_name(
+    client, db_session, monkeypatch, spans
+):
+    from helpers import write_gate_artifacts
+    from wizard_api.services import session_service
+
+    # The service token alone: nobody checked whose request this is.
+    monkeypatch.delenv("WIZARD_REQUIRE_USER_HEADER", raising=False)
+    sid, _ = _stored_session(client)
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    write_gate_artifacts(session.output_dir, through="gate_1")
+
+    approved = client.patch(f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}})
+
+    assert approved.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert "gaik.request.name" not in root.attributes
+
+
+@requires_postgres
+def test_a_refused_approval_is_not_named_step_approved(client, spans):
+    sid, headers = _stored_session(client)
+
+    # No gate files yet, so the approval is refused.
+    refused = client.patch(
+        f"/sessions/{sid}", json={"gate_statuses": {"gate_1": "approved"}}, headers=headers
+    )
+
+    assert refused.status_code == 409
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.request.name"] == "Step approval requested"
+
+
+@requires_postgres
+def test_a_request_that_changes_no_gate_keeps_its_routes_name(client, spans):
+    sid, headers = _stored_session(client)
+
+    renamed = client.patch(f"/sessions/{sid}", json={"title": "Renamed"}, headers=headers)
+
+    assert renamed.status_code == 200
+    root = _request_root(spans, "PATCH /sessions/{session_id}")
+    assert root.attributes["gaik.request.name"] == "Session details saved"
+
+
+@requires_postgres
+def test_a_chat_turn_without_its_text_says_the_text_is_not_stored(client, monkeypatch, spans):
+    _fake_reply(monkeypatch)
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+
+    _chat(client, "step-user", "Salainen liiketoimintaongelma", aiops_recording="stored")
+
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert root.attributes["gaik.request.name"] == "Chat message, text not stored"
+    assert "mlflow.spanInputs" not in root.attributes
+
+
+@requires_postgres
+def test_a_chat_turn_with_its_text_keeps_the_text_and_the_plain_name(client, monkeypatch, spans):
+    _fake_reply(monkeypatch)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+
+    _chat(
+        client,
+        "step-user",
+        "Salainen liiketoimintaongelma",
+        aiops_recording="stored",
+        aiops_notice_version=2,
+    )
+
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert root.attributes["gaik.request.name"] == "Chat message"
+    assert "Salainen" in root.attributes["mlflow.spanInputs"]

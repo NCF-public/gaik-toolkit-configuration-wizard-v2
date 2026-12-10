@@ -45,7 +45,18 @@ A GitHub webhook starts the two BuildConfigs in `buildconfigs.yaml`, which build
 and frontend images in Rahti and push them to the `gaik-demo-api` and `gaik-demo`
 ImageStreams. The deployments carry image triggers, so they roll out when a build
 finishes. Follow a release with `oc get builds -n gaik -w`; roll back with
-`oc rollout undo deployment/<name> -n gaik`.
+`oc rollout undo deployment/<name> -n gaik`. The new API pod then runs the smoke test
+(`api/smoke.py --on-start`) and reports the result to GAIK ops; a failed or skipped check
+shows there as an error of `gaik-demo-api`, and the pod log has the full report.
+
+Every container start runs the smoke test again, so a check whose request crashes the API
+turns into a crash loop. The brake is `DEMO_SMOKE_ON_START=0`: `oc set env` rolls out a
+pod that skips the smoke test. Remove it once the crash is fixed:
+
+```bash
+oc set env deployment/gaik-demo-api DEMO_SMOKE_ON_START=0 -n gaik
+oc set env deployment/gaik-demo-api DEMO_SMOKE_ON_START- -n gaik   # after the fix
+```
 
 One-time setup, already done for namespace `gaik`: create the `gaik-demo-webhook` secret
 (a random `WebHookSecretKey`), `oc apply -f buildconfigs.yaml`, set the triggers with
@@ -226,6 +237,42 @@ Set it on the frontend first, or both in one go: an API with the token refuses r
 from a frontend without it. Until it is set the API logs a warning once and accepts
 runs as before.
 
+## Maintenance break
+
+The frontend can close the demo for a break and show a maintenance page
+(`lib/maintenance.ts`). It is switched with `oc set env` on the **frontend**
+deployment only (`gaik-demo`, or `gaik-demo-staging`). Never `oc apply` the
+manifests for it: the live deployment carries env vars they lack. Each
+`oc set env` rolls out a new frontend pod.
+
+| Variable | Value |
+| -------- | ----- |
+| `DEMO_MAINTENANCE` | `planned`: nothing is refused, every page shows a banner about the coming break. `on`: every page answers with the maintenance page (Finnish first, English below) and every API call, the report runs included, with `503`, `Retry-After` and `x-demo-maintenance: on`; an open page reloads into the maintenance page on its next call. Unset or anything else: off |
+| `DEMO_MAINTENANCE_START` | Optional, ISO 8601 with `Z` or an offset (`2026-12-04T16:00:00Z`, `2026-12-04T18:00+02:00`): when a planned break begins, for the banner. A time without an offset is ignored, since the pod runs in UTC |
+| `DEMO_MAINTENANCE_UNTIL` | Optional, ISO 8601 with `Z` or an offset: when the break is expected to end, for the page, the banner and `Retry-After` (5 minutes without it) |
+| `DEMO_MAINTENANCE_MESSAGE` | Optional: one line of your own on the page and the banner, plain text, at most 500 characters |
+
+While the mode is on, an admin session (`/admin`) still gets in, to check the
+demo before it opens; `/admin`, its API and `/privacy` stay open for that. The
+frontend answers `/api/health` itself (`{"status": "maintenance"}`), so its
+probes pass while the API is down for the break and the maintenance page stays
+up. A run already streaming through the frontend ends when the frontend pod is
+replaced, so switch the mode on before the work starts, not during a run.
+
+```bash
+# Some hours before: the banner.
+oc set env deployment/gaik-demo -n gaik DEMO_MAINTENANCE=planned \
+  DEMO_MAINTENANCE_START=2026-12-04T16:00:00Z DEMO_MAINTENANCE_UNTIL=2026-12-04T18:00:00Z
+# At the start: close. Sign in at /admin to check the demo during the break.
+oc set env deployment/gaik-demo -n gaik DEMO_MAINTENANCE=on
+# Open again.
+oc set env deployment/gaik-demo -n gaik DEMO_MAINTENANCE- \
+  DEMO_MAINTENANCE_START- DEMO_MAINTENANCE_UNTIL- DEMO_MAINTENANCE_MESSAGE-
+```
+
+What the mode cannot cover: while the frontend pod itself is down or being
+replaced, nothing answers, and the Rahti router shows its own error page.
+
 ## Environment Variables
 
 ### Frontend (gaik-demo)
@@ -240,6 +287,12 @@ runs as before.
 | `NEXT_PUBLIC_SUPABASE_URL`             | Supabase project URL | Secret: `gaik-demo-supabase`           |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase anon key    | Secret: `gaik-demo-supabase`           |
 | `SUPABASE_SECRET_KEY`                  | Supabase service key | Secret: `gaik-demo-supabase`           |
+| `MAIL_FROM`, `MAIL_SENDER`, `MAIL_REPLY_TO` | Optional, off unless `MAIL_FROM` is set. The approval e-mail's sender, the mailbox the relay checks (defaults to `MAIL_FROM`'s address; a real mailbox in a domain whose SPF allows CSC, such as haaga-helia.fi) and the reply address | `oc set env` |
+| `SMTP_HOST`, `SMTP_PORT`               | Optional. The approval e-mail's relay, default `smtp.pouta.csc.fi:25` (no login; Rahti's egress addresses only) | `oc set env` |
+| `WIZARD_MESSAGES_PER_DAY` | Optional. Messages one user may send to the first wizard in a day, UTC (40); needs Upstash Redis | `oc set env` |
+| `TRIAL_RUNS_PER_DAY`, `TRIAL_RUNS_PER_DAY_TOTAL`, `TRIAL_REPORTS`, `TRIAL_HOURS` | Optional. A pending user's runs per day (30), all pending users' runs per day together (300), reports (1) and the hours after sign-up the trial lasts (72; 0 = until approval); needs Upstash Redis | `oc set env` |
+| `REPORT_WRITER_MAX_REPORTS`            | Reports per approved user (default 5; `1000000` is no limit, as on the live demo since 26.11.2026) | `oc set env` |
+| `DEMO_MAINTENANCE`, `DEMO_MAINTENANCE_START`, `DEMO_MAINTENANCE_UNTIL`, `DEMO_MAINTENANCE_MESSAGE` | Optional, off unless set. Maintenance mode, see "Maintenance break" | `oc set env` |
 | `WIZARD_V2_URL`                        | Optional. Wizard V2 address the `/solution-wizard` notice links to, read at run time | `oc set env` |
 
 `WIZARD_ACCESS_SECRET` is no longer read: `/api/wizard` is gated by the per-user
@@ -271,6 +324,11 @@ oc get secret/gaik-demo-admin -n gaik -o jsonpath='{.data}' | grep -q WIZARD_ACC
 | `ANTHROPIC_DEFAULT_SONNET_MODEL` | The first wizard's model id (`ANTHROPIC_MODEL` wins when set) | Secret: `gaik-demo-api-keys` |
 | `WIZARD_MAX_SESSIONS`, `WIZARD_MAX_MESSAGES` | Optional. First-wizard sessions at once (3) and messages per session (60) | `oc set env` |
 | `WIZARD_AGENT_MAX_BUDGET_USD` | Optional, off unless set. The CLI's estimated USD one first-wizard session's agent may spend | `oc set env` |
+| `WEB_SCRAPER_ALLOWED_DOMAINS` | Optional, off unless set. The domains the Web Scraper demo may read, comma-separated (`gaik.ai,haaga-helia.fi` were the default until it became off by default). Without it the page says scraping is off and a run gets 503 | `oc set env` |
+| `GOOGLE_CLOUD_LOCATION` | Optional. The Vertex AI location of the server's model calls made through gaik's providers (default `eu`); those requests stay there. The Vision Extractor's own Gemini calls use `GOOGLE_GENERATE_CONTENT_URL` instead | `oc set env` |
+| `GOOGLE_CLOUD_LOCATION_FALLBACK` | Optional, off unless set. A location (for example `global`) that takes over when the Vertex location does not serve a model or does not answer | `oc set env` |
+| `GOOGLE_VERTEXAI_LOCATION` | Set it to `eu`. The location of the LLM judge's own Gemini calls, which do not read `GOOGLE_CLOUD_LOCATION`; unset, gaik asks the EU first and falls back to the global endpoint | `oc set env` |
+| `DEMO_SMOKE_ON_START`, `DEMO_SMOKE_EXCEPT` | Optional. `0` (or `false`, `no`, `off`) stops the smoke test after each start, the brake in a crash loop (see "Deploy on push"); the checks a deployment leaves out of it, comma-separated | `oc set env` |
 
 ## Route Annotations
 
@@ -319,23 +377,36 @@ cd implementation_layer/toolkit_demo_app/openshift
 
 ## Report Writer upload limits
 
-Both Report Writer versions allow **100 MiB total file content per run**, including
-the sample report. `REPORT_WRITER_MAX_UPLOAD_MB` is read at runtime by the
-**frontend** route handlers, not by the Python API. Update an existing deployment
-without applying its manifest:
+Both Report Writer versions allow **100 MiB per run** by default, set by
+`REPORT_WRITER_MAX_UPLOAD_MB`. The **frontend** route handlers read it at runtime for
+both versions: V1 counts the uploaded files and the sample report, V2 also counts the
+workspace artifacts sent with each stage, so a V2 run with 100 MiB of files alone is
+already over. The Source Normalizer, Knowledge Curator and Knowledge Synthesis run
+routes use the same value. The Python API reads it again for V1 only
+(`api/utils/report_runs.py`, checked in `api/routers/report_writer.py`). The manifests
+set it on the frontend only; to change the limit, set it on both deployments without
+applying their manifests:
 
 ```bash
 oc set env deployment/gaik-demo REPORT_WRITER_MAX_UPLOAD_MB=100 -n gaik
+oc set env deployment/gaik-demo-api REPORT_WRITER_MAX_UPLOAD_MB=100 -n gaik
 ```
 
-The frontend image sets `experimental.proxyClientMaxBodySize` to **128 MiB** so
-multipart boundaries, filenames and configuration fit above the file budget.
-Changing that setting requires rebuilding the frontend image. The Route retains
+The variable changes the server-side limit at runtime, within two caps built into the
+images. The V1 page itself refuses more than `REPORT_UPLOAD_MAX_MB` (100) of input
+files and sample report before sending (`lib/report-writer/upload-limit.ts`), so V1
+stays at 100 MiB whatever the variable says; additional context attached as a file
+counts only on the server. Every one of these run routes reads at most 128 MiB of a
+request (`max_mb` in `api/upload_limits.json`, built into both images), and the
+frontend image sets `experimental.proxyClientMaxBodySize` to **128 MiB** so multipart
+boundaries, filenames and configuration fit above the file budget. Going past either
+cap means changing those values and rebuilding the images. The Route retains
 a matching body-size annotation as a hint; do not rely on it as enforcement.
 The Report Writer handler enforces the file budget; unrelated demos retain their
 own limits. The Route timeout remains 15 minutes.
 
-Verify authenticated uploads through the public Route at exactly 100 MiB and
-just over it: the former must parse successfully, the latter must return the
-application's HTTP 413. Also complete a real audio report and check streaming,
+Verify authenticated V1 uploads through the public Route at exactly 100 MiB of
+files and just over it: the former must parse successfully, the latter must return
+the application's HTTP 413. For V2, size one stage request so that its files and
+workspace together are at the limit, then just over it. Also complete a real audio report and check streaming,
 downloads, frontend memory and pod restarts.
