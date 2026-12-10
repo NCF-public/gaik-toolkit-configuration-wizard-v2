@@ -510,6 +510,7 @@ export default async function SessionPage({
           packageChanged={packageChanged}
           initialMessages={session.messages}
           autoSend={wakeMessage}
+          autoSendWake={wake ? undefined : wokenGate}
           busyLabel={t.chatBusy}
           errorLabels={t.chatErrors}
           activityLabels={t.chatActivity}

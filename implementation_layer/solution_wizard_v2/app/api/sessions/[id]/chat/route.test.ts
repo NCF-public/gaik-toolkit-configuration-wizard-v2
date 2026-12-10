@@ -118,7 +118,7 @@ describe("POST /sessions/[id]/chat", () => {
       const res = await post("Luokittele reklamaatiot.", { opening: true });
 
       expect(res.status).toBe(200);
-      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi");
+      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi", undefined);
     });
 
     it("does not hold back a later message of a conversation that has begun", async () => {
@@ -281,7 +281,7 @@ describe("POST /sessions/[id]/chat — reply language", () => {
 
     await post("hei");
 
-    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi");
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi", undefined);
   });
 });
 
@@ -304,5 +304,22 @@ describe("POST /sessions/[id]/chat — the user's own Anthropic key", () => {
 
     expect((await post("hei")).status).toBe(404);
     expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /sessions/[id]/chat — a gate another person approved", () => {
+  it("passes the gate on, and says when the wizard has been told already", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(Response.json({}, { status: 410 }));
+    const send = (body: object) =>
+      POST(
+        new NextRequest("http://localhost/api/sessions/s1/chat", { method: "POST", body: JSON.stringify(body) }),
+        { params: Promise.resolve({ id: "s1" }) },
+      );
+
+    expect((await send({ message: "hei", wake: 2 })).status).toBe(410);
+    expect(openAgentChatStream).toHaveBeenLastCalledWith("s1", "hei", "fi", 2);
+    await send({ message: "hei", wake: "2; x" });
+    expect(openAgentChatStream).toHaveBeenLastCalledWith("s1", "hei", "fi", undefined);
   });
 });

@@ -110,10 +110,10 @@ describe("the admin's actions", () => {
   });
 
   it("a cap that was not typed over is not sent", async () => {
-    await changeUser({}, form({ owner: "o", tier: "normal", cap: "9,99", "was:cap": "9,99" }));
-    expect(api.apiChangeUser).toHaveBeenLastCalledWith("o", { tier: "normal", approver: false });
-    await changeUser({}, form({ owner: "o", tier: "normal", approver: "1", cap: "", "was:cap": "9,99" }));
-    expect(api.apiChangeUser).toHaveBeenLastCalledWith("o", { tier: "normal", approver: true, cap_usd: null });
+    await changeUser({}, form({ owner: "o", tier: "normal", "was:tier": "normal", cap: "9,99", "was:cap": "9,99" }));
+    expect(api.apiChangeUser).toHaveBeenLastCalledWith("o", { approver: false });
+    await changeUser({}, form({ owner: "o", tier: "lite", "was:tier": "normal", approver: "1", cap: "", "was:cap": "9,99" }));
+    expect(api.apiChangeUser).toHaveBeenLastCalledWith("o", { tier: "lite", approver: true, cap_usd: null });
   });
 });
 
@@ -122,8 +122,12 @@ describe("savePreferences", () => {
     await savePreferences({}, form({ model: "claude-haiku-5-5", effort: "high", own_cap: "5" }));
     expect(api.apiSavePreferences).toHaveBeenCalledWith({ model: "claude-haiku-5-5", effort: null, own_cap_usd: 5.4 });
   });
+  it("a cap nobody typed over is not sent, also when it is above a lowered one", async () => {
+    await savePreferences({}, form({ model: "", effort: "", own_cap: "8", "was:own_cap": "8" }));
+    expect(api.apiSavePreferences).toHaveBeenCalledWith({ model: null, effort: null });
+  });
   it("an empty cap is the given one again", async () => {
-    await savePreferences({}, form({ model: "", effort: "high", own_cap: "" }));
+    await savePreferences({}, form({ model: "", effort: "high", own_cap: "", "was:own_cap": "5" }));
     expect(api.apiSavePreferences).toHaveBeenCalledWith({ model: null, effort: "high", own_cap_usd: null });
   });
 });

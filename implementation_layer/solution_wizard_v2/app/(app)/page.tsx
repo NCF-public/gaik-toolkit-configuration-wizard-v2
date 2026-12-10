@@ -28,6 +28,7 @@ export default async function StartPage() {
               effort: m.effort,
             })),
     efforts: profile.efforts.map((value) => ({ value, label: `${s.effortShort}: ${(s.efforts[value] ?? value).toLowerCase()}` })),
+    defaultModel: profile.default_model,
     model: profile.preferences.model ?? profile.default_model,
     effort: profile.preferences.effort ?? "",
     labels: {

@@ -31,7 +31,7 @@ def upgrade() -> None:
         "wizard_users",
         sa.Column("owner_id", sa.String(255), primary_key=True),
         sa.Column("email", postgresql.JSONB(), nullable=True),
-        sa.Column("tier", sa.String(16), nullable=False),
+        sa.Column("tier", sa.String(16), nullable=True),
         sa.Column("approver", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("seen_as_admin", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("cap_usd", sa.Float(), nullable=True),

@@ -7,7 +7,7 @@ from helpers import requires_postgres
 from sqlalchemy import text
 from wizard_api import config, data_crypto
 from wizard_api.models import WizardSession, WizardUser
-from wizard_api.services import agent_service, org_settings, usage_caps, user_tiers
+from wizard_api.services import agent_service, ai_marking, org_settings, usage_caps, user_tiers
 
 pytestmark = requires_postgres
 
@@ -233,7 +233,7 @@ def test_usage_gauges_count_each_user_against_their_own_cap(client, db_session, 
         ("DELETE", f"/admin/users/{MATTI}", None),
         ("GET", "/admin/settings", None),
         ("PUT", "/admin/settings", {"values": {"gate_approval": "second"}}),
-        ("PUT", "/admin/settings/provider-key", {"key": "k" * 40}),
+        ("PUT", "/admin/settings/provider-key", {"provider": "anthropic", "key": "k" * 40}),
         ("DELETE", "/admin/settings/provider-key", None),
         ("GET", "/admin/usage", None),
     ],
@@ -346,7 +346,11 @@ def test_a_locked_setting_stays_at_its_variable(client, db_session, monkeypatch)
     assert config.gate_approval() == "self"
     res = put(client, gate_approval="second")
     assert (res.status_code, res.json()["detail"]["error"]) == (409, "locked")
-    res = client.put("/admin/settings/provider-key", json={"key": "k" * 40}, headers=ADMIN)
+    res = client.put(
+        "/admin/settings/provider-key",
+        json={"provider": "anthropic", "key": "k" * 40},
+        headers=ADMIN,
+    )
     assert res.status_code == 409
 
 
@@ -412,7 +416,11 @@ def test_without_a_data_key_no_credential_is_stored(client, db_session, monkeypa
 
     res = client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI))
     assert (res.status_code, res.json()["detail"]["error"]) == (409, "no_data_key")
-    res = client.put("/admin/settings/provider-key", json={"key": "k" * 40}, headers=ADMIN)
+    res = client.put(
+        "/admin/settings/provider-key",
+        json={"provider": "anthropic", "key": "k" * 40},
+        headers=ADMIN,
+    )
     assert (res.status_code, res.json()["detail"]["error"]) == (409, "no_data_key")
 
 
@@ -434,7 +442,9 @@ def test_the_admins_provider_replaces_the_deployments(client, db_session, data_k
     with pytest.raises(org_settings.ProviderKeyError):
         org_settings.provider(db_session)  # no key yet: never a quiet return to the old account
 
-    res = client.put("/admin/settings/provider-key", json={"key": KEY}, headers=ADMIN)
+    res = client.put(
+        "/admin/settings/provider-key", json={"provider": "anthropic", "key": KEY}, headers=ADMIN
+    )
     assert res.status_code == 204
     assert KEY not in client.get("/admin/settings", headers=ADMIN).text
     env = agent_service._agent_env(None, org_settings.provider(db_session))
@@ -442,6 +452,8 @@ def test_the_admins_provider_replaces_the_deployments(client, db_session, data_k
     assert env["CLAUDE_CODE_USE_FOUNDRY"] == env["ANTHROPIC_FOUNDRY_API_KEY"] == ""
 
     assert put(client, provider="foundry", provider_resource="other-resource").status_code == 200
+    body = {"provider": "foundry", "key": KEY}
+    client.put("/admin/settings/provider-key", json=body, headers=ADMIN)
     env = agent_service._agent_env(None, org_settings.provider(db_session))
     assert env["ANTHROPIC_FOUNDRY_RESOURCE"] == "other-resource"
     assert env["ANTHROPIC_FOUNDRY_API_KEY"] == KEY
@@ -522,7 +534,9 @@ def test_changes_leave_audit_records_without_the_keys(client, data_key, caplog) 
     give(client, MATTI, tier="advanced", approver=True)
     put(client, gate_approval="second")
     client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI))
-    client.put("/admin/settings/provider-key", json={"key": KEY}, headers=ADMIN)
+    client.put(
+        "/admin/settings/provider-key", json={"provider": "anthropic", "key": KEY}, headers=ADMIN
+    )
 
     records = [r for r in caplog.records if r.name == "wizard_api.audit"]
     assert [r.__dict__["event.name"] for r in records] == [
@@ -536,3 +550,82 @@ def test_changes_leave_audit_records_without_the_keys(client, data_key, caplog) 
     assert records[1].__dict__["gaik.setting.value"] == "second"
     assert KEY not in str([r.__dict__ for r in records])
     assert "matti@" not in str([r.__dict__ for r in records])
+
+
+# --- what was stored before the deployment changed ---------------------------------------
+
+
+def test_stored_values_stay_within_bounds_tightened_later(
+    client, db_session, caps, monkeypatch
+) -> None:
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, cap_usd=50)
+    put(client, default_model="claude-opus-5-5")
+
+    monkeypatch.setenv("WIZARD_ADVANCED_USER_MAX_COST_USD", "20")
+    monkeypatch.setenv("WIZARD_ALLOWED_MODELS", "claude-haiku-5-5")
+
+    assert user_tiers.caps(db_session, MATTI)[0] == 20
+    assert org_settings.allowed_models() == ["claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert user_tiers.resolve_choice("lite", None, None)[0] == "claude-sonnet-5-5"
+    # Another setting can still be changed meanwhile.
+    assert put(client, user_cap_usd=5).status_code == 200
+
+
+def test_a_tier_nobody_gave_follows_the_deployments_default(client, monkeypatch) -> None:
+    assert me(client, MATTI, "matti@example.com")["tier"] == "normal"
+    give(client, MATTI, approver=True)
+    monkeypatch.setenv("WIZARD_DEFAULT_TIER", "lite")
+    assert me(client, MATTI, "matti@example.com")["tier"] == "lite"
+    give(client, MATTI, tier="normal")
+    assert me(client, MATTI, "matti@example.com")["tier"] == "normal"
+
+
+def test_an_admin_who_is_one_no_more_has_the_default_tier(client) -> None:
+    assert me(client, ANNA, "a@example.com", **{"X-Wizard-User-Admin": "1"})["tier"] == "advanced"
+    assert me(client, ANNA, "a@example.com")["tier"] == "normal"
+
+
+def test_locked_user_caps_cannot_be_given(client, caps, monkeypatch) -> None:
+    me(client, MATTI, "matti@example.com")
+    monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "all")
+    res = client.patch(f"/admin/users/{MATTI}", json={"cap_usd": 5}, headers=ADMIN)
+    assert (res.status_code, res.json()["detail"]["error"]) == (409, "locked")
+
+
+def test_a_providers_key_goes_to_that_provider_only(client, db_session, data_key) -> None:
+    def save(provider: str) -> None:
+        body = {"provider": provider, "key": KEY}
+        res = client.put("/admin/settings/provider-key", json=body, headers=ADMIN)
+        assert res.status_code == 204
+
+    save("anthropic")
+    put(client, provider="foundry", provider_resource="first")
+    with pytest.raises(org_settings.ProviderKeyError):
+        org_settings.provider(db_session)
+    save("foundry")
+    assert org_settings.provider(db_session).resource == "first"
+    # Another resource is another account: it gets its own key.
+    put(client, provider_resource="second")
+    with pytest.raises(org_settings.ProviderKeyError):
+        org_settings.provider(db_session)
+    assert KEY not in repr(org_settings.Provider("foundry", KEY, "first"))
+
+
+def test_the_ai_marker_names_the_model_the_session_runs_on(client, db_session, monkeypatch) -> None:
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier="advanced")
+    sid = new_session(client, MATTI, agent_model="claude-opus-5-5").json()["id"]
+    session = db_session.get(WizardSession, uuid.UUID(sid))
+    assert ai_marking.marker(session, "x")["model"] == "claude-opus-5-5"
+    give(client, MATTI, tier="normal")
+    assert ai_marking.marker(session, "x")["model"] == "claude-sonnet-5-5"
+
+
+def test_only_a_new_cap_lets_the_warning_be_given_again(client, db_session, caps) -> None:
+    me(client, MATTI, "matti@example.com")
+    usage_caps.record_cost(db_session, MATTI, 9.0)
+    give(client, MATTI, approver=True)
+    assert usage_caps.record_cost(db_session, MATTI, 0.1) == []
+    give(client, MATTI, cap_usd=11)
+    assert usage_caps.record_cost(db_session, MATTI, 0.1) == ["user"]

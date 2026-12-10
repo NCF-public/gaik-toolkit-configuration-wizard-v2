@@ -6,7 +6,7 @@ import uuid
 import pytest
 from helpers import requires_postgres
 from wizard_api.models import WizardSession
-from wizard_api.services import agent_service, gate_approval, user_tiers
+from wizard_api.services import agent_service, gate_approval, session_service, user_tiers
 
 pytestmark = requires_postgres
 
@@ -248,3 +248,68 @@ def test_a_changed_file_changes_what_is_approved(client, db_session, approver) -
     with open(os.path.join(session.output_dir, "use_case.blueprint.json"), "w") as f:
         f.write('{"business_spec": {"goal": "x"}}')
     assert gate_approval.fingerprint(db_session, session) != before
+
+
+def test_a_gate_reopened_at_the_same_moment_is_not_approved_by_the_maker(
+    client, db_session, approver, monkeypatch
+) -> None:
+    """The maker's check is of the row as it is written, not as it was read."""
+    sid = at_gate(client)
+    assert approve(client, sid, ask(client, sid), h(APPROVER)).status_code == 200
+    lock = session_service.lock_fresh
+
+    def reopened_meanwhile(db, session):
+        lock(db, session)
+        session.gate_statuses = {**session.gate_statuses, "gate_1": "pending"}
+        return session
+
+    monkeypatch.setattr(session_service, "lock_fresh", reopened_meanwhile)
+    body = {"gate_statuses": {"gate_1": "approved"}}
+    res = client.patch(f"/sessions/{sid}", json=body, headers=h(MAKER))
+    assert (res.status_code, res.json()["detail"]["error"]) == (403, "second_approver_required")
+
+
+def test_the_approved_content_is_what_the_approver_saw(
+    client, db_session, approver, monkeypatch
+) -> None:
+    monkeypatch.setenv("WIZARD_GATE_APPROVAL", "poc")
+    sid = at_gate(client)
+    for body in (
+        {"gate_statuses": {"gate_1": "approved"}, "step": 9},
+        {"gate_statuses": {"gate_2": "approved"}, "step": 11},
+    ):
+        client.patch(f"/sessions/{sid}", json=body, headers=h(MAKER))
+    seen = {"solution": "seen", "package": "seen", "package_scheme": 3}
+    monkeypatch.setattr(session_service, "approved_content", lambda session: dict(seen))
+    fingerprint = ask(client, sid, gate=3)
+    assert approve(client, sid, fingerprint, h(APPROVER), gate=3).status_code == 200
+    session = db_session.get(WizardSession, uuid.UUID(sid))
+    db_session.refresh(session)
+    assert session.session_metadata[session_service.APPROVED_CONTENT_KEY] == seen
+
+
+def test_the_wizard_is_told_of_an_approval_once(client, db_session, approver, monkeypatch) -> None:
+    sid = at_gate(client)
+    approve(client, sid, ask(client, sid), h(APPROVER))
+
+    def wake():
+        db_session.expire_all()
+        metadata = db_session.get(WizardSession, uuid.UUID(sid)).session_metadata
+        return metadata[gate_approval.WAKE_KEY]
+
+    seen: list = []
+
+    async def busy(*args, **kwargs):
+        seen.append(wake())
+        raise agent_service.AgentKeyBusyError("busy")
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", busy)
+    url, body = f"/sessions/{sid}/chat", {"message": "Gate 1 on hyväksytty", "wake": 1}
+
+    # While the agent starts, another page has nothing to send; refused, it is still to be told.
+    assert client.post(url, json=body, headers=h(MAKER)).status_code == 409
+    assert (seen, wake()) == ([None], 1)
+    # A gate nobody approved for them, or one already told of, is not sent.
+    res = client.post(url, json={**body, "wake": 2}, headers=h(MAKER))
+    assert (res.status_code, res.json()["detail"]["error"]) == (410, "wake_done")
+    assert len(seen) == 1

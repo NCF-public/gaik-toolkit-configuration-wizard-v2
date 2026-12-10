@@ -50,7 +50,7 @@ class OwnKey(BaseModel):
 
 
 def _profile(db: Session, row: WizardUser, admin: bool) -> dict[str, Any]:
-    tier = row.tier
+    tier = user_tiers.tier_of(row)
     user_cap, session_cap = user_tiers.caps_of(row)
     saved = row.preferences or {}
     model = saved.get("model") if saved.get("model") in user_tiers.models_for(tier) else None
@@ -109,15 +109,16 @@ def save_preferences(
 ) -> dict[str, Any]:
     org_settings.refresh(db)
     row = user_tiers.ensure_row(db, user_id, admin=admin)
+    tier = user_tiers.tier_of(row)
     given = payload.model_fields_set
     preferences = dict(row.preferences or {})
     for name in ("model", "effort"):
         if name in given:
             preferences[name] = getattr(payload, name) or None
     try:
-        user_tiers.check_choice(row.tier, preferences.get("model"), preferences.get("effort"))
+        user_tiers.check_choice(tier, preferences.get("model"), preferences.get("effort"))
         if "own_cap_usd" in given and payload.own_cap_usd is not None:
-            if row.tier == "lite":
+            if tier == "lite":
                 raise user_tiers.ChoiceNotAllowedError("Your usage tier has no cap of its own.")
             cap = user_tiers.given_cap(row)
             if cap is not None and payload.own_cap_usd > cap:
@@ -148,7 +149,7 @@ def save_key(
     """Keep the user's own key, encrypted. It is never given out again."""
     org_settings.refresh(db)
     row = user_tiers.ensure_row(db, user_id, admin=admin)
-    if row.tier != "advanced" or not config.own_keys_allowed():
+    if user_tiers.tier_of(row) != "advanced" or not config.own_keys_allowed():
         db.rollback()
         raise api_error(403, "own_key_not_allowed", "Your usage tier has no key of its own.")
     key = payload.key.strip()

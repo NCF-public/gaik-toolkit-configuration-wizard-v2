@@ -24,8 +24,9 @@ class WizardUser(Base):
     email: Mapped[str | None] = mapped_column(
         EncryptedJSON("wizard_users.email", none_as_null=True), nullable=True
     )
-    #: advanced | normal | lite
-    tier: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: advanced | normal | lite, as an admin gave it; None is the default one
+    #: (``user_tiers.tier_of``).
+    tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
     approver: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     seen_as_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     #: The user cap the admin gave this user, in USD; None is the tier's cap.

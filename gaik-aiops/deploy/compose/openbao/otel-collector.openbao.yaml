@@ -30,6 +30,10 @@ processors:
         statements:
           - set(log.attributes["enduser.pseudo.id"], SHA256(Concat(["${file:/run/bao/pseudonym_key}", log.attributes["enduser.id"]], ""))) where log.attributes["enduser.id"] != nil
           - delete_matching_keys(log.attributes, "^enduser\\.id$$")
+          # The user an admin's change was about (wizard_api user.*), hashed as enduser.id is.
+          - set(log.cache["gaik.target.id"], SHA256(Concat(["${file:/run/bao/pseudonym_key}", log.attributes["gaik.target.id"]], ""))) where log.attributes["gaik.target.id"] != nil
+          - delete_matching_keys(log.attributes, "^gaik\\.target\\.id$$")
+          - set(log.attributes["gaik.target.id"], log.cache["gaik.target.id"]) where log.cache["gaik.target.id"] != nil
           - set(log.cache["client.address"], log.attributes["client.address"])
           - replace_pattern(log.cache["client.address"], "^(\\d+\\.\\d+\\.\\d+)\\.\\d+$$", "$${1}.0")
           - replace_pattern(log.cache["client.address"], "^([0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F]*):.*$$", "$${1}::")

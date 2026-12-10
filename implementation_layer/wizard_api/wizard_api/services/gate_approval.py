@@ -70,32 +70,35 @@ def approvers_for(db: Session, maker: str) -> list[str]:
     )
 
 
-def fingerprint(db: Session, session: WizardSession) -> str:
+def fingerprint(db: Session, session: WizardSession, content: dict[str, Any] | None = None) -> str:
     """What the gate's decision is about: the conversation, the blueprint and the package.
 
     An approval names the one its approver saw, so a change made meanwhile is
-    never approved unseen.
+    never approved unseen. ``content`` is ``approved_content`` when the caller has
+    just read it.
     """
     from wizard_api.services import artifact_sync, blueprint_service, session_service
 
     metadata = session.session_metadata or {}
     messages = metadata.get("messages")
-    content = {
+    seen = {
         "step": session.step,
         "version": session.active_version,
         "draft": blueprint_service.get_active_draft(db, session),
         # The agent's own file too: at Gate 1 the requirements are read from it.
         "file": artifact_sync.read_draft_blueprint(session.output_dir),
-        "content": session_service.approved_content(session),
+        "content": content or session_service.approved_content(session),
         "messages": len(messages) if isinstance(messages, list) else 0,
         "run": metadata.get("last_successful_run"),
         "edits": (metadata.get(session_service.USER_EDITS_KEY) or [])[-1:],
     }
-    raw = json.dumps(content, sort_keys=True, default=str, ensure_ascii=False)
+    raw = json.dumps(seen, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
-def pending_request(db: Session, session: WizardSession) -> dict[str, Any] | None:
+def pending_request(
+    db: Session, session: WizardSession, content: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
     """The gate sent for approval, while it still waits for it; None otherwise."""
     asked = (session.session_metadata or {}).get(REQUEST_KEY)
     if not isinstance(asked, dict):
@@ -109,7 +112,7 @@ def pending_request(db: Session, session: WizardSession) -> dict[str, Any] | Non
 
     if agent_service.is_busy(str(session.id)):
         return None
-    return asked if asked.get("fingerprint") == fingerprint(db, session) else None
+    return asked if asked.get("fingerprint") == fingerprint(db, session, content) else None
 
 
 def role_in(db: Session, session: WizardSession, owner_id: str, admin: bool) -> str | None:

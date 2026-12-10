@@ -40,6 +40,8 @@ export const POST = withLogging("chat.post", async (
   const body = await req.json().catch(() => ({}));
   const userMessage = ((body?.message as string) ?? "").trim();
 
+  const wake = [1, 2, 3, 4].includes(body?.wake) ? (body.wake as number) : undefined;
+
   if (!userMessage) {
     return new Response("Empty message", { status: 400 });
   }
@@ -76,7 +78,7 @@ export const POST = withLogging("chat.post", async (
   if (wizardAgentChatEnabled()) {
     const json = { "Content-Type": "application/json" };
     try {
-      const upstream = await openAgentChatStream(id, userMessage, locale);
+      const upstream = await openAgentChatStream(id, userMessage, locale, wake);
       if (upstream.ok && upstream.body) {
         return new Response(upstream.body, { headers: SSE_HEADERS });
       }
@@ -108,6 +110,10 @@ export const POST = withLogging("chat.post", async (
           }),
           { status: 402, headers: json },
         );
+      }
+      if (upstream.status === 410) {
+        // Another page has told the wizard of the gate already.
+        return new Response(JSON.stringify({ error: "wake_done" }), { status: 410, headers: json });
       }
       if (upstream.status === 424) {
         return new Response(JSON.stringify({ error: "own_key" }), { status: 424, headers: json });

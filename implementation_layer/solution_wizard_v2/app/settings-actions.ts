@@ -72,8 +72,9 @@ export async function savePreferences(_: SettingsState, form: FormData): Promise
     const takes = profile.models.find((m) => m.id === (body.model ?? profile.default_model))?.effort;
     body.effort = takes ? String(form.get("effort") ?? "") || null : null;
   }
-  if (form.has("own_cap")) {
-    const raw = String(form.get("own_cap")).trim();
+  const typedCap = String(form.get("own_cap") ?? "").trim();
+  if (form.has("own_cap") && typedCap !== String(form.get("was:own_cap") ?? "")) {
+    const raw = typedCap;
     const eur = raw ? parseAmount(raw) : null;
     if (raw && eur === null) return invalid("number", "own_cap");
     body.own_cap_usd = eur === null ? null : eurToUsd(eur, profile.usd_eur_rate, profile.caps.given_usd);
@@ -153,7 +154,7 @@ export async function saveProviderKey(_: SettingsState, form: FormData): Promise
   const key = String(form.get("key") ?? "").trim();
   if (!key) return invalid("invalid", "provider_key");
   try {
-    await apiSaveProviderKey(key);
+    await apiSaveProviderKey(String(form.get("provider") ?? ""), key);
   } catch (err) {
     return refused(err, "settings.providerKey.save");
   }
@@ -187,15 +188,14 @@ export async function changeUser(_: SettingsState, form: FormData): Promise<Sett
   const tier = String(form.get("tier") ?? "");
   if (!TIERS.includes(tier)) return invalid("invalid", "tier");
   const raw = String(form.get("cap") ?? "").trim();
-  const body: Parameters<typeof apiChangeUser>[1] = {
-    tier: tier as UsageTier,
-    approver: form.get("approver") === "1",
-  };
+  const body: Parameters<typeof apiChangeUser>[1] = { approver: form.get("approver") === "1" };
+  // A tier nobody gave follows the installation's default, and goes on doing so.
+  if (tier !== form.get("was:tier")) body.tier = tier as UsageTier;
   // Sent only when it was typed over: what was shown is a rounded amount.
-  if (raw !== String(form.get("was:cap") ?? "")) {
+  if (form.has("cap") && raw !== String(form.get("was:cap") ?? "")) {
     const eur = raw ? parseAmount(raw) : null;
     if (raw && eur === null) return invalid("number", "cap");
-    body.cap_usd = eur === null ? null : eurToUsd(eur, admin.usd_eur_rate);
+    body.cap_usd = eur === null ? null : eurToUsd(eur, admin.usd_eur_rate, Number(form.get("bound:cap")) || null);
   }
   try {
     await apiChangeUser(String(form.get("owner") ?? ""), body);

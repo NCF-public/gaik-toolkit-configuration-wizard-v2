@@ -122,6 +122,8 @@ export async function openAgentChatStream(
   id: string,
   message: string,
   locale?: string,
+  /** The gate, approved by another person, that this message tells the agent of. */
+  wake?: number,
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   // A session's first message starts with the app's own lines (lib/chat-background.ts).
@@ -140,6 +142,7 @@ export async function openAgentChatStream(
     body: JSON.stringify({
       message,
       ...(locale ? { locale } : {}),
+      ...(wake ? { wake } : {}),
       ...(written && written !== message ? { written } : {}),
     }),
     cache: "no-store",
@@ -917,9 +920,13 @@ export type ApiUser = {
 };
 
 export async function apiListUsers() {
-  return wizardFetch<{ users: ApiUser[]; approvers: number; gate_approval: GateApprovalMode }>(
-    "/admin/users",
-  );
+  return wizardFetch<{
+    users: ApiUser[];
+    approvers: number;
+    gate_approval: GateApprovalMode;
+    highest_cap_usd: number | null;
+    caps_locked: boolean;
+  }>("/admin/users");
 }
 
 export async function apiInviteUser(body: { owner_id: string; email: string; tier: UsageTier }) {
@@ -954,7 +961,8 @@ export type ApiSetting = {
 
 export type ApiSettings = {
   settings: ApiSetting[];
-  provider_key_set: boolean;
+  /** The provider a key is stored for; it is not used with another. */
+  provider_key_for: string | null;
   keys_can_be_stored: boolean;
 };
 
@@ -969,10 +977,10 @@ export async function apiChangeSettings(values: Record<string, unknown>) {
   });
 }
 
-export async function apiSaveProviderKey(key: string) {
+export async function apiSaveProviderKey(provider: string, key: string) {
   return wizardFetch<void>("/admin/settings/provider-key", {
     method: "PUT",
-    body: JSON.stringify({ key }),
+    body: JSON.stringify({ provider, key }),
   });
 }
 

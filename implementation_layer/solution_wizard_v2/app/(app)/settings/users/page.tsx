@@ -10,7 +10,7 @@ export default async function UsersPage() {
   if (!profile) notFound();
   const { locale } = await getI18n();
   const s = TIER_STRINGS[locale];
-  const { users, gate_approval, approvers } = await apiListUsers();
+  const { users, gate_approval, approvers, highest_cap_usd, caps_locked } = await apiListUsers();
   return (
     <>
       <InviteForm s={s} />
@@ -24,6 +24,8 @@ export default async function UsersPage() {
             // The fields start again from what was stored.
             key={[user.owner_id, user.tier, user.approver, user.cap_usd].join("|")}
             user={user}
+            highestCap={highest_cap_usd}
+            capsLocked={caps_locked}
             rate={profile.usd_eur_rate}
             s={s}
             locale={locale}

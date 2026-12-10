@@ -511,7 +511,7 @@ uses it at once, another within ten seconds.
 
 | Variable | Default | Setting |
 |---|---|---|
-| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all` |
+| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users |
 | `WIZARD_DEFAULT_TIER` | `normal` | not in the interface |
 | `WIZARD_ALLOWED_MODELS` | the agent's own model | the models an admin may allow, separated by commas; unset, an admin may name any |
 | `WIZARD_NORMAL_MODELS` | the agent's own model | the Normal tier's list |
@@ -522,7 +522,8 @@ uses it at once, another within ten seconds.
 An admin can also choose the model provider: the environment's account, Anthropic's
 API or an Azure Foundry resource, with a key that is stored encrypted and never
 shown. A chosen provider without a usable key answers messages with 503, never on
-the environment's account. It is the agent's provider only: PoC test runs and
+the environment's account. A key is used only with the provider, and the Foundry
+resource, it was saved for. It is the agent's provider only: PoC test runs and
 `generate_schema.py` call the one in the environment.
 
 **Who approves a gate** (`services/gate_approval.py`). With `second` (every gate)
@@ -540,8 +541,11 @@ approval. While it waits:
   reason, also their own gate. The reason goes to the session's history and to the
   audit record `gate.override`.
 
-Approvals, reads by an approver and changes to users, settings and keys leave
-audit records (`audit.py`); a key's value is in none.
+Changes to users, settings and keys, and an admin's override with its reason,
+always leave an audit record (`audit.py`); a key's value is in none. A request, an
+approval and a read by an approver leave one that names the session only where the
+session's user was told of such records (recording notice 3), like every record of
+a session; the session's own history has the requests and approvals in any case.
 
 ## Telemetry for the WP5 stack
 

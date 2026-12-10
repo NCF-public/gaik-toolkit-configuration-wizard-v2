@@ -110,6 +110,9 @@ class ChatRequest(BaseModel):
     #: What the user wrote, when the web app put lines of its own in front of it
     #: in ``message``. It decides one thing: the text recorded on the turn's spans.
     written: str | None = Field(default=None, max_length=config.max_chat_message_chars())
+    #: The message tells the agent of this gate, which another person approved
+    #: (``approval.wake`` of the session). It is taken once.
+    wake: int | None = Field(default=None, ge=1, le=4)
 
 
 def _written_by_user(message: str, written: str | None) -> str:
@@ -1333,17 +1336,20 @@ def decide_gates(
     requester: str | None,
     *,
     by_maker: bool,
+    content: dict[str, Any] | None = None,
 ) -> SessionDetailResponse:
     """Apply a session update with the checks and the records of its gate decisions.
 
     ``by_maker``: the request came as the session's own. A gate that needs a
     second person's approval is refused then; that person decides it through
-    ``POST /approvals``, which has checked who they are.
+    ``POST /approvals``, which has checked who they are. ``content`` is the
+    approved content (``session_service.approved_content``) as that person saw it.
     """
-    approves_gate_3 = (payload.gate_statuses or {}).get(
-        "gate_3"
-    ) == "approved" and session.gate_statuses.get("gate_3") != "approved"
     caller = audit.from_request(requester)
+    if payload.gate_statuses:
+        # Every check below is of the row as it is written: a gate reopened by
+        # another request meanwhile is asked for again, not taken as approved.
+        session_service.lock_fresh(db, session)
     asked = {
         key: value
         for key, value in (payload.gate_statuses or {}).items()
@@ -1354,6 +1360,17 @@ def decide_gates(
             if by_maker:
                 _check_maker_may_approve(asked)
             _check_gate_readiness(session, payload)
+            if asked.get("gate_3") == "approved":
+                # What is accepted, to tell a later change by: read before the
+                # approval and stored with it, so a file saved at the same moment
+                # shows as a change and is not taken for approved.
+                content = content or _approved_content(session)
+                if content is not None:
+                    metadata = {
+                        **(payload.metadata or {}),
+                        session_service.APPROVED_CONTENT_KEY: content,
+                    }
+                    payload = payload.model_copy(update={"metadata": metadata})
             try:
                 updated = session_service.update_session(db, session, payload, caller=caller)
             except GateNotApprovedError as exc:
@@ -1372,14 +1389,8 @@ def decide_gates(
         # A gate decision that was refused is recorded too, with the refusal's code.
         for key, value in asked.items():
             audit.gate_refused(session, caller, key, value, exc)
+        db.rollback()  # the lock
         raise
-    if approves_gate_3:
-        # What the user has now accepted, to tell a later change by.
-        content = _approved_content(updated)
-        if content is not None:
-            updated = session_service.update_session(
-                db, updated, SessionUpdate(metadata={session_service.APPROVED_CONTENT_KEY: content})
-            )
     return session_service.session_detail(db, updated)
 
 
@@ -1854,6 +1865,50 @@ async def chat(
     response: a page that reloads or closes mid-reply does not stop it, and
     ``GET /chat/stream`` joins it again.
     """
+    if payload.wake is None:
+        return await _answer(session_id, payload, request, requester, db)
+    if not await asyncio.to_thread(_claim_wake, db, session_id, payload.wake):
+        # Another page has told the agent, or the user's own message has.
+        raise api_error(410, "wake_done", "The wizard has been told of this gate.")
+    try:
+        return await _answer(session_id, payload, request, requester, db)
+    except BaseException:
+        # Not delivered (the agent is busy, a cap is reached): still to be told.
+        await asyncio.to_thread(_give_wake_back, db, session_id, payload.wake)
+        raise
+
+
+def _claim_wake(db: Session, session_id: uuid.UUID, gate: int) -> bool:
+    """Take the wake-up for ``gate``; False when it is no longer there to take."""
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    session_service.lock_fresh(db, session)
+    if session.session_metadata.get(gate_approval.WAKE_KEY) != gate:
+        db.rollback()
+        return False
+    session_service.update_session(
+        db, session, SessionUpdate(metadata={gate_approval.WAKE_KEY: None})
+    )
+    return True
+
+
+def _give_wake_back(db: Session, session_id: uuid.UUID, gate: int) -> None:
+    db.rollback()
+    session = session_service.get_session(db, session_id)
+    if session is not None and session.gate_statuses.get(f"gate_{gate}") == "approved":
+        session_service.update_session(
+            db, session, SessionUpdate(metadata={gate_approval.WAKE_KEY: gate})
+        )
+
+
+async def _answer(
+    session_id: uuid.UUID,
+    payload: ChatRequest,
+    request: Request,
+    requester: str | None,
+    db: Session,
+) -> StreamingResponse:
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
@@ -2313,7 +2368,7 @@ async def chat(
                     frames(turn_db, turn_session),
                     turn_attributes,
                     turn_agents,
-                    choice.model,
+                    agent_service.model_run(user_key, choice),
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,

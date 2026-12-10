@@ -77,7 +77,8 @@ def approve(
         raise HTTPException(status_code=404, detail="session not found")
     # Held until the approval is stored: what is compared is what is approved.
     session_service.lock_fresh(db, session)
-    request = gate_approval.pending_request(db, session)
+    content = session_service.approved_content(session)
+    request = gate_approval.pending_request(db, session, content)
     gate = f"gate_{payload.gate}"
     if request is None and session.user_id != user_id:
         db.rollback()
@@ -108,6 +109,7 @@ def approve(
         ),
         user_id,
         by_maker=False,
+        content=content,
     )
     if role == "override":
         audit.write_org(

@@ -234,6 +234,14 @@ class AgentChoice:
         return hashlib.sha256(repr(parts).encode()).hexdigest()
 
 
+def model_run(own_key: str | None, choice: AgentChoice | None) -> str:
+    """The model an agent is started with. On a user's own key the environment's
+    own model goes by its Anthropic name (``_model``)."""
+    if choice is None or (own_key and choice.model == _model()):
+        return _model(bool(own_key))
+    return choice.model
+
+
 def _agent_env(own_key: str | None = None, provider: Provider | None = None) -> dict[str, str]:
     """Subprocess env for the wizard CLI.
 
@@ -1251,10 +1259,7 @@ def _build_options(
     if budget is not None:
         # Counted by the CLI for this agent process from its start or resume.
         extra["max_budget_usd"] = budget
-    if choice is None or (own_key and choice.model == _model()):
-        model = _model(bool(own_key))
-    else:
-        model = choice.model
+    model = model_run(own_key, choice)
     # The fallback may name a deployment on this deployment's provider, which a
     # user's own key cannot call.
     fallback = None if own_key else config.agent_fallback_model()

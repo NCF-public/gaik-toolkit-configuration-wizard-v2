@@ -24,7 +24,7 @@ from wizard_api.db import get_db
 from wizard_api.main import app
 from wizard_api.models import WizardSession
 from wizard_api.own_key import key_digest
-from wizard_api.services import agent_service, usage_caps, user_tiers
+from wizard_api.services import agent_service, org_settings, usage_caps, user_tiers
 from wizard_api.services.agent_service import sse
 from wizard_api.services.agent_tool_guard import ToolGuard
 
@@ -135,6 +135,36 @@ def test_the_agents_options_carry_the_own_key(deployment_on_foundry, tmp_path) -
     assert own.model == "claude-haiku-5-5"
     assert agent_service.OWN_KEY_ENV not in deployment.env
     assert deployment.settings is None
+
+
+@needs_sdk
+def test_the_agents_options_carry_the_sessions_choice(
+    deployment_on_foundry, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("WIZARD_AGENT_EFFORT", "low")
+    guard = ToolGuard(tmp_path, tmp_path, user_id="ann")
+    choice = agent_service.AgentChoice("claude-opus-5-5", "high")
+
+    options = agent_service._build_options(tmp_path, tmp_path, guard=guard, choice=choice)
+    assert (options.model, options.effort) == ("claude-opus-5-5", "high")
+    assert options.env["ANTHROPIC_FOUNDRY_API_KEY"] == "deployment-secret"
+
+    # A model without a level gets none, whatever the deployment's is.
+    plain = agent_service.AgentChoice("claude-haiku-5-5")
+    options = agent_service._build_options(tmp_path, tmp_path, guard=guard, choice=plain)
+    assert options.effort is None
+
+    # The admin's provider; a user's own key goes before it.
+    theirs = agent_service.AgentChoice(
+        "claude-opus-5-5", None, org_settings.Provider("anthropic", OTHER_KEY)
+    )
+    options = agent_service._build_options(tmp_path, tmp_path, guard=guard, choice=theirs)
+    assert options.env[agent_service.OWN_KEY_ENV] == OTHER_KEY
+    assert json.loads(options.settings) == {"apiKeyHelper": agent_service.OWN_KEY_HELPER}
+    options = agent_service._build_options(
+        tmp_path, tmp_path, guard=guard, own_key=KEY, choice=theirs
+    )
+    assert (options.model, options.env[agent_service.OWN_KEY_ENV]) == ("claude-opus-5-5", KEY)
 
 
 @needs_sdk

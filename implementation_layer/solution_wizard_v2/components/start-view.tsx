@@ -39,6 +39,7 @@ export type StartChoices = {
   /** More than one: the model is a choice. The first is the default. */
   models: Array<{ id: string; label: string; hint: string; effort: boolean }>;
   efforts: Array<{ value: string; label: string }>;
+  defaultModel: string;
   model: string;
   effort: string;
   labels: { model: string; effort: string; effortDefault: string; notAllowed: string };
@@ -121,7 +122,7 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
     );
     const result = await startSessionFromMessage(
       message,
-      choices && choices.models.length > 0 ? { model, effort: takesEffort ? effort : "" } : undefined,
+      choices && choices.models.length > 0 ? { model: model === choices.defaultModel ? "" : model, effort: takesEffort ? effort : "" } : undefined,
     ).catch(() => ({ error: "failed" as const }));
     if (!result || "error" in result) {
       // The words stay in the field, to send again.

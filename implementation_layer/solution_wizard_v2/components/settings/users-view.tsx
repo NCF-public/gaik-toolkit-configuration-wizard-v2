@@ -4,6 +4,7 @@ import { useActionState, useEffect, useRef, useState } from "react";
 import { changeUser, inviteUser, removeUser, type SettingsState } from "@/app/settings-actions";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { fillTemplate } from "@/lib/chat-template";
+import { keepTyped } from "@/lib/keep-typed";
 import { amountInput, formatEur, usdToEur } from "@/lib/money";
 import type { TierStrings } from "@/lib/tier-strings";
 import type { ApiUser, UsageTier } from "@/lib/wizard-api-client";
@@ -16,7 +17,7 @@ export function InviteForm({ s }: { s: TierStrings }) {
   return (
     <section data-testid="invite-user">
       <h3 className="text-sm font-semibold text-text-strong">{s.users.inviteTitle}</h3>
-      <form action={invite} className="mt-2 flex flex-wrap items-end gap-2">
+      <form action={invite} {...keepTyped} key={state.saved ? state.at : "invite"} className="mt-2 flex flex-wrap items-end gap-2">
         <div className="min-w-0 flex-1 basis-56">
           <label htmlFor="invite-email" className="field-label">
             {s.users.email}
@@ -48,11 +49,16 @@ export function InviteForm({ s }: { s: TierStrings }) {
 /** One user: their marks and usage, and a form for what an admin gives them. */
 export function UserRow({
   user,
+  highestCap,
+  capsLocked,
   rate,
   s,
   locale,
 }: {
   user: ApiUser;
+  /** The most an admin can give one user, in dollars. */
+  highestCap: number | null;
+  capsLocked: boolean;
   rate: number | null;
   s: TierStrings;
   locale: "fi" | "en";
@@ -76,9 +82,11 @@ export function UserRow({
           {user.cap_in_force_usd !== null && ` / ${eur(user.cap_in_force_usd)}`}
         </p>
       </div>
-      <form action={save} className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2">
+      <form action={save} {...keepTyped} className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2">
         <input type="hidden" name="owner" value={user.owner_id} />
         <input type="hidden" name="was:cap" value={was} />
+        <input type="hidden" name="was:tier" value={user.tier} />
+        {highestCap !== null && <input type="hidden" name="bound:cap" value={highestCap} />}
         <div className="w-32">
           <label htmlFor={`${id}-tier`} className="field-label">
             {s.users.tier}
@@ -99,6 +107,7 @@ export function UserRow({
             id={`${id}-cap`}
             name="cap"
             defaultValue={was}
+            disabled={capsLocked}
             inputMode="decimal"
             autoComplete="off"
             // What an empty field means.

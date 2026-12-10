@@ -12,6 +12,7 @@ import { Icon } from "@/components/icons";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { fillTemplate } from "@/lib/chat-template";
 import { amountInput, formatEur, usdToEur } from "@/lib/money";
+import { keepTyped } from "@/lib/keep-typed";
 import { modelName } from "@/lib/model-name";
 import type { TierStrings } from "@/lib/tier-strings";
 import type { ApiSetting, ApiSettings } from "@/lib/wizard-api-client";
@@ -196,7 +197,7 @@ export function OrganisationForm({
 
   return (
     <>
-      <form action={save} data-testid="organisation-form">
+      <form action={save} {...keepTyped} data-testid="organisation-form">
         <p className="mb-6 text-sm text-text-secondary">{s.org.intro}</p>
         <Group title={s.org.groups.gate}>
           {select(
@@ -324,14 +325,18 @@ export function OrganisationForm({
         </div>
       </form>
       {provider !== "deployment" && !of("provider").locked && (
-        <ProviderKey set={data.provider_key_set} canStore={data.keys_can_be_stored} s={s} />
+        <ProviderKey
+          // Another provider has another key.
+          key={provider}
+          provider={provider}
+          set={data.provider_key_for === provider} canStore={data.keys_can_be_stored} s={s} />
       )}
     </>
   );
 }
 
 /** The provider's key, apart from the form above: it is write only. */
-function ProviderKey({ set, canStore, s }: { set: boolean; canStore: boolean; s: TierStrings }) {
+function ProviderKey({ provider, set, canStore, s }: { provider: string; set: boolean; canStore: boolean; s: TierStrings }) {
   const [state, save] = useActionState<SettingsState, FormData>(saveProviderKey, {});
   return (
     <section className="mt-6" data-testid="provider-key">
@@ -340,6 +345,7 @@ function ProviderKey({ set, canStore, s }: { set: boolean; canStore: boolean; s:
         {!canStore ? s.org.noDataKey : set ? s.org.keyStored : s.org.keyMissing}
       </p>
       <form action={save} className="mt-3 flex flex-wrap items-center gap-2" key={state.saved ? state.at : "key"}>
+        <input type="hidden" name="provider" value={provider} />
         <input
           name="key"
           type="password"

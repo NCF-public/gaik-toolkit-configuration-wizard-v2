@@ -17,12 +17,14 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import cast, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from wizard_api import config, data_crypto
@@ -36,6 +38,11 @@ TTL_SECONDS = 10.0
 _read_at: float | None = None
 
 PROVIDER_KEY = "provider_key"
+#: Not a setting of its own: the name that locks the caps of single users.
+USER_CAPS = "user_caps"
+#: One reading at a time, so that a slow one cannot put back what an admin's
+#: change has just replaced.
+_refreshing = threading.Lock()
 #: ``deployment`` is the model account of the environment's own variables.
 PROVIDERS = ("deployment", "anthropic", "foundry")
 
@@ -241,10 +248,19 @@ def locked(name: str) -> bool:
 
 def refresh(db: Session, *, force: bool = False) -> None:
     """Lay the stored settings over the environment, reading them at most every ``TTL_SECONDS``."""
-    global _read_at
-    now = time.monotonic()
-    if not force and _read_at is not None and now - _read_at < TTL_SECONDS:
+
+    def fresh() -> bool:
+        return not force and _read_at is not None and time.monotonic() - _read_at < TTL_SECONDS
+
+    if fresh():
         return
+    with _refreshing:
+        if not fresh():
+            _read(db)
+
+
+def _read(db: Session) -> None:
+    global _read_at
     # Not the key: it is opened only when an agent starts on it.
     rows = db.execute(select(OrgSetting.name, OrgSetting.value)).all()
     config.set_overrides(
@@ -254,7 +270,7 @@ def refresh(db: Session, *, force: bool = False) -> None:
             if name in SETTINGS and value is not None and not locked(name)
         }
     )
-    _read_at = now
+    _read_at = time.monotonic()
 
 
 def forget() -> None:
@@ -281,17 +297,19 @@ def value_of(name: str) -> Any:
 # --- the models ----------------------------------------------------------------
 
 
+def _within_bound(models: list[str]) -> list[str]:
+    """Those the deployment's list allows now; it may have been cut since they were chosen."""
+    bound = config.env_list("WIZARD_ALLOWED_MODELS")
+    return [m for m in models if m in {_env_model(), *bound}] if bound else models
+
+
 def default_model() -> str:
-    return value_of("default_model")
+    return next(iter(_within_bound([value_of("default_model")])), _env_model())
 
 
 def allowed_models() -> list[str]:
     """The models an Advanced user may choose; the default is always one of them."""
-    allowed = value_of("allowed_models")
-    if bound := config.env_list("WIZARD_ALLOWED_MODELS"):
-        within = {_env_model(), *bound}
-        allowed = [m for m in allowed if m in within]
-    return list(dict.fromkeys([default_model(), *allowed]))
+    return list(dict.fromkeys([default_model(), *_within_bound(value_of("allowed_models"))]))
 
 
 def normal_models() -> list[str]:
@@ -319,7 +337,7 @@ class Provider:
     """The model account an admin chose instead of the environment's."""
 
     kind: str
-    key: str
+    key: str = field(repr=False)
     resource: str = ""
 
 
@@ -337,12 +355,14 @@ def provider(db: Session) -> Provider | None:
     if kind == "deployment":
         return None
     try:
-        key = db.execute(
-            select(OrgSetting.secret).where(OrgSetting.name == PROVIDER_KEY)
-        ).scalar_one_or_none()
+        row = db.execute(
+            select(OrgSetting.secret, OrgSetting.value).where(OrgSetting.name == PROVIDER_KEY)
+        ).first()
     except data_crypto.DataKeyError as exc:
         raise ProviderKeyError("the model provider's key cannot be opened") from exc
     resource = value_of("provider_resource")
+    # A key saved for another provider is not sent to this one.
+    key = row.secret if row is not None and row.value == kind else None
     if not key or (kind == "foundry" and not resource):
         raise ProviderKeyError("the model provider is not set up")
     return Provider(kind, key, resource)
@@ -401,6 +421,15 @@ def _clean(setting: Setting, value: Any) -> Any:
     return int(value) if kind == "count" else float(value)
 
 
+MODEL_SETTINGS = {
+    "allowed_models",
+    "normal_models",
+    "effort_models",
+    "default_model",
+    "fallback_model",
+}
+
+
 def _check_models(values: dict[str, Any]) -> None:
     """The model settings as they would be after the change must fit each other."""
 
@@ -408,6 +437,8 @@ def _check_models(values: dict[str, Any]) -> None:
         value = values.get(name, config.override(name))
         return SETTINGS[name].default() if value is None else value
 
+    if not MODEL_SETTINGS & set(values):
+        return
     allowed = after("allowed_models")
     bound = config.env_list("WIZARD_ALLOWED_MODELS")
     if bound and (extra := [m for m in allowed if m not in {_env_model(), *bound}]):
@@ -444,6 +475,11 @@ def change(db: Session, values: dict[str, Any], admin: str | None) -> list[str]:
         cleaned[name] = None if value is None else _clean(setting, value)
     _check_models(cleaned)
     changed = [n for n, v in cleaned.items() if v != config.override(n)]
+    if "provider_resource" in changed and value_of("provider_resource"):
+        # The key was given for the resource of before; another one gets its own.
+        db.query(OrgSetting).filter(
+            OrgSetting.name == PROVIDER_KEY, OrgSetting.value == cast("foundry", JSONB)
+        ).delete(synchronize_session=False)
     for name in changed:
         row = db.get(OrgSetting, name)
         if cleaned[name] is None:
@@ -460,8 +496,10 @@ def change(db: Session, values: dict[str, Any], admin: str | None) -> list[str]:
     return changed
 
 
-def set_provider_key(db: Session, key: str | None, admin: str | None) -> None:
-    """Store the provider's key encrypted, or remove it with None."""
+def set_provider_key(
+    db: Session, key: str | None, admin: str | None, kind: str | None = None
+) -> None:
+    """Store the key of the provider ``kind`` encrypted, or remove it with None."""
     if locked(PROVIDER_KEY):
         raise SettingError(PROVIDER_KEY, "locked", "the provider is locked by the deployment")
     if key is not None:
@@ -474,15 +512,15 @@ def set_provider_key(db: Session, key: str | None, admin: str | None) -> None:
     # Without reading the stored value, which a lost data key could make unreadable.
     db.query(OrgSetting).filter(OrgSetting.name == PROVIDER_KEY).delete()
     if key is not None:
-        db.add(OrgSetting(name=PROVIDER_KEY, secret=key, updated_by=admin))
+        db.add(OrgSetting(name=PROVIDER_KEY, value=kind, secret=key, updated_by=admin))
     db.commit()
 
 
-def provider_key_set(db: Session) -> bool:
-    return (
-        db.execute(select(OrgSetting.name).where(OrgSetting.name == PROVIDER_KEY)).first()
-        is not None
-    )
+def provider_key_for(db: Session) -> str | None:
+    """The provider a key is stored for, or None."""
+    return db.execute(
+        select(OrgSetting.value).where(OrgSetting.name == PROVIDER_KEY)
+    ).scalar_one_or_none()
 
 
 def view(db: Session) -> dict[str, Any]:
@@ -506,6 +544,6 @@ def view(db: Session) -> dict[str, Any]:
         )
     return {
         "settings": settings,
-        "provider_key_set": provider_key_set(db),
+        "provider_key_for": provider_key_for(db),
         "keys_can_be_stored": data_crypto.secrets_can_be_stored(),
     }

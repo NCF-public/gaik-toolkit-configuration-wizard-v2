@@ -67,7 +67,11 @@ def user_row(db: Session, owner_id: str) -> WizardUser | None:
 
 
 def tier_of(row: WizardUser | None) -> str:
-    return row.tier if row is not None else config.default_tier()
+    """The tier an admin gave, else the default; an admin's own is then Advanced,
+    as whoever sets the wizard up has its choices."""
+    if row is not None and row.tier:
+        return row.tier
+    return "advanced" if row is not None and row.seen_as_admin else config.default_tier()
 
 
 def tier_caps(tier: str) -> tuple[float | None, float | None]:
@@ -80,14 +84,16 @@ def tier_caps(tier: str) -> tuple[float | None, float | None]:
 def given_cap(row: WizardUser | None) -> float | None:
     """The user cap before the user's own: the admin's for this user, or the tier's."""
     if row is not None and row.cap_usd is not None:
-        return row.cap_usd
+        # Never above the highest one, which may have been lowered since.
+        most = config.advanced_user_max_cost_usd()
+        return row.cap_usd if most is None else min(row.cap_usd, most)
     return tier_caps(tier_of(row))[0]
 
 
 def caps_of(row: WizardUser | None) -> tuple[float | None, float | None]:
     """(user cap, session cap) in force for the user, in USD."""
     user_cap = given_cap(row)
-    if row is not None and row.own_cap_usd is not None and row.tier != "lite":
+    if row is not None and row.own_cap_usd is not None and tier_of(row) != "lite":
         user_cap = row.own_cap_usd if user_cap is None else min(user_cap, row.own_cap_usd)
     return user_cap, tier_caps(tier_of(row))[1]
 
@@ -180,17 +186,13 @@ def own_key_for(db: Session, owner_id: str) -> str | None:
 
 
 def ensure_row(db: Session, owner_id: str, *, admin: bool = False) -> WizardUser:
-    """The user's row, locked; made on the default tier when there is none.
-
-    An admin starts on Advanced: whoever sets the wizard up has its choices.
-    """
+    """The user's row, locked; made without a tier of its own when there is none."""
     from sqlalchemy.dialects.postgresql import insert
 
     db.execute(
         insert(WizardUser)
         .values(
             owner_id=owner_id,
-            tier="advanced" if admin else config.default_tier(),
             seen_as_admin=admin,
         )
         .on_conflict_do_nothing(index_elements=[WizardUser.owner_id])

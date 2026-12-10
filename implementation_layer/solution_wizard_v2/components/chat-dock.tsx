@@ -84,6 +84,7 @@ export function ChatDock({
   lead = false,
   leadHeader,
   autoSend,
+  autoSendWake,
   busyLabel,
   activityLabels,
   errorLabels,
@@ -127,6 +128,7 @@ export function ChatDock({
   leadHeader?: ReactNode;
   /** A message the panel sends on its own once (a gate approved in the panel, #173). */
   autoSend?: string;
+  autoSendWake?: number;
   /** Shown when the wizard is still answering the previous message. */
   busyLabel: string;
   activityLabels?: ChatActivityLabels;
@@ -634,6 +636,7 @@ export function ChatDock({
             inputValue={chatInput}
             onInputChange={setChatInput}
             autoSend={autoSend}
+            autoSendWake={autoSendWake}
             busyLabel={busyLabel}
             errorLabels={errorLabels}
             questionLabels={questionLabels}

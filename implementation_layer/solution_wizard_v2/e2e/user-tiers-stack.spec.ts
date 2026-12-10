@@ -121,6 +121,15 @@ test.describe("usage tiers and approvals (stack)", () => {
     await expect(admin.getByTestId("few-approvers")).toBeVisible();
     await admin.getByRole("button", { name: "Tallenna", exact: true }).click();
     await expect(admin.getByTestId("settings-error")).toHaveCount(0, AFTER_ACTION);
+    // A refused save leaves the form as it was: the choice is still what is shown and sent.
+    await agents.fill("3");
+    await admin.getByRole("button", { name: "Tallenna", exact: true }).click();
+    await expect(admin.getByTestId("settings-error").first()).toBeVisible(AFTER_ACTION);
+    await expect(agents).toHaveValue("3");
+    await expect(admin.getByLabel("Kuka hyväksyy gaten")).toHaveValue("second");
+    await agents.fill("1");
+    await admin.getByRole("button", { name: "Tallenna", exact: true }).click();
+    await expect(admin.getByTestId("settings-error")).toHaveCount(0, AFTER_ACTION);
     await admin.reload();
     await expect(agents).toHaveValue("1");
     await expect(admin.getByLabel("Kuka hyväksyy gaten")).toHaveValue("second");

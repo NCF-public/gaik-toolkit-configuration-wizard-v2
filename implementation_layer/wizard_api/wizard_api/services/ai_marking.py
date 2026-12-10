@@ -14,6 +14,9 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy.orm import object_session
+
+from wizard_api.models import WizardSession
 from wizard_api.services import agent_service
 
 MARKER_FILE = "AI-GENERATED.json"
@@ -24,9 +27,13 @@ DIGITAL_SOURCE_TYPE = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlg
 
 
 def model(session: Any = None) -> str:
-    """The model the session was started on, else the one agents use by default."""
-    chosen = (getattr(session, "session_metadata", None) or {}).get("agent_model")
-    return chosen if isinstance(chosen, str) and chosen else agent_service.agent_model()
+    """The model the session's agent runs on, else the one agents use by default."""
+    db = object_session(session) if isinstance(session, WizardSession) else None
+    if db is None:
+        return agent_service.agent_model()
+    from wizard_api.services import user_tiers
+
+    return user_tiers.session_choice(db, session)[0]
 
 
 def marker(session: Any, content: str, now: datetime | None = None) -> dict[str, Any]:

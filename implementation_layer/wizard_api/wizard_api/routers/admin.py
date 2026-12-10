@@ -65,6 +65,8 @@ class SettingsChange(BaseModel):
 
 
 class ProviderKey(BaseModel):
+    #: The provider the key is for: it is never used with another.
+    provider: Literal["anthropic", "foundry"]
     key: str = Field(min_length=1, max_length=400)
 
 
@@ -78,12 +80,12 @@ def _user(row: WizardUser, spent: float) -> dict[str, Any]:
     return {
         "owner_id": row.owner_id,
         "email": row.email,
-        "tier": row.tier,
+        "tier": user_tiers.tier_of(row),
         "admin": row.seen_as_admin,
         "approver": row.approver,
         "cap_usd": row.cap_usd,
         "cap_in_force_usd": user_tiers.caps_of(row)[0],
-        "tier_cap_usd": user_tiers.tier_caps(row.tier)[0],
+        "tier_cap_usd": user_tiers.tier_caps(user_tiers.tier_of(row))[0],
         "used_usd": spent,
         "signed_in": row.first_seen_at is not None,
     }
@@ -106,6 +108,9 @@ def list_users(_: str = Depends(require_admin), db: Session = Depends(get_db)) -
         "users": [_user(row, spent.get(row.owner_id, 0.0)) for row in rows],
         "approvers": sum(row.approver for row in rows),
         "gate_approval": config.gate_approval(),
+        # The most an admin can give one user.
+        "highest_cap_usd": config.advanced_user_max_cost_usd(),
+        "caps_locked": org_settings.locked(org_settings.USER_CAPS),
     }
 
 
@@ -141,11 +146,14 @@ def change_user(
         raise HTTPException(status_code=404, detail="user not found")
     row = user_tiers.ensure_row(db, owner_id)
     changes: dict[str, Any] = {}
-    if payload.tier is not None and payload.tier != row.tier:
+    if payload.tier is not None and payload.tier != user_tiers.tier_of(row):
         changes["gaik.user.tier"] = row.tier = payload.tier
     if payload.approver is not None and payload.approver != row.approver:
         changes["gaik.user.approver"] = row.approver = payload.approver
     if "cap_usd" in payload.model_fields_set and payload.cap_usd != row.cap_usd:
+        if org_settings.locked(org_settings.USER_CAPS):
+            db.rollback()
+            raise api_error(409, "locked", "The users' caps are locked by the deployment.")
         # The highest cap the deployment has for anyone is what an admin can give.
         most = config.advanced_user_max_cost_usd()
         if payload.cap_usd is not None and most is not None and payload.cap_usd > most:
@@ -153,7 +161,7 @@ def change_user(
             raise api_error(422, "above_bound", "The cap is above the highest one.", cap_usd=most)
         row.cap_usd = payload.cap_usd
         changes["gaik.user.cap.usd"] = payload.cap_usd if payload.cap_usd is not None else "tier"
-    if changes:
+    if {"gaik.user.tier", "gaik.user.cap.usd"} & set(changes):
         user_tiers.clear_warning(db, owner_id)
     db.commit()
     if changes:
@@ -218,7 +226,7 @@ def save_provider_key(
 ) -> None:
     """Store the model provider's key encrypted. It is never given out again."""
     try:
-        org_settings.set_provider_key(db, payload.key.strip(), admin)
+        org_settings.set_provider_key(db, payload.key.strip(), admin, payload.provider)
     except org_settings.SettingError as exc:
         raise _refused(exc) from exc
     fields = {"gaik.setting": org_settings.PROVIDER_KEY, "gaik.change": "saved"}

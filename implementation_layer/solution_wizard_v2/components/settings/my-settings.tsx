@@ -5,6 +5,7 @@ import { savePreferences, type SettingsState } from "@/app/settings-actions";
 import { OwnKeyDialog, type OwnKeyLabels } from "@/components/own-key-dialog";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { fillTemplate } from "@/lib/chat-template";
+import { keepTyped } from "@/lib/keep-typed";
 import { amountInput, formatEur, usdToEur } from "@/lib/money";
 import { modelName } from "@/lib/model-name";
 import type { TierStrings } from "@/lib/tier-strings";
@@ -18,8 +19,12 @@ export function MyPreferences({ profile, s, locale }: { profile: ApiProfile; s: 
   const [model, setModel] = useState(profile.preferences.model ?? "");
   const takesEffort = profile.models.find((m) => m.id === (model || profile.default_model))?.effort;
   const eur = (usd: number) => formatEur(usdToEur(usd, profile.usd_eur_rate), locale);
+  const ownCap = amountInput(
+    profile.caps.own_usd === null ? null : usdToEur(profile.caps.own_usd, profile.usd_eur_rate),
+    locale,
+  );
   return (
-    <form action={save}>
+    <form action={save} {...keepTyped}>
       <Group title={s.mine.startChoice}>
         <Row label={s.model} htmlFor="pref-model">
           <select id="pref-model" name="model" value={model} onChange={(e) => setModel(e.target.value)} className="input-field">
@@ -50,12 +55,10 @@ export function MyPreferences({ profile, s, locale }: { profile: ApiProfile; s: 
             inputMode="decimal"
             autoComplete="off"
             aria-describedby="pref-cap-hint"
-            defaultValue={amountInput(
-              profile.caps.own_usd === null ? null : usdToEur(profile.caps.own_usd, profile.usd_eur_rate),
-              locale,
-            )}
+            defaultValue={ownCap}
             className="input-field tabular-nums"
           />
+          <input type="hidden" name="was:own_cap" value={ownCap} />
         </Row>
       </Group>
       <div className="mt-4 flex flex-wrap items-center gap-3">
