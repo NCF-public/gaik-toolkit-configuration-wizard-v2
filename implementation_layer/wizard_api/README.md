@@ -406,8 +406,17 @@ with `400 own_key_invalid`, without the value. On such a message:
 - The agent's environment empties the deployment's provider settings (Foundry,
   Bedrock, Vertex and their model mappings), base URL, custom headers and other
   credentials (`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`), also those
-  only the agent container has, and sets `ANTHROPIC_API_KEY`: the CLI calls
-  Anthropic's API with the user's key alone. The model is `ANTHROPIC_MODEL`,
+  only the agent container has, `ANTHROPIC_API_KEY` included: the CLI calls
+  Anthropic's API with the user's key alone, which it reads from
+  `CLAUDE_WIZARD_OWN_KEY` through its `apiKeyHelper` setting. A key in
+  `ANTHROPIC_API_KEY` would also make the CLI fetch the server-managed settings
+  and policy limits of the key's organization, apply them in the agent without
+  asking (hooks and `env` included; `setting_sources=[]` does not stop it) and
+  cache them in the state directory all sessions share; a key from
+  `apiKeyHelper` does not. As the CLI retries a refused helper key with its
+  whole retry budget, the agent gets `CLAUDE_CODE_MAX_RETRIES=4`, so a refused
+  key is said so in the chat in about twenty seconds, not four minutes. The
+  model is `ANTHROPIC_MODEL`,
   else the default; `ANTHROPIC_DEFAULT_SONNET_MODEL` and the fallback model are
   not used, as they may name Foundry deployments.
 - The usage caps neither refuse nor charge the message, and the agent gets no

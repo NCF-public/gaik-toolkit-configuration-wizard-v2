@@ -45,6 +45,7 @@ def deployment_on_foundry(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "deployment-name")
     monkeypatch.setenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_MAX_RETRIES", raising=False)
 
 
 # --- the agent's environment -----------------------------------------------------------
@@ -56,6 +57,8 @@ def test_on_the_deployment_key_the_environment_is_left_as_it_is(deployment_on_fo
     assert env["CLAUDE_CODE_USE_FOUNDRY"] == "1"
     assert env["ANTHROPIC_FOUNDRY_API_KEY"] == "deployment-secret"
     assert "ANTHROPIC_API_KEY" not in env
+    assert agent_service.OWN_KEY_ENV not in env
+    assert "CLAUDE_CODE_MAX_RETRIES" not in env
 
 
 def test_on_an_own_key_the_agent_calls_anthropic_with_it_and_nothing_else(
@@ -63,9 +66,13 @@ def test_on_an_own_key_the_agent_calls_anthropic_with_it_and_nothing_else(
 ) -> None:
     env = agent_service._agent_env(KEY)
 
-    assert env["ANTHROPIC_API_KEY"] == KEY
+    assert env[agent_service.OWN_KEY_ENV] == KEY
     assert env["ANTHROPIC_MODEL"] == "claude-haiku-5-5"
+    # A refused key is retried with the whole budget when it comes from
+    # apiKeyHelper, so the own-key agent gets a small one.
+    assert env["CLAUDE_CODE_MAX_RETRIES"] == "4"
     for name in (
+        "ANTHROPIC_API_KEY",
         "CLAUDE_CODE_USE_FOUNDRY",
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX",
@@ -86,13 +93,17 @@ def test_the_bridge_overrides_the_settings_only_the_agent_container_has(
     # The api has none of them; the agent container has its own provider,
     # endpoint and credentials. The bridge starts the CLI with the container's
     # variables under the api's, and the api's empty values win.
-    for name in (*agent_service._OWN_KEY_BLANKED, "ANTHROPIC_MODEL", "ANTHROPIC_API_KEY"):
+    for name in (*agent_service._OWN_KEY_BLANKED, "ANTHROPIC_MODEL", agent_service.OWN_KEY_ENV):
         monkeypatch.delenv(name, raising=False)
     passed = agent_bridge.passed_env(agent_service._agent_env(KEY))
     container = {
         "CLAUDE_CODE_USE_FOUNDRY": "1",
+        "CLAUDE_CODE_USE_MANTLE": "1",
         "CLAUDE_CODE_OAUTH_TOKEN": "deployment-login",
         "ANTHROPIC_FOUNDRY_API_KEY": "deployment-secret",
+        "ANTHROPIC_FOUNDRY_AUTH_TOKEN": "deployment-token",
+        "ANTHROPIC_PROFILE": "deployment-profile",
+        "ANTHROPIC_API_KEY": "deployment-api-key",
         "ANTHROPIC_AUTH_TOKEN": "deployment-token",
         "ANTHROPIC_BASE_URL": "https://proxy.example",
         "ANTHROPIC_CUSTOM_HEADERS": "X-Deployment: 1",
@@ -107,7 +118,7 @@ def test_the_bridge_overrides_the_settings_only_the_agent_container_has(
         {"argv": ["claude"], "cwd": str(tmp_path), "env": passed}
     )
 
-    assert cli_env["ANTHROPIC_API_KEY"] == KEY
+    assert cli_env[agent_service.OWN_KEY_ENV] == KEY
     for name in container:
         assert cli_env[name] == "", name
     assert cli_env["ANTHROPIC_MODEL"] == "claude-haiku-5-5"
@@ -120,9 +131,26 @@ def test_the_agents_options_carry_the_own_key(deployment_on_foundry, tmp_path) -
     own = agent_service._build_options(tmp_path, tmp_path, guard=guard, own_key=KEY)
     deployment = agent_service._build_options(tmp_path, tmp_path, guard=guard)
 
-    assert own.env["ANTHROPIC_API_KEY"] == KEY
+    assert own.env[agent_service.OWN_KEY_ENV] == KEY
     assert own.model == "claude-haiku-5-5"
-    assert "ANTHROPIC_API_KEY" not in deployment.env
+    assert agent_service.OWN_KEY_ENV not in deployment.env
+    assert deployment.settings is None
+
+
+@needs_sdk
+def test_the_own_key_reaches_the_cli_through_its_key_helper_alone(
+    deployment_on_foundry, tmp_path
+) -> None:
+    # In ANTHROPIC_API_KEY the key would make the CLI fetch and apply the
+    # server-managed settings of the key's organization; from apiKeyHelper it
+    # does not. The command line carries the helper, never the key.
+    guard = ToolGuard(tmp_path, tmp_path)
+
+    own = agent_service._build_options(tmp_path, tmp_path, guard=guard, own_key=KEY)
+
+    assert own.env["ANTHROPIC_API_KEY"] == ""
+    assert json.loads(own.settings) == {"apiKeyHelper": f"printenv {agent_service.OWN_KEY_ENV}"}
+    assert KEY not in own.settings
 
 
 @needs_sdk

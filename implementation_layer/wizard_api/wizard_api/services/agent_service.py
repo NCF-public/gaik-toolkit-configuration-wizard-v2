@@ -173,12 +173,17 @@ _OWN_KEY_BLANKED = (
     "CLAUDE_CODE_USE_FOUNDRY",
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_SUBAGENT_MODEL",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_FEDERATION_RULE_ID",
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_CUSTOM_HEADERS",
     "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
     "ANTHROPIC_FOUNDRY_RESOURCE",
     "ANTHROPIC_FOUNDRY_BASE_URL",
     "ANTHROPIC_BEDROCK_BASE_URL",
@@ -188,7 +193,25 @@ _OWN_KEY_BLANKED = (
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
     "ANTHROPIC_SMALL_FAST_MODEL",
+    # Emptied so that the key reaches the CLI only through OWN_KEY_HELPER.
+    "ANTHROPIC_API_KEY",
 )
+
+#: Where the agent's environment carries a user's own key. The CLI reads it
+#: through the apiKeyHelper setting, not as ANTHROPIC_API_KEY: on a key in
+#: ANTHROPIC_API_KEY the CLI also fetches the server-managed settings and policy
+#: limits of the organization that owns the key, applies them in an SDK session
+#: without asking (hooks and env included, whatever setting_sources says) and
+#: caches them in the state directory every session shares. A key from
+#: apiKeyHelper triggers none of that. The name passes the agent bridge
+#: (``agent_bridge.PASSED_PREFIXES``).
+OWN_KEY_ENV = "CLAUDE_WIZARD_OWN_KEY"
+OWN_KEY_HELPER = f"printenv {OWN_KEY_ENV}"
+#: The CLI's retries of a failed request on a user's own key. A key from
+#: apiKeyHelper that Anthropic refuses (401, 403) is retried with the whole
+#: budget, ten by default, which kept a refused key from being said so in the
+#: chat for about four minutes; with four it took twenty seconds (CLI 2.1.328).
+_OWN_KEY_MAX_RETRIES = "4"
 
 
 def _agent_env(own_key: str | None = None) -> dict[str, str]:
@@ -205,7 +228,9 @@ def _agent_env(own_key: str | None = None) -> dict[str, str]:
     Anthropic setting and provider switch is given an empty value, which the CLI
     reads as unset: the SDK and the agent bridge merge this dict over the
     environment the agent inherits, so a name can be emptied but not removed.
-    Nothing then sends the key elsewhere or bills the deployment.
+    Nothing then sends the key elsewhere or bills the deployment. The key itself
+    is in ``OWN_KEY_ENV``, which the CLI reads through ``OWN_KEY_HELPER``
+    (``_build_options``); see ``OWN_KEY_ENV`` for why not ANTHROPIC_API_KEY.
 
     What is deliberately *not* here: the API's own secrets (``WIZARD_API_TOKEN``,
     ``WIZARD_DATABASE_URL``). ``wizard_api.config`` takes them out of
@@ -225,7 +250,8 @@ def _agent_env(own_key: str | None = None) -> dict[str, str]:
         inherited = {name for name in env if name.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))}
         for name in inherited.union(_OWN_KEY_BLANKED) - {"ANTHROPIC_MODEL"}:
             env[name] = ""
-        env["ANTHROPIC_API_KEY"] = own_key
+        env[OWN_KEY_ENV] = own_key
+        env["CLAUDE_CODE_MAX_RETRIES"] = _OWN_KEY_MAX_RETRIES
     return env
 
 
@@ -1193,6 +1219,9 @@ def _build_options(
     fallback = None if own_key else config.agent_fallback_model()
     if fallback and fallback != model:
         extra["fallback_model"] = fallback
+    if own_key:
+        # The command, not the key, goes on the CLI's command line.
+        extra["settings"] = json.dumps({"apiKeyHelper": OWN_KEY_HELPER})
     effort = config.agent_effort()
     if effort:
         # Unset, the option is left out and the model reasons at its own default.
