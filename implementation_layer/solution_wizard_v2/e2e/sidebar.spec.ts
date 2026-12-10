@@ -464,8 +464,6 @@ test.describe("the sidebar on a desktop", () => {
     await page.keyboard.press("ArrowDown");
     await expect(en).toBeFocused();
     await page.keyboard.press("ArrowDown");
-    await expect(menu.getByTestId("own-key-open")).toBeFocused();
-    await page.keyboard.press("ArrowDown");
     await expect(menu.getByTestId("help-link")).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(menu.getByTestId("privacy-link")).toBeFocused();
@@ -506,7 +504,6 @@ test.describe("the sidebar on a desktop", () => {
     await expect(menu.locator("a[href], button")).toHaveText([
       "Suomi",
       "English",
-      "Oma API-avain",
       "Ohje",
       "Tietosuojaseloste",
       "GAIK-demot",
