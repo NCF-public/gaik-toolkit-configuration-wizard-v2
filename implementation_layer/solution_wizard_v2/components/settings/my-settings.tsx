@@ -87,7 +87,7 @@ export function MyKey({
           {status}
         </span>
         <button type="button" onClick={() => setAsking(true)} className="btn-inline">
-          {tail ? s.mine.keyChange : labels.menu}
+          {tail ? s.mine.keyChange : s.mine.keyAdd}
         </button>
       </div>
       {asking && (

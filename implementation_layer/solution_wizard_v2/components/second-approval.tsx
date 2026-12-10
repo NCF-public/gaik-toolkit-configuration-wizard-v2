@@ -3,7 +3,7 @@
 import { useActionState, useId, useState } from "react";
 import { sendForApproval } from "@/app/(app)/sessions/[id]/actions";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
-import { MAX_REASON } from "@/lib/gate-approval";
+import { MAX_REASON } from "@/lib/approval-reason";
 
 export type SecondApprovalLabels = {
   send: string;

@@ -6,7 +6,8 @@ import { STEP_COUNT, gateNumber, type GateStatus } from "@/lib/wizard-state-mach
 import { gateDecidableFrom } from "@/lib/gate-decision";
 import { apiApprove, apiRequestApproval, WizardApiError } from "@/lib/wizard-api-client";
 import { requireOwnedSession } from "@/lib/session-access";
-import { MIN_REASON, approvalError } from "@/lib/gate-approval";
+import { MIN_REASON } from "@/lib/approval-reason";
+import { approvalError } from "@/lib/gate-approval";
 import { afterStepAction, GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE } from "@/lib/step-redirect";
 import {
   advanceSession,

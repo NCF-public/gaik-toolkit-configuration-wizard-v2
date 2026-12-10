@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/current-user";
-import { approvalError, MIN_REASON } from "@/lib/gate-approval";
+import { MIN_REASON } from "@/lib/approval-reason";
+import { approvalError } from "@/lib/gate-approval";
 import { apiApprove } from "@/lib/wizard-api-client";
 
 /**

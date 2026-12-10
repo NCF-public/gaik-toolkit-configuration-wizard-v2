@@ -102,8 +102,8 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <main id="main-content" className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl px-4 pb-10 pt-14 sm:px-6 lg:pt-6">
+      <main id="main-content" className="scroll-thin min-h-0 flex-1 overflow-y-auto max-lg:mt-12">
+        <div className="mx-auto w-full max-w-4xl px-4 pb-10 pt-2 sm:px-6 lg:pt-6">
           <h1 className="break-words text-xl font-semibold tracking-tight text-text-strong">{waiting.title}</h1>
           <p className="mt-1 text-sm text-text-secondary">
             {fillTemplate(s.gate, { n: String(gate), topic: t.gateTopics[gate - 1] ?? "" })}

@@ -36,10 +36,12 @@ import { Icon, type IconName } from "./icons";
 /** When a choice's label gives way to its icon: the width of the tools row it
  *  stands in (components/composer-card), where the two choices and the send
  *  button share one line. The longer label goes first. */
-type Compact = "narrow" | "narrowest";
+type Compact = "narrow" | "narrowest" | "crowded";
 const LABEL_HIDDEN: Record<Compact, string> = {
   narrow: "@max-[12rem]:sr-only",
   narrowest: "@max-[17rem]:sr-only",
+  // Four choices in the row: a phone shows their icons.
+  crowded: "@max-[30rem]:sr-only",
 };
 
 type ChoiceOption<T extends string> = { value: T; label: string; hint: string; icon: IconName };
@@ -243,7 +245,10 @@ export function BackgroundChoice({
   labels,
   chosen,
   onChoose,
+  crowded = false,
 }: {
+  /** The model and the reasoning level are chosen in the same row. */
+  crowded?: boolean;
   labels: ChatPanelLabels;
   chosen: Background | null;
   onChoose: (background: Background) => void;
@@ -264,7 +269,7 @@ export function BackgroundChoice({
       chosen={chosen}
       onChoose={onChoose}
       // The longer of the two labels: the first to give way to its icon.
-      compact="narrowest"
+      compact={crowded ? "crowded" : "narrowest"}
     />
   );
 }
@@ -276,7 +281,9 @@ export function PaceChoice({
   labels,
   chosen,
   onChoose,
+  crowded = false,
 }: {
+  crowded?: boolean;
   labels: ChatPanelLabels;
   chosen: Pace;
   onChoose: (pace: Pace) => void;
@@ -296,7 +303,7 @@ export function PaceChoice({
       options={options}
       chosen={chosen}
       onChoose={onChoose}
-      compact="narrow"
+      compact={crowded ? "crowded" : "narrow"}
     />
   );
 }
@@ -382,7 +389,7 @@ export function AgentChoiceMenu({
       options={withIcon}
       chosen={chosen}
       onChoose={onChoose}
-      compact="narrowest"
+      compact="crowded"
     />
   );
 }

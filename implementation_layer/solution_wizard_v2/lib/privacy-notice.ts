@@ -41,6 +41,7 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
           heading: "What is processed",
           items: [
             "Your account email address",
+            "Your usage tier and, if an admin gave them, an approver mark and a cost cap; your choice of model; and how much you have used, as amounts",
             "Chat messages and use case descriptions",
             "Documents and cases you upload",
             "Generated packages and run results",
@@ -59,7 +60,7 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
         },
         {
           heading: "Recipients and location",
-          text: "The application and its data run on CSC's Rahti service in Finland. Sign-in goes through the sign-in service configured for this service, which keeps your account email address; its location is confirmed by the organisation running this service. Model calls go to the provider configured for this service, which processes them under a data processing agreement. The region of the model service is confirmed by the organisation running this service. Usage data you allowed to be stored, and the audit records, are kept in the service's monitoring system, which also runs on CSC's Rahti.",
+          text: "An admin of the organisation sees your email address, your usage tier, how much you have used and the names of your sessions, never your messages. If the organisation requires a second person's approval, an approver can read a session you send for approval, its messages included, until it is approved or changed. The application and its data run on CSC's Rahti service in Finland. Sign-in goes through the sign-in service configured for this service, which keeps your account email address; its location is confirmed by the organisation running this service. Model calls go to the provider configured for this service, which processes them under a data processing agreement. The region of the model service is confirmed by the organisation running this service. Usage data you allowed to be stored, and the audit records, are kept in the service's monitoring system, which also runs on CSC's Rahti.",
         },
         {
           heading: "How long data is kept",
@@ -97,6 +98,7 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
         heading: "Mitä tietoja käsitellään",
         items: [
           "Käyttäjätilisi sähköpostiosoite",
+          "Käyttötasosi ja adminin mahdollisesti antama hyväksyjämerkki ja kustannuskatto, mallivalintasi sekä käyttösi määrinä",
           "Keskusteluviestit ja käyttötapausten kuvaukset",
           "Lataamasi dokumentit ja tapaukset",
           "Tuotetut paketit ja ajojen tulokset",
@@ -115,7 +117,7 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
       },
       {
         heading: "Vastaanottajat ja sijainti",
-        text: "Sovellus ja sen data toimivat CSC:n Rahti-palvelussa Suomessa. Kirjautuminen kulkee palveluun määritetyn kirjautumispalvelun kautta, joka säilyttää tilisi sähköpostiosoitteen; sen sijainnin vahvistaa palvelua ylläpitävä organisaatio. Mallikutsut menevät palveluun määritetylle tarjoajalle, joka käsittelee niitä tietojenkäsittelysopimuksen mukaisesti. Palvelua ylläpitävä organisaatio vahvistaa mallipalvelun alueen. Käyttötiedot, joiden tallennuksen sallit, ja audit-tapahtumat säilytetään palvelun seurantajärjestelmässä, joka toimii myös CSC:n Rahti-palvelussa.",
+        text: "Organisaation admin näkee sähköpostiosoitteesi, käyttötasosi, käyttösi määrän ja sessioidesi nimet, mutta ei viestejäsi. Jos organisaatio vaatii toisen henkilön hyväksynnän, hyväksyjä voi lukea hyväksyttäväksi lähettämäsi session viesteineen, kunnes se on hyväksytty tai muuttunut. Sovellus ja sen data toimivat CSC:n Rahti-palvelussa Suomessa. Kirjautuminen kulkee palveluun määritetyn kirjautumispalvelun kautta, joka säilyttää tilisi sähköpostiosoitteen; sen sijainnin vahvistaa palvelua ylläpitävä organisaatio. Mallikutsut menevät palveluun määritetylle tarjoajalle, joka käsittelee niitä tietojenkäsittelysopimuksen mukaisesti. Palvelua ylläpitävä organisaatio vahvistaa mallipalvelun alueen. Käyttötiedot, joiden tallennuksen sallit, ja audit-tapahtumat säilytetään palvelun seurantajärjestelmässä, joka toimii myös CSC:n Rahti-palvelussa.",
       },
       {
         heading: "Kuinka kauan tietoja säilytetään",

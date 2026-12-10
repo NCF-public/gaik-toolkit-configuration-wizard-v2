@@ -223,7 +223,7 @@ export function OrganisationForm({
             <ul className="mt-2 divide-y divide-border" data-testid="allowed-models">
               {allowed.map((model) => (
                 <li key={model} className="flex flex-wrap items-center gap-x-5 gap-y-1 py-1.5">
-                  <span className="min-w-0 flex-1 basis-40 break-words text-sm text-text" title={model}>
+                  <span className="min-w-0 flex-1 basis-full break-words sm:basis-40 text-sm text-text" title={model}>
                     {modelName(model)}
                   </span>
                   {check(model, normal, setNormal, "normal_models", s.org.forNormal)}

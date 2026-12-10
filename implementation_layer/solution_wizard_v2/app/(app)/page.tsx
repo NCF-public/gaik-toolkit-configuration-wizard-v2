@@ -27,13 +27,13 @@ export default async function StartPage() {
               hint: m.id === profile.default_model ? s.modelDefault : "",
               effort: m.effort,
             })),
-    efforts: profile.efforts.map((value) => ({ value, label: s.efforts[value] ?? value })),
+    efforts: profile.efforts.map((value) => ({ value, label: `${s.effortShort}: ${(s.efforts[value] ?? value).toLowerCase()}` })),
     model: profile.preferences.model ?? profile.default_model,
     effort: profile.preferences.effort ?? "",
     labels: {
       model: s.model,
       effort: s.effort,
-      effortDefault: s.effortDefault,
+      effortDefault: `${s.effortShort}: ${s.effortDefault.toLowerCase()}`,
       notAllowed: s.errors.choice_not_allowed,
     },
   };

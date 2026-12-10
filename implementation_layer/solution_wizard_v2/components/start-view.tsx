@@ -66,6 +66,7 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
   const [leaving, setLeaving] = useState(false);
   const [model, setModel] = useState(choices?.model ?? "");
   const [effort, setEffort] = useState(choices?.effort ?? "");
+  const choosesModel = (choices?.models.length ?? 0) > 1;
   const takesEffort = choices?.models.find((m) => m.id === model)?.effort ?? false;
   const field = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -214,14 +215,14 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
             tools={
               <>
                 {!choices?.alwaysNonTechnical && (
-                  <BackgroundChoice labels={panel} chosen={background} onChoose={chooseBackground} />
+                  <BackgroundChoice labels={panel} chosen={background} onChoose={chooseBackground} crowded={choosesModel} />
                 )}
-                <PaceChoice labels={panel} chosen={pace} onChoose={choosePace} />
-                {choices && choices.models.length > 1 && (
+                <PaceChoice labels={panel} chosen={pace} onChoose={choosePace} crowded={choosesModel} />
+                {choices && choosesModel && (
                   <AgentChoiceMenu
                     name={choices.labels.model}
                     testId="start-model"
-                    icon="brain"
+                    icon="shapes"
                     options={choices.models.map((m) => ({ value: m.id, label: m.label, hint: m.hint }))}
                     chosen={model}
                     onChoose={(value) => {
@@ -234,7 +235,7 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
                   <AgentChoiceMenu
                     name={choices.labels.effort}
                     testId="start-effort"
-                    icon="zap"
+                    icon="brain"
                     options={[
                       { value: "", label: choices.labels.effortDefault, hint: "" },
                       ...choices.efforts.map((e) => ({ ...e, hint: "" })),

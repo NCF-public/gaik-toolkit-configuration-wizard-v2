@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react";
 import { approveGateOf } from "@/app/(app)/approvals/actions";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
-import { MAX_REASON } from "@/lib/gate-approval";
+import { MAX_REASON } from "@/lib/approval-reason";
 
 /** The approver's decision, with the reason an admin's override needs. */
 export function ApprovalForm({

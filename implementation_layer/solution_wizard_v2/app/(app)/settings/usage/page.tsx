@@ -48,7 +48,7 @@ export default async function UsagePage() {
       </Group>
       <p className="mt-2 text-sm">
         <Link href="/settings/users" className="text-brand-text underline-offset-2 hover:underline">
-          {s.tabs.users}
+          {s.usage.changeCaps}
         </Link>
       </p>
       <Group title={s.usage.sessions} testId="usage-sessions">

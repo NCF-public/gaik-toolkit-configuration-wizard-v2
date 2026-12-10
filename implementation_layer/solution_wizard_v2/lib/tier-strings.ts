@@ -19,6 +19,8 @@ export type TierStrings = {
   errors: Record<string, string>;
   model: string;
   effort: string;
+  /** Before the level, where only the choice is shown. */
+  effortShort: string;
   efforts: Record<string, string>;
   effortDefault: string;
   modelDefault: string;
@@ -41,6 +43,7 @@ export type TierStrings = {
     agents: string;
     key: string;
     keyNone: string;
+    keyAdd: string;
     keyInUse: string;
     keyNotUsed: string;
     keyChange: string;
@@ -106,6 +109,7 @@ export type TierStrings = {
     session: string;
     maker: string;
     more: string;
+    changeCaps: string;
     private: string;
   };
   approvals: {
@@ -176,6 +180,7 @@ const fi: TierStrings = {
   },
   model: "Malli",
   effort: "Päättelytaso",
+  effortShort: "Päättely",
   efforts: { low: "Matala", medium: "Keskitaso", high: "Korkea", xhigh: "Erittäin korkea", max: "Suurin" },
   effortDefault: "Oletus",
   modelDefault: "Oletusmalli",
@@ -198,6 +203,7 @@ const fi: TierStrings = {
     agents: "Käynnissä olevat wizardit",
     key: "Oma Anthropic API -avain",
     keyNone: "Ei avainta",
+    keyAdd: "Lisää avain",
     keyInUse: "Käytössä ••••{tail}",
     keyNotUsed: "Tallessa ••••{tail}, ei käytössä tällä käyttötasolla",
     keyChange: "Vaihda tai poista",
@@ -315,6 +321,7 @@ const fi: TierStrings = {
     used: "Käytetty",
     session: "Sessio",
     maker: "Tekijä",
+    changeCaps: "Muuta kattoja",
     more: "Mukana ovat 200 viimeksi käytettyä sessiota.",
     private: "Näkyvissä ovat käyttömäärät, ei viestejä.",
   },
@@ -397,6 +404,7 @@ const en: TierStrings = {
   },
   model: "Model",
   effort: "Reasoning level",
+  effortShort: "Reasoning",
   efforts: { low: "Low", medium: "Medium", high: "High", xhigh: "Very high", max: "Highest" },
   effortDefault: "Default",
   modelDefault: "Default model",
@@ -419,6 +427,7 @@ const en: TierStrings = {
     agents: "Running wizards",
     key: "Own Anthropic API key",
     keyNone: "No key",
+    keyAdd: "Add a key",
     keyInUse: "In use ••••{tail}",
     keyNotUsed: "Saved ••••{tail}, not in use on this usage tier",
     keyChange: "Change or remove",
@@ -536,6 +545,7 @@ const en: TierStrings = {
     used: "Used",
     session: "Session",
     maker: "Maker",
+    changeCaps: "Change caps",
     more: "The 200 most recently used sessions are included.",
     private: "Usage amounts are shown, never messages.",
   },

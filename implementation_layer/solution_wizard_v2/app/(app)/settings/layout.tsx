@@ -10,8 +10,8 @@ export default async function SettingsLayout({ children }: { children: React.Rea
   const { locale } = await getI18n();
   const s = TIER_STRINGS[locale];
   return (
-    <main id="main-content" className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl px-4 pb-16 pt-14 sm:px-6 lg:pt-8">
+    <main id="main-content" className="scroll-thin min-h-0 flex-1 overflow-y-auto max-lg:mt-12">
+      <div className="mx-auto w-full max-w-3xl px-4 pb-16 pt-2 sm:px-6 lg:pt-8">
         <h1 className="text-xl font-semibold tracking-tight text-text-strong">{s.settings}</h1>
         <div className="mt-4 border-b border-border">
           {profile.admin && (
