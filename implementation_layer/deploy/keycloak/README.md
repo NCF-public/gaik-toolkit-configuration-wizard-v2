@@ -293,7 +293,9 @@ one Service/gaik-keycloak-closed | oc apply -n "$PROJECT" -f -
 oc set env deployment/gaik-keycloak -n "$PROJECT" \
   KC_HOSTNAME_ADMIN="https://gaik-keycloak-admin-$PROJECT.2.rahtiapp.fi"
 oc rollout status deployment/gaik-keycloak -n "$PROJECT" --timeout=600s
-# 3. Sign in at https://gaik-keycloak-admin-gaik.2.rahtiapp.fi/admin/ first; then close /admin on the public host.
+# 3. Sign in at https://gaik-keycloak-admin-gaik.2.rahtiapp.fi/admin/ first, and tell the approvers
+#    their new console address (https://gaik-keycloak-admin-gaik.2.rahtiapp.fi/admin/gaik/console/):
+#    from the next line on, the old address answers 503. Then close /admin on the public host.
 one Route/gaik-keycloak-public-admin | oc apply -n "$PROJECT" -f -
 oc get route gaik-keycloak gaik-keycloak-admin gaik-keycloak-public-admin -n "$PROJECT"   # all admitted
 ```
@@ -303,11 +305,14 @@ Then check: `https://gaik-keycloak-gaik.2.rahtiapp.fi/admin/` answers 503 and
 still answers; a sign-in to the wizard, Grafana and MLflow still works;
 `PROJECT=gaik ./deploy.sh users` still lists accounts. To add the IP allow-list now:
 `oc annotate route gaik-keycloak-admin -n gaik --overwrite haproxy.router.openshift.io/ip_whitelist="<addresses>"`.
-Tell the approvers their new console address.
+If the list shuts you out, remove it the same way: `oc annotate route gaik-keycloak-admin -n gaik haproxy.router.openshift.io/ip_whitelist-`.
 
 To undo: `oc set env deployment/gaik-keycloak -n gaik KC_HOSTNAME_ADMIN-` and
 `oc delete route gaik-keycloak-public-admin -n gaik` (the console is back on the
-public hostname); the admin Route and the closed Service can then go too.
+public hostname); wait for `oc rollout status deployment/gaik-keycloak -n gaik`. The
+admin Route and the closed Service can then go too. `./deploy.sh up` applies
+`keycloak.yaml` again and brings the admin hostname back, so the undo holds only
+until then unless the change itself is reverted.
 
 ## Next steps
 

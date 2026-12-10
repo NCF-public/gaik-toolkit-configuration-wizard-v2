@@ -89,7 +89,7 @@ public_admin_closed() {
     local admitted code
     admitted=$(oc get route gaik-keycloak-public-admin -n "$PROJECT" \
         -o jsonpath='{.status.ingress[0].conditions[?(@.type=="Admitted")].status}' 2>/dev/null || true)
-    code=$(curl -s -o /dev/null -w '%{http_code}' "https://$KEYCLOAK_HOST/admin/" || true)
+    code=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "https://$KEYCLOAK_HOST/admin/" || true)
     if [ "$admitted" = "True" ] && [ "$code" = "503" ]; then
         echo "The public hostname does not serve /admin (answers $code)."
     else
