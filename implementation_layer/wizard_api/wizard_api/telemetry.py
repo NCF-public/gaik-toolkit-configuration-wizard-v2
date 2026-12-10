@@ -7,7 +7,8 @@ statuses and the session id, and never who the user is (no e-mail address, no
 ``enduser.id``). What the user wrote in a chat message and what the wizard
 answered is on a turn's spans only where the deployment switched it on and the
 session's user allowed storing under the notice that names the text
-(``text_recorded``); nothing else anyone wrote is recorded.
+(``text_recorded``); nothing else anyone wrote is recorded. A request's span also
+carries a fixed name of what the request did (``REQUEST_NAME``), chosen by its route.
 
 Without an endpoint ``setup()`` installs nothing and every span is a no-op, so
 tests and deployments that have not been pointed at a collector behave as before.
@@ -726,6 +727,103 @@ def record_on_request(attributes: dict) -> None:
     span = _request_span.get()
     if span is not None and span.is_recording():
         span.set_attributes(attributes)
+
+
+#: A short fixed name for what a request did ("Test file uploaded"), on the
+#: request's own span. Only a chat turn has text, so MLflow's list of a session's
+#: requests shows every other one blank; the collector shows this name there
+#: instead. Never anything a person wrote: a value is one of ``REQUEST_NAMES`` or of
+#: the constants below, chosen by the request's method and route, or by which
+#: gate status it set.
+REQUEST_NAME = "gaik.request.name"
+#: The shape the collector accepts as a request's name, so the shape of every name
+#: here: letters, spaces and commas, at most 60 characters.
+REQUEST_NAME_SHAPE = re.compile(r"[A-Za-z][A-Za-z ,]{1,59}")
+#: A request that approves a gate is named for the approval it asks for, and
+#: renamed ``STEP_APPROVED`` once the approval has gone through: a refused one
+#: (Gate 3 without a successful run, 409) keeps the first name.
+STEP_APPROVAL_REQUESTED = "Step approval requested"
+STEP_APPROVED = "Step approved"
+STEP_STATUS_CHANGED = "Step status changed"
+#: A chat turn whose text is not recorded (``text_recorded``), so its row says why
+#: it has none.
+CHAT_WITHOUT_TEXT = "Chat message, text not stored"
+
+_SESSION = "/sessions/{session_id}"
+_CASE = _SESSION + "/cases/{case_id}"
+_RUN = _SESSION + "/runs/{run_id}"
+#: The name of each request that is made for one session, by method and route.
+#: ``tests/test_telemetry.py`` fails when a route under ``/sessions/{session_id}``
+#: has none.
+REQUEST_NAMES: dict[tuple[str, str], str] = {
+    ("GET", _SESSION): "Session opened",
+    ("PATCH", _SESSION): "Session details saved",
+    ("DELETE", _SESSION): "Session deleted",
+    ("POST", _SESSION + "/recording"): "Storing choice answered",
+    ("GET", _SESSION + "/export"): "Session export downloaded",
+    ("POST", _SESSION + "/gates/{gate}/reopen"): "Approved step reopened",
+    ("POST", _SESSION + "/messages"): "Messages added to the transcript",
+    ("POST", _SESSION + "/chat"): "Chat message",
+    ("POST", _SESSION + "/chat/stop"): "Reply stopped",
+    ("GET", _SESSION + "/chat/stream"): "Reply in progress joined",
+    ("POST", _SESSION + "/agent/end"): "Agent released",
+    ("POST", _SESSION + "/versions"): "Blueprint version saved",
+    ("PATCH", _SESSION + "/blueprint"): "Blueprint edited in the form",
+    ("POST", _SESSION + "/blueprint/operations"): "Blueprint edited",
+    ("POST", _SESSION + "/blueprint/undo"): "Blueprint edit undone",
+    ("GET", _SESSION + "/blueprint/full"): "Full blueprint opened",
+    ("PUT", _SESSION + "/blueprint/full"): "Full blueprint replaced",
+    ("GET", _SESSION + "/bpmn"): "Process diagram opened",
+    ("GET", _SESSION + "/bpmn/mapping"): "Process diagram mapping read",
+    ("POST", _SESSION + "/bpmn/sync"): "Process diagram saved",
+    ("PUT", _SESSION + "/bpmn/layout"): "Process diagram layout saved",
+    ("POST", _SESSION + "/poc/generate"): "Package generated",
+    ("GET", _SESSION + "/poc"): "Package downloaded",
+    ("GET", _SESSION + "/poc/deployable"): "Deployable package downloaded",
+    ("GET", _SESSION + "/poc/files"): "Package files listed",
+    ("GET", _SESSION + "/poc/file"): "Package file opened",
+    ("PUT", _SESSION + "/poc/file"): "Package file edited",
+    ("GET", _SESSION + "/solution/file"): "Solution file opened",
+    ("POST", _SESSION + "/poc/input"): "Test file uploaded",
+    ("GET", _SESSION + "/poc/input"): "Test files listed",
+    ("POST", _SESSION + "/poc/input/sample"): "Sample test file created",
+    ("DELETE", _SESSION + "/poc/input/{filename}"): "Test file removed",
+    ("POST", _SESSION + "/poc/check"): "Package check started",
+    ("POST", _SESSION + "/runs"): "Test run started",
+    ("GET", _RUN): "Test run status read",
+    ("GET", _RUN + "/stream"): "Test run followed live",
+    ("GET", _RUN + "/output"): "Test run output read",
+    ("GET", _RUN + "/files/{name}"): "Test run file downloaded",
+    ("POST", _RUN + "/feedback"): "Feedback on a test run given",
+    ("GET", _SESSION + "/refinements"): "Refinements listed",
+    ("GET", _SESSION + "/cases/model"): "Case form read",
+    ("GET", _SESSION + "/cases"): "Cases listed",
+    ("POST", _SESSION + "/cases"): "Case created",
+    ("GET", _CASE): "Case opened",
+    ("DELETE", _CASE): "Case removed",
+    ("POST", _CASE + "/inputs"): "Case file uploaded",
+    ("POST", _CASE + "/inputs/from-poc"): "Test file copied into a case",
+    ("GET", _CASE + "/inputs/{filename}"): "Case file opened",
+    ("DELETE", _CASE + "/inputs/{filename}"): "Case file removed",
+    ("POST", _CASE + "/submit"): "Case sent for processing",
+    ("POST", _CASE + "/step"): "Case input step completed",
+    ("POST", _CASE + "/review"): "Case reviewed",
+}
+
+
+def name_request(method: str, route: str | None) -> None:
+    """Put the name of what this request does on its own span, by its method and
+    route template. A request with no name in ``REQUEST_NAMES`` gets none."""
+    label = REQUEST_NAMES.get((method.upper(), route or ""))
+    if label is not None:
+        record_on_request({REQUEST_NAME: label})
+
+
+def gate_request_name(changes: dict[str, tuple[str, str]]) -> str:
+    """The name of a request that sets gate statuses (gate -> (before, after)),
+    before it is known whether an approval among them goes through."""
+    approves = any(after == "approved" for _, after in changes.values())
+    return STEP_APPROVAL_REQUESTED if approves else STEP_STATUS_CHANGED
 
 
 def gate_attributes(session_id: Any, changes: dict[str, tuple[str, str]]) -> dict:

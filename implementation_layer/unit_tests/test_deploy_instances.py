@@ -712,3 +712,18 @@ def test_a_denied_connection_still_open_keeps_the_policies_and_says_so(tmp_path:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "delete" not in calls
     assert "may not enforce" in result.stdout
+
+
+def _millicores(cpu: str) -> int:
+    return int(cpu[:-1]) if cpu.endswith("m") else int(float(cpu) * 1000)
+
+
+def test_the_retention_job_asks_for_cpu_the_cluster_admits() -> None:
+    """Rahti's limit range refuses a container whose cpu limit is over 8 times its request."""
+    job = yaml.safe_load(render("cronjob-session-retention.yaml", SECOND))
+    resources = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"]
+    request = _millicores(resources["requests"]["cpu"])
+    limit = _millicores(resources["limits"]["cpu"])
+
+    assert request >= 50
+    assert limit <= 8 * request

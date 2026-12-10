@@ -1,0 +1,36 @@
+# The public OTLP/HTTP address for runs of the GAIK toolkit, from wherever they are made (a laptop, a
+# customer's server): https://otlp-toolkit-gaik-aiops.2.rahtiapp.fi. The Route reaches only the
+# collector's receiver on port 4322, which asks for the toolkit's token (the Secret aiops-otlp-toolkit)
+# and takes traces only. What comes in here is stored as a toolkit run, in the experiment gaik-toolkit,
+# whatever name the data carries. A deployment that sends its own telemetry uses the Route in
+# otlp-ingress.yaml, and the wizard API the one in otlp-wizard-api.yaml, each with its own token.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: otlp-toolkit
+  labels: {app.kubernetes.io/name: otel-collector}
+  annotations:
+    haproxy.router.openshift.io/hsts_header: "max-age=31536000;includeSubDomains"
+spec:
+  host: otlp-toolkit-gaik-aiops.2.rahtiapp.fi
+  to: {kind: Service, name: otel-collector, weight: 100}
+  port: {targetPort: otlp-toolkit}
+  tls:
+    termination: edge
+    # Plain HTTP is refused, not redirected: the token would go in clear before any redirect.
+    insecureEdgeTerminationPolicy: None
+---
+# The OpenShift router may reach that receiver too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-router-to-otlp-toolkit
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: otel-collector}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {policy-group.network.openshift.io/ingress: ""}
+      ports: [{protocol: TCP, port: 4322}]

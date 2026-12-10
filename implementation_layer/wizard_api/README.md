@@ -695,7 +695,7 @@ uv run --with-editable ../solution_wizard pytest -q tests/test_agent_sdk_contrac
 ## Model
 
 - `wizard_sessions` — step, gates, metadata (title, messages, status), `active_version`, `output_dir`
-- `blueprint_versions` — versioned blueprint JSON per session
+- `blueprint_versions` — versioned blueprint JSON per session, each with its `author`: `user` (a save or edit through the API; `author_id` is the user named in `X-Wizard-User-Id` when that is the session's owner id, else empty, and never an e-mail address), `agent` (the agent's own file) or `system` (a new session's seed). Versions stored before migration 007 have none and `GET /sessions/{id}` lists them as `unknown`.
 
 ## Deleting a session
 

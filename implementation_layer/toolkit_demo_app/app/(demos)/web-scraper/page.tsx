@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { modelLabel } from "@/lib/model-labels";
 import { apiFetch, RateLimitError } from "@/lib/api-client";
 import { downloadBlob } from "@/lib/download";
 import { parseSSEEvents } from "@/lib/sse";
@@ -217,6 +218,8 @@ export default function WebScraperPage() {
   );
   const [siteId, setSiteId] = useState(DEFAULT_SITES[0].id);
   const [startUrl, setStartUrl] = useState(DEFAULT_SITES[0].url);
+  // The server reads the web only from the domains its deployment lists; none: off.
+  const [off, setOff] = useState(false);
   const [maxPages, setMaxPages] = useState(6);
   const [maxDepth, setMaxDepth] = useState(1);
   const [pattern, setPattern] = useState("");
@@ -234,6 +237,11 @@ export default function WebScraperPage() {
     apiFetch("/api/web-scraper/sites")
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
+        if (Array.isArray(data?.allowed_domains) && data.allowed_domains.length === 0) {
+          setOff(true);
+          setDomains([]);
+          return;
+        }
         if (!data?.sites?.length) return;
         setSites(data.sites);
         setDomains(data.allowed_domains);
@@ -245,7 +253,7 @@ export default function WebScraperPage() {
   const site = sites.find((s) => s.id === siteId) ?? sites[0];
   const presets = PRESETS[site.id] ?? [];
   const running = ["crawling", "schema", "extracting"].includes(state.phase);
-  const urlAllowed = inDomains(startUrl, domains);
+  const urlAllowed = !off && inDomains(startUrl, domains);
   const extracting = requirements.trim().length > 0;
   const pages = state.nodes.filter((node) => node.status === "page");
   const skipped = state.nodes.filter((node) => node.status === "skipped");
@@ -300,7 +308,11 @@ export default function WebScraperPage() {
   async function handleRun() {
     if (running) return;
     if (!urlAllowed) {
-      toast.error(`Start from a page on ${domains.join(" or ")}`);
+      toast.error(
+        off
+          ? "Web scraping is not turned on in this demo."
+          : `Start from a page on ${domains.join(" or ")}`,
+      );
       return;
     }
     const controller = new AbortController();
@@ -416,8 +428,9 @@ export default function WebScraperPage() {
             <CardHeader>
               <CardTitle>Site</CardTitle>
               <CardDescription>
-                This demo scrapes only {domains.join(" and ")}. The crawler
-                obeys robots.txt and waits between requests.
+                {off
+                  ? "Web scraping is not turned on in this demo."
+                  : `This demo scrapes only ${domains.join(" and ")}. The crawler obeys robots.txt and waits between requests.`}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
@@ -465,7 +478,7 @@ export default function WebScraperPage() {
                   inputMode="url"
                   aria-invalid={!urlAllowed}
                 />
-                {!urlAllowed && (
+                {!urlAllowed && !off && (
                   <p className="text-destructive text-xs">
                     Use a page on {domains.join(" or ")}.
                   </p>
@@ -858,11 +871,11 @@ document = result.to_markdown()  # "Source: <url>" per page`}
                       <p className="text-muted-foreground text-xs">
                         {table.rows.length}{" "}
                         {table.rows.length === 1 ? "record" : "records"} from{" "}
-                        {pages.length} pages (
+                        {pages.length} {pages.length === 1 ? "page" : "pages"} (
                         {state.extraction.documentChars.toLocaleString("en")}{" "}
                         characters)
                         {state.extraction.model
-                          ? ` · ${state.extraction.model}`
+                          ? ` · ${modelLabel(state.extraction.model)}`
                           : ""}
                       </p>
                     </>
@@ -1033,7 +1046,8 @@ document = result.to_markdown()  # "Source: <url>" per page`}
           {state.phase === "done" && pages.length > 0 && !state.error && (
             <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
               <Check className="size-3.5 text-teal-600" />
-              Crawled {pages.length} pages in {state.stats?.durationS ?? 0} s
+              Crawled {pages.length} {pages.length === 1 ? "page" : "pages"} in{" "}
+              {state.stats?.durationS ?? 0} s
               {skipped.length ? `, skipped ${skipped.length}` : ""}. Click a
               node or a page to read its Markdown.
             </p>
