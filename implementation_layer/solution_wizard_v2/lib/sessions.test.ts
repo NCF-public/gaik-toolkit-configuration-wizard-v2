@@ -327,7 +327,7 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
     });
   });
 
-  it.each([3, 7])(
+  it.each([4, 7])(
     "answerSessionRecording says so when the standing answer was given to a wording it does not know (%d)",
     async (version) => {
       // A newer API: version 1 here would say "the text of messages is not stored" of a wording nobody read.
