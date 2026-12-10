@@ -6,6 +6,10 @@ the wizard's assets, so a PreToolUse hook decides every tool call before it runs
 
 * files are written only in the session's own directory, and read only there
   and in the wizard's own assets (SKILL.md, references, templates, scripts);
+  nothing is written in a folder there that programs load settings, hooks or
+  code from (a hidden folder such as ``.git``, ``.vscode``, ``.claude`` or a
+  ``.venv``, a package folder or a Python environment) or as a ``.git`` file,
+  none of which the wizard writes;
 * Bash runs only the wizard's scripts, one plain command at a time: no shell
   operators, redirection or variables, so nothing else can be chained on;
 * every other tool (web fetch and search, subagents, notebooks) is refused.
@@ -110,6 +114,10 @@ _SCRIPTS: dict[str, dict[str, str]] = {
 }
 #: Scripts that turn the blueprint into code, so they get its text checked first.
 _SCAFFOLDING_SCRIPTS = frozenset({"scaffold_poc.py"})
+#: Path options that name a folder a script writes under, not a file.
+_FOLDER_OPTIONS = frozenset({"--output-dir", "--pack"})
+#: Given alone, argparse prints the script's options and exits: no file, model or network.
+_HELP = "--help"
 #: Where a script is, under the wizard directory, when that is not ``scripts/``: the
 #: AI Act screening is a skill of its own next to SKILL.md. A name is run only from
 #: its own folder, so a file of the same name anywhere else is not that script.
@@ -230,8 +238,8 @@ def _normalise(command: str) -> str:
     return "".join(out).strip()
 
 
-def _script_name(command: str) -> str | None:
-    """The wizard script a Bash command runs, or None (a one-liner, anything else).
+def _script_argv(command: str) -> list[str] | None:
+    """The words of a Bash command that runs a wizard script, or None (a one-liner, anything else).
 
     Parsed as ``_check_bash`` parses it, so a command the guard lets run is
     named by the script that runs, however it is quoted or spelled out.
@@ -243,10 +251,9 @@ def _script_name(command: str) -> str | None:
         argv = shlex.split(command)
     except ValueError:
         return None
-    if len(argv) < 2 or argv[0] not in _PYTHON:
+    if len(argv) < 2 or argv[0] not in _PYTHON or Path(argv[1]).name not in _SCRIPTS:
         return None
-    name = Path(argv[1]).name
-    return name if name in _SCRIPTS else None
+    return argv
 
 
 def call_kind(tool: str, tool_input: dict[str, Any]) -> tuple[str, str | None]:
@@ -260,8 +267,11 @@ def call_kind(tool: str, tool_input: dict[str, Any]) -> tuple[str, str | None]:
     if tool in _READ_TOOLS:
         return "read", None
     if tool == "Bash":
-        script = _script_name(str(tool_input.get("command") or ""))
-        return ("model_script" if script in _MODEL_SCRIPTS else "command"), script
+        argv = _script_argv(str(tool_input.get("command") or ""))
+        script = Path(argv[1]).name if argv else None
+        # Asked for its options only, a script calls no model.
+        calls_model = script in _MODEL_SCRIPTS and argv[2:] != [_HELP]
+        return ("model_script" if calls_model else "command"), script
     if tool in _WEB_TOOLS:
         return "web", None
     if tool.startswith(_MCP_PREFIX):
@@ -325,12 +335,64 @@ def _expands(path: str) -> bool:
     return path.startswith("~") or "$" in path
 
 
+def _real(path: str, cwd: Path) -> Path:
+    return Path(os.path.realpath(Path(path) if os.path.isabs(path) else cwd / path))
+
+
 def _inside(path: str, roots: list[Path], cwd: Path) -> bool:
     if _expands(path):
         return False
-    target = Path(path) if os.path.isabs(path) else cwd / path
-    real = Path(os.path.realpath(target))
+    real = _real(path, cwd)
     return any(real == root or root in real.parents for root in roots)
+
+
+#: Folders Python and Node load installed packages from, and the folder that
+#: makes its parent a conda environment.
+_RESERVED_FOLDERS = frozenset({"site-packages", "dist-packages", "node_modules", "conda-meta"})
+#: A ``.git`` file points git to the folder it loads settings and hooks from;
+#: a ``pyvenv.cfg`` makes its folder a Python environment.
+_RESERVED_FILES = frozenset({".git", "pyvenv.cfg"})
+
+
+def _is_environment(folder: Path) -> bool:
+    """A Python environment (a venv or a conda environment)."""
+    return (folder / "pyvenv.cfg").is_file() or (folder / "conda-meta").is_dir()
+
+
+def reserved_part(path: Path, root: Path, *, is_folder: bool) -> str | None:
+    """The first name in ``path`` below ``root`` that programs load settings, hooks
+    or code from: a hidden folder (``.git``, ``.vscode``, ``.claude``, a
+    ``.venv``), a package folder or a Python environment; or a file named
+    ``.git``, which points git to the folder it loads its settings and hooks
+    from. Hidden files such as ``.env.example`` are none of these.
+
+    Nor what makes a folder an environment (``pyvenv.cfg``, ``conda-meta``):
+    a script writes in fixed folders below the one it is given, which are
+    then judged by their names alone.
+
+    ``path`` is inside ``root``, and only the part below ``root`` is judged: the
+    folders above it are the server's to choose. With ``is_folder`` the last
+    name of ``path`` is a folder too.
+    """
+    parts = path.parts[len(root.parts) :]
+    folder = root
+    for part in parts if is_folder else parts[:-1]:
+        folder = folder / part
+        if part.startswith(".") or part.casefold() in _RESERVED_FOLDERS or _is_environment(folder):
+            return part
+    if not is_folder and parts and parts[-1].casefold() in _RESERVED_FILES:
+        return parts[-1]
+    return None
+
+
+def _reserved_reason(part: str) -> str:
+    return (
+        f"Nothing is written in {part}: programs load settings, hooks or code from hidden "
+        "folders (.git, .vscode, .claude, .venv), package folders (site-packages, "
+        "node_modules), Python environments and a .git file, and the wizard writes none of "
+        "them, nor the pyvenv.cfg or conda-meta that makes a folder an environment. Write "
+        "in the session's own folders, such as poc/ and docs/."
+    )
 
 
 class ToolGuard:
@@ -404,6 +466,10 @@ class ToolGuard:
         self.turn_calls += 1
         return None
 
+    def _reserved(self, path: str, *, is_folder: bool) -> str | None:
+        """``reserved_part`` of a ``path`` in the session directory, judged below it."""
+        return reserved_part(_real(path, self.cwd), self.output, is_folder=is_folder)
+
     def check(self, tool: str, tool_input: dict[str, Any]) -> str | None:
         """Why the call is refused, or None when it may run."""
         if tool in _HARMLESS_TOOLS or tool in _WIZARD_TOOLS:
@@ -412,7 +478,8 @@ class ToolGuard:
             path = tool_input.get(_WRITE_TOOLS[tool]) or ""
             if not path or not _inside(path, self.writable, self.cwd):
                 return f"Files can be written only in the session directory {self.output}."
-            return None
+            reserved = self._reserved(path, is_folder=False)
+            return _reserved_reason(reserved) if reserved else None
         if tool in _READ_TOOLS:
             paths = [tool_input.get(_READ_TOOLS[tool]) or str(self.cwd)]
             pattern = tool_input.get("pattern")
@@ -441,7 +508,7 @@ class ToolGuard:
             "Use the Read, Write, Edit, Glob and Grep tools for files. The PoC runs in the sandbox "
             "from the wizard's Run button, not here."
         )
-        command = _normalise(command)  # as _script_name reads it
+        command = _normalise(command)  # as _script_argv reads it
         whole = _ONE_LINER_COMMAND.match(command)
         if whole:
             return self._check_one_liner(whole.group(1), allowed)
@@ -459,6 +526,8 @@ class ToolGuard:
         folder = self.cwd / _SCRIPT_FOLDERS.get(name, "scripts")
         if options is None or not _inside(script, [folder], self.cwd):
             return allowed
+        if argv[2:] == [_HELP]:
+            return None
         given = self._options(argv[2:], options)
         if isinstance(given, str):
             return f"{given} {Path(script).name} takes {', '.join(options)}. " + allowed
@@ -466,6 +535,10 @@ class ToolGuard:
             kind = options[option]
             if kind == _PATH and not _inside(value, self.writable, self.cwd):
                 return f"{option} must be in the session directory {self.output}. " + allowed
+            if kind == _PATH and (
+                reserved := self._reserved(value, is_folder=option in _FOLDER_OPTIONS)
+            ):
+                return _reserved_reason(reserved) + " " + allowed
             if kind == _URL and not scaffold_guard.configured_endpoint(value):
                 return (
                     f"{option} must be an endpoint this wizard is configured with; leave it "
@@ -534,6 +607,9 @@ class ToolGuard:
                     f"The blueprint's package.output_dir is outside the session; pass "
                     f"--output-dir {self.output} or fix package.output_dir."
                 )
+            reserved = self._reserved(str(output_dir), is_folder=True) if output_dir else None
+            if reserved:
+                return _reserved_reason(reserved)
         found = scaffold_guard.problems(blueprint)
         if not found and scaffold_guard.safe_for_scaffolding(blueprint) == blueprint:
             return None

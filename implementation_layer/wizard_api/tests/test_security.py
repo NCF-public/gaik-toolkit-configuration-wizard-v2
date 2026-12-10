@@ -9,6 +9,18 @@ def test_session_create_rejects_path_traversal_user_id() -> None:
         SessionCreate(user_id="../etc/passwd")
 
 
+@pytest.mark.parametrize("user_id", [".claude-agent", ".", ".alice"])
+def test_session_create_rejects_a_user_id_starting_with_a_dot(user_id) -> None:
+    """The session folder is named after it, beside the output root's hidden folders."""
+    with pytest.raises(ValidationError):
+        SessionCreate(user_id=user_id)
+
+
+@pytest.mark.parametrize("user_id", ["o_" + "0" * 32, "alice@example.com", "user-a", "a.b"])
+def test_session_create_accepts_ordinary_user_ids(user_id) -> None:
+    assert SessionCreate(user_id=user_id).user_id == user_id
+
+
 @requires_postgres
 def test_list_sessions_isolated_by_user(client) -> None:
     """User A cannot see user B sessions via list endpoint."""

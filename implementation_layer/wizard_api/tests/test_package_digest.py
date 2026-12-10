@@ -15,8 +15,10 @@ the download make of that:
 """
 
 import hashlib
+import io
 import os
 import uuid
+import zipfile
 
 import pytest
 from helpers import requires_postgres, write_gate_artifacts
@@ -549,3 +551,65 @@ def test_a_failed_comparison_takes_nothing_back_for_a_file_outside_the_digest(
     assert saved.status_code == 200 and saved.json()["gate_reopened"] is None
     assert _detail(client, sid)["gate_statuses"]["gate_3"] == "approved"
     assert client.get(f"/sessions/{sid}/poc/deployable").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".vscode/tasks.json",
+        "schemas/.git/config",
+        ".git",
+        "node_modules/pkg/index.js",
+        "lib/Site-Packages/x.pth",
+        "venv/bin/activate",
+        "pyvenv.cfg",
+        "data/conda-meta/history",
+        "__pycache__/run_poc.cpython-312.pyc",
+        "helpers/dates.pyc",
+    ],
+)
+def test_what_the_wizard_never_writes_is_no_part_of_the_package(tmp_path, relative) -> None:
+    """Not listed, zipped, run or handed over: the digest the test runs and Gate 3
+    are tied to leaves most of these out, and the agent writes none of them."""
+    poc = str(tmp_path / "poc")
+    _package(poc)
+    _write(poc, "venv/pyvenv.cfg", "home = /usr/bin\n")
+    _write(poc, relative, "x\n")
+
+    shipped = poc_service.package_files(poc)
+
+    assert os.path.normpath(relative) not in shipped
+    assert os.path.normpath(relative) not in poc_service.deployable_files(poc)
+    assert "run_poc.py" in shipped and ".env.example" in shipped
+
+
+def _names(content: bytes) -> list[str]:
+    return zipfile.ZipFile(io.BytesIO(content)).namelist()
+
+
+@requires_postgres
+def test_a_file_put_in_a_hidden_folder_after_gate_3_is_handed_out_nowhere(
+    client, db_session
+) -> None:
+    """The digest leaves hidden folders out, so such a file keeps the download open:
+    it must then be in no download, listing or export."""
+    created = _approved_session(client, db_session, "hidden-folder", older_scheme=False)
+    sid, poc = created["id"], os.path.join(created["output_dir"], "poc")
+    _write(poc, ".vscode/tasks.json", '{"tasks": []}\n')
+
+    deployable = client.get(f"/sessions/{sid}/poc/deployable")
+    package = client.get(f"/sessions/{sid}/poc")
+    export = client.get(f"/sessions/{sid}/export")
+    listing = client.get(f"/sessions/{sid}/poc/files").json()
+
+    assert deployable.status_code == 200, deployable.text
+    assert package.status_code == 200 and export.status_code == 200
+    assert "poc/run_poc.py" in _names(deployable.content)
+    names = [
+        *_names(deployable.content),
+        *_names(package.content),
+        *_names(export.content),
+        *listing["files"],
+        *listing["package_files"],
+    ]
+    assert not [name for name in names if ".vscode" in name]
