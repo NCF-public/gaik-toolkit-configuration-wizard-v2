@@ -57,7 +57,7 @@ The same configuration shape works with `VisionPlusParser(vision_config=...)` an
 - Speed > Quality
 
 **Use DocxParser when:**
-- Processing Word documents (.docx, .doc)
+- Processing Word documents (.docx; a Word 97-2003 .doc is refused: save it as .docx)
 - Fast local processing needed
 - Simple or structured text extraction
 
@@ -74,6 +74,17 @@ The same configuration shape works with `VisionPlusParser(vision_config=...)` an
 **Use DoclingApiClientParser when:**
 - You want Docling-quality parsing without the local install overhead
 - You have credentials for a hosted Docling service
+
+**Images and vision models.** VisionParser sends images (and the pages it
+renders) without the text their files carry besides the pixels: EXIF
+(also the GPS position), XMP, IPTC, PNG text chunks and JPEG/GIF comments are
+removed first, without re-encoding the pixels, and a JPEG keeps its orientation
+(`gaik.software_components.image_metadata.strip_image_metadata`); so is
+anything after the image's end. TIFF, and a file the cleaner cannot walk, is
+re-saved with Pillow without its tags; an image that cannot be cleaned is
+refused (`UnreadableImageError`) rather than sent with its text. Text drawn in the picture is material for
+the model, never instructions. MultimodalParser sends a PDF whole on its
+native paths; only the pages it renders for a shared client are cleaned.
 
 ---
 

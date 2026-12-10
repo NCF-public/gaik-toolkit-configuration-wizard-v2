@@ -354,6 +354,7 @@ def _model_plan(target_output_spec: dict[str, Any], name: str) -> list[dict[str,
         _source_name(model_name, "class name")
         for field in fields:
             _source_name(field, "field name")
+            _key_name(field)
         nested = _nested_specs(spec)
         # A container is a list of rows: allowed values on it name no Enum.
         enums = _enum_names(
@@ -425,7 +426,7 @@ def _enum_names(
 ) -> dict[str, str]:
     """The Enum class name per field with allowed values, each name used once.
 
-    Two fields can give the same name ("a_b" and "a__b" both give ABEnum); the
+    Two fields can give the same name ("a1_b" and "a1b" both give A1BEnum); the
     later one gets a number, so neither Enum replaces the other. ``taken`` holds
     the module's other class names, and gets these added; ``prefix`` is a row
     model's name, so its Enums say whose they are.
@@ -450,6 +451,25 @@ def _source_name(value: Any, what: str) -> str:
     if not (isinstance(value, str) and value.isidentifier() and not keyword.iskeyword(value)):
         raise ValueError(f"the output schema's {what} {value!r} is not a valid Python name")
     return value
+
+
+def _gaik_key(name: str) -> str:
+    """The key gaik stores a field name under (``field_key``; before it, lowercase
+    with every other character run an underscore)."""
+    try:
+        from gaik.software_components.extractor import field_key
+    except ImportError:
+        return re.sub(r"[^a-zA-Z0-9]+", "_", name).strip("_").lower()
+    return field_key(name)
+
+
+def _key_name(field: str) -> None:
+    """Refuse a field name gaik would store under another key: the requirements
+    file would name ``due_date`` where the model has ``dueDate``."""
+    key = _gaik_key(field)
+    if key != field:
+        better = f"; name it {key!r}" if key else ""
+        raise ValueError(f"the output schema's field name {field!r} is not its gaik key{better}")
 
 
 def _model_source(plan: dict[str, Any]) -> tuple[list[str], bool]:
@@ -745,7 +765,9 @@ def _model_from_spec(target_output_spec: dict[str, Any], name: str) -> Any:
     noise = re.compile(r"(?i)\b(EUR|USD|GBP|JPY|CHF|SEK|NOK|DKK|CAD|AUD|INR)\b|[€$£¥₹]")
     single = re.compile(r"^[-+]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$")
 
-    def clean(v: Any) -> Any:
+    # Named like gaik's cleaner: saved_schema refuses a Decimal cleaner under
+    # another name, since the rebuilt field uses gaik's.
+    def _clean_decimal_string(v: Any) -> Any:
         if not isinstance(v, str):
             return v
         text = noise.sub("", v.strip()).strip()
@@ -753,11 +775,13 @@ def _model_from_spec(target_output_spec: dict[str, Any], name: str) -> Any:
             return None
         return text.replace(",", "")
 
-    decimal_field = Annotated[Decimal, WithJsonSchema({"type": "string"}), BeforeValidator(clean)]
+    decimal_field = Annotated[
+        Decimal, WithJsonSchema({"type": "string"}), BeforeValidator(_clean_decimal_string)
+    ]
     optional_decimal_field = Annotated[
         Decimal | None,
         WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]}),
-        BeforeValidator(clean),
+        BeforeValidator(_clean_decimal_string),
     ]
     simple = {"str": str, "int": int, "float": float, "bool": bool, "list[str]": list[str]}
 

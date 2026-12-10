@@ -7,9 +7,12 @@ are provided; override via constructor kwargs or :meth:`from_env`.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from typing import Literal
+
+from gaik.software_components.env_file import load_env_file
 
 from .models import TranscriptionModel
 
@@ -74,6 +77,22 @@ class TranscriptionConfig:
 
     # --- Model selection ---
     model: TranscriptionModel = TranscriptionModel.WHISPER
+    # What the WHISPER backend asks api_config["transcription_model"] for: "srt" (a
+    # Whisper model: subtitle timestamps) or "json" (a GPT-4o transcription model, which
+    # takes json or text only). None decides by the name: "json" when it contains
+    # "gpt" and not "whisper". Set it for a deployment whose name says neither.
+    whisper_request_format: Literal["srt", "json"] | None = None
+
+    def __post_init__(self) -> None:
+        # A negative overlap starts each chunk after the end of the one before it, so
+        # the audio between them is never transcribed (and the GPT-4o chunk cap,
+        # 1400 s - 2 x overlap, passes the API limit). NaN and infinity are refused too.
+        if not math.isfinite(self.chunk_overlap_seconds) or self.chunk_overlap_seconds < 0:
+            raise ValueError(
+                "chunk_overlap_seconds (CHUNK_OVERLAP_SECONDS) must be a finite number of "
+                f"seconds, 0 or more, not {self.chunk_overlap_seconds}. A negative overlap "
+                "leaves the audio between chunks untranscribed."
+            )
 
     @classmethod
     def from_env(cls) -> TranscriptionConfig:
@@ -106,6 +125,7 @@ class TranscriptionConfig:
         - ``WHISPER_PROMPT``
         - ``TRANSCRIPTION_MODEL``
         """
+        load_env_file()
 
         def _int(name: str, *alt_names: str, default: int | None = None) -> int | None:
             for n in (name, *alt_names):
@@ -225,5 +245,9 @@ class TranscriptionConfig:
         v_s = _str("TRANSCRIPTION_MODEL")
         if v_s is not None:
             kwargs["model"] = TranscriptionModel(v_s)
+
+        v_s = _str("WHISPER_REQUEST_FORMAT")
+        if v_s is not None:
+            kwargs["whisper_request_format"] = v_s  # type: ignore[assignment]
 
         return cls(**kwargs)

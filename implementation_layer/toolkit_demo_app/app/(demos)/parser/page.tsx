@@ -5,6 +5,7 @@ import { ExamplePreviewDialog } from "@/components/demo/example-preview-dialog";
 import { FileUpload } from "@/components/demo/file-upload";
 import { PageTransition } from "@/components/demo/page-transition";
 import { EmptyStateCard, LoadingCard } from "@/components/demo/result-card";
+import { RunButton } from "@/components/demo/run-button";
 import { SectionGuide, type GuideStep } from "@/components/demo/section-guide";
 import { FeedbackButton } from "@/components/feedback";
 import { Badge } from "@/components/ui/badge";
@@ -30,7 +31,6 @@ import {
   Columns2,
   FileSearch,
   FileText,
-  Loader2,
   ScanText,
   Search,
   Upload,
@@ -186,6 +186,12 @@ export default function ParserPage() {
     }
   }
 
+  /** Cancels the run in the browser; the page is ready again with its file. */
+  function stopRun(): void {
+    abortControllerRef.current?.abort();
+    setIsLoading(false);
+  }
+
   async function handleSubmit(): Promise<void> {
     if (busy) return;
     if (!file) {
@@ -194,7 +200,8 @@ export default function ParserPage() {
     }
 
     abortControllerRef.current?.abort();
-    abortControllerRef.current = new AbortController();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setIsLoading(true);
     const started = performance.now();
@@ -207,7 +214,7 @@ export default function ParserPage() {
       const response = await apiFetch("/api/parse", {
         method: "POST",
         body: formData,
-        signal: abortControllerRef.current.signal,
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -241,11 +248,16 @@ export default function ParserPage() {
       });
       toast.success("Document parsed successfully!");
     } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") return;
+      if (
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      )
+        return;
       if (error instanceof RateLimitError) return;
       toast.error(error instanceof Error ? error.message : "An error occurred");
     } finally {
-      setIsLoading(false);
+      // A run that a newer one replaced leaves the newer one's state alone.
+      if (abortControllerRef.current === controller) setIsLoading(false);
     }
   }
 
@@ -323,7 +335,7 @@ export default function ParserPage() {
               again with another parser adds a second output to compare.
             </CardDescription>
           </CardHeader>
-          <CardContent className="grid items-start gap-6 lg:grid-cols-2">
+          <CardContent className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
             <FileUpload
               accept={ACCEPTED_FILES}
               maxSize={20}
@@ -357,26 +369,19 @@ export default function ParserPage() {
                 </Select>
                 <p className="text-muted-foreground text-xs">{parser.hint}</p>
               </div>
-              <Button
-                onClick={() => void handleSubmit()}
+              <RunButton
+                running={isLoading}
+                onRun={() => void handleSubmit()}
+                onStop={stopRun}
+                icon={FileSearch}
                 disabled={!file || busy}
                 className="w-full"
                 size="lg"
               >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Parsing…
-                  </>
-                ) : (
-                  <>
-                    <FileSearch className="mr-2 h-4 w-4" />
-                    {runs.some((run) => run.id === parserType)
-                      ? "Read it again"
-                      : "Read document"}
-                  </>
-                )}
-              </Button>
+                {runs.some((run) => run.id === parserType)
+                  ? "Read it again"
+                  : "Read document"}
+              </RunButton>
             </div>
           </CardContent>
         </Card>
@@ -448,7 +453,7 @@ export default function ParserPage() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="grid items-start gap-4 lg:grid-cols-2">
+              <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
                 <ParsedPane key={`a-${active.id}`} run={active} idPrefix="a-" />
                 <ParsedPane key={`b-${other.id}`} run={other} idPrefix="b-" />
               </div>
@@ -456,7 +461,7 @@ export default function ParserPage() {
           )}
 
           {active && !isLoading && !comparing && file && (
-            <div className="grid items-start gap-4 lg:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
               <OriginalPreview file={file} />
               <ParsedPane key={active.id} run={active} idPrefix="a-" />
             </div>

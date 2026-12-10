@@ -23,7 +23,10 @@ _CREDENTIAL_NAME = re.compile(
 
 
 def _local_host(url: str, governance: dict) -> bool:
-    """Whether the URL names this machine or a host listed in models.local_endpoints."""
+    """Whether the URL names this machine or a host in governance.local_endpoints.
+
+    config.yaml's governance.local_endpoints is the blueprint's models.local_endpoints.
+    """
     declared = governance.get("local_endpoints") or []
     hosts = _LOCAL_HOSTS | {str(h).strip().lower() for h in declared if str(h).strip()}
     try:
@@ -153,10 +156,13 @@ _PROVIDER_SPECIFIC = (
 def _azure_instead(config: dict, provider: str, error: Exception) -> bool:
     """The sandbox holds only the Azure credentials. A stage whose provider has no key
     there (the agent often records ``openai`` for a case that names no provider) cannot
-    run; when Azure is available it can run on Azure instead. Never when the blueprint
-    allows no external model API: Azure is one."""
+    run; when Azure is available it can run on Azure instead. Only in the sandbox, whose
+    Job sets WIZARD_RUN_ID: anywhere else the user chose the provider, and a missing key
+    is theirs to set, not a reason to send the data to another one. Never when the
+    blueprint allows no external model API: Azure is one."""
     return (
-        provider != "azure"
+        bool(os.environ.get("WIZARD_RUN_ID"))
+        and provider != "azure"
         and not external_model_forbidden(config)
         and "not found in environment" in str(error)
         and bool(os.environ.get("AZURE_API_KEY") and os.environ.get("AZURE_ENDPOINT"))
@@ -173,6 +179,98 @@ def _on_azure(stage: str, provider: str, settings: dict) -> dict:
     )
     kept = {key: value for key, value in settings.items() if key not in _PROVIDER_SPECIFIC}
     return get_llm_config("azure", **kept)
+
+
+#: gaik's error for a credential or setting it found neither passed nor in the
+#: environment (gaik/software_components/llm/config.py).
+_MISSING_SETTING = re.compile(
+    r"(?P<variable>(?P<name>[A-Z][A-Z0-9_]*)(?: \([^)]*\))?) not found in environment; "
+    r"provide '(?P<field>\w+)' explicitly"
+)
+#: The run prints the first 200 characters of an error (poc_output.short_error).
+_PRINTED_ERROR_LENGTH = 200
+#: Hosted providers a user often brings a key for, and the variables that hold it.
+_KEY_VARIABLES = {
+    "openai": ("OPENAI_API_KEY",),
+    "azure": ("AZURE_API_KEY",),
+    "aitta": ("AITTA_API_KEY", "AITTA_API_TOKEN", "AITTA_TOKEN"),
+    "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+    "anthropic": ("ANTHROPIC_API_KEY",),
+}
+#: The settings that name a stage's models, where they are not just ``model``: a
+#: transcription stage's ``model`` is the chat model that enhances the transcript.
+_MODEL_SETTINGS = {
+    "embedding": "embedding_model",
+    "transcription": "transcription_model and model",
+}
+
+
+def _switch_candidate(config: dict, stage: str, provider: str) -> tuple[str, str] | None:
+    """Another hosted provider whose key is set and that can serve this stage, if any.
+
+    Only from one hosted provider to another, and never when the blueprint allows no
+    external model API. Never Azure: with its key and endpoint set, _azure_instead has
+    already moved the stage there. An OPENAI_API_KEY next to OPENAI_BASE_URL belongs to
+    a compatible server, not to OpenAI.
+    """
+    if provider not in _KEY_VARIABLES or external_model_forbidden(config):
+        return None
+    for name, variables in _KEY_VARIABLES.items():
+        if name in {provider, "azure"}:
+            continue
+        if stage == "transcription" and name != "openai":
+            continue
+        if stage == "embedding" and name == "anthropic":
+            continue
+        if name == "openai" and os.environ.get("OPENAI_BASE_URL", "").strip():
+            continue
+        variable = next((v for v in variables if os.environ.get(v, "").strip()), None)
+        if variable:
+            return name, variable
+    return None
+
+
+def _missing_key_message(config: dict, stage: str, provider: str, error: Exception) -> str | None:
+    """A short line that says config.yaml picks the stage's provider, or None for any
+    error other than gaik's missing-setting one.
+
+    gaik's own message names only the variable, so a user with another provider's key
+    in .env (an OpenAI key for an Azure PoC) does not learn where the provider is chosen.
+    A setting other than a key (a base URL, a model) can also go in the stage's entry.
+    The switch hint names only this stage (another stage on the same provider may not
+    be one the new provider serves) and its own model setting, needs a config.yaml with
+    stages, and is added only within the part of the error a run prints.
+    """
+    match = _MISSING_SETTING.fullmatch(str(error))
+    if match is None:
+        return None
+    where = "set it in .env"
+    if match["field"] != "api_key":
+        where += f" or {match['field']} in that stage"
+    candidate = _switch_candidate(config, stage, provider) if config.get("stages") else None
+    hint = ""
+    if candidate:
+        name, variable = candidate
+        models = _MODEL_SETTINGS.get(stage, "model")
+        separator = ", " if " and " in models else " and "
+        hint = f" {variable} is set: to use {name}, edit this stage's provider{separator}{models}."
+    # The full text names gaik's alternatives (AITTA_API_TOKEN / AITTA_TOKEN) and the
+    # stage setting; each is shortened only where it would leave no room for the hint.
+    def line(variable: str, remedy: str) -> str:
+        return (
+            f"{variable} is not set for the {stage} stage "
+            f"(provider {provider!r} in config.yaml); {remedy}."
+        )
+
+    wordings = [
+        (match["variable"], where),
+        (match["name"], where),
+        (match["name"], "set it in .env"),
+    ]
+    for variable, remedy in wordings:
+        if len(line(variable, remedy) + hint) <= _PRINTED_ERROR_LENGTH:
+            return line(variable, remedy) + hint
+    return line(*wordings[0])
 
 
 #: Settings that name the chat endpoint a model or deployment name belongs to.
@@ -271,19 +369,36 @@ def get_stage_config(config: dict, stage: str) -> dict:
         elif _azure_instead(config, provider, exc):
             result = _on_azure(stage, provider, settings)
         else:
+            message = _missing_key_message(config, stage, provider, exc)
+            if message:
+                raise ValueError(message) from exc
             raise
     if stage == "embedding" and not result.get("embedding_model"):
         raise ValueError("Configure an embedding model served by stages.embedding.provider.")
     return result
 
 
-def local_transcriber_options(config: dict, audio_config: dict) -> dict:
+#: The variables gaik reads a transcription stage's chat credentials from.
+_CREDENTIAL_VARIABLES = {
+    "azure": "AZURE_API_KEY and AZURE_ENDPOINT",
+    "openai": "OPENAI_API_KEY",
+}
+
+
+def local_transcriber_options(
+    config: dict, audio_config: dict, *, enhanced_transcript: bool | None = None
+) -> dict:
     """Transcriber arguments for self-hosted Whisper (transcription_model: whisper_local).
 
     gaik reads no environment for these, so they come from LOCAL_TRANSCRIBER_API_BASE
     and LOCAL_TRANSCRIBER_API_KEY. When the blueprint allows no external model API, the
-    endpoint must be on localhost or on a host listed in models.local_endpoints.
-    Returns {} for any other transcription model.
+    endpoint must be on localhost or on a host listed in governance.local_endpoints in
+    config.yaml. Returns {} for any other transcription model.
+
+    ``enhanced_transcript`` is the value the Transcriber gets; by default the PoC's, on
+    unless the blueprint allows no external model API. Enhancement sends the transcript
+    to the stage's OpenAI/Azure chat model, so without its credentials the run stops
+    here, before the audio is uploaded, rather than after the transcription.
     """
     if audio_config.get("transcription_model") != "whisper_local":
         return {}
@@ -299,7 +414,21 @@ def local_transcriber_options(config: dict, audio_config: dict) -> dict:
     ):
         raise ValueError(
             "The blueprint allows no external model API, but LOCAL_TRANSCRIBER_API_BASE "
-            "names a host that is neither localhost nor listed in models.local_endpoints."
+            "names a host that is neither localhost nor listed in governance.local_endpoints "
+            "in config.yaml."
+        )
+    if enhanced_transcript is None:
+        enhanced_transcript = not external_model_forbidden(config)
+    if enhanced_transcript and not audio_config.get("api_key"):
+        # get_stage_config could not read the stage's credentials (see its whisper_local case).
+        provider = audio_config.get("provider") or "openai"
+        variables = _CREDENTIAL_VARIABLES.get(provider, "the provider's API key")
+        raise ValueError(
+            "transcription_model is whisper_local and transcript enhancement is on, which "
+            f"sends the transcript to the transcription stage's {provider} chat model, but "
+            f"its credentials are not set ({variables}). No audio has been sent. Set them "
+            "in .env, or turn enhancement off: enhanced_transcript=False on the Transcriber "
+            "and in local_transcriber_options()."
         )
     return {"local_api_base": api_base, "local_api_key": api_key}
 

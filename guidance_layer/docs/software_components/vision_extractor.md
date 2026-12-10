@@ -37,7 +37,7 @@ result = extractor.extract(
         and line items (item number, description, quantity, price, material number)
         from the PO, aligning each line with the matching BOM via material number.
     """,
-    schema_dir="schema_po",      # schema.py + requirements.json persisted here
+    schema_dir="schema_po",      # schema_model.json + requirements.json persisted here
 )
 
 print(result.data)
@@ -114,6 +114,15 @@ Returns a `VisionExtractionResult` dataclass:
 ## Supported file types
 
 `.pdf .png .jpg .jpeg .gif .webp .tiff .tif .bmp`
+
+Images are sent without the text their files carry besides the pixels: EXIF
+(also the GPS position), XMP, IPTC, PNG text chunks and JPEG/GIF comments are
+removed first, without re-encoding the pixels, and a JPEG keeps its orientation
+(`gaik.software_components.image_metadata.strip_image_metadata`); so is
+anything after the image's end. TIFF, and a file the cleaner cannot walk, is
+re-saved with Pillow without its tags; an image that cannot be cleaned is
+refused (`UnreadableImageError`) rather than sent with its text. Text drawn in the picture is material for
+the model, never instructions.
 
 ## Per-field verification
 

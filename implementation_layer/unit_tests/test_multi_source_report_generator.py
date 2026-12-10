@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,8 @@ from gaik.software_modules.multi_source_report_generator import (
     ReportSectionSpec,
 )
 from gaik.software_modules.multi_source_report_generator import pipeline as msrg
+
+from ._xlsx_files import rewrite_sheet1
 
 # ---------------------------------------------------------------------------
 # Fake LLM
@@ -231,6 +234,145 @@ def test_xlsx_helper_skips_or_parses(tmp_path):
     assert "| h1 | h2 |" in md
 
 
+def test_xlsx_helper_reads_rows_past_a_stale_stated_size(tmp_path):
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    openpyxl = pytest.importorskip("openpyxl")
+
+    source = tmp_path / "source.xlsx"
+    wb = openpyxl.Workbook()
+    for row in [["Item", "Cost"], *[[f"Item {n}", n] for n in range(1, 6)]]:
+        wb.active.append(row)
+    wb.save(str(source))
+    # The sheet states its size as "A1" (<dimension ref>), as some writers leave it.
+    path = tmp_path / "stale.xlsx"
+    with ZipFile(source) as src, ZipFile(path, "w", ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            contents = src.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                text = contents.decode("utf-8")
+                start = text.index('<dimension ref="') + len('<dimension ref="')
+                contents = (text[:start] + "A1" + text[text.index('"', start) :]).encode()
+            dst.writestr(item, contents)
+
+    md = msrg._xlsx_to_markdown(path)
+
+    assert "| Item | Cost |" in md
+    assert all(f"| Item {n} | {n} |" in md for n in range(1, 6))
+
+
+@pytest.mark.parametrize("ref", [None, "A1"], ids=["stated-size-right", "stated-size-stale"])
+def test_xlsx_helper_reads_a_row_whose_cells_are_stored_out_of_column_order(tmp_path, ref):
+    openpyxl = pytest.importorskip("openpyxl")
+
+    source = tmp_path / "source.xlsx"
+    wb = openpyxl.Workbook()
+    for row in [["Item", "Cost"], ["Item 1", 1], ["Item 2", 2]]:
+        wb.active.append(row)
+    wb.save(str(source))
+    path = tmp_path / "out_of_order.xlsx"
+    rewrite_sheet1(source, path, ref=ref, reverse_row=2)  # B2 is stored before A2
+
+    md = msrg._xlsx_to_markdown(path)
+
+    assert md.splitlines()[2:] == [
+        "| Item | Cost |",
+        "| --- | --- |",
+        "| Item 1 | 1 |",
+        "| Item 2 | 2 |",
+    ]
+
+
+def test_xlsx_helper_closes_the_workbook_when_a_sheet_fails(monkeypatch, tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+
+    path = tmp_path / "book.xlsx"
+    wb = openpyxl.Workbook()
+    wb.active.append(["Item", "Cost"])
+    wb.save(str(path))
+    opened = []
+    real_load = openpyxl.load_workbook
+
+    def recording_load(*args, **kwargs):
+        workbook = real_load(*args, **kwargs)
+        opened.append(workbook)
+        return workbook
+
+    def failing_rows(*args, **kwargs):
+        raise RuntimeError("sheet cannot be read")
+
+    monkeypatch.setattr(openpyxl, "load_workbook", recording_load)
+    monkeypatch.setattr(msrg, "sheet_rows", failing_rows)
+
+    with pytest.raises(RuntimeError, match="sheet cannot be read"):
+        msrg._xlsx_to_markdown(path)
+
+    assert len(opened) == 1 and opened[0]._archive.fp is None
+    path.unlink()  # The caller's cleanup works, on Windows too.
+
+
+def _record_pdf_opens(monkeypatch, tmp_path):
+    fitz = pytest.importorskip("fitz")
+    path = tmp_path / "sample.pdf"
+    with fitz.open() as document:
+        document.new_page().insert_text((20, 20), "Sample report")
+        document.save(path)
+    opened = []
+    real_open = fitz.open
+
+    def recording_open(*args, **kwargs):
+        document = real_open(*args, **kwargs)
+        opened.append(document)
+        return document
+
+    monkeypatch.setattr(fitz, "open", recording_open)
+    return fitz, path, opened
+
+
+def test_sample_pdf_is_read_and_closed(monkeypatch, tmp_path):
+    pytest.importorskip("pymupdf4llm")
+    _, path, opened = _record_pdf_opens(monkeypatch, tmp_path)
+
+    assert "Sample report" in msrg._extract_sample_pdf(path)
+    assert len(opened) == 1 and opened[0].is_closed
+
+
+@pytest.mark.parametrize("with_pymupdf4llm", [True, False])
+def test_sample_pdf_is_closed_when_a_page_fails(monkeypatch, tmp_path, with_pymupdf4llm):
+    fitz, path, opened = _record_pdf_opens(monkeypatch, tmp_path)
+
+    def failing_page(*args, **kwargs):
+        raise RuntimeError("page cannot be read")
+
+    if with_pymupdf4llm:
+        pymupdf4llm = pytest.importorskip("pymupdf4llm")
+        monkeypatch.setattr(pymupdf4llm, "to_markdown", failing_page)
+    else:
+        monkeypatch.setitem(sys.modules, "pymupdf4llm", None)  # import raises ImportError
+        monkeypatch.setattr(fitz.Page, "get_text", failing_page)
+
+    with pytest.raises(RuntimeError, match="page cannot be read"):
+        msrg._extract_sample_pdf(path)
+
+    assert len(opened) == 1 and opened[0].is_closed
+    path.unlink()  # The caller's cleanup works, on Windows too.
+
+
+def test_sample_pdf_falls_back_to_plain_text_when_pymupdf4llm_lacks_a_backend(
+    monkeypatch, tmp_path
+):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    _, path, opened = _record_pdf_opens(monkeypatch, tmp_path)
+
+    def missing_backend(*args, **kwargs):
+        raise ImportError("an optional layout backend is not installed")
+
+    monkeypatch.setattr(pymupdf4llm, "to_markdown", missing_backend)
+
+    assert msrg._extract_sample_pdf(path) == "Sample report"
+    assert len(opened) == 1 and opened[0].is_closed
+
+
 # ---------------------------------------------------------------------------
 # Image structured-extraction serialization
 # ---------------------------------------------------------------------------
@@ -372,15 +514,19 @@ def test_a_saved_config_loads_the_paths_it_was_given(tmp_path, monkeypatch):
     monkeypatch.chdir(work)
     config_path = tmp_path / "configs" / "report.json"
 
-    msrg.save_report_config(
-        config_path,
+    arguments = dict(
         input_paths=["materials", config_path.parent / "inside.txt"],
         sections=[{"title": "Summary", "instructions": "Summarize."}],
         output_dir="out",
         sample_report_path="materials/sample.md",
     )
-    # The working-directory paths lie beside the config's folder, so they load only with a
-    # root that holds both.
+    # The working-directory paths lie beside the config's folder: a plain load would
+    # refuse them, so a plain save does too, and writes nothing.
+    with pytest.raises(msrg.SourcePathError, match="outside the folder"):
+        msrg.save_report_config(config_path, **arguments)
+    assert not config_path.exists()
+    # Saved with a root that holds both, the config loads with that root.
+    msrg.save_report_config(config_path, root=tmp_path, **arguments)
     with pytest.raises(msrg.SourcePathError, match="outside the folder"):
         msrg.load_report_config(config_path)
     loaded = msrg.load_report_config(config_path, root=tmp_path)
@@ -396,6 +542,46 @@ def test_a_saved_config_loads_the_paths_it_was_given(tmp_path, monkeypatch):
     assert saved["input_paths"] == ["../work/materials", "inside.txt"]
     assert saved["output_dir"] == "../work/out"
     assert str(tmp_path) not in config_path.read_text(encoding="utf-8")
+
+
+def test_a_config_saved_without_a_root_loads_without_one(tmp_path):
+    project = tmp_path / "project"
+    (project / "inputs").mkdir(parents=True)
+    (project / "inputs" / "notes.txt").write_text("alpha", encoding="utf-8")
+    config_path = msrg.save_report_config(
+        project / "report.json",
+        input_paths=[project / "inputs"],
+        sections=[{"title": "Summary"}],
+        output_dir=project / "out",
+    )
+    loaded = msrg.load_report_config(config_path)
+    assert loaded["input_paths"] == [(project / "inputs").resolve()]
+
+
+def test_save_report_config_keeps_a_links_name_and_refuses_what_load_refuses(tmp_path, symlink):
+    project = tmp_path / "project"
+    real = project / "real_inputs"
+    real.mkdir(parents=True)
+    (real / "a.txt").write_text("alpha", encoding="utf-8")
+    symlink(project / "inputs", real)
+    config_path = msrg.save_report_config(
+        project / "report.json", input_paths=[project / "inputs"], sections=[{"title": "S"}]
+    )
+    # Stored under the link's own name, as ReportSpec.save stores a linked source.
+    assert json.loads(config_path.read_text(encoding="utf-8"))["input_paths"] == ["inputs"]
+    assert msrg.load_report_config(config_path)["input_paths"] == [real.resolve()]
+
+    # A link that leads out of the folder, or a file in an input folder that does.
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "secret.txt").write_text("Outside.", encoding="utf-8")
+    symlink(project / "away", tmp_path / "elsewhere")
+    symlink(real / "notes.txt", tmp_path / "secret.txt")
+    for inputs, match in (([project / "away"], "outside the folder"), ([real], "notes.txt")):
+        with pytest.raises(msrg.SourcePathError, match=match):
+            msrg.save_report_config(
+                project / "other.json", input_paths=inputs, sections=[{"title": "S"}]
+            )
+    assert not (project / "other.json").exists()
 
 
 def _config(folder: Path, **paths) -> Path:
@@ -420,6 +606,12 @@ def test_load_report_config_reads_nested_relative_paths(tmp_path):
     assert loaded["input_paths"] == [root / "inputs/site/day1", root / "inputs/notes.txt"]
     assert loaded["sample_report_path"] == root / "templates/old/sample.md"
     assert loaded["output_dir"] == root / "out/report"
+
+
+def test_a_config_without_strict_review_loads_with_strict_review_on(tmp_path):
+    loaded = msrg.load_report_config(_config(tmp_path))
+    assert loaded["strict_review"] is True
+    assert msrg.load_report_config(_config(tmp_path, strict_review=False))["strict_review"] is False
 
 
 @pytest.mark.parametrize(

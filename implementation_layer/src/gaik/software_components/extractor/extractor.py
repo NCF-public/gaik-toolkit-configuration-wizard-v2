@@ -7,6 +7,7 @@ using pre-generated Pydantic models.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 
@@ -15,10 +16,13 @@ from pydantic import BaseModel
 from gaik.observability import (
     UsageRecord,
     build_usage_record,
+    llm_span,
     measure_duration,
     openai_usage_to_dict,
 )
+from gaik.software_components._log_names import file_tag
 from gaik.software_components.llm.factory import build_compat_client
+from gaik.software_components.llm.providers import resolve_provider
 from gaik.software_components.source_material import (
     SourceMaterial,
     source_material_messages,
@@ -35,6 +39,9 @@ from .schema import (
     normalize_composite_extracted_data,
     normalize_extracted_data,
 )
+
+#: Changes when the extractor's system prompt changes; part of its spans' config version.
+_PROMPT_VERSION = hashlib.sha256(SYSTEM_PARSER.encode("utf-8")).hexdigest()[:12]
 
 
 @dataclass
@@ -69,7 +76,7 @@ def save_to_json(results: list[dict], json_path: str) -> None:
     """
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, default=str)
-    print(f"OK Results saved to: {json_path}")
+    print(f"OK Results saved to: {file_tag(json_path)}")
 
 
 class DataExtractor:
@@ -164,26 +171,42 @@ class DataExtractor:
             + material.wrap(doc, label="document"),
         )
 
-        with measure_duration() as elapsed:
-            resp = _parse_with(
-                client=self.client,
-                config=self.config,
-                model=self.model,
-                messages=messages,
-                response_format=extraction_model,
-                temperature=self.temperature,
-                reasoning_effort=self.reasoning_effort,
+        # The settings reach the span from where the request is sent
+        # (record_request), after the provider's own adjustments.
+        with llm_span(
+            "DataExtractor",
+            provider=_provider_name(getattr(self, "config", None) or {}),
+            model=self.model,
+            prompt_version=_PROMPT_VERSION,
+        ) as call:
+            with measure_duration() as elapsed:
+                resp = _parse_with(
+                    client=self.client,
+                    config=self.config,
+                    model=self.model,
+                    messages=messages,
+                    response_format=extraction_model,
+                    temperature=self.temperature,
+                    reasoning_effort=self.reasoning_effort,
+                )
+            duration_s = elapsed()
+
+            usage_dict = openai_usage_to_dict(resp)
+            usage = (
+                build_usage_record("openai", self.model, usage_dict, duration_s)
+                if usage_dict["total_tokens"] > 0
+                else None
             )
-        duration_s = elapsed()
 
-        usage_dict = openai_usage_to_dict(resp)
-        usage = (
-            build_usage_record("openai", self.model, usage_dict, duration_s)
-            if usage_dict["total_tokens"] > 0
-            else None
-        )
-
-        parsed = resp.choices[0].message.parsed
+            parsed = resp.choices[0].message.parsed
+            if call.recording:
+                # Tokens reach the span from where each response arrives
+                # (record_response), retries included.
+                call.record(
+                    None,
+                    input_length=sum(len(m["content"]) for m in messages),
+                    output_length=_output_length(parsed),
+                )
         result_dict = parsed.model_dump()
 
         if isinstance(result_dict, dict) and isinstance(
@@ -201,16 +224,17 @@ class DataExtractor:
         if isinstance(result_dict, dict):
             has_nested = False
             for key, value in list(result_dict.items()):
-                if _holds_items(key, value, requirements):
+                if _holds_items(key, value, requirements, result_dict):
                     has_nested = True
                     result_dict[key] = [apply_field_policies(item, requirements) for item in value]
             if not has_nested:
                 result_dict = apply_field_policies(result_dict, requirements)
 
-        # Normalize extracted data (dates, lists, etc.)
+        # Normalize extracted data (dates, lists, etc.). The rows of a flat
+        # record's own list[dict] field are not records of this schema.
         if isinstance(result_dict, dict):
             for key, value in list(result_dict.items()):
-                if isinstance(value, list) and value and isinstance(value[0], dict):
+                if _holds_items(key, value, requirements, result_dict):
                     result_dict[key] = [
                         normalize_extracted_data(item, requirements) for item in value
                     ]
@@ -323,3 +347,20 @@ class DataExtractor:
             model=self.model,
             documents_processed=len(results),
         )
+
+
+def _provider_name(config: dict) -> str:
+    """The provider the extractor's client talks to, as named in its span."""
+    try:
+        # A bare legacy config means standard OpenAI, as in build_compat_client().
+        return resolve_provider(config={"use_azure": False, **config})
+    except ValueError:
+        return "unknown"
+
+
+def _output_length(parsed: BaseModel | None) -> int | None:
+    """Length of the parsed record as JSON, for the span; never its content."""
+    try:
+        return len(parsed.model_dump_json()) if parsed is not None else None
+    except Exception:
+        return None

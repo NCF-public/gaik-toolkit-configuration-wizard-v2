@@ -18,7 +18,34 @@ docker compose up --build
 | API | http://localhost:8100/health |
 | Postgres | localhost:5432 (`wizard` / `wizard`) |
 
-Set `NEXT_PUBLIC_DEV_AUTH=true` in the UI container for dev login (`dev@gaik.local`).
+The UI image is built with `NEXT_PUBLIC_DEV_AUTH=true` (a build arg: the value is read
+at build time) for dev login (`dev@gaik.local`), and `WIZARD_AGENT_CHAT=true` sends its
+chat to the API's agent instead of a mock reply.
+
+The chat needs a model. Copy `.env.example` to `.env` and fill in the three Azure
+Foundry variables (`CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_API_KEY`,
+`ANTHROPIC_FOUNDRY_RESOURCE`, the resource's name, not a URL). The Foundry resource
+needs a deployment named `claude-sonnet-4-6`, or set `ANTHROPIC_MODEL` to the
+deployment's name. Compose passes these four names, and no other line of the file,
+to `wizard-api`; `docker compose up -d wizard-api` picks up a change.
+`WIZARD_AGENT_CHAT=false` in the same file brings back the UI's mock reply.
+A stack built before the dev-login build arg keeps its old `wizard-ui` image on a
+plain `docker compose up`, with dev login off: rebuild it once with `--build`.
+
+| What you see | `docker compose logs wizard-api` | Cause |
+|---|---|---|
+| "Vastauksen striimaus epäonnistui." under the message (the API answers 200 and ends the stream with an error frame) | `agent chat turn failed [...]: Not logged in · Please run /login` | The Foundry variables are missing |
+| The same | `There's an issue with the selected model (...)` | No deployment of that name on the resource |
+| Every chat message answers 500 | `cannot be used with root/sudo privileges` | `IS_SANDBOX` is not set |
+
+The service sets `IS_SANDBOX=1`: the image runs as root in Compose, and the agent
+CLI refuses to skip its permission prompts as root without it. The ports are bound
+to `127.0.0.1`, since the stack has dev accounts, no service token and the
+developer's own Foundry key.
+
+On Windows run the API in Docker (this section). The local API below needs Linux,
+macOS or WSL: `wizard_api` imports `fcntl` and uses `os.O_NOFOLLOW`, which
+Windows Python lacks.
 
 ## Local API only (without Docker UI)
 
@@ -44,10 +71,11 @@ NEXT_PUBLIC_DEV_AUTH=true
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/sessions` | Create (`user_id`, optional `title`, `metadata`) — seeds blueprint v1 |
+| `POST` | `/sessions` | Create (`user_id`, optional `title`, `metadata`, `aiops_recording`, `aiops_notice_version`) — seeds blueprint v1 |
 | `GET` | `/sessions?user_id=` | List sessions |
 | `GET` | `/sessions/{id}` | Full session detail (blueprint, versions, messages) |
 | `PATCH` | `/sessions/{id}` | Update `step`, `gate_statuses`, `metadata` |
+| `POST` | `/sessions/{id}/recording` | The user's answer to whether the session's data is stored for AIOps, taken once |
 | `POST` | `/sessions/{id}/messages` | Append chat messages (Sprint 1 stub) |
 | `POST` | `/sessions/{id}/versions` | New blueprint version |
 | `GET` | `/sessions/{id}/poc/file?path=` | One file of the package as UTF-8 text (up to 256 KB), with the digest a save names |
@@ -219,13 +247,15 @@ server_owned_metadata`, so a successful run cannot be forged into existence.
 
 ## Case limits
 
-A case holds at most 20 input files and 200 MB. A session's cases share one
-volume with every other session, so the session is bounded as a whole too:
+A case holds at most 20 input files and 200 MB, and so do the files a user adds
+to the PoC tab's test data (the wizard's own example inputs there take none of
+that room). A session shares one volume with every other session, so its input
+is bounded as a whole too:
 
 | Variable | Default | Bounds |
 |---|---|---|
 | `WIZARD_MAX_CASES_PER_SESSION` | `100` | cases a session may open |
-| `WIZARD_MAX_SESSION_INPUT_MB` | `1024` | input of all the session's cases together |
+| `WIZARD_MAX_SESSION_INPUT_MB` | `1024` | input of the session's open cases and its PoC test files together |
 
 Size them to the sessions volume (5 GiB on Rahti). Both are checked under a
 session-wide lock, so requests at the same time cannot pass them together.
@@ -246,6 +276,7 @@ every chat message is a billed model call. Limits on them:
 | `WIZARD_MAX_METERED_CALLS_PER_USER_PER_HOUR` | `60` (`0` turns it off) | metered tool calls one user's agents may make in a sliding hour, across all their sessions |
 | `WIZARD_AGENT_MAX_BUDGET_USD` | off (unset or `0`) | estimated USD one agent may spend from its start or resume (below) |
 | `WIZARD_AGENT_FALLBACK_MODEL` | off (unset) | the model the agent switches to when its own fails or is unavailable |
+| `WIZARD_AGENT_EFFORT` | off (unset: the model's default) | how hard the agent reasons: `low`, `medium`, `high`, `xhigh` or `max` (the agent SDK's `effort`); any other value is ignored with a warning. The traces' `gaik.agent.reasoning` is this setting, not what the model did with it: a model that does not have a level (the SDK documents `xhigh` for some models only) falls back to a lower one and is still labelled as set |
 | `WIZARD_POC_MODEL_TIMEOUT_SECONDS` | `120` | seconds a PoC waits for one model call in its extraction and judge stages, unless the package names its own limit |
 
 A user is the session's owner (the user named in `X-Wizard-User-Id`).
@@ -297,7 +328,73 @@ is logged and `wizard.agent.budget_stops` counts it. It is off by default:
 `WIZARD_AGENT_MAX_TURNS` and the metered-call limits already bound one message,
 and a default would stop ordinary long sessions at whatever point their spend
 reached it. Set it as a ceiling for a runaway agent, a few times what a whole
-session costs (the `gaik.cost.usd` of the `wizard.turn` spans shows that).
+session costs (the `gaik.turn.cost.usd` of the `wizard.turn` spans shows that).
+
+**Usage caps.** Spend is capped per session, per user and per deployment month,
+and the number of sessions per user, so one participant cannot use up what
+others share (`services/usage_caps.py`). They are on by default; set one to `0`
+to turn it off. A negative or unreadable value gives the default, not off.
+Amounts are estimated USD, from the same CLI estimate as above,
+not the provider's bill, which keeps its own cap as the hard limit.
+
+| Variable | Default | What it limits |
+|---|---|---|
+| `WIZARD_SESSION_MAX_COST_USD` | `5.4` (about 5 €) | what one session may spend in all, across agent restarts |
+| `WIZARD_USER_MAX_COST_USD` | `10.8` (about 10 €) | what one user may spend across all their sessions |
+| `WIZARD_DEPLOYMENT_MAX_COST_USD` | `2000` | what the deployment may spend in one calendar month (UTC) |
+| `WIZARD_MAX_SESSIONS_PER_USER` | `3` | sessions one user may have in progress at a time; one with all four gates approved is done and holds no place |
+| `WIZARD_COST_WARN_RATIO` | `0.8` | share of a session's or user's cap after which the chat says so, once; kept between 0 and 1, so `0` gives the default |
+
+- After each chat turn its cost is added to the session (`metadata.usage_cost_usd`,
+  which only the server writes), to the user's and to the month's row of
+  `usage_totals`. Finishing a session (all four gates approved) or removing it gives
+  back its place, not its spend. The
+  user's spend never resets; the month's starts again each calendar month. To
+  start a user or the deployment again (between two events, say), delete their
+  rows from `usage_totals`, by `scope` and `key`.
+- A resumed agent's CLI goes on from the cost in its transcript, so what the
+  conversation cost before is taken off what it reports (`transcript_cost`): it was
+  charged already.
+- Counting starts when revision 003 is applied: spend before it is not known,
+  and the sessions users already have in progress count against their limit.
+- Before an agent is woken, a reached cap, or one that leaves less than
+  `MIN_TURN_BUDGET_USD` (0.1), refuses the message with `402` and
+  `{"error": "usage_cap", "scope": "session" | "user" | "deployment"}`. The agent
+  is started with the smallest amount any cap has left as its `max_budget_usd`
+  (or `WIZARD_AGENT_MAX_BUDGET_USD`, if smaller), so a long reply stops at the
+  cap. That budget is held against the user's cap until the reply is charged, so
+  replies in several sessions at once cannot each spend what is left; a message
+  that finds the rest held by the user's running replies gets `429 agent_busy`. At the
+  cap the chat then says the usage limit is reached, without "continue", and
+  `wizard.agent.budget_stops` counts it with `limit=usage_cap`. An idle live agent
+  started when the caps left more (the user spent in another session since) is
+  ended first and resumed with the smaller budget, once it could pass them by more
+  than about 1 USD (`FIT_BUDGET_MARGIN_USD`), so switching sessions does not
+  restart it each time.
+- A new session past `WIZARD_MAX_SESSIONS_PER_USER` sessions in progress is
+  refused with `429` `session_limit`. The limit is checked when a session
+  starts: reopening a gate of a finished session is not refused, so a user can
+  then have more in progress (their spend stays within the user cap). The user's row is locked while the
+  sessions are counted and the new one is created, so two at once cannot both
+  get the last place.
+- Once a session or a user has used the warning share of its cap, a line is added
+  to that reply, once, in the session's language; a turn that did not complete
+  leaves it for the next one. The deployment's is logged as a
+  warning. `wizard.usage.cost_usd` and `wizard.usage.warnings` count both.
+- A query whose cost never arrives (the turn timed out, or the agent crashed or
+  was ended mid-reply) is charged an estimate of 1 USD, or what its agent's
+  budget had left if less (`telemetry.UNREPORTED_QUERY_COST_USD`), and counted
+  in `wizard.usage.unreported_queries`.
+- Gauges for the dashboards: `wizard.usage.cap_usd` (by `scope`),
+  `wizard.usage.deployment_spent_usd` (this month) and `wizard.usage.users`
+  (`state` near: past the warning share and below the cap; reached: at it).
+  The "Hackathon live" Grafana view shows the month's
+  spend of its cap, the users near or at theirs, and the spend today since
+  midnight Helsinki time (from `wizard.usage.cost_usd`).
+- Not counted: the model calls of PoC test runs in the sandbox and of
+  `generate_schema.py`, which the run and metered-call limits bound.
+- The values are read when a message or a session comes in, so a changed variable
+  applies once the process has it (a restart, on Kubernetes and Azure).
 
 **Fallback model.** With `WIZARD_AGENT_FALLBACK_MODEL` set to a model other than
 the agent's own (see Model below), the SDK's `fallback_model` lets the CLI
@@ -345,6 +442,35 @@ nothing is sent:
 
 - **Spans**: one per request (FastAPI's own, named by route template), plus
   `wizard.turn`, `wizard.gate` and `wizard.sandbox.*` (`wizard_api/telemetry.py`).
+  Each of these, and each request that passes the session ownership check, names the
+  session's active blueprint version as `gaik.config.blueprint_version`: a turn the
+  version it ended with, a request that makes a version the one it made. A sandbox
+  result has it on its start span, matched by `gaik.sandbox.run_id`. The stack makes the
+  request span's version an MLflow trace tag, so the trace search can filter one
+  version: ``tags.`gaik.config.blueprint_version` = '2'``. The number is the session's
+  active version row, not an identity of the content: an undo makes a new number with an
+  older version's content, and an agent change in a field the reduced view lacks
+  (`parameters`, `data_handling`) or a PoC editor save makes no new number. Two traces
+  with the same number can therefore have run different drafts. A request without
+  `X-Wizard-User-Id` (a sandbox Job, a test driver) passes no ownership check, so its
+  trace has no tag, even when its turn or sandbox spans name the version. A turn can
+  outlive its request (the client left or reloaded): the ended request span then keeps
+  the version the turn started from, and only `wizard.turn` has the one it ended with,
+  so read a chat's resulting version from the turn span.
+  Each model query is a `chat <model>` span under its turn with its tokens and
+  `gaik.cost.usd`, and the turn span has the sum as `gaik.turn.cost.usd` (its own
+  name, so adding up a trace's `gaik.cost.*` counts each query once). With
+  `WIZARD_USD_EUR_RATE` set (euros per US dollar, a fixed rate per deployment, for
+  example `0.86`), both also have the euros, `gaik.cost.eur` and
+  `gaik.turn.cost.eur`, and the rate used, `gaik.cost.usd_eur_rate`; unset, they stay
+  in USD. The usage caps stay in USD either way.
+  A request that passes the session ownership check also names the agent's model
+  (`gaik.agent.model`) and reasoning level (`gaik.agent.reasoning`: `WIZARD_AGENT_EFFORT`,
+  or `default`), and every span has the build's `APP_VERSION` as the resource attribute
+  `service.version`. The stack makes all three MLflow trace tags, so sessions can be
+  compared by wizard version, model and reasoning level.
+  Spans leave the pod **only for a session whose user allowed storing** (see "The
+  user's choice" below).
 - **Metrics** (`wizard_api/ops_metrics.py`): live agents and their limit, turns in
   progress and the oldest one's age, sandbox runs active and their limit, refusals by
   error code, ownership denials, sessions created (by owner id), deletions by reason and
@@ -357,6 +483,129 @@ nothing is sent:
   use the shared model key.
 - **Log records** at `WIZARD_OTEL_LOG_LEVEL` (`WARNING` unless set) and above, because
   a shared project gives no way to collect the pod's own output.
+
+### The user's choice: is the session's data stored
+
+Each session has the user's answer to whether its data may be stored for AIOps:
+`aiops_recording`, one of `stored`, `not_stored` or `not_asked`. The session detail and
+the session list return it.
+
+A session starts as `not_asked`. The web app's chat asks before the wizard's first
+reply, in a box above the message field, and holds every message until one of the two
+answers is pressed. The answer is given with `POST /sessions/{id}/recording`
+(`{"aiops_recording": "stored" | "not_stored"}`), which takes it once: the same answer
+again is accepted, the other one is refused with 409 `recording_answered`, whose detail
+names the answer that stands (`aiops_recording`) and the notice it was given to
+(`aiops_notice_version`). It is one conditional update, so two
+answers given at the same moment cannot both be taken. A session
+that was never asked (made before the question existed, or through the API) is asked
+the next time it is opened in the web app. An API client can also give the answer when
+it creates the session (`aiops_recording` in `POST /sessions`).
+
+Only a `stored` session's spans leave the pod. For `not_stored` and `not_asked`,
+no span of the session is exported: not its requests, `wizard.turn`, `chat`,
+`wizard.gate` or `wizard.sandbox.*` spans, so the session never appears in MLflow
+and nothing scores it. The session itself works the same: chat, gates, PoC runs
+and the usage caps, which count cost in the wizard's database.
+
+How (`telemetry.Recording`): a span processor in front of the exporter holds each
+trace until its request span ends. The ownership check withholds the trace of a
+session that is not stored, also when it refuses the request, because the request
+names the session in its path. A span that ends later in a
+withheld trace (a turn outlives its request) is dropped too. Any span that names
+a session this process does not know as stored, by `gaik.session.id` or in its
+path, withholds its own trace, so a span made outside a request cannot leak one.
+A mistake therefore drops a span; it never sends one.
+
+The stack's request rate, error ratio and latency are computed from FastAPI's
+own `http.server.request.duration` metric (route template, method and status, no
+ids), so they count these sessions' requests too; span metrics would miss them.
+That holds only where the pod sends metrics: with `OTEL_EXPORTER_OTLP_ENDPOINT` or
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` set. A pod given a traces endpoint alone sends
+no metrics, the rules fall back to its spans, and its request health then covers
+stored sessions only. s4 and staging set `OTEL_EXPORTER_OTLP_ENDPOINT` (checked
+24 Nov 2026).
+
+A stored session's id leaves the pod in one place only, `gaik.session.id`, which the
+collector pseudonymises. FastAPI's request span would also carry it in `url.path`, so
+`telemetry.SessionPathMiddleware` writes `{session_id}` there instead, for every form
+of id the API takes, and tells the guard which session the request named.
+
+Deploy the API before the web app. Against an API without this change a session has
+no recording state, the web app does not ask, and the API exports as before. And
+`FastAPI(telemetry={"auto_configure": False})` keeps `FASTAPI_OTEL_AUTO_CONFIGURE`
+from adding exporters the guard is not in front of.
+
+Not covered by the choice: the metrics, which carry no session id (the
+`wizard.sessions.created` count has the pseudonymous owner id, for the alert on one
+account creating sessions in a burst), and the
+exported log records, in which ids and addresses are replaced before they leave.
+A test driver that needs its sessions in MLflow sends `"aiops_recording": "stored"`
+(the use case runner does).
+
+### Message and reply text on a turn's spans
+
+A chat turn's spans carry what the user wrote and what the wizard answered only when
+all of these hold:
+
+- the session's answer is `stored`;
+- the answer was given to a notice that names the text: `aiops_notice_version` is 2.
+  Version 1 is the first wording of the question, which said the text of messages
+  and replies is not stored; a session that answered it never has its text sent. What
+  each version says is listed in `session_state.py`, so a later number is not by itself
+  a yes to text, and a version later than the newest one is refused with 422;
+- the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
+- the chat request names its user (`X-Wizard-User-Id`): a request with the service
+  token alone was not checked against the session's owner, and records no text.
+
+The web app sends the version of the wording it showed with the answer
+(`{"aiops_recording": "stored", "notice_version": 2}`); a request that names none
+answered version 1. An answer to a version later than 1 is taken only from a request
+that names its user (`X-Wizard-User-Id`), here and in `POST /sessions`; one with the
+service token alone is refused with 400 `notice_needs_user`. The version is set by the same conditional update as the answer, so
+the same answer given again to a later notice changes nothing. The session detail, the
+session list and the user's export return it. `POST /sessions` takes
+`aiops_notice_version` with `aiops_recording`, for a test driver.
+
+The text is two attributes, under MLflow's own names for a span's input and output:
+`mlflow.spanInputs` (`{"messages": [{"role": "user", "content": …}]}`) and
+`mlflow.spanOutputs` (the same with `assistant`). They are on `wizard.turn`, and on the
+request's own span, which is where MLflow reads a trace's request and response. A reply
+that ends after the user left is on `wizard.turn` only, as the request's span has ended.
+The message is what the user sent, without the gate context and notes the agent gets
+with it. A session's first message reaches the API with the web app's own lines before
+the user's words (who the user is, how much to ask); the web server names the words
+themselves in the chat request's `written`, and those are recorded when the message
+ends with them, otherwise the whole message is. The reply is what the transcript keeps when the turn ends, the server's own
+notes in it (a restart, a reopened gate, a stop) included. A usage-limit notice the
+server adds to the stored reply after the turn is not in it. Each is cut at 20 000 characters, with
+`gaik.content.message.truncated` or `gaik.content.reply.truncated` set when it was. Nothing else anyone wrote is on a span: not a
+tool's input or output, a file's content or the reason given for reopening a gate, and
+the `chat <model>` spans stay numbers only.
+
+The web app shows the wording that names the text wherever it is deployed, also where
+the switch is off: a user is then told more is stored than is. Switching it on later
+starts recording text from the next turn on, also for a session already in progress
+whose user answered that wording while the switch was off. That is what they agreed
+to; switch an environment on with that in mind.
+
+The WP5 collector deletes these two attributes from every other producer, and from any
+other span, and lets them through from `wizard-v2-api` on the chat turn and the chat
+request. It does not take the service name as proof of who sends: the text passes only
+when the API sends to the collector's way in for the wizard API alone, with that way
+in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
+port 4321; the maintainers' Rahti deployment guide for the AIOps stack, "The wizard API's
+own way in"). Sent to the way in every producer shares, the API's numbers and traces
+arrive as before and the text is dropped. Only the api container gets that token, and
+the API takes the OTLP header variables out of its environment once its exporters have
+read them, so the agent does not inherit the token where it runs in the api container.
+The collector also knows those spans by two names the API must keep sending:
+the service name `wizard-v2-api` and the request span's name
+`POST /sessions/{session_id}/chat`. An `OTEL_SERVICE_NAME` set to something else drops
+the text from both spans, and an API served under a root path or a mount prefix (its
+request spans are then named with that prefix) drops it from the request span, so
+MLflow's Request and Response stay empty. Both fail quietly and on the safe side;
+neither is set in any deployment today.
 
 ### The pod's own log
 
@@ -385,14 +634,25 @@ On create, the API sets and creates:
 ## Tests
 
 ```bash
-# Postgres required (docker compose up -d postgres)
+# Against a test database of their own, on the compose Postgres (docker compose up -d postgres)
+docker compose exec postgres createdb -U wizard wizard_test   # once
+# 5432 is the compose Postgres's host port unless you set POSTGRES_HOST_PORT
+export WIZARD_DATABASE_URL=postgresql+psycopg://wizard:wizard@localhost:5432/wizard_test
 pytest
 
-# Full stack in Docker (API + UI + E2E)
+# Full stack in Docker (API + UI + E2E); it drops and creates wizard_test for the
+# backend tests before every run
 ./scripts/docker-test.sh
 ```
 
-Persistence tests skip automatically if Postgres is unavailable.  
+After each test the suite deletes every session, blueprint version and usage row, so
+it stops before the first test unless the database it reaches is a test database:
+`test` as a word in its name, like `wizard_test` (`tests/database_guard.py`). With
+`WIZARD_DATABASE_URL` unset it would reach the stack's own `wizard` database, which is
+refused. A test database at an older Alembic revision, or with tables made from older
+models, stops the run too, with the command that brings it up to date.
+
+Persistence tests skip automatically if no database answers.  
 `test_persistence_restart.py` simulates a new API process (fresh app instance, same Postgres) per #11 / US-S1-01.
 
 ### Upgrading the agent SDK
@@ -419,19 +679,23 @@ any model API key. It checks that:
   built from those types, the guard refuses a disallowed tool, a path outside
   the session and a shell operator, and lets an allowed call through.
 
-To upgrade: change the pin, reinstall, run the test, and read the SDK's
+`tests/test_resumed_agent_cost.py` runs the bundled CLI against a stand-in for the
+model's API, also without a key: the usage caps read the cost a resume goes on from
+in the CLI's transcript, which is not a documented format.
+
+To upgrade: change the pin, reinstall, run both tests, and read the SDK's
 changelog for hook changes the test cannot see (for example a new hook event
 that runs tools). Do not loosen the test to make a new version pass; fix the
 guard or its wiring first.
 
 ```bash
-uv run --with-editable ../solution_wizard pytest -q tests/test_agent_sdk_contract.py
+uv run --with-editable ../solution_wizard pytest -q tests/test_agent_sdk_contract.py tests/test_resumed_agent_cost.py
 ```
 
 ## Model
 
 - `wizard_sessions` — step, gates, metadata (title, messages, status), `active_version`, `output_dir`
-- `blueprint_versions` — versioned blueprint JSON per session
+- `blueprint_versions` — versioned blueprint JSON per session, each with its `author`: `user` (a save or edit through the API; `author_id` is the user named in `X-Wizard-User-Id` when that is the session's owner id, else empty, and never an e-mail address), `agent` (the agent's own file) or `system` (a new session's seed). Versions stored before migration 007 have none and `GET /sessions/{id}` lists them as `unknown`.
 
 ## Deleting a session
 
@@ -442,12 +706,33 @@ python -m wizard_api.session_admin list <e-mail or owner id>
 python -m wizard_api.session_admin delete <session id> --reason data-subject-request
 python -m wizard_api.session_admin protect <session id>        # kept until --off
 python -m wizard_api.session_admin export <e-mail or owner id> --out <folder>
+python -m wizard_api.session_admin import <zip> --user <e-mail or owner id> [--title <title>]
 ```
+
+`import` makes a new session from a zip that `export` wrote, at the same step and
+gates, for trying a later phase without the earlier ones (the
+`wizard-usecase-run` skill's `--snapshot` makes such zips at every gate). The zip
+is checked before anything is written (only `session.json`, the AI marker and
+`files/`; no links, no path out of the new folder, sizes capped), and the
+exported session's id and folder in its files are rewritten to the copy's: the
+folder the export names (`output_dir` in `session.json`, under any output root),
+and for an export from before it was named, the folder found by its id. The digests of what
+was approved and tested follow the rewrite, so the gates stay as they were. The
+agent's transcript is not copied: the copy's first turn starts from the stored
+conversation. The usage-data answer and a `protect` mark are not copied either.
+A copy made for another user carries what the original held, the original
+owner's messages and files included, and outlives the original's removal: import
+only exports of synthetic cases.
 
 Given an e-mail address, `list` and `export` look under its owner id as well as
 the address, which needs the web app's key in the command's environment
 (`WIZARD_PSEUDONYM_KEY=… python -m …`). `owner-id <e-mail>` prints the id, and
 `move-owners [--apply]` moves the sessions still saved under an address.
+
+Deleting a session does not remove what was stored of it for monitoring (its traces in MLflow, where the user
+allowed storing). When a user asks for that too, note the session's id before deleting: the removal goes by it
+(the maintainers' Rahti deployment guide for the AIOps stack, "Removing one session's traces"), and once the
+session is gone the account no longer leads to the id.
 
 `--reason` is one of `data-subject-request`, `owner-left` or `other`, and it goes to the log with the session id. Deleting removes the database row and blueprint versions, the session folder, the session's sandbox Jobs and the agent's conversation files. It does not reach backups or logs already written. A session in mid-turn or a protected session is refused.
 

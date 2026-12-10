@@ -12,6 +12,7 @@ import {
 } from "react";
 import type { ChatMessage, PendingTurn } from "@/lib/mock-sessions";
 import { ChatPanel, type ChatGateAction } from "./chat-panel";
+import type { RecordingChoiceLabels } from "./recording-choice";
 import { Icon } from "./icons";
 import type { ChatActivityLabels } from "@/lib/chat-activity";
 import type { ChatErrorLabels } from "@/lib/chat-limits";
@@ -24,8 +25,18 @@ import {
 import { takeChatReference } from "@/lib/case-chat";
 import { approvedGateIn, asChatReference } from "@/lib/chat-reference";
 import { GATE_STEPS } from "@/lib/wizard-state-machine";
-import { dropFirstMessage, pendingFirstMessage, type PendingFirstMessage } from "@/lib/first-message";
+import {
+  dropFirstMessage,
+  markFirstMessageSent,
+  pendingFirstMessage,
+  type PendingFirstMessage,
+} from "@/lib/first-message";
 import { withoutStartLines } from "@/lib/chat-background";
+import {
+  recordingAnsweredHere,
+  recordingAnsweredOnServer,
+  rememberRecordingAnswered,
+} from "@/lib/recording-answer";
 import { GLIDE_EASING } from "@/lib/motion";
 import type { ChatQuestionLabels } from "./chat-questions";
 
@@ -34,6 +45,9 @@ const WIDTH_KEY = "gaik-wizard.chat-width";
 const DEFAULT_WIDTH = 400;
 /** While the chat is the focus (requirements gathering) it starts wider. */
 const WIDE_WIDTH = 480;
+/** Comfortable reading width when the user widens the chat on demand (#251). */
+const EXPANDED_WIDTH = 640;
+const EXPANDED_THRESHOLD = 560;
 const MIN_WIDTH = 320;
 const MAX_WIDTH = 720;
 /** The workspace keeps at least this much when the chat is dragged wider. */
@@ -59,9 +73,12 @@ export function ChatDock({
   thinkingLabel,
   startingLabel,
   wizardLive,
+  recordingAsk,
   hideChatLabel,
   showChatLabel,
   resizeLabel,
+  widenChatLabel,
+  narrowChatLabel,
   defaultOpen = true,
   wide = false,
   lead = false,
@@ -89,10 +106,15 @@ export function ChatDock({
   startingLabel?: string;
   /** Whether a wizard is held for the session, as the page read it. */
   wizardLive?: boolean | null;
+  /** The session's recording question, while it is unanswered (chat-panel). */
+  recordingAsk?: RecordingChoiceLabels;
   hideChatLabel: string;
   showChatLabel: string;
   /** Accessible name of the drag handle between the workspace and the chat. */
   resizeLabel: string;
+  /** Desktop header toggle to widen/narrow the docked chat on demand (#251). */
+  widenChatLabel?: string;
+  narrowChatLabel?: string;
   /** false on BPMN+ workspace steps so the canvas gets the viewport (GAIK review). */
   defaultOpen?: boolean;
   /** wider panel while the chat is the focus (gathering / Q&A). */
@@ -144,6 +166,24 @@ export function ChatDock({
   // in the middle of a reply keeps its panel, out of sight, until the reply
   // is whole: opened again, the chat shows the message and its reply.
   const [replying, setReplying] = useState(Boolean(pendingTurn));
+  // The recording question was answered here. Kept here, as the queue is: the
+  // page goes on asking until it is read again, and a chat folded and opened
+  // in between would ask a second time. A page that is an old copy (the
+  // browser's Back restores the one from before the answer) mounts this dock
+  // again: the answer given in this document stands at once, and one given
+  // anywhere else is read from the session (lib/recording-answer).
+  const [recordingAnswered, setRecordingAnswered] = useState(() => recordingAnsweredHere(sessionId));
+  const asksRecording = Boolean(recordingAsk) && !recordingAnswered;
+  useEffect(() => {
+    if (!asksRecording) return;
+    let current = true;
+    void recordingAnsweredOnServer(sessionId).then((answered) => {
+      if (answered && current) setRecordingAnswered(true);
+    });
+    return () => {
+      current = false;
+    };
+  }, [asksRecording, sessionId]);
   const queuedCount = useRef(0);
   // The item on the page the next message is about (CHAT_REFERENCE_EVENT),
   // shown as a chip above the field until it is sent or removed. Kept here, as
@@ -323,7 +363,9 @@ export function ChatDock({
   // reload, and goes back into the field. It is sent by its first reading only.
   useLayoutEffect(() => {
     if (handedOver.current !== undefined) return;
-    const first = pendingFirstMessage(sessionId);
+    // While the recording question is open the message only waits: reading it
+    // is not sending it, so a reload finds it waiting again.
+    const first = pendingFirstMessage(sessionId, { hold: asksRecording });
     handedOver.current = first;
     if (!first) return;
     // Only into a conversation that has not begun: a session that already has
@@ -509,6 +551,14 @@ export function ChatDock({
     }
   }
 
+  const chatExpanded = width >= EXPANDED_THRESHOLD;
+  function toggleExpand() {
+    const target = chatExpanded ? (wide ? WIDE_WIDTH : DEFAULT_WIDTH) : EXPANDED_WIDTH;
+    const w = clamp(target);
+    setWidth(w);
+    saveWidth(w);
+  }
+
   return (
     <>
       {/* One element for both layouts, so the conversation keeps its state
@@ -575,6 +625,12 @@ export function ChatDock({
             thinkingLabel={thinkingLabel}
             startingLabel={startingLabel}
             wizardLive={wizardLive}
+            recordingAsk={recordingAsk}
+            recordingAnswered={recordingAnswered}
+            onRecordingAnswered={() => {
+              rememberRecordingAnswered(sessionId);
+              setRecordingAnswered(true);
+            }}
             inputValue={chatInput}
             onInputChange={setChatInput}
             autoSend={autoSend}
@@ -583,6 +639,10 @@ export function ChatDock({
             questionLabels={questionLabels}
             activityLabels={activityLabels}
             hideChatLabel={hideChatLabel}
+            widenChatLabel={widenChatLabel}
+            narrowChatLabel={narrowChatLabel}
+            chatExpanded={chatExpanded}
+            onToggleExpand={widenChatLabel && narrowChatLabel ? toggleExpand : undefined}
             onCollapse={() => {
               focusRailOnClose.current = true;
               setOpen(false);
@@ -594,7 +654,13 @@ export function ChatDock({
             lead={lead}
             onReplyingChange={setReplying}
             queue={queue}
-            onQueuedTaken={(id) => setQueue((q) => q.filter((m) => m.id !== id))}
+            onQueuedTaken={(id) => {
+              // A first message that waited for the recording answer goes out now,
+              // also when the page stopped asking before it went; any other is
+              // marked already.
+              markFirstMessageSent(sessionId);
+              setQueue((q) => q.filter((m) => m.id !== id));
+            }}
             pendingTurn={pendingTurn}
             gateAction={gateAction}
             arrivedFrom={arrivedFrom}

@@ -1,5 +1,6 @@
 """PoC package endpoints (#151): listing and zip download."""
 
+import importlib.util
 import io
 import os
 import uuid
@@ -271,11 +272,13 @@ def test_generate_produces_the_v1_scaffolder_file_set(client, db_session) -> Non
     assert body["regenerated"] is False
 
     # The same set scaffold_poc writes — the endpoint adds nothing of its own
-    # beyond the manifest, which is hidden from the listing.
-    assert set(body["files"]) == {
+    # beyond the manifest, which is hidden from the listing. The model file is
+    # written exactly where gaik can describe the schema (gaik installed).
+    model_file = "schemas/output_schema_model.json"
+    assert (model_file in body["files"]) == (importlib.util.find_spec("gaik") is not None)
+    assert set(body["files"]) - {model_file} == {
         ".env.example",
         "README.md",
-        "app.py",
         "config.yaml",
         # New with the upstream sync: the scaffolder now writes a provider
         # config beside the rest.
@@ -295,14 +298,8 @@ def test_generate_produces_the_v1_scaffolder_file_set(client, db_session) -> Non
         "schemas/output_schema.json",
         "schemas/output_schema.py",
         "schemas/output_schema_requirements.json",
-        # The package's test page: its server, the page and the blueprint's facts as data,
-        # and the page's own files (its font with the licence, the GAIK mark).
-        "ui/index.html",
-        "ui/solution.json",
-        "ui/fonts/sora-latin-wght-normal.woff2",
-        "ui/fonts/sora-latin-ext-wght-normal.woff2",
-        "ui/fonts/OFL.txt",
-        "ui/gaik.svg",
+        # No test page (app.py, ui/): the design never answered yes to it
+        # (technical_spec.ui.include); test_package_test_page.py covers the yes.
     }
 
     # And the package is immediately visible to the endpoints that serve it.
@@ -625,7 +622,7 @@ def test_a_started_run_is_remembered_for_the_agent(client, db_session, monkeypat
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             return "run-42"
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
@@ -634,6 +631,36 @@ def test_a_started_run_is_remembered_for_the_agent(client, db_session, monkeypat
 
     assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
     assert client.get(f"/sessions/{created['id']}").json()["metadata"]["latest_run"] == "run-42"
+
+
+@requires_postgres
+@pytest.mark.parametrize(("answer", "monitored"), [("stored", True), ("not_stored", False)])
+def test_a_run_sends_its_spans_only_for_a_session_whose_data_may_be_stored(
+    client, db_session, monkeypatch, answer, monitored
+) -> None:
+    """The run's gaik spans go to the monitoring stack on the user's yes alone."""
+    from wizard_api.services import sandbox_runner
+
+    asked = {}
+
+    class _Starts:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def create_run(self, session_id, user_id=None, **monitoring):
+            asked.update(monitoring)
+            return "run-44"
+
+    monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
+    created = client.post(
+        "/sessions", json={"user_id": "poc-user", "title": "Run", "aiops_recording": answer}
+    ).json()
+    write_gate_artifacts(created["output_dir"], "gate_2")
+    client.patch(f"/sessions/{created['id']}", json={"gate_statuses": {"gate_2": "approved"}})
+    _write_poc(_session_output_dir(db_session, created["id"]))
+
+    assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
+    assert asked == {"monitored": monitored, "blueprint_version": "1"}
 
 
 @requires_postgres
@@ -648,7 +675,7 @@ def test_a_started_run_keeps_the_names_of_the_inputs_it_ran_on(
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             return "run-43"
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
@@ -681,6 +708,76 @@ def test_a_started_run_keeps_the_names_of_the_inputs_it_ran_on(
 
 
 @requires_postgres
+def test_the_test_data_upload_keeps_to_the_input_limits(client, db_session, monkeypatch) -> None:
+    """The route goes through the limits a case's input has."""
+    from wizard_api.services import case_service
+
+    monkeypatch.setattr(case_service, "MAX_INPUTS_PER_CASE", 1)
+    sid = _session_ready_to_generate(client, "input-limits")["id"]
+    _write_poc(_session_output_dir(db_session, sid))
+    pdf = ("a.pdf", b"%PDF-1.7", "application/pdf")
+
+    assert client.post(f"/sessions/{sid}/poc/input", files={"file": pdf}).status_code == 201
+    refused = client.post(
+        f"/sessions/{sid}/poc/input",
+        files={"file": ("b.pdf", b"%PDF-1.7", "application/pdf")},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["error"] == "input_rejected"
+    # The PoC tab words the refusal from its reason.
+    assert refused.json()["detail"]["reason"] == "too_many"
+
+
+@requires_postgres
+def test_the_test_data_upload_refuses_both_totals_with_413(client, db_session, monkeypatch) -> None:
+    """The PoC tab tells the test data's total from the session's by the message."""
+    from wizard_api.services import case_service
+
+    sid = _session_ready_to_generate(client, "input-totals")["id"]
+    out = _session_output_dir(db_session, sid)
+    _write_poc(out)
+    pdf = ("a.pdf", b"%PDF-1.7" + b" " * 32, "application/pdf")
+
+    monkeypatch.setattr(case_service, "MAX_CASE_INPUT_BYTES", len(pdf[1]) - 1)
+    test_data_full = client.post(f"/sessions/{sid}/poc/input", files={"file": pdf})
+    assert test_data_full.status_code == 413
+    assert test_data_full.json()["detail"]["error"] == "input_too_large"
+    assert "the test data would exceed" in test_data_full.json()["detail"]["message"]
+
+    monkeypatch.setattr(case_service, "MAX_CASE_INPUT_BYTES", 10 * len(pdf[1]))
+    room = case_service._session_input_bytes(out) + len(pdf[1]) - 1
+    monkeypatch.setattr(case_service, "max_session_input_bytes", lambda: room)
+    session_full = client.post(f"/sessions/{sid}/poc/input", files={"file": pdf})
+    assert session_full.status_code == 413
+    assert "the session's input would exceed" in session_full.json()["detail"]["message"]
+    assert client.get(f"/sessions/{sid}/poc/input").json()["files"] == []
+
+
+@requires_postgres
+def test_removing_a_test_file_goes_through_the_sessions_input_lock(
+    client, db_session, monkeypatch
+) -> None:
+    """The route removes through case_service, which holds the lock the upload takes."""
+    from wizard_api.services import case_service
+
+    sid = _session_ready_to_generate(client, "input-removal")["id"]
+    _write_poc(_session_output_dir(db_session, sid))
+    pdf = ("a.pdf", b"%PDF-1.7", "application/pdf")
+    assert client.post(f"/sessions/{sid}/poc/input", files={"file": pdf}).status_code == 201
+    calls = []
+    original = case_service.delete_sample_input
+
+    def spy(output_dir, poc_dir, filename):
+        calls.append(filename)
+        return original(output_dir, poc_dir, filename)
+
+    monkeypatch.setattr(case_service, "delete_sample_input", spy)
+    assert client.delete(f"/sessions/{sid}/poc/input/a.pdf").status_code == 204
+    assert calls == ["a.pdf"]
+    assert client.delete(f"/sessions/{sid}/poc/input/a.pdf").status_code == 404
+
+
+@requires_postgres
 def test_a_run_the_sandbox_has_no_room_for_is_told_to_try_again(
     client, db_session, monkeypatch
 ) -> None:
@@ -691,7 +788,7 @@ def test_a_run_the_sandbox_has_no_room_for_is_told_to_try_again(
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             raise sandbox_runner.RunLimitError("the sandbox is busy")
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Full)
@@ -1021,6 +1118,79 @@ def test_the_deployable_package_carries_the_blueprint_the_diagrams_and_the_docum
     ]
     assert set(listed["solution_files"]) == beside_poc
     assert not any(name.startswith(("docs/", "workflow")) for name in listed["files"])
+
+
+def test_only_the_files_the_package_carries_beside_poc_are_read(tmp_path) -> None:
+    """The PoC tab's list shows docs/ and the files at the root, but the reader
+    must not open anything else in the session folder."""
+    _write_solution(str(tmp_path))
+
+    read = poc_service.read_solution_file(str(tmp_path), "docs/user_guide.md")
+
+    assert read["content"] == "# User guide\n"
+    assert read["editable"] is False and read["read_only_reason"] == "file_read_only"
+    assert read["affects_package"] is False
+    assert read["digest"] == poc_service.content_digest(b"# User guide\n")
+    for name in (
+        "docs/.env",
+        "docs/notes.md",
+        "docs/invoice-1001.pdf",
+        "ui_view/blueprint.json",
+        "docs/../use_case.blueprint.json",
+        "../use_case.blueprint.json",
+        "workflow.bpmn",  # drawn by the route, never read from disk
+        "poc/run_poc.py",
+    ):
+        with pytest.raises(poc_service.PackageFileError) as refused:
+            poc_service.read_solution_file(str(tmp_path), name)
+        assert refused.value.status == 404, name
+
+
+def test_a_solution_file_too_large_for_the_viewer_is_refused() -> None:
+    too_large = b"x" * (poc_service.MAX_PACKAGE_FILE_BYTES + 1)
+    with pytest.raises(poc_service.PackageFileError) as refused:
+        poc_service.solution_file_answer("docs/user_guide.md", too_large)
+    assert refused.value.status == 413
+
+
+@requires_postgres
+def test_the_files_beside_poc_open_read_only_as_the_package_carries_them(
+    client, db_session, monkeypatch
+) -> None:
+    from wizard_api.ownership import USER_HEADER
+
+    _draw_without_solution_wizard(monkeypatch)
+    created = _session_with_a_design(client, "solution-file-viewer")
+    sid = created["id"]
+    output_dir = _session_output_dir(db_session, sid)
+    _write_poc(output_dir)
+    _write_solution(output_dir)
+
+    def read(path: str, **kwargs):
+        return client.get(f"/sessions/{sid}/solution/file", params={"path": path}, **kwargs)
+
+    guide = read("docs/user_guide.md")
+    assert guide.status_code == 200
+    assert guide.json()["content"] == "# User guide\n"
+    assert guide.json()["editable"] is False
+    assert guide.headers["cache-control"] == "no-store"
+    # The diagram as the download draws it, not a file left in the session.
+    diagram = read("workflow.bpmn").json()["content"]
+    assert "drawn='yes'" in diagram and "agent='yes'" not in diagram
+    # The marker at the root as the download writes it.
+    marker = json.loads(read("AI-GENERATED.json").json()["content"])
+    assert marker["content"] == "solution-files-deployable"
+    assert set(marker["files"]) == {
+        "use_case.blueprint.json",
+        "workflow.bpmn",
+        "workflow.mmd",
+        "docs/technical_specification.md",
+        "docs/user_guide.md",
+    }
+    # Nothing the package leaves out, and nothing of another user's session.
+    assert read("docs/.env").status_code == 404
+    assert read("ui_view/blueprint.json").status_code == 404
+    assert read("docs/user_guide.md", headers={USER_HEADER: "bob@example.com"}).status_code == 404
 
 
 @requires_postgres

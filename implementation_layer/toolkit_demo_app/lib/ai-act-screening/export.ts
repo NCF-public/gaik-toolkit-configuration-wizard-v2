@@ -22,8 +22,12 @@ function cites(list: { ref: string; instrument?: string }[] = []): string {
     .join(", ");
 }
 
+// A table cell: a backslash first, so the one put before "|" is not taken back.
 function cell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+  return text
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\s*\n\s*/g, " ");
 }
 
 /** The screening as a readable Markdown report, from the validated data only. */
@@ -126,7 +130,7 @@ export function screeningToMarkdown(s: Screening, name: string): string {
     lines.push("## What would change the result", "");
     for (const t of s.triggers)
       lines.push(
-        `- If ${t.change}, the use case would become ${TIERS[t.would_become].label}.`,
+        `- If ${conditionText(t.change)}, the use case would become ${TIERS[t.would_become].label}.`,
       );
     lines.push("");
   }

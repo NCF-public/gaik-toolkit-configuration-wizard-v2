@@ -45,6 +45,8 @@ import { ChatMarkdown } from "./chat-markdown";
 import { ChatQuestions, type ChatQuestionLabels } from "./chat-questions";
 import { BackgroundChoice, ExampleChips, PaceChoice, startLines, useStartChips } from "./chat-start";
 import { ComposerCard } from "./composer-card";
+import { RecordingChoice, type RecordingChoiceLabels } from "./recording-choice";
+import { standingNoticeSays } from "@/lib/recording-notice";
 import { FileMention } from "./file-icon";
 import { Icon } from "./icons";
 import { PendingSubmitButton } from "./pending-submit-button";
@@ -289,6 +291,10 @@ export function ChatPanel({
   errorLabels,
   questionLabels,
   hideChatLabel,
+  widenChatLabel,
+  narrowChatLabel,
+  chatExpanded = false,
+  onToggleExpand,
   onCollapse,
   focusSignal = 0,
   reference = null,
@@ -301,6 +307,9 @@ export function ChatPanel({
   pendingTurn = null,
   gateAction,
   arrivedFrom = null,
+  recordingAsk,
+  recordingAnswered = false,
+  onRecordingAnswered,
 }: {
   id: string;
   sessionId: string;
@@ -328,6 +337,11 @@ export function ChatPanel({
   questionLabels?: ChatQuestionLabels;
   /** Label of the button in the header that collapses the chat to its rail. */
   hideChatLabel: string;
+  /** Desktop header toggle to widen/narrow the docked chat (#251). */
+  widenChatLabel?: string;
+  narrowChatLabel?: string;
+  chatExpanded?: boolean;
+  onToggleExpand?: () => void;
   onCollapse: () => void;
   /** Bumped by the dock to move focus into the message field. */
   focusSignal?: number;
@@ -354,6 +368,13 @@ export function ChatPanel({
   /** The session was started by a first message on the start view: where that
    *  view's field stood, in px from the window's top (lib/first-message). */
   arrivedFrom?: number | null;
+  /** The session has not been asked whether its usage data may be stored: the
+   *  chat asks above the field, and sends nothing before the answer. */
+  recordingAsk?: RecordingChoiceLabels;
+  /** It was answered on this page. Kept by the dock: the panel is gone while
+   *  the chat is folded, and the page's own word changes only when it is read again. */
+  recordingAnswered?: boolean;
+  onRecordingAnswered?: () => void;
 }) {
   const panel = activityLabels?.panel;
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -363,6 +384,17 @@ export function ChatPanel({
   // handed over by the start view that created the session.
   const start =
     lead && messages.length === 0 && queue.length === 0 && !pendingTurn && panel ? panel.start : null;
+  // The recording question waits for its answer: no message goes out, typed
+  // or handed over by the page, and the first one waits in view.
+  // Read from the page each time: one that stops asking (another tab answered)
+  // opens the field again.
+  const needsAnswer = !!recordingAsk && !recordingAnswered;
+  const [answering, setAnswering] = useState(false);
+  const [answerFailed, setAnswerFailed] = useState(false);
+  // The session already had the other answer (another tab gave it): the one
+  // that stands, said above the field so a refusal is never taken for a yes.
+  const [answerInForce, setAnswerInForce] = useState<"stored" | "not_stored" | null>(null);
+  const [inForceSays, setInForceSays] = useState<"text" | "no_text" | "unknown">("no_text");
   const [streaming, setStreamingState] = useState(false);
   // Also in a ref: an effect that fires on new page data must know whether a
   // reply is on screen now, not when the effect was created.
@@ -421,9 +453,9 @@ export function ChatPanel({
       window.dispatchEvent(new CustomEvent(CHAT_SEND_EVENT, { detail: offer.message }));
     });
   }
-  // A typed message was refused because the wizard is answering another one:
-  // said above the field until the next send.
-  const [busyNote, setBusyNote] = useState(false);
+  // A typed message was refused (the wizard is answering another one, or a
+  // limit said no): why, said above the field until the next send.
+  const [busyNote, setBusyNote] = useState<string | null>(null);
   // The reply whose answer form is sending: the form stays under it, with its
   // answers, until the agent has started on them.
   const [answeringId, setAnsweringId] = useState<string | null>(null);
@@ -591,13 +623,13 @@ export function ChatPanel({
       autoSent.current = null;
       return;
     }
-    if (streaming || autoSent.current === autoSend) return;
+    if (streaming || needsAnswer || autoSent.current === autoSend) return;
     autoSent.current = autoSend;
     // Only the wake-up leaves the address; the open tab stays in it.
     router.replace(withoutStepParams(window.location.pathname, window.location.search));
     void sendText(autoSend, { retryWhileBusy: true, keepInput: true, typed: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoSend, streaming]);
+  }, [autoSend, streaming, needsAnswer]);
 
   // What is in the field and above it now, for a send that fails after the
   // user has gone on writing.
@@ -616,25 +648,87 @@ export function ChatPanel({
   const busyRefused = useRef(false);
   useEffect(() => {
     const next = queue[0];
-    if (!next || streaming || takenId.current === next.id) return;
+    if (!next || streaming || needsAnswer || takenId.current === next.id) return;
     takenId.current = next.id;
     onQueuedTaken?.(next.id);
+    // A first message that waited while the conversation began in another tab was
+    // not written for it: the user's words wait in the field instead of going out.
+    if (next.restoreOnFail && (initialMessages.length > 0 || pendingTurn)) {
+      dropFirstMessage(sessionId);
+      if (!latestInput.current.trim()) onInputChange(withoutStartLines(next.text));
+      return;
+    }
     void sendText(
       next.text,
       next.restoreOnFail
         ? // The user's own first message: refused or failed, it is back in
           // the field at once, under the warning that says why. Only their
           // words: the choices' lines are not text in the field.
-          { fromPage: true, onFailed: () => onInputChange(withoutStartLines(next.text)) }
+          {
+            fromPage: true,
+            opening: true,
+            onFailed: () => onInputChange(withoutStartLines(next.text)),
+            // Begun in another tab while this page still showed it empty (the
+            // server knows; this page's messages may be old): the words wait
+            // in the field, as above.
+            onConversationBegun: () => {
+              if (!latestInput.current.trim()) onInputChange(withoutStartLines(next.text));
+            },
+          }
         : { retryWhileBusy: true, fromPage: true },
     );
     // sendText reads only refs, props and setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue, streaming]);
+  }, [queue, streaming, needsAnswer]);
+
+  // The answer goes to the server before anything else does: the session's
+  // traces are kept or let out by it from the first reply on.
+  async function answerRecording(answer: "stored" | "not_stored") {
+    if (answering) return;
+    setAnswering(true);
+    setAnswerFailed(false);
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/recording`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // With the version of the wording on this page: the answer is to that wording.
+      body: JSON.stringify({ answer, notice: recordingAsk?.noticeVersion }),
+    }).catch(() => null);
+    // 409: the session already has the other answer, given elsewhere (another
+    // tab). The chat goes on, and says which answer stands: this one was not taken.
+    let inForce: unknown = null;
+    let inForceNotice: unknown = null;
+    if (res?.status === 409) {
+      const refused = (await res.json().catch(() => null)) as { recording?: unknown; notice?: unknown } | null;
+      inForce = refused?.recording;
+      inForceNotice = refused?.notice;
+    }
+    setAnswering(false);
+    if (res?.ok) {
+      // The same answer may already have stood, given in another tab to another wording:
+      // then that wording decides what is stored, and the chat says which answer stands.
+      const taken = (await res.json().catch(() => null)) as { notice?: unknown } | null;
+      const standing = taken?.notice;
+      if (standing !== undefined && standing !== null && standing !== recordingAsk?.noticeVersion) {
+        setAnswerInForce(answer);
+        setInForceSays(standingNoticeSays(standing));
+      }
+      onRecordingAnswered?.();
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    } else if (inForce === "stored" || inForce === "not_stored") {
+      setAnswerInForce(inForce);
+      // Whether the answer that stands covers the text depends on the wording it was given to;
+      // of a wording this app does not know, the line claims neither.
+      setInForceSays(standingNoticeSays(inForceNotice));
+      onRecordingAnswered?.();
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    } else {
+      setAnswerFailed(true);
+    }
+  }
 
   async function send(e?: React.FormEvent<HTMLFormElement>) {
     e?.preventDefault();
-    if (streaming) return;
+    if (streaming || needsAnswer) return;
     if (reference) {
       // The message about a chip starts with its line. A chip alone sends nothing.
       const message = referenceMessage(reference.prefix, inputValue);
@@ -709,16 +803,24 @@ export function ChatPanel({
       retryWhileBusy = false,
       fromPage = false,
       first = false,
+      opening = false,
       keepInput,
       typed = true,
       onStarted,
       onFailed,
+      onConversationBegun,
     }: {
       retryWhileBusy?: boolean;
       fromPage?: boolean;
       /** Written in this chat's field: the user's first such message tells
        *  the wizard who they are and how much to ask (lib/chat-background). */
       first?: boolean;
+      /** The message that starts the session (lib/first-message): the server
+       *  takes it only into a conversation that has not begun. */
+      opening?: boolean;
+      /** An `opening` message refused because the conversation had begun
+       *  (another tab): nothing is said, the caller puts the words back. */
+      onConversationBegun?: () => void;
       /** Leave what the user is typing in the field (a page message, a gate's wake-up). */
       keepInput?: boolean;
       /** False for the wake-up turn the page sends after a gate approval. */
@@ -730,7 +832,8 @@ export function ChatPanel({
     } = {},
   ): Promise<boolean> {
     const said = raw.trim();
-    if (!said || streaming) return false;
+    // Whatever the caller, nothing is sent before the recording answer.
+    if (!said || streaming || needsAnswer) return false;
     // What the user chose (who they are, how much to ask) goes ahead of their
     // first message, as it is sent: the field never held it, and the message
     // is shown without it.
@@ -753,7 +856,7 @@ export function ChatPanel({
     // round of questions) leaves what the user is typing where it is.
     if (!(keepInput ?? fromPage)) onInputChange("");
     busyRefused.current = false;
-    setBusyNote(false);
+    setBusyNote(null);
     // An offer under an earlier reply is not this turn's.
     setLanguageOffer(null);
     followRef.current = true;
@@ -779,7 +882,7 @@ export function ChatPanel({
         return await fetch(`/api/sessions/${sessionId}/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify(opening ? { message: text, opening: true } : { message: text }),
         });
       } finally {
         window.clearTimeout(late);
@@ -801,15 +904,34 @@ export function ChatPanel({
         await new Promise((r) => setTimeout(r, 5000));
         res = await post();
       }
-      if (res.status === 409) {
-        if (typed && !fromPage && !retryWhileBusy) {
-          // The wizard is answering a message sent elsewhere (another tab, or
-          // before a reload). What the user wrote goes back into the field,
-          // and the reply on its way is shown here once the page has read it.
+      // A message the user typed here and that never reached the agent: no
+      // bubble is left for it, what they wrote goes back into the field, and
+      // why is said above it.
+      const refuseTyped = (reason: string) => {
+        setMessages((prev) => prev.filter((m) => m.id !== userId && m.id !== asstId));
+        busyRefused.current = true;
+        setBusyNote(reason);
+        onFailed?.(reason);
+      };
+      const typedHere = typed && !fromPage && !retryWhileBusy;
+      if (res.status === 409 && opening) {
+        const refused = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        if (refused?.error === "conversation_begun") {
+          // Begun in another tab: this message was not written for it. No
+          // bubble and no warning; the page is read again as the turn ends,
+          // and shows the conversation as it is.
           setMessages((prev) => prev.filter((m) => m.id !== userId && m.id !== asstId));
-          busyRefused.current = true;
-          setBusyNote(true);
-          onFailed?.(busyLabel);
+          dropFirstMessage(sessionId);
+          onConversationBegun?.();
+          return false;
+        }
+      }
+      if (res.status === 409) {
+        if (typedHere) {
+          // The wizard is answering a message sent elsewhere (another tab, or
+          // before a reload); the reply on its way is shown here once the page
+          // has read it.
+          refuseTyped(busyLabel);
           return false;
         }
         setMessages((prev) =>
@@ -818,10 +940,17 @@ export function ChatPanel({
         notDelivered(busyLabel);
         return false;
       }
-      const refusalCode =
-        res.status === 429 ? ((await res.json().catch(() => ({}))) as { error?: unknown }).error : undefined;
-      const refusal = chatRefusalLabel(res.status, refusalCode, errorLabels);
+      const refusalBody =
+        res.status === 429 || res.status === 402
+          ? ((await res.json().catch(() => ({}))) as { error?: unknown; scope?: unknown })
+          : {};
+      const refusal = chatRefusalLabel(res.status, refusalBody.error, errorLabels, refusalBody.scope);
       if (refusal) {
+        // A usage cap, the user's own agents all busy, or the message rate.
+        if (typedHere) {
+          refuseTyped(refusal);
+          return false;
+        }
         setMessages((prev) =>
           prev.map((m) => (m.id === asstId ? { ...m, content: `⚠︎ ${refusal}` } : m)),
         );
@@ -994,7 +1123,7 @@ export function ChatPanel({
     const asstId = newMessageId();
     followRef.current = true;
     // The reply the note spoke of is the one shown from here on.
-    setBusyNote(false);
+    setBusyNote(null);
     setLanguageOffer(null);
     setMessages((prev) => [
       ...prev,
@@ -1109,19 +1238,34 @@ export function ChatPanel({
               {aiNotice}
             </p>
           </div>
-          <button
-            type="button"
-            data-testid="chat-dock-toggle"
-            onClick={onCollapse}
-            aria-expanded
-            aria-controls={id}
-            aria-label={hideChatLabel}
-            title={hideChatLabel}
-            className="icon-btn"
-          >
-            <Icon name="panelRightClose" size={18} className="max-md:hidden" />
-            <Icon name="chevronDown" size={18} className="md:hidden" />
-          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onToggleExpand && widenChatLabel && narrowChatLabel && (
+              <button
+                type="button"
+                data-testid="chat-width-toggle"
+                onClick={onToggleExpand}
+                aria-pressed={chatExpanded}
+                aria-label={chatExpanded ? narrowChatLabel : widenChatLabel}
+                title={chatExpanded ? narrowChatLabel : widenChatLabel}
+                className="icon-btn hidden xl:inline-flex"
+              >
+                <Icon name={chatExpanded ? "minimize2" : "maximize2"} size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="chat-dock-toggle"
+              onClick={onCollapse}
+              aria-expanded
+              aria-controls={id}
+              aria-label={hideChatLabel}
+              title={hideChatLabel}
+              className="icon-btn"
+            >
+              <Icon name="panelRightClose" size={18} className="max-md:hidden" />
+              <Icon name="chevronDown" size={18} className="md:hidden" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1221,7 +1365,8 @@ export function ChatPanel({
                         key={m.id}
                         questions={questions}
                         labels={questionLabels}
-                        disabled={streaming}
+                        // Nothing goes to the wizard before the recording answer.
+                        disabled={streaming || needsAnswer}
                         onSend={(message) => sendAnswers(m.id, message)}
                         enter={freshReplies.current.has(m.id)}
                         onEntered={() => freshReplies.current.delete(m.id)}
@@ -1264,6 +1409,13 @@ export function ChatPanel({
             </MessageRow>
           );
         })}
+        {/* The first message, handed over by the start view, waits in view
+            for the recording answer: it goes out as the answer is given. */}
+        {needsAnswer && queue[0] && (
+          <MessageRow role="user" assistantLabel={assistantLabel}>
+            {withoutStartLines(queue[0].text) || queue[0].text}
+          </MessageRow>
+        )}
         </div>
       </div>
 
@@ -1302,9 +1454,28 @@ export function ChatPanel({
             </button>
           </div>
         )}
+        {needsAnswer && recordingAsk && (
+          <RecordingChoice
+            labels={recordingAsk}
+            busy={answering}
+            failed={answerFailed}
+            onAnswer={(answer) => void answerRecording(answer)}
+          />
+        )}
+        {answerInForce && recordingAsk && (
+          <p role="status" data-testid="recording-in-force" className="mb-2 px-1 text-xs text-warning-text">
+            {answerInForce === "not_stored"
+              ? recordingAsk.inForceNotStored
+              : inForceSays === "text"
+                ? recordingAsk.inForceStoredText
+                : inForceSays === "unknown"
+                  ? recordingAsk.inForceStoredUnknown
+                  : recordingAsk.inForceStored}
+          </p>
+        )}
         {busyNote && (
           <p role="status" data-testid="chat-busy-note" className="mb-2 px-1 text-xs text-warning-text">
-            {busyLabel}
+            {busyNote}
           </p>
         )}
         {/* One card holds the field and, under it, its tools and the send
@@ -1328,7 +1499,9 @@ export function ChatPanel({
           // With a gate's chip above it, the field says what to write: the
           // change wanted at that gate, which goes to the wizard.
           placeholder={
-            start
+            needsAnswer && recordingAsk
+              ? recordingAsk.waiting
+              : start
               ? start.placeholder
               : gate !== null && panel
                 ? panel.gatePlaceholder.replace("{n}", String(gate))
@@ -1348,8 +1521,9 @@ export function ChatPanel({
               </>
             ) : null
           }
+          readOnly={needsAnswer}
           sendLabel={sendLabel}
-          sendDisabled={streaming}
+          sendDisabled={streaming || needsAnswer}
           // While a reply is being written, the button stops it.
           stop={
             streaming && panel

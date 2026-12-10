@@ -33,7 +33,7 @@ const screening: Screening = {
   actions: [
     {
       type: "required",
-      action: "Inform applicants | in writing.",
+      action: "Inform applicants | in writing, see C:\\notes\\.",
       route: "organisation",
       applies_from: "2025-02-02",
       citations: [{ ref: "Art. 4" }],
@@ -81,7 +81,7 @@ describe("screeningToMarkdown", () => {
   });
 
   test("keeps table cells on one row", () => {
-    expect(md).toContain("Inform applicants \\| in writing.");
+    expect(md).toContain("Inform applicants \\| in writing, see C:\\\\notes\\\\.");
   });
 
   test("never leaks data codes", () => {
@@ -98,5 +98,11 @@ test("an alternative's condition reads once after If", () => {
   );
   expect(conditionText("  if it profiles people .. ")).toBe(
     "it profiles people",
+  );
+  expect(conditionText("A prohibited practice applies (F3 yes).")).toBe(
+    "a prohibited practice applies",
+  );
+  expect(conditionText("The chatbot ranks people (under Annex III)")).toBe(
+    "the chatbot ranks people (under Annex III)",
   );
 });

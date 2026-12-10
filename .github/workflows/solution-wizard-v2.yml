@@ -42,22 +42,25 @@ jobs:
   wizard-api:
     runs-on: ubuntu-latest
     services:
+      # The tests refuse a database without "test" in its name (tests/database_guard.py).
       postgres:
         image: postgres:15-alpine
         env:
           POSTGRES_USER: wizard
           POSTGRES_PASSWORD: wizard
-          POSTGRES_DB: wizard
+          POSTGRES_DB: wizard_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U wizard -d wizard"
+          --health-cmd "pg_isready -U wizard -d wizard_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - name: Install wizard_api
@@ -71,7 +74,7 @@ jobs:
       - name: Pytest wizard_api
         working-directory: implementation_layer/wizard_api
         env:
-          WIZARD_DATABASE_URL: postgresql+psycopg://wizard:wizard@localhost:5432/wizard
+          WIZARD_DATABASE_URL: postgresql+psycopg://wizard:wizard@localhost:5432/wizard_test
           WIZARD_SESSION_OUTPUT_ROOT: /tmp/wizard-sessions-ci
         run: pytest -v --junitxml="$RUNNER_TEMP/junit/wizard-api.xml"
       - name: Test report (wizard_api)
@@ -79,7 +82,7 @@ jobs:
         run: python .github/scripts/junit_summary.py "wizard_api unit tests" "$RUNNER_TEMP/junit/wizard-api.xml"
       - name: Keep the test report (wizard-api)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-wizard-api
           path: ${{ runner.temp }}/junit
@@ -89,16 +92,20 @@ jobs:
   solution-wizard:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - name: Install solution_wizard
         working-directory: implementation_layer/solution_wizard
-        run: pip install -e . pytest pyyaml python-dotenv
+        # reportlab at the PoC runner's version (deploy/poc-runner/Dockerfile), so
+        # the PDF report tests run here instead of skipping.
+        run: pip install -e . pytest pyyaml python-dotenv "reportlab==5.1.0"
       # gaik is deliberately not installed: the reference-card structural tests
       # skip without it, and checking cards against a released gaik is the
-      # gaik-sync skill's job, not this workflow's. The four --ignore'd files
+      # gaik-sync skill's job, not this workflow's. The --ignore'd files
       # are UPSTREAM's (GAIK-project/gaik-toolkit; see GITFLOW.md): they import
       # gaik at module or fixture level and upstream runs them with gaik
       # installed. test_provider_scaffolding needs gaik too (every case errors
@@ -107,10 +114,12 @@ jobs:
       # Upstream's test_source_tracing.py checks the scaffolder without gaik, so it
       # runs here; only its three tests that compare the registry entry and the
       # card with the installed gaik are deselected, and so are the five tests of
-      # upstream's test_cards_describe_current_gaik.py that import gaik, and the four
+      # upstream's test_cards_describe_current_gaik.py that import gaik, the five
       # of upstream's test_governance_and_poc_output.py that load the generated
-      # provider_config.py or run_poc.py, which import gaik. --deselect takes a node id,
-      # which starts at the repository root (pytest's rootdir), not at this folder.
+      # provider_config.py or run_poc.py, which import gaik, and the two of
+      # upstream's test_hybrid_generic.py that import every generated import line.
+      # --deselect takes a node id, which starts at the repository root (pytest's
+      # rootdir), not at this folder.
       - name: Pytest solution_wizard
         working-directory: implementation_layer/solution_wizard
         run: >-
@@ -119,6 +128,7 @@ jobs:
           --ignore=tests/test_decimal_schema_persistence.py
           --ignore=tests/test_generate_schema_cli.py
           --ignore=tests/test_pipeline_composite_loading.py
+          --ignore=tests/test_nullable_collection_schema_source.py
           --ignore=tests/test_provider_scaffolding.py
           --deselect=implementation_layer/solution_wizard/tests/test_source_tracing.py::test_registry_entry_points_at_real_files_and_a_real_extra
           --deselect=implementation_layer/solution_wizard/tests/test_source_tracing.py::test_card_recipe_matches_the_real_api
@@ -132,12 +142,15 @@ jobs:
           --deselect=implementation_layer/solution_wizard/tests/test_governance_and_poc_output.py::test_run_time_refuses_an_external_provider_before_reading_credentials
           --deselect=implementation_layer/solution_wizard/tests/test_governance_and_poc_output.py::test_transcript_enhancement_is_off_when_no_external_model_is_allowed
           --deselect=implementation_layer/solution_wizard/tests/test_governance_and_poc_output.py::test_the_local_audio_poc_gives_the_transcriber_its_local_endpoint
+          --deselect=implementation_layer/solution_wizard/tests/test_governance_and_poc_output.py::test_without_credentials_only_an_unenhanced_local_whisper_run_goes_on
+          --deselect=implementation_layer/solution_wizard/tests/test_hybrid_generic.py::test_generic_imports_exist_in_gaik
+          --deselect=implementation_layer/solution_wizard/tests/test_hybrid_generic.py::test_every_registry_entry_imports_only_what_gaik_exports
       - name: Test report (solution_wizard)
         if: always()
         run: python .github/scripts/junit_summary.py "solution_wizard unit tests" "$RUNNER_TEMP/junit/solution-wizard.xml"
       - name: Keep the test report (solution-wizard)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-solution-wizard
           path: ${{ runner.temp }}/junit
@@ -148,16 +161,19 @@ jobs:
     runs-on: ubuntu-latest
     needs: wizard-api
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: implementation_layer/solution_wizard_v2/package-lock.json
+          # No dependency cache: this workflow's results gate a deploy, and a
+          # cache is shared with other runs of the repository.
+          package-manager-cache: false
       - name: Install UI deps
         working-directory: implementation_layer/solution_wizard_v2
         run: npm ci
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - name: Python deps for BPMN scripts
@@ -177,7 +193,7 @@ jobs:
         run: python .github/scripts/junit_summary.py "Web app unit tests (vitest)" "$RUNNER_TEMP/junit/web-app.xml"
       - name: Keep the test report (web-app)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-web-app
           path: ${{ runner.temp }}/junit
@@ -219,7 +235,7 @@ jobs:
         run: python .github/scripts/junit_summary.py "Browser tests (Playwright)" "$RUNNER_TEMP/e2e/junit.xml"
       - name: Keep the browser test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-e2e
           path: ${{ runner.temp }}/e2e/junit.xml
@@ -227,7 +243,7 @@ jobs:
           if-no-files-found: ignore
       - name: Keep the browser test report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: ${{ runner.temp }}/e2e/html
@@ -243,15 +259,19 @@ jobs:
   deploy-manifests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - name: Install test dependencies
         run: pip install pytest pyyaml
+      # --noconftest: unit_tests/conftest.py imports gaik (to load .env for the
+      # live tests), and these files need neither gaik nor its fixtures.
       - name: Pytest deploy manifests and scripts
         run: >-
-          pytest -q
+          pytest -q --noconftest
           --junitxml="$RUNNER_TEMP/junit/deploy-manifests.xml"
           implementation_layer/unit_tests/test_sandbox_job_manifest.py
           implementation_layer/unit_tests/test_deploy_instances.py
@@ -261,7 +281,7 @@ jobs:
         run: python .github/scripts/junit_summary.py "Deploy manifest tests" "$RUNNER_TEMP/junit/deploy-manifests.xml"
       - name: Keep the test report (deploy-manifests)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-deploy-manifests
           path: ${{ runner.temp }}/junit
@@ -285,13 +305,18 @@ jobs:
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
       REPORTS: ${{ github.workspace }}/security-reports
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+          # No dependency cache: this workflow's results gate a deploy, and a
+          # cache is shared with other runs of the repository.
+          package-manager-cache: false
       - name: Install audit tools
         run: |
           pip install "uv==0.13.4" "pip-audit==2.10.1"
@@ -381,7 +406,7 @@ jobs:
           --report "trivy:poc-runner Dockerfile=$REPORTS/trivy-config-deploy-poc-runner.json"
       - name: Keep the raw reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: security-reports
           path: security-reports/
@@ -413,7 +438,9 @@ jobs:
       TRIVY_VERSION: "0.76.1"
       TRIVY_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Trivy
         run: |
           tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
@@ -432,7 +459,7 @@ jobs:
           trivy image --quiet --exit-code 0 --scanners vuln --timeout 20m
           --format json --output "$RUNNER_TEMP/trivy-image.json"
           "security-scan/${{ matrix.image }}:ci"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - name: Apply policy
@@ -453,20 +480,29 @@ jobs:
   tag-dev:
     runs-on: ubuntu-latest
     needs: [wizard-api, solution-wizard, solution-wizard-v2]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    # The fork's dev branch only: GAIK-project/gaik-toolkit has a dev branch of its own,
+    # and its tags are release tags.
+    if: >-
+      github.repository == 'NCF-public/gaik-toolkit-configuration-wizard-v2'
+      && github.event_name == 'push' && github.ref == 'refs/heads/dev'
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
+      # The checkout keeps no token; the tag is made through the API with the
+      # job's own token, passed in the environment.
       - name: Tag this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           TAG="dev-$(date -u +%Y-%m-%d)-$(git rev-parse --short HEAD)"
           if git rev-parse "$TAG" >/dev/null 2>&1; then
             echo "Tag $TAG already exists, skipping"
           else
-            git tag "$TAG"
-            git push origin "$TAG"
+            gh api "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$(git rev-parse HEAD)" >/dev/null
             echo "Tagged $TAG"
           fi

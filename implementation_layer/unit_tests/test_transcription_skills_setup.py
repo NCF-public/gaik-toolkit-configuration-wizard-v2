@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import sys
 import types
@@ -174,10 +175,15 @@ def test_check_folder_prints_the_absolute_folder_or_exits_1(server, tmp_path, mo
 
 def test_a_path_relative_to_a_drive_is_never_approved(server, tmp_path, monkeypatch):
     monkeypatch.setattr(server.Path, "home", classmethod(lambda cls: tmp_path / "home"))
-    monkeypatch.chdir(tmp_path)
+    # Started in a folder that is neither the home folder nor above it, where "C:" and
+    # "C:recordings" would resolve to folders the server would otherwise approve.
+    start = tmp_path / "start"
+    (start / "recordings").mkdir(parents=True)
+    monkeypatch.chdir(start)
+    drive = tmp_path.drive or "C:"
     # 'C:"' is how the answer C:\ arrives when setup.bat passes it as "C:\".
-    for relative in ("C:", "c:recordings", 'C:"'):
-        assert server.approved_folders([relative], env_value="", start=tmp_path) == []
+    for relative in (drive, f"{drive.lower()}recordings", f'{drive}"'):
+        assert server.approved_folders([relative], env_value="", start=start) == []
         with pytest.raises(SystemExit) as done:
             server.main(["--check-folder", relative])
         assert done.value.code == 1
@@ -189,6 +195,21 @@ def test_check_folder_refuses_a_folder_that_holds_the_setup_folder(server, capsy
         with pytest.raises(SystemExit) as done:
             server.main(["--check-folder", str(holding)])
         assert done.value.code == 1 and capsys.readouterr().out == ""
+
+
+def test_check_folder_refuses_a_folder_inside_the_setup_folder(server, capsys):
+    kit = Path(server.__file__).resolve().parent.parent
+    # transcription-MCP holds the server and its virtual environment.
+    for inside in (kit / "transcription-MCP", kit / "reference"):
+        assert inside.is_dir()
+        with pytest.raises(SystemExit) as done:
+            server.main(["--check-folder", str(inside)])
+        assert done.value.code == 1 and capsys.readouterr().out == ""
+    # A folder beside the kit overlaps it in neither direction.
+    beside = kit.parent / "incident-report-writing"
+    with pytest.raises(SystemExit) as done:
+        server.main(["--check-folder", str(beside)])
+    assert done.value.code == 0 and capsys.readouterr().out.strip() == str(beside.resolve())
 
 
 @pytest.mark.parametrize(
@@ -291,26 +312,178 @@ def test_setup_keeps_the_key_out_of_the_skill_folder_and_uses_a_virtual_environm
     assert 'python -m venv "%VENV_DIR%"' in text
     assert '"%VENV_PYTHON%" -m pip install' in text
     assert "\npip install" not in text
-    assert '"command": "!VENV_PYTHON_JSON!"' in text
-    assert '"--folder", "!WORK_FOLDER_JSON!"' in text
-    assert '"%VENV_PYTHON%" "%SERVER_PATH%" --check-folder "%WORK_FOLDER%"' in text
 
 
 @pytest.mark.parametrize("name", TRANSCRIBING_SKILLS)
-def test_setup_writes_the_chosen_provider_into_the_configuration(name):
+def test_setup_leaves_the_folder_answer_and_the_configuration_to_python(name):
+    """cmd would change a ! or a quote in the answer and write the file in its code page."""
     text = (SKILLS / name / "setup.bat").read_text(encoding="utf-8")
-    assert 'if "!API_TYPE!"=="openai" echo       "env": {"OPENAI_API_TYPE": "openai"},' in text
-    assert 'if "!API_TYPE!"=="azure" echo       "env": {"OPENAI_API_TYPE": "azure",' in text
+    ask = text.index('set "GAIK_SETUP_FOLDER="\nset /p "GAIK_SETUP_FOLDER=Folder (Enter for ')
+    write = text.index(
+        '"%VENV_PYTHON%" "%SERVER_PATH%" --write-config "%CONFIG_FILE%" --provider !API_TYPE!',
+        ask,
+    )
+    assert "exit /b 1" in text[write : text.index("[OK] Configuration file generated.", write)]
+    assert "WORK_FOLDER" not in text and "_JSON" not in text
+    assert '> "%CONFIG_FILE%"' not in text and "echo {" not in text
 
 
-@pytest.mark.parametrize("name", TRANSCRIBING_SKILLS)
-def test_setup_refuses_a_drive_root_before_checking_the_folder(name):
-    text = (SKILLS / name / "setup.bat").read_text(encoding="utf-8")
-    full_path = text.index('for %%I in ("%WORK_FOLDER%") do set "WORK_FOLDER=%%~fI"')
-    refuse_root = text.index('if "%WORK_FOLDER:~-1%"=="\\" (', full_path)
-    check = text.index('--check-folder "%WORK_FOLDER%"')
-    assert full_path < refuse_root < check
-    assert "exit /b 1" in text[refuse_root:check]
+@pytest.fixture
+def setup_home(server, tmp_path, monkeypatch):
+    """A home folder whose name has non-ASCII letters, as setup.bat's user may have."""
+    home = tmp_path / "Mäkelä"
+    home.mkdir()
+    monkeypatch.setattr(server.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.delenv(server.SETUP_FOLDER_ENV, raising=False)
+    return home
+
+
+def _write(server, tmp_path, monkeypatch, answer=None, *args):
+    if answer is not None:
+        monkeypatch.setenv(server.SETUP_FOLDER_ENV, answer)
+    target = tmp_path / "claude_desktop_config.json"
+    with pytest.raises(SystemExit) as done:
+        server.main(["--write-config", str(target), *args])
+    if done.value.code != 0:
+        assert not target.exists()
+        return None
+    raw = target.read_bytes()
+    raw.decode("ascii")  # every character outside ASCII is escaped
+    return json.loads(raw)
+
+
+def test_setup_writes_valid_json_for_a_user_folder_with_non_ascii_letters(
+    server, tmp_path, monkeypatch, setup_home
+):
+    config = _write(server, tmp_path, monkeypatch, None, "--provider", "openai")
+    folder = setup_home / "Documents" / "GAIK"
+    assert folder.is_dir()
+    transcriber = config["mcpServers"]["gaik-transcriber"]
+    assert transcriber["command"] == sys.executable
+    assert transcriber["args"] == [
+        str(Path(server.__file__).resolve()),
+        "--folder",
+        str(folder.resolve()),
+    ]
+    assert transcriber["env"] == {"OPENAI_API_TYPE": "openai"}
+    assert transcriber["timeout"] == 600000
+    assert list(config["mcpServers"]) == ["gaik-transcriber"]
+
+
+def test_setup_takes_the_folder_answer_as_typed(server, tmp_path, monkeypatch, setup_home):
+    marked = tmp_path / "work!folder"
+    config = _write(server, tmp_path, monkeypatch, f'"{marked}"')
+    assert config["mcpServers"]["gaik-transcriber"]["args"][-1] == str(marked.resolve())
+    assert "env" not in config["mcpServers"]["gaik-transcriber"]
+    # An empty quoted answer is the same as pressing Enter.
+    config = _write(server, tmp_path, monkeypatch, '""')
+    default = setup_home / "Documents" / "GAIK"
+    assert config["mcpServers"]["gaik-transcriber"]["args"][-1] == str(default.resolve())
+
+
+def test_setup_refuses_a_drive_its_current_folder_or_the_home_folder(
+    server, tmp_path, monkeypatch, setup_home
+):
+    start = tmp_path / "start"
+    start.mkdir()
+    monkeypatch.chdir(start)
+    drive = tmp_path.drive or "C:"
+    for answer in (drive, f"{drive}recordings", str(Path(tmp_path.anchor)), str(setup_home)):
+        assert _write(server, tmp_path, monkeypatch, answer) is None, answer
+    assert not (start / "recordings").exists()
+
+
+def test_setup_drops_every_quote_from_a_windows_folder_answer(
+    server, tmp_path, monkeypatch, setup_home
+):
+    # A quote is never part of a Windows path; cmd users put them around any part of one.
+    monkeypatch.setattr(server, "_WINDOWS", True)
+    config = _write(server, tmp_path, monkeypatch, f'{tmp_path}{os.sep}"My Folder"')
+    folder = tmp_path / "My Folder"
+    assert folder.is_dir()
+    assert config["mcpServers"]["gaik-transcriber"]["args"][-1] == str(folder.resolve())
+
+
+def test_setup_says_a_drive_mounted_as_a_folder_is_a_whole_drive(
+    server, tmp_path, monkeypatch, setup_home, capsys
+):
+    mounted = tmp_path / "mounted"
+    mounted.mkdir()
+    monkeypatch.setattr(server, "_WINDOWS", True)
+    monkeypatch.setattr(server.os.path, "ismount", lambda path: Path(path) == mounted.resolve())
+    assert _write(server, tmp_path, monkeypatch, str(mounted)) is None
+    assert "also a drive mounted as a folder" in capsys.readouterr().out
+
+
+def test_setup_writes_the_azure_settings_and_the_file_server(
+    server, tmp_path, monkeypatch, setup_home
+):
+    monkeypatch.setenv("AZURE_ENDPOINT", " https://example.openai.azure.com/ ")
+    monkeypatch.setenv("AZURE_DEPLOYMENT", "gpt-4o-transcribe")
+    index = str(tmp_path / "Mäkelä" / "filesystem-MCP" / "index.js")
+    config = _write(
+        server, tmp_path, monkeypatch, None, "--provider", "azure", "--file-server", index
+    )
+    folder = str((setup_home / "Documents" / "GAIK").resolve())
+    assert config["mcpServers"]["gaik-transcriber"]["env"] == {
+        "OPENAI_API_TYPE": "azure",
+        "AZURE_ENDPOINT": "https://example.openai.azure.com/",
+        "AZURE_TRANSCRIPTION_MODEL": "gpt-4o-transcribe",
+    }
+    assert config["mcpServers"]["filesystem"] == {"command": "node", "args": [index, folder]}
+
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows path forms")
+
+
+@windows_only
+def test_another_spelling_of_the_home_folder_is_refused(server, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    work = home / "work"
+    work.mkdir(parents=True)
+    monkeypatch.setattr(server.Path, "home", classmethod(lambda cls: home))
+    spellings = ["\\\\?\\" + str(home.resolve()), "\\\\?\\" + str(home.parent.resolve())]
+    unc = "\\\\localhost\\" + home.resolve().drive[0] + "$" + str(home.resolve())[2:]
+    if os.path.isdir(unc):
+        spellings.append(unc)
+    for spelling in spellings:
+        assert server.approved_folders([spelling], env_value="") == [], spelling
+    # The same spelling of a folder inside it is approved, written the usual way.
+    assert server.approved_folders(["\\\\?\\" + str(work.resolve())], env_value="") == [
+        work.resolve()
+    ]
+
+
+@windows_only
+def test_a_folder_the_usual_spelling_cannot_name_keeps_its_own(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(server.Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    # Without its prefix, "notes." would name the folder "notes" beside it.
+    (tmp_path / "notes").mkdir()
+    dotted = "\\\\?\\" + str(tmp_path.resolve() / "notes.")
+    os.mkdir(dotted)
+    approved = server.approved_folders([dotted], env_value="")
+    assert len(approved) == 1 and str(approved[0]) == dotted
+    assert not server._same_folder(approved[0], tmp_path / "notes")
+
+
+def test_a_folder_that_reports_as_a_mount_is_approved_outside_windows(
+    server, tmp_path, monkeypatch
+):
+    # ismount() is true for a Btrfs subvolume, which is an ordinary folder to its user.
+    monkeypatch.setattr(server.Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    monkeypatch.setattr(server, "_WINDOWS", False)
+    monkeypatch.setattr(server.os.path, "ismount", lambda path: True)
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    assert server.approved_folders([str(recordings)], env_value="") == [recordings.resolve()]
+
+
+@windows_only
+def test_check_folder_refuses_another_spelling_of_a_folder_inside_the_setup_folder(server, capsys):
+    kit = Path(server.__file__).resolve().parent.parent
+    with pytest.raises(SystemExit) as done:
+        server.main(["--check-folder", "\\\\?\\" + str(kit / "transcription-MCP")])
+    assert done.value.code == 1 and capsys.readouterr().out == ""
 
 
 def test_the_file_server_is_installed_from_a_lockfile_and_limited_to_the_chosen_folder():
@@ -318,7 +491,8 @@ def test_the_file_server_is_installed_from_a_lockfile_and_limited_to_the_chosen_
     text = (skill / "setup.bat").read_text(encoding="utf-8")
     assert "npx" not in text and '"C:\\\\"' not in text
     assert "call npm ci --omit=dev --ignore-scripts" in text
-    assert '"args": ["!FS_SERVER_JSON!", "!WORK_FOLDER_JSON!"]' in text
+    assert text.index("call npm ci") < text.index("--write-config")
+    assert '--provider !API_TYPE! --file-server "%FS_SERVER%"' in text
 
     manifest = json.loads((skill / "filesystem-MCP" / "package.json").read_text("utf-8"))
     lock = json.loads((skill / "filesystem-MCP" / "package-lock.json").read_text("utf-8"))
@@ -328,6 +502,25 @@ def test_the_file_server_is_installed_from_a_lockfile_and_limited_to_the_chosen_
     for key, entry in packages.items():
         assert entry.get("integrity", "").startswith("sha512-"), key
         assert entry["resolved"].startswith("https://registry.npmjs.org/"), key
+
+
+def test_an_existing_configuration_takes_both_report_writing_entries():
+    # The filesystem entry is the one limited to the chosen folder, so a user who already
+    # has a configuration replaces it along with the transcriber entry.
+    skill = SKILLS / "report-writing"
+    readme = " ".join((skill / "README.md").read_text("utf-8").split())
+    assert "add only the" not in readme
+    assert (
+        'copy both the `"gaik-transcriber": {...}` and the `"filesystem": {...}` entries' in readme
+    )
+    setup = " ".join(
+        line.removeprefix("echo").strip()
+        for line in (skill / "setup.bat").read_text("utf-8").splitlines()
+        if line.startswith("echo ")
+    )
+    assert "add only the gaik-transcriber entry" not in setup
+    assert "copy both the gaik-transcriber and the filesystem entries" in setup
+    assert "replacing any entry with the same name" in setup
 
 
 @pytest.mark.parametrize(

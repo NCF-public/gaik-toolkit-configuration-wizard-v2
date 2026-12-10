@@ -3,6 +3,7 @@
 import { EmptyStateCard, LoadingCard } from "@/components/demo/result-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { RunButton } from "@/components/demo/run-button";
 import {
   Card,
   CardContent,
@@ -43,6 +44,7 @@ import {
   useJudgeSubmit,
   type Usage,
 } from "./judge-shared";
+import { UploadReminder } from "@/components/upload-reminder";
 
 const DEMO_PROVIDER = "openai";
 
@@ -69,7 +71,7 @@ export function ValidatePdfTab() {
   const [onlyFlagged, setOnlyFlagged] = useState(false);
   const [copied, setCopied] = useState(false);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
-  const { isLoading, result, setResult, run } =
+  const { isLoading, result, setResult, run, stop } =
     useJudgeSubmit<ValidationResult>();
 
   const judgedFile = judged?.file ?? null;
@@ -207,7 +209,7 @@ export function ValidatePdfTab() {
         </div>
       </section>
 
-      <div className="grid items-start gap-6 md:gap-8 lg:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle>1. The PDF and the extraction</CardTitle>
@@ -252,6 +254,7 @@ export function ValidatePdfTab() {
                 className="sr-only"
               />
             </label>
+            <UploadReminder />
 
             <div className="space-y-2">
               <Label htmlFor="validate-extracted">Extracted data (JSON)</Label>
@@ -308,24 +311,16 @@ export function ValidatePdfTab() {
               </Select>
             </div>
 
-            <Button
-              onClick={handleSubmit}
+            <RunButton
+              running={isLoading}
+              onRun={handleSubmit}
+              onStop={stop}
+              icon={Gavel}
               disabled={isLoading || !file}
               className="w-full"
-              size="lg"
             >
-              {isLoading ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Validating…
-                </>
-              ) : (
-                <>
-                  <Gavel className="mr-2 h-4 w-4" />
-                  Validate against the PDF
-                </>
-              )}
-            </Button>
+              Validate against the PDF
+            </RunButton>
           </CardContent>
         </Card>
 

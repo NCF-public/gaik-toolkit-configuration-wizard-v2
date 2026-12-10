@@ -4,6 +4,7 @@ import { CodeBlock } from "@/components/code-block";
 import { DemoPageHeader } from "@/components/demo/demo-page-header";
 import { PageTransition } from "@/components/demo/page-transition";
 import { EmptyStateCard, LoadingCard } from "@/components/demo/result-card";
+import { RunButton } from "@/components/demo/run-button";
 import { SectionGuide, type GuideStep } from "@/components/demo/section-guide";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch, RateLimitError } from "@/lib/api-client";
+import { modelLabel } from "@/lib/model-labels";
 import { useModelSettings } from "@/lib/model-settings-store";
 import { cn } from "@/lib/utils";
 import {
@@ -25,7 +27,6 @@ import {
   Download,
   Eye,
   FileCode2,
-  Loader2,
   PenLine,
   Sparkles,
   Table2,
@@ -252,7 +253,8 @@ export default function SchemaGeneratorPage() {
     }
 
     abortControllerRef.current?.abort();
-    abortControllerRef.current = new AbortController();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setIsLoading(true);
     const before = result?.fields ?? null;
 
@@ -261,7 +263,7 @@ export default function SchemaGeneratorPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ user_requirements: effectiveTask }),
-        signal: abortControllerRef.current.signal,
+        signal: controller.signal,
       });
       if (!response.ok) {
         const error = await response.json().catch(() => null);
@@ -279,14 +281,25 @@ export default function SchemaGeneratorPage() {
       });
       toast.success("Schema generated");
     } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") return;
+      if (
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      )
+        return;
       if (error instanceof RateLimitError) return;
       toast.error(
         error instanceof Error ? error.message : "Failed to generate schema",
       );
     } finally {
-      setIsLoading(false);
+      // A run that a newer one replaced leaves the newer one's state alone.
+      if (abortControllerRef.current === controller) setIsLoading(false);
     }
+  }
+
+  /** Cancels the run in the browser; the page is ready again with its task. */
+  function stopRun(): void {
+    abortControllerRef.current?.abort();
+    setIsLoading(false);
   }
 
   const fields = result?.fields ?? [];
@@ -374,7 +387,7 @@ export default function SchemaGeneratorPage() {
           </div>
         </section>
 
-        <div className="grid gap-6 md:gap-8 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        <div className="grid grid-cols-1 gap-6 md:gap-8 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
           <Card className="self-start">
             <CardHeader>
               <CardTitle>The extraction task</CardTitle>
@@ -425,24 +438,17 @@ export default function SchemaGeneratorPage() {
                 </TabsContent>
               </Tabs>
 
-              <Button
-                onClick={generateSchema}
-                disabled={isLoading || !effectiveTask}
+              <RunButton
+                running={isLoading}
+                onRun={generateSchema}
+                onStop={stopRun}
+                icon={Sparkles}
+                disabled={!effectiveTask}
                 className="w-full"
                 size="lg"
               >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Generating schema…
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="mr-2 h-4 w-4" />
-                    {result ? "Generate again" : "Generate schema"}
-                  </>
-                )}
-              </Button>
+                {result ? "Generate again" : "Generate schema"}
+              </RunButton>
               {ownModel && (
                 <p className="text-muted-foreground text-center text-xs">
                   Model: your own ({ownModel.model})
@@ -472,9 +478,9 @@ export default function SchemaGeneratorPage() {
                 <Card>
                   <CardHeader>
                     <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                      <div>
+                      <div className="min-w-0">
                         <CardTitle>Generated schema</CardTitle>
-                        <CardDescription className="mt-1 font-mono">
+                        <CardDescription className="mt-1 font-mono break-all">
                           {result.schema_name}
                         </CardDescription>
                       </div>
@@ -493,7 +499,7 @@ export default function SchemaGeneratorPage() {
                         {result.field_count} field
                         {result.field_count === 1 ? "" : "s"}
                       </Badge>
-                      <Badge variant="outline">{result.model}</Badge>
+                      <Badge variant="outline">{modelLabel(result.model)}</Badge>
                       <Badge variant="outline">
                         {result.duration_s.toFixed(2)} s
                       </Badge>

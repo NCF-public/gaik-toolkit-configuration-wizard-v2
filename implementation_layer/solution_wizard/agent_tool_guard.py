@@ -7,12 +7,19 @@ tool call before it runs. A hook runs before the CLI's own approval, so it
 also sees the calls the CLI would approve by itself (``ls``, reading a file):
 
 * files are written only in the output folder, and read only there and in the
-  wizard's own files (SKILL.md, references, templates, scripts);
+  wizard's own files (SKILL.md, references, templates, scripts); nothing is
+  written in a folder there that programs load settings, hooks or code from (a
+  hidden folder such as ``.git``, ``.vscode``, ``.claude`` or a ``.venv``, a
+  package folder, a Python environment, or a folder such a name links to) or
+  as a ``.git`` file, none of which the wizard writes;
 * ``.env`` files are not read or written, wherever they are: they hold keys
   (``.env.example`` is a template and may be);
-* Bash runs only the wizard's scripts, one plain command at a time, with the
-  options ``scripts/agent_scripts.json`` lists: no shell operators,
-  redirection or variables, so nothing else can be chained on;
+* Bash runs only the wizard's scripts (``scripts/`` and the AI Act screening's
+  ``ai_act_screening/scripts/``), one plain command at a time, with the
+  options ``scripts/agent_scripts.json`` lists (or ``--help`` alone): no shell
+  operators, redirection or variables, so nothing else can be chained on; a
+  script does not run while a folder it writes into holds a link it would follow,
+  nor when the table does not say which folders it writes into;
 * every other tool (web fetch and search, subagents, notebooks, MCP tools) is
   refused.
 
@@ -31,9 +38,10 @@ import os
 import re
 import shlex
 import site
+import stat
 import sys
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -61,7 +69,9 @@ _ONE_LINERS = (
 #: backslash) and nothing chained on after the closing quote.
 _ONE_LINER_COMMAND = re.compile(r'^python3? -c "([^"\\$`]*)"$')
 #: A line continuation, as in SKILL.md's multi-line generate_schema.py command.
-_CONTINUATION = re.compile(r"\\\r?\n")
+#: Backslash-newline only: bash reads backslash-CR as an escaped CR and the LF
+#: after it as the end of the command.
+_CONTINUATION = re.compile(r"\\\n")
 _SHELL_SYNTAX = re.compile(r"[;&|`$<>(){}\\\n\r*?\[\]~!#]")
 #: A Git Bash path on Windows: /c/Users/... is C:/Users/...
 _GIT_BASH_DRIVE = re.compile(r"^/([A-Za-z])(/|$)")
@@ -71,6 +81,7 @@ PROVIDER_HOSTS = (
     ".services.ai.azure.com",
     ".cognitiveservices.azure.com",
     "api.openai.com",
+    "eu.api.openai.com",
     "api.anthropic.com",
     "aitta-api.csc.fi",
     "generativelanguage.googleapis.com",
@@ -88,6 +99,49 @@ def load_left_out(table: Path = SCRIPTS_TABLE) -> dict[str, str]:
     """Scripts the agent may not run at all, with the reason the refusal gives."""
     left_out = json.loads(table.read_text(encoding="utf-8"))["left_out"]
     return {name: reason for name, reason in left_out.items() if " " not in name}
+
+
+def load_writes(table: Path = SCRIPTS_TABLE) -> dict[str, list[str]]:
+    """The folders each script writes into, relative to the folder it writes in.
+
+    A table without ``writes`` is refused rather than read as "writes nothing",
+    which would let every script run without the link check; a script the table
+    lists without an entry there is not run (see ``ToolGuard._check_bash``).
+    """
+    data = json.loads(table.read_text(encoding="utf-8"))
+    writes = data.get("writes")
+    if not isinstance(writes, dict):
+        raise ValueError(
+            f"{table.name} has no 'writes' table: list the folders each script writes "
+            "into ([] for one that writes nothing)"
+        )
+    for script, folders in writes.items():
+        if not isinstance(folders, list) or not all(isinstance(f, str) for f in folders):
+            raise ValueError(f"{table.name}: 'writes' for {script} must be a list of folders")
+    return writes
+
+
+#: Where a listed script is, relative to the wizard, when the table names no folder.
+_SCRIPTS_FOLDER = "scripts"
+
+
+def load_folders(table: Path = SCRIPTS_TABLE) -> dict[str, str]:
+    """The folder, relative to the wizard, of each listed script not in ``scripts/``."""
+    data = json.loads(table.read_text(encoding="utf-8"))
+    folders = data.get("folders", {})
+    if not isinstance(folders, dict):
+        raise ValueError(f"{table.name}: 'folders' must map a script to its folder")
+    for script, folder in folders.items():
+        if (
+            not isinstance(folder, str)
+            or not folder
+            or os.path.isabs(folder)
+            or ".." in PurePath(folder).parts
+        ):
+            raise ValueError(
+                f"{table.name}: the folder of {script} must be a folder inside the wizard"
+            )
+    return folders
 
 
 def endpoint_ok(value: str) -> bool:
@@ -180,16 +234,30 @@ def _real(path: str, cwd: Path) -> Path:
     return Path(os.path.realpath(target))
 
 
-def _inside(path: str, roots: list[Path], cwd: Path) -> bool:
-    """Whether ``path`` opens inside one of ``roots``, compared as written.
+def _folded_under(path: PurePath, root: PurePath, fold: Callable[[str], str]) -> bool:
+    """Whether ``path`` is ``root`` or inside it, each name folded with ``fold``."""
+    parts, root_parts = path.parts, root.parts
+    return len(parts) >= len(root_parts) and all(
+        fold(part) == fold(root_part) for part, root_part in zip(parts, root_parts)
+    )
 
-    An allow check: a path written in another case is judged outside, so on a
-    case-sensitive filesystem it cannot reach a folder next to the root.
+
+def _inside(path: str, roots: list[Path], cwd: Path) -> bool:
+    """Whether ``path`` opens inside one of ``roots``.
+
+    An allow check. Names are compared as written, except under a root whose
+    filesystem opens a name in either case (macOS and Windows by default): there
+    ``realpath`` keeps the case a path was typed in, so the output folder typed in
+    one case and a path Glob returns in the disk's case name the same folder, and
+    they are compared in lower case. On a case-sensitive filesystem a path written
+    in another case is judged outside, so it cannot reach a folder next to the root.
     """
     if _expands(path):
         return False
     real = _real(path, cwd)
-    return any(real == root or root in real.parents for root in roots)
+    if any(real == root or root in real.parents for root in roots):
+        return True
+    return any(_ignores_case(root) and _folded_under(real, root, str.lower) for root in roots)
 
 
 def _ignores_case(folder: Path) -> bool:
@@ -218,12 +286,49 @@ def under_any(path: Path, roots: list[Path]) -> bool:
     for root in roots:
         if path == root or root in path.parents:
             return True
-        if _ignores_case(root):
-            key, root_key = str(path).casefold(), str(root).casefold()
-            sep = os.sep.casefold()
-            if key == root_key or key.startswith(root_key.rstrip(sep) + sep):
-                return True
+        if _ignores_case(root) and _folded_under(path, root, str.casefold):
+            return True
     return False
+
+
+#: Folders Python and Node load installed packages from, wherever they are.
+PACKAGE_FOLDERS = frozenset({"site-packages", "dist-packages", "node_modules"})
+
+
+def is_environment(folder: Path) -> bool:
+    """A Python environment (a venv or a conda environment)."""
+    return (folder / "pyvenv.cfg").is_file() or (folder / "conda-meta").is_dir()
+
+
+def _reserved_name(name: str) -> bool:
+    return name.startswith(".") or name.casefold() in PACKAGE_FOLDERS
+
+
+def reserved_part(path: Path, root: Path, *, is_folder: bool) -> str | None:
+    """The first folder in ``path`` below ``root`` that programs load settings,
+    hooks or code from: a hidden folder (``.git``, ``.vscode``, ``.claude``, a
+    ``.venv``), a package folder or a Python environment; or a file named
+    ``.git``, which points git to the folder it loads its settings and hooks
+    from. ``path`` is inside ``root``; with ``is_folder`` its last name is a
+    folder too."""
+    parts = path.parts[len(root.parts) :]
+    folder = root
+    for part in parts if is_folder else parts[:-1]:
+        folder = folder / part
+        if _reserved_name(part) or is_environment(folder):
+            return part
+    if not is_folder and parts and parts[-1].casefold() == ".git":
+        return parts[-1]
+    return None
+
+
+def _reserved_reason(part: str) -> str:
+    return (
+        f"Nothing is written in {part}: programs load settings, hooks or code from hidden "
+        "folders (.git, .vscode, .claude, .venv), package folders (site-packages, "
+        "node_modules) and Python environments, and the wizard writes in none of them. "
+        "Write in the output folder's own folders (poc/, docs/, schemas/)."
+    )
 
 
 def python_code_dirs() -> list[Path]:
@@ -265,22 +370,77 @@ def odd_path_form(path: str) -> bool:
     return any(p[-1] in ". " for p in parts)
 
 
+#: A junction's reparse tag. ``stat`` names it only on Windows, where junctions exist.
+_MOUNT_POINT_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
 def _is_link(path: str) -> bool:
+    """A symlink, or a Windows junction, which any user can make without the
+    symlink right. ``os.path.isjunction`` is Python 3.12+; on 3.11 the junction
+    shows only as the mount-point reparse tag of its ``lstat``."""
+    if os.path.islink(path):
+        return True
     isjunction = getattr(os.path, "isjunction", None)
-    return os.path.islink(path) or bool(isjunction and isjunction(path))
+    if isjunction is not None:
+        return isjunction(path)
+    if sys.platform != "win32":
+        return False
+    try:
+        tag = getattr(os.lstat(path), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return tag == _MOUNT_POINT_TAG
 
 
-def has_link(folder: Path) -> bool:
-    """Whether ``folder`` holds a link or a junction (True when it is too large
-    to tell). A script that writes into the folder would follow it elsewhere."""
-    seen = 0
-    for root, dirs, files in os.walk(folder):
-        seen += len(dirs) + len(files)
-        if seen > _MAX_SEARCHED_ENTRIES:
-            return True
-        if any(_is_link(os.path.join(root, name)) for name in [*dirs, *files]):
-            return True
-    return False
+def find_link(folders: list[Path]) -> Path | None:
+    """The first link or junction a script writing in ``folders`` would follow.
+
+    That is one of the folders, or an entry directly in one: a file the script
+    writes, or a folder it writes under (which is then in ``folders`` itself).
+    Nothing else is looked at, so a virtual environment the user made in the
+    output folder (its ``bin/python`` is a link) does not stop the scripts.
+    """
+    for folder in folders:
+        if _is_link(str(folder)):
+            return folder
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if _is_link(entry.path):
+                        return Path(entry.path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # not made yet, or a file the script will refuse
+    return None
+
+
+def _normalise(command: str) -> str:
+    """The command with its line continuations joined as the shell joins them.
+
+    A backslash-newline after a space and outside quotes only separates two
+    words, so it becomes a space. Inside quotes or inside a word the shell keeps
+    it or glues the two parts together, which a plain replacement would read as
+    a different word than the one the shell runs, so it is left in place and the
+    backslash then refuses the command.
+    """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'":
+            joined = _CONTINUATION.match(command, i)
+            if joined and not quote and (not out or out[-1] in (" ", "\t")):
+                out.append(" ")
+                i = joined.end()
+                continue
+            out.append(command[i : i + 2])  # the backslash and what it escapes
+            i += 2
+            continue
+        if char in "'\"":
+            quote = char if not quote else ("" if quote == char else quote)
+        out.append(char)
+        i += 1
+    return "".join(out).strip()
 
 
 class ToolGuard:
@@ -296,6 +456,8 @@ class ToolGuard:
         left_out: dict[str, str] | None = None,
         extra_tools: frozenset[str] = frozenset(),
         protected: list[Path] | None = None,
+        writes: dict[str, list[str]] | None = None,
+        folders: dict[str, str] | None = None,
     ) -> None:
         self.cwd = Path(os.path.realpath(wizard_dir))
         self.output = Path(os.path.realpath(output_dir))
@@ -310,6 +472,10 @@ class ToolGuard:
         self.blueprint_check = blueprint_check
         self.scripts = scripts if scripts is not None else load_scripts()
         self.left_out = left_out if left_out is not None else load_left_out()
+        #: The folders each script writes into, checked for links before it runs.
+        self.writes = writes if writes is not None else load_writes()
+        #: The folder of each script not in scripts/; a script runs only from its own.
+        self.folders = folders if folders is not None else load_folders()
         #: The caller's own tools (v2's in-process gate tools), which check
         #: their own input.
         self.extra_tools = extra_tools
@@ -330,6 +496,46 @@ class ToolGuard:
             return True
         return not _expands(path) and is_env_file(str(_real(path, self.cwd)))
 
+    def _reserved(self, path: str, *, is_folder: bool) -> str | None:
+        """``reserved_part`` of a writable ``path`` below the output folder.
+
+        A link keeps the name it is loaded under apart from the folder it opens,
+        so ``path`` is judged three ways: by the file it opens; by its names as
+        written, below the first folder on the way that opens in the output
+        folder (a link named ``.vscode`` to an ordinary folder loads as
+        ``.vscode``); and by the links with such a name in the folders on the way,
+        whose target must not hold it (an ordinary folder that ``.vscode`` links to).
+        """
+        real = _real(path, self.cwd)
+        reserved = reserved_part(real, self.output, is_folder=is_folder)
+        if reserved:
+            return reserved
+        native = _native(path)
+        written = Path(os.path.abspath(native if os.path.isabs(native) else self.cwd / native))
+        for i in range(1, len(written.parts) + 1):
+            prefix = Path(*written.parts[:i])
+            if _inside(str(prefix), [self.output], self.cwd):
+                reserved = reserved_part(written, prefix, is_folder=is_folder)
+                if reserved:
+                    return reserved
+                break
+        folders = [self.output]
+        below = real.parts[len(self.output.parts) :]
+        for part in below if is_folder else below[:-1]:
+            folders.append(folders[-1] / part)
+        for folder in folders:
+            try:
+                with os.scandir(folder) as entries:
+                    links = [e.path for e in entries if _reserved_name(e.name) and _is_link(e.path)]
+            except OSError:
+                continue
+            for link in links:
+                # A folder link only: a linked file such as .env.example loads no folder.
+                target = Path(os.path.realpath(link))
+                if target.is_dir() and under_any(real, [target]):
+                    return Path(link).name
+        return None
+
     def _writable(self, path: str) -> bool:
         """In the output folder, and not in a protected folder even when the
         output folder holds one."""
@@ -347,7 +553,8 @@ class ToolGuard:
                 return "The wizard does not write .env files; write .env.example instead."
             if not path or not self._writable(path):
                 return f"Files can be written only in the output folder {self.output.as_posix()}."
-            return None
+            reserved = self._reserved(path, is_folder=False)
+            return _reserved_reason(reserved) if reserved else None
         if tool in _READ_TOOLS:
             paths = [tool_input.get(_READ_TOOLS[tool]) or str(self.cwd)]
             pattern = tool_input.get("pattern")
@@ -390,7 +597,7 @@ class ToolGuard:
             f"{self.output.as_posix()}/use_case.blueprint.json` (forward slashes, no quotes "
             "needed). Use the Read, Write, Edit, Glob and Grep tools for files."
         )
-        command = _CONTINUATION.sub(" ", command).strip()
+        command = _normalise(command)
         whole = _ONE_LINER_COMMAND.match(command)
         if whole:
             return self._check_one_liner(whole.group(1), allowed)
@@ -406,12 +613,17 @@ class ToolGuard:
         name = Path(script).name
         if name in self.left_out and name not in self.scripts:
             return f"{name} is not run by the agent here: {self.left_out[name]}."
-        options = self.scripts.get(Path(script).name)
-        if options is None or not _inside(script, [self.cwd / "scripts"], self.cwd):
+        options = self.scripts.get(name)
+        if options is None:
             return allowed
+        folder = self.folders.get(name, _SCRIPTS_FOLDER)
+        if not _inside(script, [self.cwd / folder], self.cwd):
+            return f"{name} is run as `python {folder}/{name}`. " + allowed
+        if argv[2:] == ["--help"]:
+            return None  # argparse lists the options and exits before the script runs
         given = self._options(argv[2:], options)
         if isinstance(given, str):
-            return f"{given} {Path(script).name} takes {', '.join(options)}. " + allowed
+            return f"{given} {name} takes {', '.join(options)}. " + allowed
         for option, value in given.items():
             kind = options[option]
             if kind == _PATH and (self._env_file(value) or not self._writable(value)):
@@ -421,14 +633,68 @@ class ToolGuard:
                     f"{option} must be a provider's own https endpoint; leave it out to use "
                     "the endpoint configured in the environment. " + allowed
                 )
-        if any(options[o] == _PATH for o in given) and has_link(self.output):
+        if name not in self.writes:
+            # Without an entry the guard cannot tell where the script writes, so it
+            # cannot check those folders for links: not run rather than unchecked.
             return (
-                "The output folder holds a link or junction, and a script writing there "
-                "would follow it. Remove the link first. " + allowed
+                f"{name} has no entry under 'writes' in scripts/agent_scripts.json, so the "
+                "wizard cannot check the folders it writes into; it is not run."
             )
-        if Path(script).name in _SCAFFOLDING_SCRIPTS:
+        written, source = self._written_folders(name, given)
+        # Where the script writes, by the folders it opens and by the option's
+        # names as written; a path it only reads is not judged here.
+        reserved = self._reserved(source[0], is_folder=source[1]) if written and source else None
+        for folder in written:
+            reserved = reserved or self._reserved(str(folder), is_folder=True)
+        if reserved:
+            return _reserved_reason(reserved) + " " + allowed
+        link = find_link(written)
+        if link is not None:
+            return (
+                f"{link.as_posix()} is a link or junction where {name} writes, and the "
+                "script would follow it. Remove that link first. " + allowed
+            )
+        if name in _SCAFFOLDING_SCRIPTS:
             return self._check_blueprint(given)
         return None
+
+    def _written_folders(
+        self, script: str, given: dict[str, str]
+    ) -> tuple[list[Path], tuple[str, bool] | None]:
+        """The folders ``script`` writes into with these options (``writes`` in
+        agent_scripts.json): under its --output-dir, or without one where it
+        writes instead, the --blueprint's folder or, for the scaffolder, the
+        blueprint's package.output_dir; for the AI Act screening scripts, the --pack.
+
+        Also the path, as written, that the folders are taken from, and whether
+        it names that folder (rather than a file in it)."""
+        if "--output-dir" in given:
+            source = (given["--output-dir"], True)
+        elif "--blueprint" in given:
+            source = (given["--blueprint"], False)
+            if script in _SCAFFOLDING_SCRIPTS:
+                package = (self._read_blueprint(given["--blueprint"]) or {}).get("package")
+                output_dir = package.get("output_dir") if isinstance(package, dict) else None
+                # One outside the output folder is refused by _check_blueprint.
+                if isinstance(output_dir, str) and output_dir and self._writable(output_dir):
+                    source = (output_dir, True)
+        elif "--pack" in given:
+            source = (given["--pack"], True)
+        else:
+            return [], None  # the script stops without them
+        path, is_folder = source
+        base = _real(path, self.cwd) if is_folder else _real(path, self.cwd).parent
+        return [base if sub == "." else base / sub for sub in self.writes[script]], source
+
+    def _read_blueprint(self, path: str) -> dict[str, Any] | None:
+        """The blueprint at ``path`` as JSON, or None when it cannot be read."""
+        path = _native(path)
+        target = Path(path) if os.path.isabs(path) else self.cwd / path
+        try:
+            blueprint = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return blueprint if isinstance(blueprint, dict) else None
 
     @staticmethod
     def _options(args: list[str], options: dict[str, str]) -> dict[str, str] | str:
@@ -474,14 +740,9 @@ class ToolGuard:
         path = given.get("--blueprint")
         if path is None:
             return None  # the script refuses to run without one
-        path = _native(path)
-        target = Path(path) if os.path.isabs(path) else self.cwd / path
-        try:
-            blueprint = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        blueprint = self._read_blueprint(path)
+        if blueprint is None:
             return None  # the script reports an unreadable blueprint itself
-        if not isinstance(blueprint, dict):
-            return None
         if "--output-dir" not in given:
             # Without --output-dir the scaffolder writes where the blueprint says.
             package = blueprint.get("package")

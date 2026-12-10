@@ -12,6 +12,7 @@ resources:
 images:
   - {name: gaik-aiops/collection-sink, newName: gaik-aiops/collection-sink, newTag: local}
   - {name: gaik-aiops/mlflow, newName: gaik-aiops/mlflow, newTag: local}
+  - {name: gaik-aiops/session-scores, newName: gaik-aiops/session-scores, newTag: local}
 
 secretGenerator:
   - name: aiops-db
@@ -23,6 +24,10 @@ secretGenerator:
       - mlflow-password=mlflow-local-only
   - name: aiops-pseudonym
     literals: [key=local-dev-key]
+  - name: aiops-otlp-wizard-api
+    literals: [token=wizard-api-local-only]
+  - name: aiops-otlp-toolkit
+    literals: [token=toolkit-local-only]
   - name: aiops-grafana
     literals: [admin-password=admin-local-only]
 

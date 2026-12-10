@@ -152,6 +152,8 @@ def _record(monkeypatch, session, run_id: str) -> None:
 
     monkeypatch.setattr(wizard_api.db, "SessionLocal", lambda: _Rows(session))
     monkeypatch.setattr(session_service, "get_session", lambda db, session_id: session)
+    # The row is locked before the checks; without a database there is nothing to lock.
+    monkeypatch.setattr(session_service, "lock_fresh", lambda db, row: row)
     monkeypatch.setattr(session_service, "update_session", update)
     sessions_router._record_successful_run(session.id, run_id)
 
@@ -276,7 +278,7 @@ class _Starts:
     def __init__(self, *args, **kwargs):
         pass
 
-    def create_run(self, session_id, user_id=None):
+    def create_run(self, session_id, user_id=None, **_monitoring):
         run_id = f"run-{len(self.runs) + 1}"
         self.runs.append(run_id)
         return run_id

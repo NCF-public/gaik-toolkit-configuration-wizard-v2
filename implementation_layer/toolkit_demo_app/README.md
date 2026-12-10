@@ -65,7 +65,9 @@ text layer. It roughly triples the output tokens of an extraction.
 `/solution-wizard` is open to every visitor and offers two wizards.
 
 - **Wizard V2** runs as its own service, where each session's agent and PoC runs are
-  kept apart from other services. The page links to `WIZARD_V2_URL` when that is set;
+  kept apart from other services. It signs in with the demo's own accounts: an approved
+  account opens it with the same e-mail and password (on Rahti https://wizard-v2-web-gaik.2.rahtiapp.fi,
+  `WIZARD_SUPABASE_ACCESS=access_requests`). The page links to `WIZARD_V2_URL` when that is set;
   the server reads it at run time, so a deployment sets it with `oc set env` and needs
   no rebuild.
 - **The first wizard** runs in the browser at `/solution-wizard/first`, and on anyone's
@@ -79,7 +81,24 @@ text layer. It roughly triples the output tokens of an extraction.
     and another user's session answers 404.
   - At most `WIZARD_MAX_SESSIONS` (3) sessions run at once, one per user, each with at
     most `WIZARD_MAX_MESSAGES` (60) messages. A session idle for 30 minutes is ended.
-  - Attachments (5 per message, 10 MB each) are checked for type, size and content
+  - A user sends at most `WIZARD_MESSAGES_PER_DAY` (40, set on the frontend) messages a
+    day (UTC), whatever the number of sessions; `proxy.ts` counts them in Upstash Redis
+    (`lib/wizard-limit.ts`).
+  - `WIZARD_AGENT_MAX_BUDGET_USD`, off unless set, stops a session's agent when the CLI's
+    estimated cost reaches it; the session then takes no more messages, and its files
+    stay to download.
+  - The admin account (`DEMO_USER_NAME`) has no cost limit and no daily limit.
+  - **Use your own key** starts a session on the user's own Anthropic API key. The API
+    checks the key with Anthropic (one model listing, no tokens), the agent then calls
+    Anthropic with it instead of Foundry, and the session has no cost, message or daily
+    limit, and its cost is not counted in `/admin`. The page keeps the key in memory and
+    sends it in `x-gaik-wizard-anthropic-key` with the session's requests; the API takes
+    a message on a key only for a session on the same key. The grant, the session cap
+    and the tool guard still hold.
+  - `/admin` shows each granted user's sessions, messages and estimated cost, and the
+    cost of all users, and resets a user's messages of the day. The cost is the CLI's
+    estimate; a session's last reply, cut off midway, may be missing from it.
+  - Attachments (8 per message, 10 MB each) are checked for type, size and content
     before a parser or a model reads them, and reach the agent marked as data.
   - A session's workspace and download archives are removed when it ends or goes idle.
     Sessions are not recorded: the Langfuse diagnostics were not brought back.
@@ -109,11 +128,20 @@ and commit the result; a unit test fails while the generated files are stale.
 The **model menu** in the nav shows which model runs the current demo. Signed-in users
 can switch among the server's own models without a key. `GET /api/model-settings/server`
 lists them, and the API checks the `x-gaik-server-model` header against that list.
-By default these are GPT-6 Sol (the server default, set with `DEMO_LLM_MODEL`), GPT-6 Luna,
-Claude Haiku 5.5, Claude Sonnet 5.5 and Gemini 3.8 Flash for everyone, and GPT-6.2 Sol, GPT-6.1 Sol,
-GPT-6 Astra, Claude Opus 5.5 and Gemini 4 Argon for the GAIK team only: the admin, the `DEMO_USER_NAME`
-account, `haaga-helia.fi` addresses and anyone in `MODEL_STAFF_EMAILS`. The proxy
-decides this from the session and tells the API in `x-gaik-model-tier`; a browser cannot
+Everyone signed in may run the open models: GPT-6 Luna, Claude Haiku 5.5 and the CSC Aitta
+models (Gemma 4 31B, gpt-oss 120B), which CSC hosts at no cost. Every other model (GPT-6 Sol,
+GPT-6.2 Sol, GPT-6.2 Astra, Claude Sonnet 5.5 and Opus 5.5, the Gemini models) is
+for the GAIK team only: the admin, and among approved accounts the `DEMO_USER_NAME`
+account, `haaga-helia.fi` addresses and anyone in `MODEL_STAFF_EMAILS`. Sign-up does not
+confirm the address, so an account waiting for approval gets the open models whatever its
+address. `DEMO_OPEN_MODELS` (comma-separated, default
+`gpt-6-luna,claude-haiku-5-5`) replaces the GPT, Claude and Gemini models in the open list;
+set it on both deployments, since the Next.js demos read it too. The server default
+(`DEMO_LLM_MODEL`, GPT-6 Sol on Rahti) runs for the team; outside the team a request with
+no choice runs on the first open model on the same provider (GPT-6 Luna), and so do the
+Helpdesk Chatbot and AI Act screening, which run their model in Next.js
+(`HELPDESK_CHAT_DEPLOYMENT`, `AI_ACT_SCREENING_DEPLOYMENT`). The proxy
+decides the tier from the session and tells the API in `x-gaik-model-tier`; a browser cannot
 set it. A provider without credentials on the server is left out, and
 `DEMO_SERVER_MODELS=provider:model[:staff],…` replaces the list. With Claude or Gemini
 picked, the audio demos still transcribe on the server (local Whisper, else
@@ -129,23 +157,31 @@ while it runs on its own model choice.
 
 A route that takes a model name in the request runs only the models it offers, and a
 team-only model only for the team, decided from the session as above. Which models are
-team-only follows the list above (a `DEMO_SERVER_MODELS` entry decides for the model it
-names), whatever credentials the server has. The LLM Judge and the Vision Extractor
+team-only follows the open list above (a `DEMO_SERVER_MODELS` entry decides for the model it
+names), whatever credentials the server has; speech-to-text models are not limited. The LLM Judge and the Vision Extractor
 offer the Vision Extractor's model list; the Report Writer, Report Writer v2, Source
 Normalizer, Knowledge Curator and Knowledge Synthesis offer the server's model, the
 listed models on the same provider and `DEMO_EXTRA_CHAT_MODELS` (default
-`gpt-6-luna,gpt-5.5-deployment`, the Report Writer page's defaults), and for
-transcription `DEMO_TRANSCRIPTION_MODELS` (default
-`gpt-4o-transcribe,gpt-4o-mini-transcribe,whisper-1,whisper`).
-Another name is refused with a 422, which lists the names that work, before any model call.
+`gpt-6-luna`, the Report Writer page's writer default), and for
+transcription the names gaik's Transcriber runs (its `ALLOWED_TRANSCRIPTION_MODELS` less
+`whisper_local` and the `whisper` alias of `whisper-1`; today `gpt-4o-transcribe` and
+`whisper-1`), all of them or those that `DEMO_TRANSCRIPTION_MODELS` lists, and the server's
+own transcription model if it is one of them.
+Another name is refused with a 422, which lists the names that work, before any model call;
+a transcription model the Transcriber does not run on a user's own key too.
 
-Gemini on Vertex AI: leave `GOOGLE_CLOUD_LOCATION` unset. gaik 0.10.0 and later then ask
-the EU multi-region first and uses the global endpoint for a model the EU does not
-serve, or for ten minutes after the EU failed to answer; each switch is a warning in
-the API log. A location you set is used as given, with no fallback: on 2026-11-16 the
-demo ran with `GOOGLE_CLOUD_LOCATION=eu` on gaik 0.9.1 and Gemini 4 Argon timed out on
-every request, so it went back to `global`. The Vision Extractor's own Gemini calls
+Gemini on Vertex AI: the demo names the location for gaik, `GOOGLE_CLOUD_LOCATION` or by
+default the EU multi-region `eu`, so requests stay there. A model the location does not
+serve, or a location that does not answer, is an error unless
+`GOOGLE_CLOUD_LOCATION_FALLBACK` names a fallback (for example `global`, which is not tied
+to a region); each switch to it is a warning in the API log. On 2026-11-16 Gemini 4
+Argon timed out on every request in `eu` (gaik 0.9.1): if a model is needed that the EU
+does not serve, set `GOOGLE_CLOUD_LOCATION_FALLBACK=global` and accept that its requests
+leave the EU. The Vision Extractor's own Gemini calls
 take a fixed `GOOGLE_GENERATE_CONTENT_URL` (see `.env.example`) and have no fallback.
+The LLM judge's own Gemini calls read `GOOGLE_VERTEXAI_LOCATION` instead of the setting
+above: unset, gaik asks the EU first and falls back to the global endpoint, so the
+deployment sets `GOOGLE_VERTEXAI_LOCATION=eu` and the judge's requests stay in the EU.
 The deployed demo calls GPT and Claude through an Azure resource in Sweden.
 
 `DEMO_SERVER_MODELS_NOTE` is one sentence the menu shows under the server models,
@@ -190,9 +226,14 @@ OpenAI and Aitta endpoints are fixed. Azure accepts public HTTPS resource hosts 
 
 Server defaults accept `DEMO_LLM_PROVIDER` and `DEMO_LLM_MODEL`; otherwise the toolkit's
 provider environment model is preserved. The library default for OpenAI/Azure is `gpt-6-luna`; the demo server runs `gpt-6-sol` through `DEMO_LLM_MODEL`.
-Azure model values are deployment names. `gpt-6-sol`, `gpt-6-astra`, and the `gpt-5.6`
-family can be selected where available. Vision Extractor's server-side menu can be set
-with comma-separated `DEMO_OPENAI_MODELS`, `DEMO_CLAUDE_MODELS`, and `DEMO_GOOGLE_MODELS`.
+Azure model values are deployment names, so the server's Azure resource needs a deployment
+named like each GPT model in the menu. Vision Extractor's server-side menu can be set
+with comma-separated `DEMO_OPENAI_MODELS`, `DEMO_CLAUDE_MODELS`, and `DEMO_GOOGLE_MODELS`
+(default `gemini-4-argon,gemini-4-carbon`, for the team only). Gemini runs in Vertex AI's `eu`
+multi-region only, which keeps the data in the EU; no single EU region serves these models, and
+Gemini 3.8 Flash is left out because `eu` refused nearly every call to it on 2026-12-02. With a CSC Aitta model picked, the Vision Extractor refuses to run: on 2026-11-19 Gemma 4
+31B took 5 to 15 minutes per receipt and Aitta refused a scanned page as too large
+(`docs/MODEL_REQUIREMENTS.md`).
 Aitta defaults to `google/gemma-4-31b-it`, which passed the integration's text, schema,
 extraction and vision checks. Cold starts can take several minutes.
 
@@ -258,11 +299,11 @@ tesseract, pandoc) still come from the Debian mirror at build time, and
 `Dockerfile.pnpm` is not pinned.
 
 - `Dockerfile` and `api/Dockerfile` name each base image by tag and digest
-  (`oven/bun:1.4.4@sha256:…`). Dependabot proposes new ones once a month. To
+  (`oven/bun:<tag>@sha256:…`). Dependabot proposes new ones once a month. To
   move one by hand, look up the digest of the new tag and replace both:
 
   ```bash
-  docker buildx imagetools inspect oven/bun:1.4.4 | grep -m1 Digest
+  docker buildx imagetools inspect oven/bun:<tag> | grep -m1 Digest
   ```
 
   Take the digest of the multi-platform index (the first `Digest:` line), not

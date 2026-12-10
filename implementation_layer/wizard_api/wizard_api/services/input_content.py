@@ -18,14 +18,19 @@ Nothing here writes to disk: a refused file never reaches the input directory.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import logging
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from wizard_api.services import pdf_content, poc_service
+from wizard_api.services import image_metadata, pdf_content, poc_service
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # The supported types
@@ -130,6 +135,8 @@ class UnsupportedInputError(poc_service.InputRejectedError):
 class InvalidInputError(poc_service.InputRejectedError):
     """The content is an accepted type but not a usable file of it (422)."""
 
+    reason = "unreadable"
+
 
 class UnsafeContentError(InvalidInputError):
     """A document that carries macros or actions a viewer would run (422, input_unsafe)."""
@@ -160,10 +167,9 @@ def _words(value: Any) -> list[Any]:
     return []
 
 
-def allowed_kinds(draft: dict[str, Any] | None) -> frozenset[str]:
-    """The kinds the session's input contract asks for, plus JSON (all, when it names none)."""
+def _wanted_kinds(draft: dict[str, Any] | None) -> set[str]:
     if not isinstance(draft, dict):
-        return ALL_KINDS
+        return set()
     wanted: set[str] = set()
     artifacts = draft.get("artifacts")
     if isinstance(artifacts, dict):
@@ -175,6 +181,23 @@ def allowed_kinds(draft: dict[str, Any] | None) -> frozenset[str]:
         for key in ("input_types", "input_formats"):
             for word in _words(tech.get(key)):
                 wanted |= _kinds_for_word(word)
+    return wanted
+
+
+def contract_kinds(draft: dict[str, Any] | None) -> frozenset[str]:
+    """The kinds the session's input contract explicitly asks for (all, when it names none).
+
+    Unlike ``allowed_kinds``, this does not silently add JSON to an audio or
+    document contract — used to check whether a PoC test file is compatible
+    with a new case (#253).
+    """
+    wanted = _wanted_kinds(draft)
+    return frozenset(wanted) if wanted else ALL_KINDS
+
+
+def allowed_kinds(draft: dict[str, Any] | None) -> frozenset[str]:
+    """The kinds the session's input contract asks for, plus JSON (all, when it names none)."""
+    wanted = _wanted_kinds(draft)
     if not wanted:
         return ALL_KINDS
     # JSON is how a package takes its settings next to the inputs the contract
@@ -345,6 +368,43 @@ def _check_text(data: bytes, kind: str) -> None:
             raise InvalidInputError("the JSON file is not valid JSON") from exc
 
 
+#: Input checks at a time; more wait for a free thread, so slow checks never
+#: hold the threads other routes use. The PDF check also stops at its own
+#: deadline (``pdf_content.CHECK_SECONDS``).
+CHECK_THREADS = 2
+_checks = ThreadPoolExecutor(max_workers=CHECK_THREADS, thread_name_prefix="input-check")
+
+
+async def check_in_pool(filename: str, data: bytes, allowed: frozenset[str] = ALL_KINDS) -> str:
+    """``check`` in the input checks' own threads."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_checks, check, filename, data, allowed)
+
+
+def without_image_metadata(kind: str, data: bytes) -> tuple[bytes, tuple[str, ...]]:
+    """An image of ``kind`` without the text its file carries besides the pixels
+    (EXIF with the GPS position, XMP, IPTC, PNG text, comments), and what was
+    removed; any other kind as it is. The agent, the PoC and its model then see
+    only the picture (``image_metadata``)."""
+    if kind not in IMAGE_KINDS:
+        return data, ()
+    try:
+        return image_metadata.strip_image_metadata(data, strict=True)
+    except Exception as exc:  # noqa: BLE001 - fail closed, see below
+        # Not stored with text no one can see: the user gets the file back.
+        # Broad on purpose: the walk parses untrusted bytes, and an error it
+        # raises on a file it was not written for (an IndexError, a struct.error)
+        # must refuse the file as a 422, never answer 500 or store it uncleaned.
+        # Such an error is a bug in the walk, so it is logged with its traceback,
+        # which holds no file content or name: the bytes are only in memory.
+        if not isinstance(exc, image_metadata.UnreadableImageError):
+            logger.error("The image cleaner failed on a %s image", kind, exc_info=True)
+        raise UnsafeContentError(
+            f"the {kind.upper()} image could not be read to remove the text its file "
+            "carries besides the picture. Save it again as PNG or JPEG and upload it."
+        ) from exc
+
+
 def check(filename: str, data: bytes, allowed: frozenset[str] = ALL_KINDS) -> str:
     """Return the file's kind, or raise if it is not one ``allowed`` accepts.
 
@@ -360,7 +420,7 @@ def check(filename: str, data: bytes, allowed: frozenset[str] = ALL_KINDS) -> st
     if kind is None or kind not in allowed:
         raise UnsupportedInputError(f"this file type is not accepted here; {accepted}")
     if not data:
-        raise poc_service.InputRejectedError("the file is empty")
+        raise poc_service.InputRejectedError("the file is empty", reason="empty")
 
     sniffed = _sniff_binary(data)
     # An archive is opened only where an office format is declared; any other

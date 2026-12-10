@@ -115,14 +115,28 @@ jobs:
         python-version: ${{ matrix.python-version }}
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
     - name: Install package
       run: uv pip install --system ".[all,dev,llm-all,wizard]"
 
     # The Word export tests (test_report_writer.py, test_report_synthesizer.py) skip without Pandoc.
+    # Pandoc comes from its own release on GitHub, pinned by checksum, not from apt: the runner's
+    # apt sources have failed this step (a 403 from packages.microsoft.com on Ubuntu 26.04, and a
+    # runner whose apt-get update found no Ubuntu package lists). The release is the one the
+    # generate-structured-reports skill installs (install_pandoc.py); test_pandoc_install_is_pinned.py
+    # fails when the two differ.
     - name: Install Pandoc
-      run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends pandoc
+      env:
+        PANDOC_VERSION: "3.10.2"
+        PANDOC_SHA256: 6c06b69b49ae95087573631a6fcafb233ab7ab51e5cfa73f7539d6c964a2640d
+      run: |
+        deb="$RUNNER_TEMP/pandoc.deb"
+        curl -fsSL --retry 4 --retry-all-errors -o "$deb" \
+          "https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-1-amd64.deb"
+        echo "${PANDOC_SHA256}  $deb" | sha256sum -c -
+        sudo dpkg -i "$deb"
+        pandoc --version | head -n 1
 
     - name: Smoke test basic import
       run: python -c "from gaik import __version__; print(f'gaik {__version__} OK')"
@@ -137,10 +151,15 @@ jobs:
     # model and assert on its output — those belong in the `llm-tests` job below,
     # because a change in the model or in the Azure deployment must not turn a
     # docs-only commit red.
+    # Solution Wizard v2's image pin check is left to solution-wizard-v2.yml: the images
+    # move to a gaik release only after it is on PyPI, so from the release commit until
+    # then the validated version is ahead of them (scripts/release_check.py does the same).
     - name: Run tests
       env:
         GAIK_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      run: pytest -m "not llm" --strict-markers
+      run: >-
+        pytest -m "not llm" --strict-markers
+        --deselect implementation_layer/unit_tests/test_deploy_instances.py::test_the_images_pin_the_gaik_version_the_guidance_is_validated_for
 
     # The Solution Wizard's tests are outside `testpaths` and share a file name with
     # unit_tests/ (test_source_tracing.py), so they run in a pytest session of their own.
@@ -172,12 +191,38 @@ jobs:
         persist-credentials: false
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
     # `python -m pytest` puts the demo folder on sys.path so `import api` works;
     # plain `pytest` would also pick up the repository root's pytest config.
     - name: Run demo API tests
       run: uv run --python 3.11 --with pytest --with pytest-asyncio python -m pytest api/tests -o addopts="" -q
+
+  # The REST API's tests (implementation_layer/api), with this repository's gaik
+  # installed editable and the API's own requirements, on the Python of its image.
+  # Not in the release gate or the nightly run, like demo-api-tests.
+  api-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    if: github.event_name != 'schedule' && !inputs.release_gate
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ inputs.ref || github.ref }}
+        persist-credentials: false
+
+    - name: Set up uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+    # From the repository root, `python -m pytest` puts it on sys.path so
+    # `import implementation_layer.api` works; `-o addopts=""` drops the library's options.
+    - name: Run API tests
+      run: >-
+        uv run --no-project --python 3.12 --with-editable .
+        --with-requirements implementation_layer/api/requirements.txt --with pytest --with httpx
+        python -m pytest implementation_layer/api/tests -o addopts="" -q
 
   # The demo front end's unit tests, type check and lint. Lint warnings do not
   # fail the job; lint errors do. Not in the release gate or the nightly run.
@@ -235,7 +280,7 @@ jobs:
         python-version: '3.11'
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
     - name: Install package
       run: uv pip install --system ".[all,dev]"
@@ -286,11 +331,25 @@ jobs:
         python-version: '3.11'
 
     - name: Set up uv
-      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
     # The chunked transcription check exports its chunks with pydub, which needs ffmpeg.
+    # The runner image's packages.microsoft.com source answers 403 on Ubuntu 26.04 and fails
+    # apt-get update, so it is dropped first; ffmpeg comes from Ubuntu's own archive. A runner has
+    # also come up whose apt-get update found no Ubuntu package lists, so a failed install is
+    # retried and each failure prints the apt sources it used.
     - name: Install ffmpeg
-      run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      run: |
+        grep -l 'packages.microsoft.com' /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f
+        for attempt in 1 2 3; do
+          if sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg; then
+            exit 0
+          fi
+          echo "::warning::apt could not install ffmpeg (attempt $attempt of 3)"
+          grep -H '' /etc/apt/sources.list /etc/apt/sources.list.d/* /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+        done
+        exit 1
 
     - name: Require tag and run complete release certification
       env:

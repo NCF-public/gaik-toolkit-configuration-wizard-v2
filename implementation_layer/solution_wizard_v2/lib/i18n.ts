@@ -16,12 +16,14 @@ export const DATE_LOCALE: Record<Locale, string> = {
   en: "en-GB",
 };
 
-export const LOGIN_ERROR_CODES = ["credentials", "unavailable", "signup"] as const;
+export const LOGIN_ERROR_CODES = ["credentials", "unavailable", "signup", "pending"] as const;
 export type LoginErrorCode = (typeof LOGIN_ERROR_CODES)[number];
 export const LOGIN_MESSAGE_CODES = ["signed-up"] as const;
 export type LoginMessageCode = (typeof LOGIN_MESSAGE_CODES)[number];
 
 export type Dict = {
+  /** The dictionary's own language. */
+  locale: Locale;
   appName: string;
   signOut: string;
 
@@ -90,6 +92,10 @@ export type Dict = {
   /** Beside the approval under the wizard's reply: points at the decision bar. */
   gateShowMe: string;
   gateShowMeName: string;
+  /** Compact dismissible Gate 2 action panel beside the structure (#251). */
+  gatePanelDismiss: string;
+  gatePanelShow: string;
+  gatePanelWaiting: string;
   /** The fields in the decision bar for what Gate 1 still lacks. */
   gate1Answer: {
     notKnown: string;
@@ -177,20 +183,157 @@ export type Dict = {
   /** The diagram at the size of the window, and back. */
   flowFullView: string;
   flowFullViewExit: string;
+  /** The minimap over the BPMN canvas, for a screen reader. */
+  bpmnMinimap: string;
+  /** Toggle on the BPMN canvas: draw the data objects, or a compact diagram without them. */
+  bpmnShowData: string;
+  /** "Reset layout" on the BPMN canvas: the places the user gave shapes and flows are dropped, after a confirmation. */
+  bpmnResetLayout: string;
+  bpmnResetLayoutTitle: string;
+  bpmnResetLayoutBody: string;
+  bpmnResetLayoutConfirm: string;
+  bpmnResetLayoutDone: string;
   bpmnPaletteAddTask: string;
   bpmnPaletteConnect: string;
   bpmnPadRename: string;
   bpmnPadDelete: string;
-  bpmnUnsaved: string;
-  /** "{names}": the tasks no flow from the start reaches. */
-  bpmnUnconnected: string;
-  bpmnUnnamed: string;
-  /** What the unconnected-task line calls a task that has no name yet. */
-  bpmnUnnamedTask: string;
-  /** Puts the canvas back to the diagram last saved. */
-  bpmnDiscard: string;
-  /** Under an editable canvas, on one line: what saves by itself, what waits for the button, and the undo. */
+  /** A step's context pad: a new step right after it. */
+  bpmnPadAppend: string;
+  /** A step's context pad: one place earlier or later in the process. */
+  bpmnPadMoveEarlier: string;
+  bpmnPadMoveLater: string;
+  /** A greyed move: "{user}" uses data "{maker}" makes. */
+  bpmnMoveBlockedByData: string;
+  /** A step's context pad: draw a line from it to another step. */
+  bpmnPadConnect: string;
+  /** Over an element the blueprint draws from elsewhere (start, gateway, lane, data): why it is not edited here. */
+  bpmnDerivedElement: string;
+  /** Under the canvas when there is no wizard_api to send edits to: read only. */
+  bpmnNeedsWizardApi: string;
+  /** Under the canvas while the agent has not written its blueprint yet: read only until then. */
+  bpmnNeedsDraft: string;
+  /** Refused edits: the undo's version is no valid blueprint any more; the edit is too large. */
+  bpmnCannotUndo: string;
+  bpmnTooLarge: string;
+  /** Refusals of a save from the form, the flow view or the canvas, by the code wizard_api sends (lib/blueprint-ops `refusalText`). */
+  opRefusalUnsupportedEdit: string;
+  opRefusalNotFound: string;
+  opRefusalLastStep: string;
+  opRefusalUnknownStep: string;
+  /** A kept rename whose step was removed elsewhere meanwhile: "{name}" is the typed name. */
+  bpmnRenameStepGone: string;
+  /** The same for a kept description: the step it was typed for was removed elsewhere. */
+  bpmnEditStepGone: string;
+  /** A type kept for a step that is a decision on the newer version: it is not sent. */
+  bpmnTypeStepIsDecision: string;
+  /** A step's context pad, and the title of the menu of step types it opens. */
+  bpmnPadChangeType: string;
+  /** The step panel: the description field, its count ("{n}" of "{max}" characters), and how a field saves. */
+  bpmnStepDescription: string;
+  bpmnStepDescriptionCount: string;
+  bpmnStepSaveHint: string;
+  /** The step panel: an AI step without a component. */
+  bpmnStepNeedsComponent: string;
+  /** Lanes: the palette's "Add lane", the name a new lane starts with, a lane's context pad. */
+  bpmnPaletteAddLane: string;
+  bpmnNewLaneName: string;
+  bpmnPadRenameLane: string;
+  bpmnPadRemoveLane: string;
+  /** A lane that steps are in is not removed. */
+  bpmnLaneInUse: string;
+  /** Business decisions: a step's pad ("a decision after it"), a decision gateway's pad (edit, remove). */
+  bpmnPadAddDecision: string;
+  bpmnPadEditDecision: string;
+  bpmnPadRemoveDecision: string;
+  /** The branch dialog (components/bpmn-branch-dialog): its titles, fields and buttons. */
+  bpmnDecisionAddTitle: string;
+  bpmnDecisionEditTitle: string;
+  /** Under the title: what a decision is, and how many branches it has ("{min}" to "{max}"). */
+  bpmnDecisionHelp: string;
+  bpmnDecisionName: string;
+  /** "Branch {n}": a branch's group of fields. */
+  bpmnDecisionBranch: string;
+  bpmnDecisionCondition: string;
+  bpmnDecisionTarget: string;
+  /** The target that ends the process as done, when nothing follows the end. */
+  bpmnDecisionEnd: string;
+  bpmnDecisionStopNote: string;
+  /** The same, when the end passes the PDF report and the delivery (send task) first. */
+  bpmnDecisionEndReportDelivery: string;
+  bpmnDecisionEndReport: string;
+  bpmnDecisionEndDelivery: string;
+  /** Under a branch to the end: what it passes, and where an ending without a result goes. */
+  bpmnDecisionEndNoteReportDelivery: string;
+  bpmnDecisionEndNoteReport: string;
+  bpmnDecisionEndNoteDelivery: string;
+  bpmnDecisionEndNoteSuccess: string;
+  bpmnDecisionEndReportComplete: string;
+  bpmnDecisionEndReportConditional: string;
+  bpmnDecisionEndDeliveryComplete: string;
+  bpmnDecisionEndDeliveryConditional: string;
+  bpmnDecisionAddBranch: string;
+  bpmnDecisionRemoveBranch: string;
+  /** Every branch leads to one place: the decision decides nothing. */
+  bpmnDecisionSameTarget: string;
+  bpmnDecisionSave: string;
+  bpmnDecisionCancel: string;
+  /** An edit refused because it would make the process loop back to an earlier step. */
+  bpmnLoopRefused: string;
+  /** Rework and rejection paths: a step's pad ("add one"), a path's pad (edit, remove). */
+  bpmnPadAddRework: string;
+  bpmnPadEditRework: string;
+  bpmnPadRemoveRework: string;
+  /** The path dialog (BpmnReworkDialog in components/bpmn-branch-dialog): its titles, fields and buttons. */
+  bpmnReworkAddTitle: string;
+  bpmnReworkEditTitle: string;
+  /** Under the title: what a rework or rejection path is. */
+  bpmnReworkHelp: string;
+  bpmnReworkName: string;
+  bpmnReworkCondition: string;
+  /** The outcome select: back to a step ("{step}"), or the end. */
+  bpmnReworkOutcome: string;
+  bpmnReworkBackTo: string;
+  bpmnReworkEnd: string;
+  bpmnReworkSave: string;
+  /** Data objects: a data object's pad (rename it in place, draw a line to a step). */
+  bpmnPadRenameDataObject: string;
+  bpmnPadConnectData: string;
+  /** Refused data object edits: another step makes it; the only step that makes a used one; a link the step has. */
+  bpmnDataSecondProducer: string;
+  bpmnDataStillUsed: string;
+  bpmnDataAlreadyLinked: string;
+  /** Refused: the link's removal would leave a generated data object no step that makes it. */
+  bpmnDataOnlyProducer: string;
+  /** The step panel's lane select, and its entry for the lane of the step's type. */
+  bpmnStepLane: string;
+  bpmnStepLaneDefault: string;
+  /** Takes back the last change to the blueprint (wizard_api's undo). */
+  bpmnUndo: string;
+  bpmnUndone: string;
+  bpmnNothingToUndo: string;
+  /** An edit refused while the wizard writes its reply. */
+  bpmnAgentBusy: string;
+  /** An edit refused for one field: "{field}" in plain words (blueprintFieldNames). */
+  bpmnOpRefusedField: string;
+  bpmnOpRefused: string;
+  /** A refusal with reason data_order: a step would come before the step that makes its data. */
+  bpmnDataOrderRefused: string;
+  /** The connect tool let go on a box no line can go to. */
+  bpmnConnectRefused: string;
+  /** The connect tool let go from a data object on anything but a step. */
+  bpmnConnectRefusedData: string;
+  /** An arrow picked that the blueprint draws: it has no tools. */
+  bpmnDerivedFlow: string;
+  /** The properties of a box the generator draws by itself: why, by its kind. */
+  bpmnDerivedPdf: string;
+  bpmnDerivedSend: string;
+  bpmnDerivedApproval: string;
+  /** The chat message about such a box starts with this: {name}, quoted. */
+  bpmnDerivedChatPrefix: string;
+  /** Under an editable canvas, on one line: each change saves at once, and Undo. */
   bpmnEditHelp: string;
+  /** A refused edit's field in plain words, keyed by its last name (lib/blueprint-field-names). */
+  blueprintFieldNames: Record<string, string>;
   /** After a save of the diagram: saved, and when the wizard hears of it. */
   bpmnSaved: string;
   /** "{n}": the step's number in the process. */
@@ -280,6 +423,8 @@ export type Dict = {
   helpLink: string;
   /** The link back to the GAIK toolkit's demos, on the sign-in page and in the account menu. */
   gaikDemosLink: string;
+  /** Sign-in page, Supabase sign-in: where to make an account. */
+  signUpInDemo: string;
   pocInputReminder: string;
   exportSessionOpen: string;
   searchSessions: string;
@@ -320,6 +465,28 @@ export type Dict = {
   languageLabel: string;
   /** The first message could not start a session; it stays in the field. */
   startFailed: string;
+  /** The account has started as many sessions as it may (429 session_limit). */
+  sessionLimit: string;
+  /**
+   * Asked as a session starts: may its usage data, and the text of its messages
+   * and replies, be stored for monitoring. A change to what `title` and `body`
+   * say is stored needs a new RECORDING_NOTICE_VERSION (lib/recording-notice.ts).
+   */
+  recordingChoice: {
+    title: string;
+    body: string;
+    allow: string;
+    decline: string;
+    failed: string;
+    waiting: string;
+    /** The session already had the other answer: which one stands. */
+    inForceStored: string;
+    /** It stands, and was given to a wording that says message text is stored too. */
+    inForceStoredText: string;
+    /** It stands, and was given to a wording this app does not know: nothing is said of the text. */
+    inForceStoredUnknown: string;
+    inForceNotStored: string;
+  };
   sessionNotFound: string;
   done: string;
   step: string;
@@ -353,12 +520,9 @@ export type Dict = {
   wsBpmnLoading: string;
   wsBpmnError: string;
   wsStepList: string;
-  wsBpmnSave: string;
   wsBpmnSaving: string;
   wsBpmnSaveError: string;
   wsBpmnSaved: string;
-  wsBpmnLintBlocked: string;
-  wsBpmnLintWarnings: string;
   wsBpmnZoomIn: string;
   wsBpmnZoomOut: string;
   wsBpmnToolbar: string;
@@ -374,6 +538,50 @@ export type Dict = {
   wsJsonSaved: string;
   wsJsonInvalid: string;
   wsJsonChangedElsewhere: string;
+  /** A full save refused as no valid blueprint (invalid_draft): "{field}" is where. */
+  wsJsonInvalidDraft: string;
+  /** A full save refused for a section only the wizard writes (readonly_section): "{field}". */
+  wsJsonReadonlySection: string;
+  // ==== full blueprint view (components/full-blueprint-view) ====
+  bpViewLabel: string;
+  /** The Blueprint tab's two views: the form and its read view of the steps, and the whole draft. */
+  bpViewSteps: string;
+  bpViewFull: string;
+  fullBpLoading: string;
+  /** Without wizard_api (mock mode) there is no full draft to show. */
+  fullBpNeedsApi: string;
+  fullBpNoDraft: string;
+  fullBpLoadError: string;
+  fullBpDownload: string;
+  fullBpAdvanced: string;
+  fullBpEditorLabel: string;
+  /** Beside a section only the wizard writes. */
+  fullBpReadonly: string;
+  fullBpEditHelp: string;
+  /** A change in a read-only part of the JSON view was left out. */
+  fullBpLockedEdit: string;
+  fullBpSave: string;
+  fullBpCancel: string;
+  /** "{line}", "{column}": where the JSON goes wrong. */
+  fullBpParseError: string;
+  fullBpNotObject: string;
+  /** "{field}" in plain words (fieldName), "{message}" the server's. */
+  fullBpRefused: string;
+  fullBpChangedElsewhere: string;
+  fullBpReload: string;
+  fullBpKeepEditing: string;
+  /** After "keep editing" over a newer draft: what the next save does. */
+  fullBpKeptEditing: string;
+  fullBpAgentBusy: string;
+  /** "{sections}": the sections both the newer draft and the user's text changed, in plain words. */
+  fullBpConflict: string;
+  /** Leaving "Full blueprint" with text not saved in its editor: asked first. */
+  bpViewLeaveAsk: string;
+  bpViewLeaveStay: string;
+  bpViewLeaveDiscard: string;
+  fullBpUnchanged: string;
+  /** Over the server's warnings and what the wizard completes after a save. */
+  fullBpAttention: string;
   wsFormName: string;
   wsFormDescription: string;
   wsFormSteps: string;
@@ -451,6 +659,27 @@ export type Dict = {
     noDefault: string;
     rule: string;
   };
+  /** Plain-language extraction rules proposal in the workspace (#251). */
+  extractionProposal: {
+    heading: string;
+    headingTicket: string;
+    example: string;
+    missing: string;
+    leftEmpty: string;
+    defaultValue: string;
+    noDefault: string;
+    approve: string;
+    approving: string;
+    approveMessage: string;
+    requestChanges: string;
+    chip: string;
+    requestPrefix: string;
+    technicalDetails: string;
+    technicalFieldId: string;
+    technicalPrompt: string;
+    technicalSchema: string;
+    sendFailed: string;
+  };
   pocRun: string;
   pocRunHint: string;
   pocRunning: string;
@@ -475,10 +704,29 @@ export type Dict = {
   pocIdle: string;
   /** The run step, while the first test run is about to start by itself. */
   pocAutoRun: string;
+  /** The run step while the package check runs with chosen files ({files}). */
+  pocAutoRunCheckingWithFiles: string;
+  /** The run step immediately after upload while the auto-run is queued ({files}). */
+  pocAutoRunQueued: string;
   /** The run step, when the package is ready but has no test material. */
   pocAutoRunNeedsInput: string;
-  /** The same, where only the wizard's example is there to run on. */
+  /** The same, where only the wizard's example is there to run on ({files}). */
   pocAutoRunNeedsOwnInput: string;
+  /** Some expected input modalities are still missing ({missing}). */
+  pocAutoRunMissingSlots: string;
+  /** Plain-language progress stages shown near the PoC result during a run (#252). */
+  pocProgress: {
+    queued: string;
+    starting: string;
+    transcribing: string;
+    enhancing: string;
+    parsing: string;
+    extracting: string;
+    validating: string;
+    finalizing: string;
+    working: string;
+    logSummary: string;
+  };
   /** The run in view read other test material than what is listed now. */
   pocResultInputsChanged: string;
   /** The run step, while a run the tab started waits for room in the sandbox. */
@@ -523,8 +771,13 @@ export type Dict = {
   pocUseReady: string;
   /** In place of pocUseReady when the run in view finished with warnings. */
   pocUseCheck: string;
-  /** Under the last step: the package carries a test page; the command follows it. */
+  /** How to start the package's test page on one's own computer; the commands follow it. */
   pocTestPageHint: string;
+  /** In its place for a package without the test page (app.py). */
+  pocRunLocalReadme: string;
+  /** Step 4's two ways to try the package: in the wizard, and on one's own computer. */
+  pocTryHereTitle: string;
+  pocRunLocalTitle: string;
   pocDownloadHint: string;
   /** "{n} riviä": length of the run log behind its disclosure. */
   pocLogLines: string;
@@ -550,13 +803,49 @@ export type Dict = {
   errorSandboxUnavailable: string;
   pocLogAgentPackage: string;
   pocInputsTitle: string;
+  pocInputsNeededTitle: string;
+  pocInputsReadTitle: string;
+  /** What the checklist calls an input of each kind (the test page's own labels speak of its form). */
+  pocInputKinds: { audio: string; document: string; text: string; table: string; data: string; file: string };
+  pocInputSlotReady: string;
+  pocInputSlotExampleOnly: string;
+  pocInputSlotOptional: string;
+  pocInputCreateSample: string;
+  pocInputCreatingSample: string;
+  pocInputAudioManualHint: string;
+  pocInputsLoadError: string;
+  pocInputsRetry: string;
   pocInputsEmpty: string;
   pocInputUpload: string;
+  /** Primary upload label when the package still needs its first test file (#252). */
+  pocInputUploadTest: string;
   pocInputUploading: string;
   pocInputRemove: string;
   pocInputExample: string;
   pocInputExampleHint: string;
   pocInputFailed: string;
+  /** The PoC tab's upload refusals by status or code (lib/poc-input-readiness). */
+  pocUploadNotFound: string;
+  pocUploadNoPackage: string;
+  pocUploadSampleNotSupported: string;
+  /** An upload refused for one reason, from the api's `detail.reason`; `other` when it names none. */
+  pocUploadRejected: Record<"name" | "empty" | "storage" | "unreadable" | "too_many" | "other", string>;
+  /** The test input the run lacks, by the kind of file: {list} is its accepted extensions. */
+  pocRunInputKind: Record<"audio" | "document" | "file", string>;
+  /** {kind}: what the solution needs. */
+  pocRunInputMissing: string;
+  /** {kind} and {present}: what it needs, and the files there now. */
+  pocRunInputMissingMore: string;
+  /** The role of each package file the PoC tab opens first (lib/poc-input-readiness). */
+  pocKeyFileRole: Record<"guide" | "entrypoint" | "config" | "prompt" | "schema", string>;
+  /** Said of a file in the package tree that the editor opens read-only. */
+  pocFileReadOnlyMark: string;
+  pocOpenReadme: string;
+  pocBrowseFiles: string;
+  pocFrontendInclude: string;
+  pocFrontendIncludeHint: string;
+  /** After an image upload: what of the file's hidden text was removed, {parts}. */
+  pocInputMetadataRemoved: string;
   pocDeployable: string;
   pocDeployableHint: string;
   /** In its place when a run has passed and the package was changed after it. */
@@ -564,6 +853,10 @@ export type Dict = {
   // ==== the PoC tab's file editor ====
   /** A file in the package's tree, as a button: {name}. */
   pocFileOpen: string;
+  pocFileModeLabel: string;
+  pocFileViewPreview: string;
+  pocFileViewEdit: string;
+  pocFileViewSource: string;
   pocFileLoading: string;
   /** What a screen reader calls the editor's text field: {name}. */
   pocFileEditorLabel: string;
@@ -734,6 +1027,9 @@ export type Dict = {
   showChat: string;
   /** Accessible name of the handle that resizes the chat. */
   chatResize: string;
+  /** Widen/narrow the docked chat on demand at wide desktop widths (#251). */
+  chatWiden: string;
+  chatNarrow: string;
   /** "Vaihe {n}/{total}": the step, where the timeline is not shown. */
   phaseOf: string;
   /** One line under each workspace tab name: what the tab shows. */
@@ -818,6 +1114,10 @@ export type Dict = {
     agentBusy: string;
     rateLimited: string;
     turnLimit: string;
+    /** A usage cap is reached (402 usage_cap): this session's, the account's or the month's. */
+    usageSession: string;
+    usageUser: string;
+    usageDeployment: string;
   };
 
   phases: string[];
@@ -829,6 +1129,7 @@ export type Dict = {
 };
 
 const fi: Dict = {
+  locale: "fi",
   appName: "GAIK Solution Wizard",
   signOut: "Kirjaudu ulos",
 
@@ -848,7 +1149,7 @@ const fi: Dict = {
     "Wizard päivittää dokumentaation ja kertoo chatissa, mitä paketissa on.",
     "Lataa käyttöönottopaketti {poc}-välilehdeltä ja tarkista sen dokumentaatio.",
   ],
-  nowGate3Run: "Testi onnistui. Tarkista tulos {poc}-välilehdellä ja valitse sitten alareunasta {approve} tai {request}.",
+  nowGate3Run: "Testi onnistui. Tarkista tulos {poc}-välilehdellä ja valitse sitten {approve} tai {request}.",
   nowGate3Changed: "PoC-paketti muuttui onnistuneen testiajon jälkeen. Aja testi uudelleen {poc}-välilehdellä, niin testiajon voi hyväksyä.",
   nowDone: "Kaikki gatet on hyväksytty. Lataa käyttöönottopaketti tai kokeile ratkaisua omilla tapauksillasi.",
   nowDoneNoRun: "Kaikki gatet on hyväksytty. Aja vielä testi {poc}-välilehdellä, niin käyttöönottopaketin voi ladata.",
@@ -911,6 +1212,9 @@ const fi: Dict = {
   gateStaleResult: "Tulos on aiemmasta paketista. Hyväksy, kun nykyisen paketin ajo on onnistunut.",
   gateShowMe: "Näytä sivulla",
   gateShowMeName: "Näytä hyväksyntä sivulla",
+  gatePanelDismiss: "Piilota hyväksyntäpaneeli",
+  gatePanelShow: "Näytä toiminnot",
+  gatePanelWaiting: "{topic} odottaa hyväksyntää",
   gate1Answer: {
     notKnown: "Ei tiedossa",
     notKnownItem: "Ei tiedossa: {item}",
@@ -974,16 +1278,140 @@ const fi: Dict = {
   bpmnFitView: "Sovita näkymään",
   flowFullView: "Suurenna kaavio",
   flowFullViewExit: "Pienennä kaavio",
-  bpmnPaletteAddTask: "Lisää tehtävä: pudota se nuolen päälle, niin se liitetään prosessiin",
+  bpmnMinimap: "Kaavion pienoiskartta",
+  bpmnShowData: "Näytä data",
+  bpmnResetLayout: "Palauta asettelu",
+  bpmnResetLayoutTitle: "Palautetaanko kaavion asettelu?",
+  bpmnResetLayoutBody:
+    "Siirtämäsi vaiheet ja viivat palaavat paikkoihin, joihin kaavio ne alun perin piirsi. Vaiheet ja niiden sisältö eivät muutu. Palautus koskee sekä datalla että ilman dataa piirrettyä kaaviota.",
+  bpmnResetLayoutConfirm: "Palauta asettelu",
+  bpmnResetLayoutDone: "Asettelu palautettu.",
+  bpmnPaletteAddTask: "Lisää vaihe prosessin loppuun",
   bpmnPaletteConnect: "Yhdistä vaiheet: vedä vaiheesta toiseen",
   bpmnPadRename: "Nimeä uudelleen",
   bpmnPadDelete: "Poista",
-  bpmnUnsaved: "Muutoksia ei ole tallennettu",
-  bpmnUnconnected: "Yhdistä nuolella prosessiin ennen tallennusta: {names}",
-  bpmnUnnamed: "Anna tehtävälle nimi ennen tallennusta.",
-  bpmnUnnamedTask: "nimetön tehtävä",
-  bpmnDiscard: "Hylkää muutokset",
-  bpmnEditHelp: "Nimi tallentuu itsestään, muut muutokset Tallenna-napista. Ctrl+Z peruu.",
+  bpmnPadAppend: "Lisää vaihe tämän jälkeen",
+  bpmnPadMoveEarlier: "Siirrä aiemmaksi",
+  bpmnPadMoveLater: "Siirrä myöhemmäksi",
+  bpmnMoveBlockedByData: "Ei voi siirtää: \"{user}\" käyttää dataa, jonka \"{maker}\" tuottaa.",
+  bpmnPadConnect: "Yhdistä toiseen vaiheeseen",
+  bpmnDerivedElement:
+    "Tämä osa piirretään blueprintin muista tiedoista, joten sitä ei muokata kaaviossa. Pyydä muutosta wizardilta.",
+  bpmnNeedsWizardApi: "Vain luku: kaavion muokkaus tarvitsee wizardin palvelun, joka ei ole nyt käytössä.",
+  bpmnNeedsDraft:
+    "Vain luku: kaaviota voi muokata, kun wizard on kirjoittanut ensimmäisen blueprintin. Sitä ennen muutokset tehdään yksinkertaisessa kaaviossa.",
+  bpmnCannotUndo: "Viimeisintä muutosta ei voi kumota.",
+  bpmnTooLarge: "Muutos on liian suuri tallennettavaksi.",
+  opRefusalUnsupportedEdit: "Ei tallennettu: tätä muutosta ei voi tehdä täällä. Pyydä sitä wizardilta chatissa.",
+  opRefusalNotFound: "Muutosta ei tehty: kohdetta ei löydy. Blueprint on voinut muuttua, joten lataa näkymä uudelleen.",
+  opRefusalLastStep: "Vaihetta ei poistettu: työnkulussa on oltava vähintään yksi vaihe.",
+  opRefusalUnknownStep: "Muutosta ei tehty: valittua vaihetta ei ole.",
+  bpmnRenameStepGone: "Nimeä ”{name}” ei tallennettu: vaihe poistettiin muualla.",
+  bpmnEditStepGone: "Vaiheen muutosta ei tallennettu: vaihe poistettiin muualla.",
+  bpmnTypeStepIsDecision: "Vaiheen ”{name}” tyyppiä ei vaihdettu: se on muualla tehdyn muutoksen jälkeen päätös.",
+  bpmnPadChangeType: "Vaihda vaiheen tyyppi",
+  bpmnStepDescription: "Kuvaus",
+  bpmnStepDescriptionCount: "{n} / {max} merkkiä",
+  bpmnStepSaveHint: "Enter tai kentästä poistuminen tallentaa, Esc peruu.",
+  bpmnStepNeedsComponent: "Tekoälyvaihe tarvitsee komponentin: pyydä wizardia valitsemaan se.",
+  bpmnPaletteAddLane: "Lisää kaista",
+  bpmnNewLaneName: "Uusi kaista",
+  bpmnPadRenameLane: "Nimeä kaista uudelleen",
+  bpmnPadRemoveLane: "Poista kaista",
+  bpmnLaneInUse: "Kaistaa ei poistettu: siinä on vaiheita. Siirrä ne ensin toiseen kaistaan.",
+  bpmnPadAddDecision: "Lisää päätös tämän jälkeen",
+  bpmnPadEditDecision: "Muokkaa päätöstä",
+  bpmnPadRemoveDecision: "Poista päätös",
+  bpmnDecisionAddTitle: "Lisää päätös",
+  bpmnDecisionEditTitle: "Muokkaa päätöstä",
+  bpmnDecisionHelp:
+    "Päätös jakaa prosessin haaroihin. Anna kullekin haaralle ehto ja vaihe, johon se johtaa. Haaroja on {min}–{max}.",
+  bpmnDecisionName: "Päätöksen nimi",
+  bpmnDecisionBranch: "Haara {n}",
+  bpmnDecisionCondition: "Ehto",
+  bpmnDecisionTarget: "Johtaa vaiheeseen",
+  bpmnDecisionEnd: "Päätä käsittely",
+  bpmnDecisionStopNote: "Päättää koko käsittelyn heti, myös rinnakkaiset haarat. Myöhempiä raportti- tai vientivaiheita ei suoriteta.",
+  bpmnDecisionEndReportDelivery: "Valmis: raportti ja vienti",
+  bpmnDecisionEndReport: "Valmis: raportti",
+  bpmnDecisionEndDelivery: "Valmis: vienti",
+  bpmnDecisionEndNoteReportDelivery:
+    "Valmis kulkee raportin ja viennin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
+  bpmnDecisionEndNoteReport: "Valmis kulkee raportin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
+  bpmnDecisionEndNoteDelivery: "Valmis kulkee viennin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
+  bpmnDecisionEndNoteSuccess: "Valmis päättää käsittelyn onnistuneesti. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
+  bpmnDecisionEndReportComplete: "Raportti on jo valmis tässä kohdassa.",
+  bpmnDecisionEndReportConditional: "Jos haara ohittaa raporttivaiheen, raportti voidaan lisätä loppuun.",
+  bpmnDecisionEndDeliveryComplete: "Työnkulun omat vientivaiheet on jo tehty tässä kohdassa.",
+  bpmnDecisionEndDeliveryConditional: "Jos haara ohittaa vientivaiheen, vienti voidaan lisätä loppuun.",
+  bpmnDecisionAddBranch: "Lisää haara",
+  bpmnDecisionRemoveBranch: "Poista haara {n}",
+  bpmnDecisionSameTarget: "Kaikki haarat johtavat samaan paikkaan: valitse ainakin yhdelle toinen vaihe.",
+  bpmnDecisionSave: "Tallenna päätös",
+  bpmnDecisionCancel: "Peruuta",
+  bpmnLoopRefused:
+    "Muutosta ei tehty: prosessi palaisi sen jälkeen aiempaan vaiheeseen. Haara ei voi johtaa taaksepäin; lisää vaiheelle korjauspolku.",
+  bpmnPadAddRework: "Lisää korjauspolku",
+  bpmnPadEditRework: "Muokkaa polkua",
+  bpmnPadRemoveRework: "Poista polku",
+  bpmnReworkAddTitle: "Lisää korjauspolku",
+  bpmnReworkEditTitle: "Muokkaa polkua",
+  bpmnReworkHelp:
+    "Kun ehto täyttyy, työ palaa korjattavaksi tähän tai aiempaan vaiheeseen, tai prosessi päättyy (hylkäys).",
+  bpmnReworkName: "Polun nimi",
+  bpmnReworkCondition: "Ehto",
+  bpmnReworkOutcome: "Mitä sitten",
+  bpmnReworkBackTo: "Takaisin vaiheeseen: {step}",
+  bpmnReworkEnd: "Prosessi päättyy",
+  bpmnReworkSave: "Tallenna polku",
+  bpmnPadRenameDataObject: "Nimeä dataobjekti uudelleen",
+  bpmnPadConnectData: "Yhdistä vaiheeseen: vaihe käyttää dataobjektia",
+  bpmnDataSecondProducer:
+    "Muutosta ei tehty: toinen vaihe tuottaa jo tämän dataobjektin. Dataobjektin tuottaa yksi vaihe.",
+  bpmnDataStillUsed:
+    "Yhteyttä ei poistettu: vaihe on ainoa, joka tuottaa tämän dataobjektin, ja toinen vaihe käyttää sitä. Poista ensin se käyttö.",
+  bpmnDataAlreadyLinked: "Muutosta ei tehty: vaihe on jo yhdistetty tähän dataobjektiin.",
+  bpmnDataOnlyProducer:
+    "Yhteyttä ei poistettu: vaihe on ainoa, joka tuottaa tämän dataobjektin, joten yhteys pysyy.",
+  bpmnStepLane: "Kaista (kuka tekee)",
+  bpmnStepLaneDefault: "Tyypin oletuskaista",
+  bpmnUndo: "Kumoa",
+  bpmnUndone: "Viimeisin muutos kumottu.",
+  bpmnNothingToUndo: "Ei kumottavaa.",
+  bpmnAgentBusy: "Wizard vastaa juuri. Tee muutos uudelleen, kun vastaus on valmis.",
+  bpmnOpRefusedField: "Muutosta ei tehty: tarkista {field}.",
+  bpmnOpRefused: "Muutosta ei voitu tehdä.",
+  bpmnDataOrderRefused: "Muutosta ei tehty: vaiheen on tultava sen vaiheen jälkeen, joka tuottaa sen käyttämän datan.",
+  bpmnConnectRefused:
+    "Vain vaiheita voi yhdistää. Blueprintista piirretyt laatikot, päätökset sekä alku ja loppu yhdistetään automaattisesti.",
+  bpmnConnectRefusedData: "Data-objektin voi yhdistää vain tehtävävaiheeseen, ei päätökseen.",
+  bpmnDerivedFlow: "Tämä nuoli piirretään blueprintista, eikä sitä voi poistaa kaaviossa. Pyydä muutosta wizardilta.",
+  bpmnDerivedPdf: "Piirretty, koska ratkaisun tuotos sisältää PDF-raportin. Pyydä muutosta wizardilta.",
+  bpmnDerivedSend: "Piirretty, koska ratkaisu lähettää tuloksensa toiseen järjestelmään. Pyydä muutosta wizardilta.",
+  bpmnDerivedApproval:
+    "Ihmisen tarkistuksen jälkeinen päätös, piirretty tarkistusvaiheesta. Muuta tarkistusvaihetta tai pyydä muutosta wizardilta.",
+  bpmnDerivedChatPrefix: "Koskee kaavion osaa {name}, joka piirretään blueprintista: ",
+  bpmnEditHelp: "Jokainen muutos tallentuu heti. Kumoa peruu viimeisimmän.",
+  blueprintFieldNames: {
+    step_id: "vaihe",
+    name: "vaiheen nimi",
+    after: "edeltävä vaihe",
+    before: "seuraava vaihe",
+    source: "vaihe, josta nuoli lähtee",
+    target: "vaihe, johon nuoli päättyy",
+    type: "vaiheen tyyppi",
+    description: "vaiheen kuvaus",
+    lane_id: "kaista",
+    decision_id: "päätös",
+    branches: "päätöksen haarat",
+    condition: "haaran ehto",
+    attached_to: "vaihe, jolla polku on",
+    outcome: "polun jatko",
+    exception_id: "polku",
+    artifact_id: "dataobjekti",
+    label: "dataobjektin nimi",
+    role: "dataobjektin käyttö",
+  },
   bpmnSaved: "Tallennettu. Wizard näkee muutoksen seuraavasta chat-viestistäsi.",
   bpmnStepTitle: "Vaihe {n}",
   editorRetry: "Yritä uudelleen",
@@ -1048,6 +1476,7 @@ const fi: Dict = {
   privacyLink: "Tietosuojaseloste",
   helpLink: "Ohje",
   gaikDemosLink: "GAIK-demot",
+  signUpInDemo: "Ei tunnusta? Luo se GAIK-demossa",
   pocInputReminder:
     "Käytä synteettistä tai anonymisoitua aineistoa. Älä lataa henkilötietoja, ellei se ole tarpeen.",
   exportSessionOpen: "Lataa session tiedot ZIP-tiedostona",
@@ -1085,6 +1514,20 @@ const fi: Dict = {
   accountLabel: "Käyttäjä",
   languageLabel: "Kieli",
   startFailed: "Session aloitus ei onnistunut. Yritä uudelleen.",
+  sessionLimit:
+    "Tunnuksellasi on jo niin monta keskeneräistä sessiota kuin se sallii. Vie yksi loppuun (hyväksy sen viimeinen gate) tai poista sessio, jota et enää tarvitse.",
+  recordingChoice: {
+    title: "Saako tämän session tiedot ja viestit tallentaa?",
+    body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Palvelun yleiset mittarit ja virhelokit kerätään kaikista sessioista ilman sessiotunnusta. Vastausta ei voi muuttaa myöhemmin.",
+    allow: "Saa tallentaa",
+    decline: "Älä tallenna",
+    failed: "Vastauksen tallennus ei onnistunut. Yritä uudelleen.",
+    waiting: "Vastaa ensin yllä olevaan kysymykseen",
+    inForceStored: "Tähän sessioon on jo vastattu: käyttötiedot tallennetaan, viestien tekstiä ei. Vastausta ei voi muuttaa.",
+    inForceStoredText: "Tähän sessioon on jo vastattu: tiedot ja viestien teksti tallennetaan. Vastausta ei voi muuttaa.",
+    inForceStoredUnknown: "Tähän sessioon on jo vastattu: tallennus on sallittu. Vastausta ei voi muuttaa.",
+    inForceNotStored: "Tähän sessioon on jo vastattu: tietoja ja viestejä ei tallenneta. Vastausta ei voi muuttaa.",
+  },
   sessionNotFound: "Sessiota ei löytynyt.",
   done: "Valmis",
   step: "Vaihe",
@@ -1118,12 +1561,9 @@ const fi: Dict = {
   wsBpmnLoading: "Ladataan kaaviota…",
   wsBpmnError: "Kaaviota ei saatu ladattua.",
   wsStepList: "Prosessin vaiheet",
-  wsBpmnSave: "Tallenna muutokset",
   wsBpmnSaving: "Tallennetaan…",
   wsBpmnSaveError: "Tallennus epäonnistui",
   wsBpmnSaved: "Tallennettu",
-  wsBpmnLintBlocked: "Ei tallennettu: kaaviossa on virheitä",
-  wsBpmnLintWarnings: "Huomioita kaaviosta",
   wsBpmnZoomIn: "Lähennä",
   wsBpmnZoomOut: "Loitonna",
   wsBpmnToolbar: "Näkymä ja zoomaus",
@@ -1140,6 +1580,7 @@ const fi: Dict = {
     "bpmn:CallActivity": "Aliprosessi",
     "bpmn:ExclusiveGateway": "Valinta",
     "bpmn:ParallelGateway": "Rinnakkaiset haarat",
+    "bpmn:InclusiveGateway": "Aktiivisten haarojen yhdistäminen",
     "bpmn:StartEvent": "Alku",
     "bpmn:EndEvent": "Loppu",
     "bpmn:IntermediateThrowEvent": "Välitapahtuma",
@@ -1155,6 +1596,37 @@ const fi: Dict = {
   wsJsonSaved: "Tallennettu",
   wsJsonInvalid: "Ei tallennettu: JSON ei ole kelvollinen",
   wsJsonChangedElsewhere: "Blueprint muuttui muualla, kun muutoksesi olivat vielä tallentamatta.",
+  wsJsonInvalidDraft: "Ei tallennettu: blueprint ei ole kelvollinen kohdassa {field}.",
+  wsJsonReadonlySection: "Ei tallennettu: osiota {field} ylläpitää wizard, eikä sitä voi muokata täällä.",
+  bpViewLabel: "Blueprintin näkymä",
+  bpViewSteps: "Työnkulun vaiheet",
+  bpViewFull: "Koko blueprint",
+  fullBpLoading: "Ladataan blueprintia…",
+  fullBpNeedsApi: "Koko blueprint näkyy, kun wizardin palvelin on käytössä. Tässä tilassa sitä ei ole.",
+  fullBpNoDraft: "Blueprintia ei ole vielä. Se näkyy täällä, kun wizard on kirjoittanut sen.",
+  fullBpLoadError: "Blueprintia ei saatu ladattua.",
+  fullBpDownload: "Lataa JSON",
+  fullBpAdvanced: "Edistynyt: muokkaa JSONia",
+  fullBpEditorLabel: "Blueprint JSON-muodossa",
+  fullBpReadonly: "vain luku",
+  fullBpEditHelp: "Varjostettuja osioita ylläpitää wizard, eikä niitä voi muokata. Muutos tallentuu, kun painat Tallenna.",
+  fullBpLockedEdit: "Tämä osio on vain luettavissa. Sitä muutetaan chatissa tai lomakkeella.",
+  fullBpSave: "Tallenna",
+  fullBpCancel: "Peruuta",
+  fullBpParseError: "Ei tallennettu: JSON ei ole kelvollinen rivillä {line}, sarakkeessa {column}.",
+  fullBpNotObject: "Ei tallennettu: blueprintin pitää olla JSON-olio ({ … }).",
+  fullBpRefused: "Ei tallennettu: {field}: {message}",
+  fullBpChangedElsewhere: "Blueprint muuttui muualla, eikä muutostasi tallennettu. Tekstisi on yhä editorissa.",
+  fullBpReload: "Lataa uudempi versio (hylkää muutokseni)",
+  fullBpKeepEditing: "Jatka muokkausta",
+  fullBpKeptEditing: "Seuraava tallennus yhdistää muutoksesi uudempaan versioon. Jos wizard muutti samaa osiota, tallennus estetään.",
+  fullBpAgentBusy: "Wizard kirjoittaa vastausta. Tallenna uudelleen, kun se on valmis; tekstisi on tallessa.",
+  fullBpConflict: "Ei tallennettu: myös wizard muutti näitä osioita: {sections}. Lataa uudempi versio ja tee muutoksesi siihen.",
+  bpViewLeaveAsk: "Koko blueprintin editorissa on tallentamattomia muutoksia.",
+  bpViewLeaveStay: "Palaa editoriin",
+  bpViewLeaveDiscard: "Hylkää muutokset",
+  fullBpUnchanged: "Ei muutoksia tallennettavaksi.",
+  fullBpAttention: "Wizard täydentää nämä seuraavassa vastauksessaan:",
   wsFormName: "Nimi",
   wsFormDescription: "Kuvaus",
   wsFormSteps: "Prosessin vaiheet",
@@ -1184,7 +1656,7 @@ const fi: Dict = {
   planHiddenSettingsMany: "{n} teknistä asetusta piilotettu",
   planEmptySteps: "Ei vielä vaiheita. Lisää ne Muokkaa-painikkeella tai pyydä wizardia chatissa.",
   planSchema: {
-    title: "Tulosskeema",
+    title: "Poimittavat tiedot",
     countOne: "1 kenttä",
     countMany: "{n} kenttää",
     required: "Pakollinen",
@@ -1226,6 +1698,26 @@ const fi: Dict = {
     noDefault: "Ei oletusta",
     rule: "Poimintasääntö",
   },
+  extractionProposal: {
+    heading: "Mitä tietoja poimitaan?",
+    headingTicket: "Mitä tietoja tikettiin poimitaan?",
+    example: "Esimerkki",
+    missing: "Jos tietoa ei mainita",
+    leftEmpty: "Jätetään tyhjäksi",
+    defaultValue: "Oletusarvo: {value}",
+    noDefault: "Jätetään tyhjäksi",
+    approve: "Hyväksy poimintaohje",
+    approving: "Luodaan kenttämääritelmiä…",
+    approveMessage: "Hyväksyn poimintaohjeen. Luo kenttämääritelmät tämän pohjalta.",
+    requestChanges: "Pyydä muutoksia",
+    chip: "Poimintaohje",
+    requestPrefix: "Haluan muuttaa poimintaohjetta:",
+    technicalDetails: "Tekniset määritelmät",
+    technicalFieldId: "Kentän tunniste",
+    technicalPrompt: "Poimintaohje (Markdown)",
+    technicalSchema: "Kenttämääritelmät (Python)",
+    sendFailed: "Hyväksyntä ei lähtenyt wizardille. Yritä uudelleen.",
+  },
   pocRun: "Generoi PoC-paketti",
   pocRunHint: "Kokoaa blueprintistä ajettavan paketin: koodin, asetukset ja ohjeet.",
   pocRunning: "Generoidaan…",
@@ -1247,8 +1739,23 @@ const fi: Dict = {
   pocLogNoBackend: "PoC-pakettia ei voi generoida: wizard_api ei ole käytettävissä.",
   pocIdle: "Ei ajettu vielä. Testiajo kestää yleensä noin minuutin.",
   pocAutoRun: "Testiajo käynnistyy itsestään, kun paketti on tarkistettu. Se kestää yleensä noin minuutin.",
-  pocAutoRunNeedsInput: "Lisää testiaineisto, niin testiajo käynnistyy itsestään.",
-  pocAutoRunNeedsOwnInput: "Lisää oma testiaineisto, niin testiajo käynnistyy itsestään, tai aja testi wizardin esimerkillä.",
+  pocAutoRunCheckingWithFiles: "Pakettia tarkistetaan. Testiajo tiedostolla {files} käynnistyy automaattisesti tarkistuksen jälkeen.",
+  pocAutoRunQueued: "Testiajo jonossa tiedostolla {files}…",
+  pocAutoRunNeedsInput: "Lisää testitiedosto, niin ensimmäinen testiajo käynnistyy automaattisesti.",
+  pocAutoRunNeedsOwnInput: "Valmis esimerkkitiedosto: {files}. Ajo ei käynnisty sillä itsestään — lisää oma testitiedosto automaattista ajoa varten tai paina Aja testi.",
+  pocAutoRunMissingSlots: "Lisää vielä: {missing}. Testiajo käynnistyy sen jälkeen automaattisesti.",
+  pocProgress: {
+    queued: "Odottaa testiajopaikkaa…",
+    starting: "Käynnistetään testiajoa…",
+    transcribing: "Litteroidaan äänitiedostoa tekstiksi…",
+    enhancing: "Siistitään ja tarkennetaan litterointia…",
+    parsing: "Luetaan testiaineistoa…",
+    extracting: "Poimitaan tietoja aineistosta…",
+    validating: "Tarkistetaan tuloksia lähdeaineistoa vasten…",
+    finalizing: "Kootaan tulosta…",
+    working: "Käsitellään testiaineistoa…",
+    logSummary: "Tekninen loki",
+  },
   pocResultInputsChanged: "Testiaineisto on muuttunut tämän ajon jälkeen.",
   pocAutoRunHeld: "Testiajo käynnistyy, kun wizard on päivittänyt paketin. Voit myös ajaa sen nyt.",
   pocAutoRunBusy: "Sandbox on varattu. Testiajo käynnistyy itsestään, kun tilaa vapautuu.",
@@ -1285,9 +1792,13 @@ const fi: Dict = {
   pocRunElapsed: "Ajo käynnissä · {time}",
   pocRunSandboxHint: "Generoi paketti ensin.",
   pocNeedsPackage: "Avautuu, kun paketti on generoitu.",
-  pocUseReady: "Testiajo onnistui: kokeile ratkaisua omilla tapauksilla tai lataa paketti käyttöönottoon.",
+  pocUseReady: "Testiajo onnistui.",
   pocUseCheck: "Testiajossa jäi tarkistettavaa: katso tulos ja kokeile sitten ratkaisua omilla tapauksilla tai aja testi uudelleen.",
-  pocTestPageHint: "Paketissa on mukana testisivu selaimeen. Käynnistä se paketin kansiossa komennolla",
+  pocTestPageHint:
+    "Tarvitset Python 3.11:n tai uudemman. Pura paketti, aja nämä komennot kansiossa poc ja avaa sitten selaimessa http://127.0.0.1:8000.",
+  pocRunLocalReadme: "Pura paketti: sen README kertoo, miten ratkaisu ajetaan.",
+  pocTryHereTitle: "Täällä wizardissa",
+  pocRunLocalTitle: "Omalla koneella",
   pocDownloadHint: "Paketti esimerkkisyötteineen omalle koneelle ajettavaksi.",
   pocLogLines: "{n} riviä",
   pocSuccess: "Onnistui",
@@ -1307,21 +1818,79 @@ const fi: Dict = {
   pocLogAgentPackage:
     "Agentti on jo tuottanut PoC-paketin tässä keskustelussa — säilytetään se sellaisenaan.",
   pocInputsTitle: "Testiaineisto",
+  pocInputsNeededTitle: "Ratkaisu tarvitsee",
+  pocInputsReadTitle: "Ratkaisu lukee",
+  pocInputKinds: {
+    audio: "Äänite",
+    document: "Asiakirja",
+    text: "Tekstitiedosto",
+    table: "Taulukko",
+    data: "JSON-tiedosto",
+    file: "Syötetiedosto",
+  },
+  pocInputSlotReady: "Valmis",
+  pocInputSlotExampleOnly: "Vain esimerkki",
+  pocInputSlotOptional: "valinnainen",
+  pocInputCreateSample: "Luo esimerkkitiedosto",
+  pocInputCreatingSample: "Luodaan esimerkkiä…",
+  pocInputAudioManualHint: "Lisää äänitiedosto",
+  pocInputsLoadError: "Testiaineiston lataus epäonnistui.",
+  pocInputsRetry: "Yritä uudelleen",
   pocInputsEmpty: "Ei tiedostoja. Lisää esimerkkitiedosto, jota ratkaisu käsittelee.",
   pocInputUpload: "Lisää tiedosto",
+  pocInputUploadTest: "Lisää testitiedosto",
   pocInputUploading: "Lisätään…",
   pocInputRemove: "Poista",
   pocInputExample: "Wizardin esimerkki",
   pocInputExampleHint:
     "Wizard teki tämän esimerkkitiedoston itse. Testiajo käynnistyy itsestään vasta omalla aineistollasi.",
   pocInputFailed: "Tiedoston lisäys epäonnistui",
+  pocUploadNotFound: "Sessio tai PoC-paketti ei ollut enää saatavilla. Lataa sivu uudelleen.",
+  pocUploadNoPackage: "Generoi PoC-paketti ensin, ennen kuin lisäät testiaineiston.",
+  pocUploadSampleNotSupported:
+    "Tälle syötetyypille (esim. ääni) ei voi luoda automaattista esimerkkitiedostoa. Lisää oma tiedosto.",
+  pocUploadRejected: {
+    name: "Tiedoston nimeä ei voi käyttää. Nimeä tiedosto uudelleen ja lisää se sitten.",
+    empty: "Tiedosto on tyhjä.",
+    storage: "Tiedostoa ei voitu tallentaa testiaineistoon.",
+    unreadable: "Tiedostoa ei voitu lukea. Tarkista, että se on ehjä ja oikeaa tyyppiä.",
+    too_many: "Testiaineistossa on jo niin monta omaa tiedostoasi kuin siihen mahtuu. Poista ensin jokin niistä.",
+    other: "Tiedostoa ei voitu lisätä testiaineistoon.",
+  },
+  pocRunInputKind: {
+    audio: "äänitiedosto ({list})",
+    document: "asiakirja ({list})",
+    file: "tiedosto ({list})",
+  },
+  pocRunInputMissing: "Testiaineisto puuttuu: ratkaisu tarvitsee {kind}. Lisää se vaiheessa 2 ja aja testi uudelleen.",
+  pocRunInputMissingMore:
+    "Testiaineistosta puuttuu vielä {kind} (nykyiset tiedostot: {present}). Lisää puuttuva tiedosto vaiheessa 2 ja aja testi uudelleen.",
+  pocKeyFileRole: {
+    guide: "Käyttöohje",
+    entrypoint: "Pääohjelma",
+    config: "Malliasetukset",
+    prompt: "Mallin ohjeet",
+    schema: "Tietomalli",
+  },
+  pocFileReadOnlyMark: "Vain luku",
+  pocOpenReadme: "Avaa käyttöohje",
+  pocBrowseFiles: "Selaa paketin tiedostoja",
+  pocFrontendInclude: "Lisää pakettiin Next.js-käyttöliittymäpohja",
+  pocFrontendIncludeHint:
+    "Kehittäjälle: kansio frontend, jossa sovelluspohja ja ohje koodausagentille. Käynnistysohje on kansion README:ssä.",
+  pocInputMetadataRemoved:
+    "Tiedostosta poistettiin ennen tallennusta sen piiloteksti ({parts}). Itse kuva säilyi.",
   pocDeployable: "Lataa käyttöönottopaketti",
   pocOpenCases: "Kokeile ratkaisua omilla tapauksilla",
-  pocOpenCasesHint: "Avaa ratkaisun käyttönäkymän: roolit BPMN:stä, tapaus ajetaan sandboxissa omalla syötteellä.",
+  pocOpenCasesHint: "Ei asennuksia: jokainen tapaus ajetaan täällä omalla aineistollasi, työnkulun roolien mukaan.",
   pocDeployableHint: "Käyttöönottopaketti avautuu, kun testiajo on onnistunut.",
   pocDeployableChanged:
     "Pakettia on muutettu onnistuneen testiajon jälkeen. Aja testi uudelleen, niin käyttöönottopaketin voi ladata.",
   pocFileOpen: "Avaa {name}",
+  pocFileModeLabel: "Tiedoston näkymä",
+  pocFileViewPreview: "Esikatselu",
+  pocFileViewEdit: "Muokkaa",
+  pocFileViewSource: "Lähde",
   pocFileLoading: "Avataan tiedostoa…",
   pocFileEditorLabel: "Tiedoston {name} sisältö",
   pocFileClose: "Sulje",
@@ -1483,6 +2052,8 @@ const fi: Dict = {
   },
   showChat: "Näytä keskustelu",
   chatResize: "Muuta keskustelun leveyttä",
+  chatWiden: "Levennä keskustelu",
+  chatNarrow: "Kavenna keskustelu",
   phaseOf: "Vaihe {n}/{total}",
   wsTabHints: {
     flow: "Ratkaisun prosessi kaaviona",
@@ -1619,6 +2190,10 @@ const fi: Dict = {
     rateLimited: "Lähetät viestejä nopeammin kuin wizard sallii. Odota hetki ja lähetä uudelleen.",
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
+    usageSession:
+      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa.",
+    usageUser: "Tunnuksesi käyttöraja on täynnä. Pyydä uusi tunnus ylläpitäjältä.",
+    usageDeployment: "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
   },
 
   phases: [
@@ -1646,6 +2221,8 @@ const fi: Dict = {
     credentials: "Väärä tunnus tai salasana.",
     unavailable: "Kirjautuminen ei ole nyt käytettävissä.",
     signup: "Rekisteröinti epäonnistui.",
+    pending:
+      "Tunnuksellasi ei ole nyt pääsyä wizardiin. Pääsy avautuu, kun sähköpostiosoite on vahvistettu ja GAIK-demon ylläpito on hyväksynyt tunnuksen. Aiemmat sessiosi säilyvät.",
   },
   loginMessages: {
     "signed-up":
@@ -1654,6 +2231,7 @@ const fi: Dict = {
 };
 
 const en: Dict = {
+  locale: "en",
   appName: "GAIK Solution Wizard",
   signOut: "Sign out",
 
@@ -1673,7 +2251,7 @@ const en: Dict = {
     "The wizard updates the documentation and tells you in the chat what the package holds.",
     "Download the deployment package from the {poc} tab and check its documentation.",
   ],
-  nowGate3Run: "The test succeeded. Check the result on the {poc} tab, then choose {approve} or {request} at the bottom.",
+  nowGate3Run: "The test succeeded. Check the result on the {poc} tab, then choose {approve} or {request}.",
   nowGate3Changed: "The PoC package changed after the test that succeeded. Run the test again on the {poc} tab, and the test run can be approved.",
   nowDone: "Every gate is approved. Download the deployment package, or try the solution on your own cases.",
   nowDoneNoRun: "Every gate is approved. Run a test on the {poc} tab, and the deployment package can be downloaded.",
@@ -1736,6 +2314,9 @@ const en: Dict = {
   gateStaleResult: "The result is of an earlier package. Approve once a run of the current package has succeeded.",
   gateShowMe: "Show on the page",
   gateShowMeName: "Show me the approval on the page",
+  gatePanelDismiss: "Hide approval panel",
+  gatePanelShow: "Show actions",
+  gatePanelWaiting: "{topic} awaiting approval",
   gate1Answer: {
     notKnown: "Not known",
     notKnownItem: "Not known: {item}",
@@ -1799,16 +2380,141 @@ const en: Dict = {
   bpmnFitView: "Fit to view",
   flowFullView: "Enlarge the diagram",
   flowFullViewExit: "Shrink the diagram",
-  bpmnPaletteAddTask: "Add a task: drop it on an arrow to put it into the process",
+  bpmnMinimap: "Diagram minimap",
+  bpmnShowData: "Show data",
+  bpmnResetLayout: "Reset layout",
+  bpmnResetLayoutTitle: "Reset the diagram layout?",
+  bpmnResetLayoutBody:
+    "The steps and flows you moved go back to where the diagram first drew them. The steps and their content do not change. This covers the diagram drawn with data objects and the one drawn without them.",
+  bpmnResetLayoutConfirm: "Reset layout",
+  bpmnResetLayoutDone: "Layout reset.",
+  bpmnPaletteAddTask: "Add a step at the end of the process",
   bpmnPaletteConnect: "Connect steps: drag from one step to another",
   bpmnPadRename: "Rename",
   bpmnPadDelete: "Delete",
-  bpmnUnsaved: "Unsaved changes",
-  bpmnUnconnected: "Connect to the process with an arrow before saving: {names}",
-  bpmnUnnamed: "Name the task before saving.",
-  bpmnUnnamedTask: "unnamed task",
-  bpmnDiscard: "Discard changes",
-  bpmnEditHelp: "A name saves by itself, other changes with Save changes. Ctrl+Z undoes.",
+  bpmnPadAppend: "Add a step after this one",
+  bpmnPadMoveEarlier: "Move earlier",
+  bpmnPadMoveLater: "Move later",
+  bpmnMoveBlockedByData: "Cannot move: \"{user}\" uses data that \"{maker}\" makes.",
+  bpmnPadConnect: "Connect to another step",
+  bpmnDerivedElement:
+    "This part is drawn from other parts of the blueprint, so it is not edited on the diagram. Ask the wizard to change it.",
+  bpmnNeedsWizardApi: "Read only: editing the diagram needs the wizard service, which is not running now.",
+  bpmnNeedsDraft:
+    "Read only: the diagram can be edited once the wizard has written the first blueprint. Until then, make changes in the simple diagram.",
+  bpmnCannotUndo: "The last change cannot be undone.",
+  bpmnTooLarge: "The change is too large to save.",
+  opRefusalUnsupportedEdit: "Not saved: this change cannot be made here. Ask the wizard for it in the chat.",
+  opRefusalNotFound: "The change was not made: the target was not found. The blueprint may have changed, so reload the view.",
+  opRefusalLastStep: "The step was not removed: the workflow needs at least one step.",
+  opRefusalUnknownStep: "The change was not made: the chosen step does not exist.",
+  bpmnRenameStepGone: "The name “{name}” was not saved: the step was removed elsewhere.",
+  bpmnEditStepGone: "The change to the step was not saved: the step was removed elsewhere.",
+  bpmnTypeStepIsDecision: "The type of “{name}” was not changed: a change made elsewhere made it a decision.",
+  bpmnPadChangeType: "Change the step's type",
+  bpmnStepDescription: "Description",
+  bpmnStepDescriptionCount: "{n} / {max} characters",
+  bpmnStepSaveHint: "Enter or leaving the field saves, Esc cancels.",
+  bpmnStepNeedsComponent: "This AI step needs a component: ask the wizard to choose one.",
+  bpmnPaletteAddLane: "Add a lane",
+  bpmnNewLaneName: "New lane",
+  bpmnPadRenameLane: "Rename the lane",
+  bpmnPadRemoveLane: "Remove the lane",
+  bpmnLaneInUse: "The lane was not removed: it has steps in it. Move them to another lane first.",
+  bpmnPadAddDecision: "Add a decision after this",
+  bpmnPadEditDecision: "Edit the decision",
+  bpmnPadRemoveDecision: "Remove the decision",
+  bpmnDecisionAddTitle: "Add a decision",
+  bpmnDecisionEditTitle: "Edit the decision",
+  bpmnDecisionHelp:
+    "A decision splits the process into branches. Give each branch a condition and the step it leads to. A decision has {min} to {max} branches.",
+  bpmnDecisionName: "Name of the decision",
+  bpmnDecisionBranch: "Branch {n}",
+  bpmnDecisionCondition: "Condition",
+  bpmnDecisionTarget: "Leads to",
+  bpmnDecisionEnd: "End case",
+  bpmnDecisionStopNote: "Ends the whole case immediately, including parallel work. No later report or delivery steps run.",
+  bpmnDecisionEndReportDelivery: "Done: report and delivery",
+  bpmnDecisionEndReport: "Done: report",
+  bpmnDecisionEndDelivery: "Done: delivery",
+  bpmnDecisionEndNoteReportDelivery:
+    "Done goes through the report and the delivery. If handling ends without a result, add a rejection path.",
+  bpmnDecisionEndNoteReport: "Done goes through the report. If handling ends without a result, add a rejection path.",
+  bpmnDecisionEndNoteDelivery:
+    "Done goes through the delivery. If handling ends without a result, add a rejection path.",
+  bpmnDecisionEndNoteSuccess: "Done completes the process successfully. To end without a result, add a rejection path.",
+  bpmnDecisionEndReportComplete: "The report is already complete at this point.",
+  bpmnDecisionEndReportConditional: "If this branch skips the report step, a report can be added at the end.",
+  bpmnDecisionEndDeliveryComplete: "The workflow’s own delivery steps have already run at this point.",
+  bpmnDecisionEndDeliveryConditional: "If this branch skips a delivery step, a delivery can be added at the end.",
+  bpmnDecisionAddBranch: "Add a branch",
+  bpmnDecisionRemoveBranch: "Remove branch {n}",
+  bpmnDecisionSameTarget: "Every branch leads to the same place: pick another step for at least one.",
+  bpmnDecisionSave: "Save the decision",
+  bpmnDecisionCancel: "Cancel",
+  bpmnLoopRefused:
+    "The change was not made: the process would then loop back to an earlier step. A branch cannot lead back; add a rework path to the step instead.",
+  bpmnPadAddRework: "Add a rework path",
+  bpmnPadEditRework: "Edit the path",
+  bpmnPadRemoveRework: "Remove the path",
+  bpmnReworkAddTitle: "Add a rework path",
+  bpmnReworkEditTitle: "Edit the path",
+  bpmnReworkHelp:
+    "When the condition holds, the work goes back to this step or an earlier one to be fixed, or the process ends (a rejection).",
+  bpmnReworkName: "Name of the path",
+  bpmnReworkCondition: "Condition",
+  bpmnReworkOutcome: "Then",
+  bpmnReworkBackTo: "Back to step: {step}",
+  bpmnReworkEnd: "The process ends",
+  bpmnReworkSave: "Save the path",
+  bpmnPadRenameDataObject: "Rename the data object",
+  bpmnPadConnectData: "Connect to a step: the step uses the data object",
+  bpmnDataSecondProducer:
+    "The change was not made: another step already makes this data object. One step makes a data object.",
+  bpmnDataStillUsed:
+    "The link was not removed: this step is the only one that makes the data object, and another step uses it. Remove that use first.",
+  bpmnDataAlreadyLinked: "The change was not made: the step is already linked to this data object.",
+  bpmnDataOnlyProducer:
+    "The link was not removed: this step is the only one that makes this data object, so the link stays.",
+  bpmnStepLane: "Lane (who does it)",
+  bpmnStepLaneDefault: "Default for its type",
+  bpmnUndo: "Undo",
+  bpmnUndone: "The last change was undone.",
+  bpmnNothingToUndo: "Nothing to undo.",
+  bpmnAgentBusy: "The wizard is replying. Make the change again once the reply is done.",
+  bpmnOpRefusedField: "The change was not made: check the {field}.",
+  bpmnOpRefused: "The change could not be made.",
+  bpmnDataOrderRefused: "The change was not made: a step must come after the step that makes the data it uses.",
+  bpmnConnectRefused:
+    "Only steps can be connected. Boxes drawn from the blueprint, decisions, and the start and end are joined for you.",
+  bpmnConnectRefusedData: "A data object can only be connected to a task step, not a decision.",
+  bpmnDerivedFlow: "This arrow is drawn from the blueprint and cannot be deleted on the diagram. Ask the wizard to change it.",
+  bpmnDerivedPdf: "Drawn because the solution's output includes a PDF report. Ask the wizard to change it.",
+  bpmnDerivedSend: "Drawn because the solution sends its result to another system. Ask the wizard to change it.",
+  bpmnDerivedApproval:
+    "The decision after a human review, drawn from the review step. Change the review step or ask the wizard.",
+  bpmnDerivedChatPrefix: "About the diagram element {name}, drawn from the blueprint: ",
+  bpmnEditHelp: "Each change saves at once. Undo takes back the last one.",
+  blueprintFieldNames: {
+    step_id: "step",
+    name: "step name",
+    after: "previous step",
+    before: "next step",
+    source: "step the arrow starts from",
+    target: "step the arrow ends at",
+    type: "step type",
+    description: "step description",
+    lane_id: "lane",
+    decision_id: "decision",
+    branches: "decision's branches",
+    condition: "branch condition",
+    attached_to: "step the path is on",
+    outcome: "where the path leads",
+    exception_id: "path",
+    artifact_id: "data object",
+    label: "data object's name",
+    role: "how the step uses the data object",
+  },
   bpmnSaved: "Saved. The wizard sees the change from your next chat message.",
   bpmnStepTitle: "Step {n}",
   editorRetry: "Try again",
@@ -1873,6 +2579,7 @@ const en: Dict = {
   privacyLink: "Privacy notice",
   helpLink: "Help",
   gaikDemosLink: "GAIK demos",
+  signUpInDemo: "No account? Make one in the GAIK demo",
   pocInputReminder:
     "Use synthetic or anonymised material. Do not upload personal data unless it is needed.",
   exportSessionOpen: "Download the session's data as a ZIP file",
@@ -1910,6 +2617,20 @@ const en: Dict = {
   accountLabel: "Account",
   languageLabel: "Language",
   startFailed: "The session could not be started. Try again.",
+  sessionLimit:
+    "Your account has as many sessions in progress as it allows. Finish one (approve its last gate) or remove one you no longer need.",
+  recordingChoice: {
+    title: "May this session's data and messages be stored?",
+    body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. The service's general metrics and error logs are collected for every session, without a session id. The answer cannot be changed later.",
+    allow: "Store it",
+    decline: "Do not store",
+    failed: "The answer could not be saved. Try again.",
+    waiting: "Answer the question above first",
+    inForceStored: "This session was already answered: its usage data is stored, the text of messages is not. The answer cannot be changed.",
+    inForceStoredText: "This session was already answered: its data and the text of messages are stored. The answer cannot be changed.",
+    inForceStoredUnknown: "This session was already answered: storing is allowed. The answer cannot be changed.",
+    inForceNotStored: "This session was already answered: its data and messages are not stored. The answer cannot be changed.",
+  },
   sessionNotFound: "Session not found.",
   done: "Done",
   step: "Step",
@@ -1943,12 +2664,9 @@ const en: Dict = {
   wsBpmnLoading: "Loading the diagram…",
   wsBpmnError: "The diagram could not be loaded.",
   wsStepList: "Process steps",
-  wsBpmnSave: "Save changes",
   wsBpmnSaving: "Saving…",
   wsBpmnSaveError: "Save failed",
   wsBpmnSaved: "Saved",
-  wsBpmnLintBlocked: "Not saved: the diagram has errors",
-  wsBpmnLintWarnings: "Notes on the diagram",
   wsBpmnZoomIn: "Zoom in",
   wsBpmnZoomOut: "Zoom out",
   wsBpmnToolbar: "View and zoom",
@@ -1965,6 +2683,7 @@ const en: Dict = {
     "bpmn:CallActivity": "Subprocess",
     "bpmn:ExclusiveGateway": "Decision",
     "bpmn:ParallelGateway": "Parallel branches",
+    "bpmn:InclusiveGateway": "Merge active branches",
     "bpmn:StartEvent": "Start",
     "bpmn:EndEvent": "End",
     "bpmn:IntermediateThrowEvent": "Intermediate event",
@@ -1980,6 +2699,37 @@ const en: Dict = {
   wsJsonSaved: "Saved",
   wsJsonInvalid: "Not saved: the JSON is not valid",
   wsJsonChangedElsewhere: "The blueprint changed elsewhere while your changes were not saved yet.",
+  wsJsonInvalidDraft: "Not saved: the blueprint is not valid at {field}.",
+  wsJsonReadonlySection: "Not saved: the {field} section is kept by the wizard and cannot be edited here.",
+  bpViewLabel: "Blueprint view",
+  bpViewSteps: "Workflow steps",
+  bpViewFull: "Full blueprint",
+  fullBpLoading: "Loading the blueprint…",
+  fullBpNeedsApi: "The full blueprint is shown when the wizard's server is in use. It is not in this mode.",
+  fullBpNoDraft: "There is no blueprint yet. It is shown here once the wizard has written it.",
+  fullBpLoadError: "The blueprint could not be loaded.",
+  fullBpDownload: "Download JSON",
+  fullBpAdvanced: "Advanced: edit JSON",
+  fullBpEditorLabel: "The blueprint as JSON",
+  fullBpReadonly: "read-only",
+  fullBpEditHelp: "The shaded sections are kept by the wizard and cannot be edited. Your change is saved when you press Save.",
+  fullBpLockedEdit: "This part is read-only. It is changed through the chat or the form.",
+  fullBpSave: "Save",
+  fullBpCancel: "Cancel",
+  fullBpParseError: "Not saved: the JSON is not valid at line {line}, column {column}.",
+  fullBpNotObject: "Not saved: the blueprint must be a JSON object ({ … }).",
+  fullBpRefused: "Not saved: {field}: {message}",
+  fullBpChangedElsewhere: "The blueprint changed elsewhere, so your change was not saved. Your text is still in the editor.",
+  fullBpReload: "Load the newer version (discard my changes)",
+  fullBpKeepEditing: "Keep editing",
+  fullBpKeptEditing: "Your next save merges your changes into the newer version. If the wizard changed the same section, the save is refused.",
+  fullBpAgentBusy: "The wizard is replying. Save again once it is done; your text is kept.",
+  fullBpConflict: "Not saved: the wizard also changed these sections: {sections}. Load the newer version and make your change there.",
+  bpViewLeaveAsk: "The full blueprint editor has changes that are not saved.",
+  bpViewLeaveStay: "Back to the editor",
+  bpViewLeaveDiscard: "Discard changes",
+  fullBpUnchanged: "Nothing changed to save.",
+  fullBpAttention: "The wizard completes these in its next reply:",
   wsFormName: "Name",
   wsFormDescription: "Description",
   wsFormSteps: "Process steps",
@@ -2008,7 +2758,7 @@ const en: Dict = {
   planHiddenSettingsMany: "{n} technical settings hidden",
   planEmptySteps: "No steps yet. Add them with Edit, or ask the wizard in the chat.",
   planSchema: {
-    title: "Output schema",
+    title: "Fields to extract",
     countOne: "1 field",
     countMany: "{n} fields",
     required: "Required",
@@ -2050,6 +2800,26 @@ const en: Dict = {
     noDefault: "No default",
     rule: "Extraction rule",
   },
+  extractionProposal: {
+    heading: "What information is extracted?",
+    headingTicket: "What information is extracted into the ticket?",
+    example: "Example",
+    missing: "If not mentioned",
+    leftEmpty: "Left empty",
+    defaultValue: "Default: {value}",
+    noDefault: "Left empty",
+    approve: "Approve extraction rules",
+    approving: "Creating field definitions…",
+    approveMessage: "I approve the extraction rules. Create the field definitions from this.",
+    requestChanges: "Request changes",
+    chip: "Extraction rules",
+    requestPrefix: "I want to change the extraction rules:",
+    technicalDetails: "Technical definitions",
+    technicalFieldId: "Field identifier",
+    technicalPrompt: "Extraction prompt (Markdown)",
+    technicalSchema: "Field definitions (Python)",
+    sendFailed: "The approval did not reach the wizard. Try again.",
+  },
   pocRun: "Generate PoC package",
   pocRunHint: "Builds a runnable package from the blueprint: code, settings and instructions.",
   pocRunning: "Generating…",
@@ -2071,8 +2841,23 @@ const en: Dict = {
   pocLogNoBackend: "The PoC package cannot be generated: wizard_api is unavailable.",
   pocIdle: "Not run yet. A test run usually takes about a minute.",
   pocAutoRun: "The test run starts by itself once the package has been checked. It usually takes about a minute.",
-  pocAutoRunNeedsInput: "Add test material, and the test run starts by itself.",
-  pocAutoRunNeedsOwnInput: "Add your own test material and the test run starts by itself, or run the test on the wizard's example.",
+  pocAutoRunCheckingWithFiles: "Checking the package. The test run with {files} starts automatically once the check finishes.",
+  pocAutoRunQueued: "Test run queued with {files}…",
+  pocAutoRunNeedsInput: "Add a test file, and the first test run starts automatically.",
+  pocAutoRunNeedsOwnInput: "Ready sample file: {files}. The run does not start automatically on it — add your own test file to run automatically, or press Run the test.",
+  pocAutoRunMissingSlots: "Still needed: {missing}. The test run starts automatically once added.",
+  pocProgress: {
+    queued: "Waiting for a test slot…",
+    starting: "Starting the test run…",
+    transcribing: "Transcribing the audio file…",
+    enhancing: "Cleaning up and refining the transcript…",
+    parsing: "Reading the test material…",
+    extracting: "Extracting information from the material…",
+    validating: "Checking the results against the source…",
+    finalizing: "Putting the result together…",
+    working: "Processing the test material…",
+    logSummary: "Technical log",
+  },
   pocResultInputsChanged: "The test material has changed since this run.",
   pocAutoRunHeld: "The test run starts once the wizard has updated the package. You can also run it now.",
   pocAutoRunBusy: "The sandbox is busy. The test run starts by itself once there is room.",
@@ -2109,9 +2894,13 @@ const en: Dict = {
   pocRunElapsed: "Running · {time}",
   pocRunSandboxHint: "Generate the package first.",
   pocNeedsPackage: "Opens once the package is generated.",
-  pocUseReady: "The test run succeeded: try the solution on your own cases or download the package for deployment.",
+  pocUseReady: "The test run succeeded.",
   pocUseCheck: "The test run left things to check: look at the result, then try the solution on your own cases or run the test again.",
-  pocTestPageHint: "The package includes a test page for the browser. Start it in the package folder with",
+  pocTestPageHint:
+    "You need Python 3.11 or newer. Unzip the package, run these commands in its poc folder, then open http://127.0.0.1:8000 in a browser.",
+  pocRunLocalReadme: "Unzip the package: its README says how to run the solution.",
+  pocTryHereTitle: "Here in the wizard",
+  pocRunLocalTitle: "On your own computer",
   pocDownloadHint: "The package with its sample input, to run on your own machine.",
   pocLogLines: "{n} lines",
   pocSuccess: "Success",
@@ -2131,21 +2920,79 @@ const en: Dict = {
   pocLogAgentPackage:
     "The agent already produced a PoC package in this conversation — keeping it as is.",
   pocInputsTitle: "Test data",
+  pocInputsNeededTitle: "The solution needs",
+  pocInputsReadTitle: "The solution reads",
+  pocInputKinds: {
+    audio: "Recording",
+    document: "Document",
+    text: "Text file",
+    table: "Table",
+    data: "JSON file",
+    file: "Input file",
+  },
+  pocInputSlotReady: "Ready",
+  pocInputSlotExampleOnly: "Example only",
+  pocInputSlotOptional: "optional",
+  pocInputCreateSample: "Create sample file",
+  pocInputCreatingSample: "Creating sample…",
+  pocInputAudioManualHint: "Add an audio file",
+  pocInputsLoadError: "Could not load test files.",
+  pocInputsRetry: "Try again",
   pocInputsEmpty: "No files. Add a sample file the solution processes.",
   pocInputUpload: "Add file",
+  pocInputUploadTest: "Add test file",
   pocInputUploading: "Adding…",
   pocInputRemove: "Remove",
   pocInputExample: "Wizard's example",
   pocInputExampleHint:
     "The wizard made this example file itself. The test run starts by itself only on your own material.",
   pocInputFailed: "The file could not be added",
+  pocUploadNotFound: "The session or PoC package was no longer available. Reload the page and try again.",
+  pocUploadNoPackage: "Generate the PoC package first before adding test files.",
+  pocUploadSampleNotSupported:
+    "An automatic sample file cannot be generated for this input type (such as audio). Upload a file instead.",
+  pocUploadRejected: {
+    name: "The file's name cannot be used. Rename the file and add it again.",
+    empty: "The file is empty.",
+    storage: "The file could not be stored in the test data.",
+    unreadable: "The file could not be read. Check that it is intact and of the right type.",
+    too_many: "The test data already holds as many of your files as it may. Remove one first.",
+    other: "The file could not be added to the test data.",
+  },
+  pocRunInputKind: {
+    audio: "an audio file ({list})",
+    document: "a document ({list})",
+    file: "a file ({list})",
+  },
+  pocRunInputMissing: "Test input is missing: this solution needs {kind}. Add it in step 2 and run the test again.",
+  pocRunInputMissingMore:
+    "Test data is still missing {kind} (currently present: {present}). Add the missing file in step 2 and run the test again.",
+  pocKeyFileRole: {
+    guide: "Guide",
+    entrypoint: "Entrypoint",
+    config: "Model config",
+    prompt: "Model instructions",
+    schema: "Output schema",
+  },
+  pocFileReadOnlyMark: "Read-only",
+  pocOpenReadme: "Open README",
+  pocBrowseFiles: "Browse package files",
+  pocFrontendInclude: "Add a Next.js UI starter to the package",
+  pocFrontendIncludeHint:
+    "For developers: a frontend folder with an app starter and a brief for a coding agent. Its README says how to start it.",
+  pocInputMetadataRemoved:
+    "The file's hidden text was removed before it was stored ({parts}). The picture itself is kept.",
   pocDeployable: "Download package for deployment",
   pocOpenCases: "Try the solution on your own cases",
-  pocOpenCasesHint: "Opens the solution in use: roles from the BPMN, each case run in the sandbox on its own input.",
+  pocOpenCasesHint: "Nothing to install: each case runs here on your own material, with the roles from the workflow.",
   pocDeployableHint: "The deployment package opens once a test run has succeeded.",
   pocDeployableChanged:
     "The package was changed after the test run that passed. Run the test again to download the deployment package.",
   pocFileOpen: "Open {name}",
+  pocFileModeLabel: "File view",
+  pocFileViewPreview: "Preview",
+  pocFileViewEdit: "Edit",
+  pocFileViewSource: "Source",
   pocFileLoading: "Opening the file…",
   pocFileEditorLabel: "Content of {name}",
   pocFileClose: "Close",
@@ -2306,6 +3153,8 @@ const en: Dict = {
   },
   showChat: "Show chat",
   chatResize: "Resize the chat",
+  chatWiden: "Widen chat",
+  chatNarrow: "Narrow chat",
   phaseOf: "Step {n}/{total}",
   wsTabHints: {
     flow: "The solution's process as a diagram",
@@ -2442,6 +3291,10 @@ const en: Dict = {
     rateLimited: "You are sending messages faster than the wizard allows. Wait a moment and resend.",
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
+    usageSession:
+      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session.",
+    usageUser: "Your account has reached its usage limit. Ask the administrator for a new account.",
+    usageDeployment: "The wizard has reached its usage limit for this month. Contact the administrator.",
   },
 
   phases: [
@@ -2469,6 +3322,8 @@ const en: Dict = {
     credentials: "Wrong email or password.",
     unavailable: "Signing in is not available right now.",
     signup: "Sign-up failed.",
+    pending:
+      "Your account does not have access to the wizard now. Access opens once the email address is confirmed and the GAIK demo's administrators have approved the account. Any sessions you have are kept.",
   },
   loginMessages: {
     "signed-up":

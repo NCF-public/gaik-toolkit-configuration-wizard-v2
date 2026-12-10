@@ -1,6 +1,7 @@
 // Knowledge Curator demo: the request and result contract shared by the page and its
 // Next route. Pure functions only.
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { withSidesNamed } from "@/lib/report-writer/conflicts";
 import type { ReportWriterLimits } from "@/lib/report-writer/limits";
 import {
   MANIFEST_PATH,
@@ -31,9 +32,16 @@ export const DEFAULT_OPTIONS: CuratorOptions = {
   max_workers: 4,
 };
 
+export type SourceClass = "primary" | "secondary";
+
+/** Primary sources outrank secondary ones: the precedence the demo's switch sets. */
+export const PRIMARY_FIRST: SourceClass[] = ["primary", "secondary"];
+
 export interface CurateRequest {
   sections: SectionInput[];
   instructions: string;
+  /** Source classes, highest first; sent only when it names a class. */
+  source_precedence?: SourceClass[];
   options: CuratorOptions;
 }
 
@@ -79,6 +87,10 @@ export interface SectionKnowledge {
     description: string;
     status: string;
     unit_ids: string[];
+    /** For a resolved conflict, the units whose side is followed. */
+    preferred_unit_ids?: string[];
+    /** For a resolved conflict, the source class that decided it. */
+    resolved_by?: string | null;
   }[];
 }
 
@@ -90,6 +102,7 @@ export function buildRequest(
   sections: SectionInput[],
   instructions: string,
   options: CuratorOptions,
+  sourcePrecedence: SourceClass[] = [],
 ): CurateRequest {
   const clean = (v: string | null) => (v?.trim() ? v.trim() : null);
   return {
@@ -100,6 +113,8 @@ export function buildRequest(
       required_items: s.required_items.map((x) => x.trim()).filter(Boolean),
     })),
     instructions: instructions.trim(),
+    // Left out when empty, so a gaik release without the option accepts the request.
+    ...(sourcePrecedence.length ? { source_precedence: [...sourcePrecedence] } : {}),
     options: { ...options, model: clean(options.model) },
   };
 }
@@ -183,7 +198,12 @@ export function parseKnowledge(value: unknown): Record<string, string> {
   return value as Record<string, string>;
 }
 
-/** A knowledge file as an object, or the reason it cannot be read. */
+/**
+ * A knowledge file as an object, or the reason it cannot be read. Its conflicts read as
+ * the API's gaik reads them, which names sides (`withSidesNamed`): a resolved conflict
+ * from an older file without `preferred_unit_ids` is unresolved there, and the report
+ * gives both sides. Only the object changes; the file's text stays as it is.
+ */
 export function readKnowledge(
   text: string,
 ): { ok: true; value: SectionKnowledge } | { ok: false; error: string } {
@@ -205,7 +225,21 @@ export function readKnowledge(
       ok: false,
       error: "Expected section_id, units, missing and conflicts.",
     };
-  return { ok: true, value: o as SectionKnowledge };
+  // gaik refuses a conflict without a list of facts, and the views list them.
+  if (
+    !o.conflicts.every(
+      (c) => c !== null && typeof c === "object" && Array.isArray(c.unit_ids),
+    )
+  )
+    return { ok: false, error: "Each conflict needs its unit_ids as a list." };
+  const knowledge = o as SectionKnowledge;
+  return {
+    ok: true,
+    value: {
+      ...knowledge,
+      conflicts: withSidesNamed(knowledge.conflicts, true),
+    },
+  };
 }
 
 /**

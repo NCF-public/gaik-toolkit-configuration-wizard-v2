@@ -11,6 +11,7 @@ resources:
   - postgres.yaml
   - sink.yaml
   - mlflow.yaml
+  - session-scores.yaml
   - otel-collector.yaml
   - prometheus.yaml
   - grafana.yaml
@@ -24,7 +25,7 @@ configMapGenerator:
   - name: otel-collector
     files: [../../../compose/otel-collector.yaml]
   - name: mlflow-experiments
-    literals: ["MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,example-producer"]
+    literals: ["MLFLOW_EXPERIMENTS=wizard-v2-api,wizard-v2-web,gaik-poc,gaik-toolkit,example-producer"]
   - name: prometheus
     files: [../../../compose/prometheus/prometheus.yml]
   - name: prometheus-rules
@@ -33,6 +34,7 @@ configMapGenerator:
       - ../../../compose/prometheus/rules/collection-recording.yml
       - ../../../compose/prometheus/rules/thresholds.yml
       - ../../../compose/prometheus/rules/wizard-alerts.yml
+      - ../../../compose/prometheus/rules/test-alert.yml
   - name: alertmanager
     files: [../../../compose/alertmanager/alertmanager.yml]
   - name: grafana-datasources
@@ -44,6 +46,7 @@ configMapGenerator:
       - ../../../compose/grafana/dashboards/monitoring/service-health.json
       - ../../../compose/grafana/dashboards/monitoring/wizard-operations.json
       - ../../../compose/grafana/dashboards/monitoring/hackathon-live.json
+      - ../../../compose/grafana/dashboards/monitoring/toolkit-modules.json
   - name: grafana-dashboards-security
     files: [../../../compose/grafana/dashboards/security/audit-trail.json]
   - name: grafana-setup

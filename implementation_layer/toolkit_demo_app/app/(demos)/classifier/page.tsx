@@ -3,6 +3,7 @@
 import { DemoPageHeader } from "@/components/demo/demo-page-header";
 import { PageTransition } from "@/components/demo/page-transition";
 import { EmptyStateCard, LoadingCard } from "@/components/demo/result-card";
+import { RunButton } from "@/components/demo/run-button";
 import { SectionGuide, type GuideStep } from "@/components/demo/section-guide";
 import { FeedbackButton } from "@/components/feedback";
 import { Badge } from "@/components/ui/badge";
@@ -61,6 +62,7 @@ import {
   type ClassifierExample,
   type ClassifierParser,
 } from "./classifier-data";
+import { UploadReminder } from "@/components/upload-reminder";
 
 const GUIDE_STEPS: GuideStep[] = [
   {
@@ -373,7 +375,11 @@ export default function ClassifierPage() {
         result: { ...data, filename: entry.file.name },
       });
     } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") return;
+      if (
+        signal.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      )
+        return;
       update(entry.key, {
         status: "failed",
         error:
@@ -384,6 +390,17 @@ export default function ClassifierPage() {
               : "An error occurred",
       });
     }
+  }
+
+  /** Cancels the run in the browser; documents already sorted keep their result. */
+  function stopRun(): void {
+    abortControllerRef.current?.abort();
+    setEntries((previous) =>
+      previous.map((entry) =>
+        entry.status === "running" ? { ...entry, status: "waiting" } : entry,
+      ),
+    );
+    setIsRunning(false);
   }
 
   async function handleSubmit(): Promise<void> {
@@ -417,7 +434,8 @@ export default function ClassifierPage() {
         await classifyOne(next, controller.signal);
     };
     await Promise.all(Array.from({ length: WORKERS }, worker));
-    setIsRunning(false);
+    // A run that a newer one replaced leaves the newer one's state alone.
+    if (abortControllerRef.current === controller) setIsRunning(false);
 
     if (!controller.signal.aborted)
       posthog.capture("document_classified", {
@@ -485,7 +503,7 @@ export default function ClassifierPage() {
           </div>
         </section>
 
-        <div className="grid items-start gap-6 md:gap-8 lg:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-6 md:gap-8 lg:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle>1. The documents</CardTitle>
@@ -543,6 +561,7 @@ export default function ClassifierPage() {
                   className="sr-only"
                 />
               </label>
+              <UploadReminder />
 
               {isLoadingExample && (
                 <p className="text-muted-foreground flex items-center gap-2 text-sm">
@@ -551,8 +570,9 @@ export default function ClassifierPage() {
                 </p>
               )}
 
+              {/* At most MAX_FILES rows: the whole list shows, none is cut off. */}
               {entries.length > 0 && (
-                <ul className="max-h-72 space-y-1.5 overflow-auto">
+                <ul className="space-y-1.5">
                   {entries.map((entry) => (
                     <li
                       key={entry.key}
@@ -677,28 +697,21 @@ export default function ClassifierPage() {
                 <p className="text-muted-foreground text-xs">{parser.hint}</p>
               </div>
 
-              <Button
-                onClick={() => void handleSubmit()}
+              <RunButton
+                running={isRunning}
+                onRun={() => void handleSubmit()}
+                onStop={stopRun}
+                icon={Sparkles}
                 disabled={busy || entries.length === 0 || classes.length < 2}
                 className="w-full"
                 size="lg"
               >
-                {isRunning ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Sorting {finished} of {entries.length}…
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="mr-2 h-4 w-4" />
-                    {entries.length === 1
-                      ? "Sort the document"
-                      : entries.length > 1
-                        ? `Sort ${entries.length} documents`
-                        : "Sort"}
-                  </>
-                )}
-              </Button>
+                {entries.length === 1
+                  ? "Sort the document"
+                  : entries.length > 1
+                    ? `Sort ${entries.length} documents`
+                    : "Sort"}
+              </RunButton>
             </CardContent>
           </Card>
         </div>

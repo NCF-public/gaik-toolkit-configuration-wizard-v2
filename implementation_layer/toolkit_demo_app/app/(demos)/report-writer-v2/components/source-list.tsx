@@ -7,6 +7,7 @@ import { cn, formatFileSize } from "@/lib/utils";
 import { Download, FileText, Upload, X } from "lucide-react";
 
 import { downloadBlob } from "./artifact-browser";
+import { UploadReminder } from "@/components/upload-reminder";
 
 /** A file named by the spec; `file` is null until the user supplies it. */
 export interface SourceRow {
@@ -44,6 +45,7 @@ function FileLine({
       {row.file && (
         <button
           type="button"
+          aria-label={`Download ${row.name}`}
           title="Download"
           onClick={() => downloadBlob(row.file!, row.name)}
           className="text-muted-foreground hover:text-foreground"
@@ -54,6 +56,7 @@ function FileLine({
       {!disabled && (
         <button
           type="button"
+          aria-label={`Remove ${row.name}`}
           title="Remove"
           onClick={onRemove}
           className="text-muted-foreground hover:text-foreground"
@@ -176,6 +179,7 @@ export function SourceList({
           disabled={disabled}
           onPick={addFiles}
         />
+        <UploadReminder />
       </div>
 
       <div className="space-y-1">

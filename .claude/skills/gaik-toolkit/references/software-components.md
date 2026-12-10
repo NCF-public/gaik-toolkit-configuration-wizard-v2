@@ -41,7 +41,6 @@ result = pipeline.run(
     # Optional: Transcriber configuration
     transcriber_ctor={                 # Constructor args for Transcriber
         "enhanced_transcript": True,
-        "compress_audio": True,
         "output_dir": "workspace/",
     },
     transcribe_options={               # Call-time args for transcription
@@ -155,7 +154,7 @@ result = pipeline.run(
 | Value | Parser | Use Case |
 |-------|--------|----------|
 | `vision_parser` | VisionParser | Complex layouts, tables, LLM-based |
-| `docling` | DoclingParser | OCR, multi-format, requires GPU |
+| `docling` | DoclingParser | OCR, multi-format; runs on CPU, uses CUDA when available |
 | `pymupdf` | PyMuPDFParser | Fast local PDF extraction |
 | `docx` | DocxParser | Word documents |
 
@@ -207,8 +206,9 @@ if result.schema and result.requirements:
 ```
 
 **Creates files:**
-- `schemas/invoice.py` - Pydantic model source
+- `schemas/invoice_model.json` - the model as data; `load_schema` rebuilds it from this
 - `schemas/invoice_requirements.json` - model name + ExtractionRequirements
+- `schemas/invoice.py` - Pydantic model source, for reading only (never imported)
 
 ### Loading Schema
 

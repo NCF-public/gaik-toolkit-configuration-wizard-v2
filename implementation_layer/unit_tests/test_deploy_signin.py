@@ -303,6 +303,34 @@ def test_the_nightly_clean_up_runs_as_the_maintenance_client() -> None:
     assert container["image"] == keycloak_image
 
 
+def test_the_nightly_backup_dumps_the_keycloak_database_with_its_own_image() -> None:
+    docs = yaml.safe_load((KEYCLOAK_DIR / "keycloak-backup.yaml").read_text())["items"]
+    cron = one(docs, "CronJob", "gaik-keycloak-backup")
+    assert cron["spec"]["concurrencyPolicy"] == "Forbid"
+    pod = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    script = container["command"][-1]
+    assert "pg_dump -h gaik-keycloak-db -d keycloak -Fc" in script
+    # A dump counts only after it reads back. Old ones are pruned before the
+    # dump, so a full volume does not fail every night, and the newest stay.
+    assert script.index("pg_restore --list") < script.index('mv "$f.part" "$f"')
+    assert script.index("-mtime +13 -delete") < script.index("pg_dump")
+    assert "keep=3" in script
+    # The password comes from the database's Secret, never from an argument.
+    env = {e["name"]: e for e in container["env"]}
+    assert env["PGPASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "gaik-keycloak-db"
+    assert "PGPASSWORD" not in script
+    assert container["resources"]["limits"] and container["resources"]["requests"]
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    db_image = one(keycloak_docs(), "Deployment", "gaik-keycloak-db")["spec"]["template"]["spec"][
+        "containers"
+    ][0]["image"]
+    assert container["image"] == db_image
+    claim = pod["volumes"][0]["persistentVolumeClaim"]["claimName"]
+    assert claim == "gaik-keycloak-backup"
+    assert one(docs, "PersistentVolumeClaim", claim)
+
+
 def test_the_clean_up_deletes_only_pending_people_never_a_service_account() -> None:
     script = (KEYCLOAK_DIR / "prune-pending.sh").read_text()
     assert "service-account-*) continue" in script
@@ -411,9 +439,10 @@ def test_grafanas_sign_in_page_offers_only_sign_in_with_gaik() -> None:
     patch = aiops_docs("patch-grafana-oidc.yaml")[0]
     env = {e["name"]: e for e in patch["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert env["GF_AUTH_DISABLE_LOGIN_FORM"]["value"] == "true"
-    # The local admin then has no sign-in page; the README says how to get in without Keycloak.
-    readme = (AIOPS_RAHTI / "README.md").read_text()
-    assert "GF_AUTH_DISABLE_LOGIN_FORM=false" in readme
+    # The local admin then has no sign-in page; the patch says how to get in without Keycloak
+    # (the Rahti guide that said it lives outside the repository since wizard-v2-0.9.3).
+    patch_text = (AIOPS_RAHTI / "patch-grafana-oidc.yaml").read_text()
+    assert "GF_AUTH_DISABLE_LOGIN_FORM=false" in patch_text
 
 
 def test_cpu_limits_stay_within_rahtis_ratio() -> None:

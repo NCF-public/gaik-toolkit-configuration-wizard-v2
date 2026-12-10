@@ -81,7 +81,15 @@ schema = generator.generate_schema(user_requirements: str)
 generator.extraction_model      # Generated Pydantic model
 generator.item_requirements     # Field specifications
 generator.structure_analysis    # Structure type analysis
+
+# Regenerate over an approved schema and see what changed before saving it
+result = generator.generate_schema_with_usage(
+    user_requirements, approved_requirements=approved, approved_structure="flat"
+)
+print(result.diff)              # SchemaDiff; also compare_requirements(approved, new)
 ```
+
+See the [schema generator README](../schema_generator/README.md#review-a-new-schema-against-the-approved-one).
 
 ### DataExtractor
 
@@ -156,6 +164,25 @@ This post-processing does not make another LLM call. It generally repairs or
 standardizes values rather than raising validation errors. It also does not
 verify that a valid-looking value is factually supported by the source; that
 requires a separate grounding or evidence-validation stage.
+
+Field names are keys in lowercase ASCII snake_case: `field_key()` turns
+`toimituspäivämäärä` into `toimituspaivamaara`, `Größe` into `grosse` and
+`dueDate` into `due_date`, and leaves `iPhone`, `pH`, `MHz` and `GmbH` one
+word. Two names with one key (`sää` and `saa`) are refused as duplicates; use
+`field_key()` to check names first or to map output keys back to your own
+names. Keys Pydantic reserves (`model_dump`, `model_validate`, `model_config`)
+are refused as well.
+
+A date field gets the output format written in its own line or clause of the
+task, then a format the task gives for all dates. A task-level rule to keep
+dates as written ("Preserve original wording, dimensions, dates, and labels",
+"Keep all dates as written", "Säilytä päivämäärät sellaisinaan") keeps the other
+date fields as text. The rule is read conservatively: where a sentence is unclear,
+dates are handled as without it. It is not applied when it describes the source
+("Suppliers write dates as text"), is scoped to one field or part of the document
+("Keep dates as written in the notes", "For shipments only, ...", or under a
+"## Line items" heading, since the parent's fields would get it too), or when the
+task asks anywhere for dates in a format ("Otherwise normalize dates to ISO 8601").
 
 ### Configuration
 

@@ -11,14 +11,12 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from dotenv import load_dotenv
-
+from gaik.software_components.env_file import load_env_file
 from gaik.software_components.llm.providers import Provider, resolve_provider
-
-load_dotenv()
 
 
 def _env(*names: str, default: str | None = None) -> str | None:
+    load_env_file()
     for name in names:
         value = os.getenv(name, "").strip()
         if value:
@@ -48,13 +46,17 @@ _REQUIRED_FIELDS = {
 }
 
 
-# Vertex AI: the EU multi-region first, the global endpoint for a model the EU
-# does not serve. The global endpoint is not tied to a region.
+# Vertex AI: the EU multi-region. Requests stay there: a model the EU does not
+# serve, or an EU that does not answer, is an error, unless a fallback is named
+# (GOOGLE_CLOUD_LOCATION_FALLBACK, for example "global", which is not tied to a
+# region, or location_fallback in the config).
 VERTEX_DEFAULT_LOCATION = "eu"
 VERTEX_FALLBACK_LOCATION = "global"
+VERTEX_FALLBACK_ENV = "GOOGLE_CLOUD_LOCATION_FALLBACK"
 
 
 def _embedding_model_default(provider: str) -> str:
+    load_env_file()
     if provider in (Provider.OPENAI.value, Provider.AZURE.value):
         return os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
     if provider in (Provider.GOOGLE.value, Provider.VERTEX.value):
@@ -129,6 +131,7 @@ def get_llm_config(
 
 
 def _openai_config() -> dict:
+    load_env_file()
     return {
         "provider": Provider.OPENAI.value,
         "use_azure": False,
@@ -162,6 +165,7 @@ def _aitta_config() -> dict:
 
 
 def _azure_config() -> dict:
+    load_env_file()
     endpoint = _env("AZURE_ENDPOINT")
     return {
         "provider": Provider.AZURE.value,
@@ -177,6 +181,7 @@ def _azure_config() -> dict:
 
 
 def _anthropic_config() -> dict:
+    load_env_file()
     return {
         "provider": Provider.ANTHROPIC.value,
         "api_key": _env("ANTHROPIC_API_KEY"),
@@ -186,6 +191,7 @@ def _anthropic_config() -> dict:
 
 
 def _anthropic_foundry_config() -> dict:
+    load_env_file()
     return {
         "provider": Provider.ANTHROPIC_FOUNDRY.value,
         "api_key": _env("ANTHROPIC_FOUNDRY_API_KEY", "AZURE_API_KEY"),
@@ -196,6 +202,7 @@ def _anthropic_foundry_config() -> dict:
 
 
 def _google_config() -> dict:
+    load_env_file()
     return {
         "provider": Provider.GOOGLE.value,
         "api_key": _env("GOOGLE_API_KEY", "GEMINI_API_KEY"),
@@ -205,15 +212,16 @@ def _google_config() -> dict:
 
 
 def _vertex_config() -> dict:
+    load_env_file()
     location = _env("GOOGLE_CLOUD_LOCATION")
     return {
         "provider": Provider.VERTEX.value,
         "project_id": _env("GOOGLE_PROJECT_ID", "GOOGLE_CLOUD_PROJECT"),
-        # The EU multi-region keeps requests in the EU. A model it does not serve
-        # falls back to the global endpoint, with a warning; a location set in the
-        # environment or by the caller is used as given.
+        # The EU multi-region keeps requests in the EU, and they stay there: a
+        # fallback (the global endpoint, say) only when one is named. A location
+        # set in the environment or by the caller is used as given.
         "location": location or VERTEX_DEFAULT_LOCATION,
-        "location_fallback": None if location else VERTEX_FALLBACK_LOCATION,
+        "location_fallback": None if location else (_env(VERTEX_FALLBACK_ENV) or None),
         # Marks the fallback as the default's, so a location set on this dict
         # later does not inherit it.
         "_default_location_fallback": not location,

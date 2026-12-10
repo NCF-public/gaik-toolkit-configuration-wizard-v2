@@ -62,6 +62,71 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > editor: user-written code (`.py`, `requirements.txt`) and `config.yaml` run
 > only with a separate runner key, so with the shared Secret those files stay
 > read-only.
+>
+> **Test runs in the monitoring stack.** A test run can send gaik's spans (which
+> module and component ran, the model, tokens, cost and duration; gaik sends no
+> text, and it is the stack's way in, not the relay, that drops anything else a
+> run's code sends) to the AIOps stack's toolkit way in, where they show in MLflow's `gaik-toolkit`
+> experiment under the sender name `wizard-poc-run`, with the run id and the
+> blueprint version. It does so only for a session whose user allowed storing its
+> data, and never for the preflight. To turn it on, copy the toolkit's token into a
+> Secret of this project and set two variables on the api Deployment:
+>
+> ```bash
+> oc create secret generic aiops-otlp-toolkit --from-literal=token=<the toolkit's token>
+> oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_ENDPOINT=https://otlp-toolkit-gaik-aiops.2.rahtiapp.fi
+> # Only if the Secret has another name:
+> oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_SECRET=<secret name>
+> ```
+>
+> Unset, runs send nothing. The address is an `https://` host on port 443, the
+> only port the sandbox's network policy lets a run's pod out on. Monitoring
+> never stops a run: with the address or the Secret's name mistyped, or the
+> address on another port, the run starts and sends nothing, and the api's log
+> says which (`starts unmonitored`).
+>
+> The run's code never holds the token. A monitored run's pod gets a second
+> container, `span-relay`, which holds the token, listens on the pod's loopback
+> address and passes the run's spans on; the run container gets only that
+> address. The relay sets the run id, the blueprint version, the environment and
+> the sender's name on every span itself, over whatever the run's code put
+> there, and passes on at most 300 requests, 16 MiB or 2,000 spans of one run;
+> from the first request that does not fit, nothing more of the run is passed
+> on. Bytes are counted as they are passed on, with the relay's labels in them.
+> One request is read up to 256 KiB and 16 resources (gaik sends a few KiB and
+> one), and a sender has fifteen seconds for its headers and fifteen for its
+> body. A request that is larger, cannot be read, holds no spans or is
+> compressed is dropped, and so is any field of a request that the relay does
+> not know. The count is the run's: the relay keeps it in a small volume of its
+> own, so a relay that the pod starts again goes on from it (`started again` in
+> its log) and says once more what the relays before it said, and a count it
+> cannot keep passes nothing on.
+>
+> With the Secret missing, or the stack refusing or out of reach, the relay drops
+> the spans and the user's run shows nothing of it. It says so in its own log
+> (`oc logs <pod> -c span-relay`), which can be read only while the pod is there:
+> an ordinary run's Job is removed as soon as its result is saved. So the api
+> copies the relay's lines into its own log, where they stay
+> (`oc logs deployment/wizard-v2-api | grep "span relay"`), wherever it reads a
+> finished run or removes its Job: at the end of the run's stream, when a case's
+> run is settled, when the run is read for the agent, and when a run or a
+> session's runs are deleted. Each read gives up after five seconds, and a run
+> whose relay could not be read is tried again at the next of these. A run that
+> none of them touch (its tab was closed and the session was left alone until
+> the Job was reaped, an hour after it ended) leaves no line.
+>
+> The relay is an init container that restarts (a sidecar), which needs
+> Kubernetes 1.29 or later with sidecar containers on. The api reads the
+> cluster's version and asks the cluster, with a dry run that makes nothing,
+> whether it keeps the relay's restart setting; on a cluster that does not, or
+> that gives no answer (it is asked again after five minutes), it leaves the
+> relay out and the run starts unmonitored, with a line in the api's log. It asks for 50m CPU and 48Mi
+> (limits 250m and 96Mi) beside each monitored run, which counts against the
+> project's quota and fits its limit range (at least 50m of CPU, a limit of at
+> most eight times the request). The
+> toolkit's way in keeps only gaik's own names and values of a fixed shape from
+> any sender. The run's environment name comes from the api's own
+> `OTEL_RESOURCE_ATTRIBUTES`. The runner needs gaik 0.14 or later with `gaik[otel]`.
 
 ## Deploy
 
@@ -70,7 +135,7 @@ export NEXT_PUBLIC_SUPABASE_URL=...        # baked into the web build
 export NEXT_PUBLIC_SUPABASE_ANON_KEY=...
 export NEXT_PUBLIC_DEV_AUTH=false          # true = built-in dev login only
 
-./deploy.sh all        # manifests → api → web → poc-runner
+./deploy.sh all        # manifests → poc-runner → api → web
 # or step by step:
 ./deploy.sh manifests
 ./deploy.sh api
@@ -78,6 +143,28 @@ export NEXT_PUBLIC_DEV_AUTH=false          # true = built-in dev login only
 ./deploy.sh poc-runner
 ./deploy.sh verify
 ```
+
+### Images by digest
+
+Every Deployment names its image by digest (`...-api@sha256:...`), and so does the
+api's `WIZARD_POC_RUNNER_IMAGE`. A `:latest` reference would start whatever was
+pushed last each time a pod restarts (a node drain, an eviction, an
+out-of-memory kill), which on a shared project can be another stack's untested
+build.
+
+- `./deploy.sh api`, `web` and `scanner` build, push, and pin the Deployment to
+  the new build's digest. `poc-runner` pins the api's runner to the new image,
+  which restarts the api once; `all` does that in the api's own rollout.
+- `./deploy.sh pin` pins a stack to what its pods run now and the runner to the
+  digest its tag names now. No new image starts, but a Deployment that still
+  names `:latest` restarts once on the same image, which ends the replies in
+  progress: run it when nobody is using the stack. `./deploy.sh verify` lists
+  the images and says when one is not pinned.
+- `./deploy.sh pin <tag>` moves the api and the web app to an image stream tag,
+  for example a `pre-<version>-<date>` tag to roll back, or `latest` after an
+  image was built in the cluster with `oc start-build`. A pinned Deployment does
+  not take a new build on `oc rollout restart`: pin it instead.
+- `./deploy.sh manifests` keeps the digests a live Deployment names.
 
 With Supabase auth (`NEXT_PUBLIC_DEV_AUTH=false`), go through the
 [Supabase sign-in checklist](#supabase-sign-in-checklist) before rolling out a release.
@@ -202,8 +289,8 @@ can render its own prefix into the Job.
 From CI (`.github/workflows/wizard-v2-deploy.yml`): *Run workflow* from the branch
 to deploy, with the `instance` input set. A `wizard-v2*` tag deploys nothing. The
 live deployments carry settings the manifests lack, so a release reaches staging
-target by target: build the api and web images from the tag, then restart each
-deployment. Do not run `deploy.sh all` against a live stack.
+target by target: build the api and web images from the tag, then pin each
+deployment to its build (`./deploy.sh pin latest` after `oc start-build`). Do not run `deploy.sh all` against a live stack.
 
 ## Sign-in through Keycloak (signin-proxy.yaml)
 
@@ -215,6 +302,43 @@ the web app's `WIZARD_AUTH_MODE=proxy` and `WIZARD_OIDC_*`; `signin-off` undoes
 it. The web app does not take the proxy's word for who the user is: it checks the
 forwarded access token itself (`lib/proxy-auth.ts`).
 
+## Sign-in through the GAIK demo's Supabase
+
+A stack whose users make their accounts in the GAIK demo signs them in through
+the demo's Supabase project instead (`solution_wizard_v2/README.md`,
+"Supabase-kirjautuminen"). The mode is chosen at run time, so the stack's usual
+web image serves it. To move a stack from the Keycloak sign-in to it:
+
+1. Put the project's URL and **public** key in a Secret of the stack's own (the
+   demo's secret key never goes to the wizard):
+
+   ```bash
+   oc create secret generic "$NAME-supabase" -n "$PROJECT" \
+     --from-literal=WIZARD_SUPABASE_URL='<project URL>' \
+     --from-literal=WIZARD_SUPABASE_KEY='<public key>'
+   ```
+
+2. In the demo's Supabase project, add `https://$WEB_HOST/` to the redirect
+   URLs, and check that *Confirm email* is on and the `access_requests` rules
+   are applied (`toolkit_demo_app/docs/AUTH_FLOW.md`).
+3. Take the Keycloak proxy away: `PROJECT=<project> INSTANCE=<name> ./deploy.sh signin-off`.
+   The Route leads to the web app again and its `WIZARD_OIDC_*` settings go.
+4. Set the mode and read the Secret:
+
+   ```bash
+   oc set env "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" --from="secret/$NAME-supabase"
+   oc set env "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" \
+     WIZARD_AUTH_MODE=supabase WIZARD_SUPABASE_ACCESS=access_requests WIZARD_DEV_USERS-
+   ```
+
+5. Check: an approved demo account gets in, one still waiting is told so (unless
+   `WIZARD_SUPABASE_PENDING_HOURS` is set), and the sign-in page links to the demo's
+   sign-up.
+
+Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-` and
+`./deploy.sh signin`. The sessions are kept either way; they belong to the
+e-mail address.
+
 ## Environment variables
 
 **wizard-v2-api** (runtime):
@@ -225,7 +349,10 @@ forwarded access token itself (`lib/proxy-auth.ts`).
 | `WIZARD_DATABASE_URL` | secret `wizard-v2-db` / `database-url` | `postgresql+psycopg://…@wizard-v2-db:5432/wizard_v2` |
 | `WIZARD_SESSION_OUTPUT_ROOT` | deployment | `/data/sessions` (PVC) |
 | `WIZARD_MAX_CASES_PER_SESSION` | deployment | cases one session may open; default `100` |
-| `WIZARD_MAX_SESSION_INPUT_MB` | deployment | input of all of one session's cases together; default `1024`. Size it to the sessions PVC, which every session shares |
+| `WIZARD_MAX_SESSION_INPUT_MB` | deployment | input of one session's open cases and its PoC test files together; default `1024`. Size it to the sessions PVC, which every session shares |
+| `WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`, `WIZARD_MAX_SESSIONS_PER_USER`, `WIZARD_COST_WARN_RATIO` | deployment (`oc set env`) | usage caps, on by default (5.4 / 10.8 / 2000 USD, 3 sessions, 0.8); `0` turns a cap off. See the API README, "Usage caps" |
+| `WIZARD_USD_EUR_RATE` | deployment (`oc set env`) | euros per US dollar for the cost on traces (`gaik.cost.eur`), a fixed rate changed by hand; unset leaves traces in USD. See the API README, "Telemetry for the WP5 stack" |
+| `WIZARD_AIOPS_RECORD_TEXT` | deployment (`oc set env`) | `1` also sends the text of chat messages and replies on a turn's spans, for sessions whose user allowed storing under the question that names the text; unset, no text is sent. See the API README, "Message and reply text on a turn's spans" |
 | `WIZARD_API_TOKEN` | secret `wizard-v2-token` | service token, same value on web (#135) |
 | `CLAUDE_CODE_USE_FOUNDRY` | secret `gaik-demo-api-keys` | `1` in prod |
 | `ANTHROPIC_FOUNDRY_API_KEY` | secret `gaik-demo-api-keys` | Azure Foundry key |
@@ -243,11 +370,22 @@ package the api image installs) to generate the extraction schema.
 
 **wizard-v2-web**: `WIZARD_API_URL` (runtime, → `http://wizard-v2-api:8100`),
 `WIZARD_AGENT_CHAT=true` (live agent, not mock), `WIZARD_API_TOKEN` and
-`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` (runtime secrets). `NEXT_PUBLIC_SUPABASE_URL`
-/ `NEXT_PUBLIC_SUPABASE_ANON_KEY` / `NEXT_PUBLIC_DEV_AUTH` are **build-time**
-args (baked into the bundle). With Supabase auth, set `WIZARD_ALLOWED_EMAILS`
-(runtime, comma-separated): only the listed accounts get in, and nobody without
-it, since anyone can create an account in the Supabase project with its public key.
+`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` (runtime secrets). `NEXT_PUBLIC_DEV_AUTH`
+is a **build-time** arg. Supabase sign-in through the GAIK demo's project is
+chosen at run time: `WIZARD_AUTH_MODE=supabase`, `WIZARD_SUPABASE_URL` and
+`WIZARD_SUPABASE_KEY` (the public key only), and who gets in: a confirmed address
+listed in `WIZARD_ALLOWED_EMAILS`, or, with `WIZARD_SUPABASE_ACCESS=access_requests`,
+one whose row in the demo's `access_requests` is approved
+(solution_wizard_v2/README.md, "Supabase-kirjautuminen"). Without either nobody
+gets in, since anyone can create an account in the project with its public key.
+`WIZARD_SUPABASE_PENDING_HOURS=<hours>` (at most 720) also lets in a row still
+`pending`, that long after sign-up: for an event, set it with `oc set env` and unset
+it afterwards. While it is set, open sign-up is open access. First turn *Confirm
+email* on and give test runs a capped key of their own (`WIZARD_POC_RUNNER_SECRET`,
+above): the usage caps count the chat, not the runs. Several accounts are bounded by
+`WIZARD_DEPLOYMENT_MAX_COST_USD` only, and reaching it stops the chat for everyone.
+The older build-time pair `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+is still read when the run-time one is unset.
 `GAIK_DEMO_URL` (runtime, optional) is where the sign-in page and the account
 menu link back to the GAIK demos; it defaults to `https://gaik-demo.2.rahtiapp.fi`,
 and an empty value hides the link.
@@ -257,9 +395,13 @@ and an empty value hides the link.
 Go through this before rolling out a release that contains #43, and when a new
 stack or a new Supabase project is set up.
 
-Since #43 the web app lets a Supabase user in only when their address is listed
-in `WIZARD_ALLOWED_EMAILS` **and** Supabase has confirmed that address. An unset
-or empty `WIZARD_ALLOWED_EMAILS` means nobody gets in.
+The web app lets a Supabase user in only when Supabase has confirmed their
+address **and** it is listed in `WIZARD_ALLOWED_EMAILS` or, with
+`WIZARD_SUPABASE_ACCESS=access_requests`, the demo has approved their row. With
+neither, nobody gets in. With `access_requests` the demo's own approval is the
+gate, so its sign-up may stay open (for an event, only while it runs); the steps
+below on sign-up apply to the list. `WIZARD_SUPABASE_PENDING_HOURS` opens that gate
+to accounts not approved yet (above).
 
 1. **Set `WIZARD_ALLOWED_EMAILS` on the live web Deployment first.** It is in no
    manifest. Set it with `oc set env` before the rollout, so the new pods start

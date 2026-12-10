@@ -27,10 +27,11 @@ Public API mirrors ``visualizer.py``:
 from __future__ import annotations
 
 import re
+from collections.abc import Set
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .blueprint import Blueprint
+from .blueprint import Blueprint, Participant
 
 # ---------------------------------------------------------------------------
 # Layout constants
@@ -145,6 +146,9 @@ _ARTIFACT_TYPE_LABELS: Dict[str, str] = {
 
 def _data_object_label(art_id: str, art: Any = None) -> str:
     """Human-readable data object name (official BPMN samples + modeling guide)."""
+    label = str(getattr(art, "label", "") or "").strip()
+    if label:
+        return label
     type_key = ""
     if art is not None:
         type_key = str(getattr(art, "type", "") or "").lower()
@@ -161,6 +165,62 @@ def _data_object_label(art_id: str, art: Any = None) -> str:
     if type_key:
         return _humanize_token(type_key)
     return _humanize_token(art_id) if art_id else "Data"
+
+
+# ---------------------------------------------------------------------------
+# Derived lanes
+# ---------------------------------------------------------------------------
+
+#: The lanes drawn when business_process.participants is empty, per node
+#: category: (participant id, lane id, lane priority, bpmn_mapping path).
+_DERIVED_LANES: dict[str, tuple[str, str, int, str]] = {
+    "user": ("users", "Lane_users", 0, "derived:business_spec.intended_users"),
+    "ai": ("system", "Lane_gaik_ai", 1, "derived:system"),
+    "review": ("reviewers", "Lane_reviewers", 2, "derived:business_spec.reviewers"),
+}
+#: The ids of the derived participants; a step's performed_by may name one when
+#: there are no participants.
+DERIVED_PARTICIPANT_IDS = frozenset(spec[0] for spec in _DERIVED_LANES.values())
+
+
+def _derived_participant(blueprint: Blueprint, category: str) -> Participant:
+    """The participant behind the derived lane of a node category."""
+    spec = blueprint.business_spec if isinstance(blueprint.business_spec, dict) else {}
+    if category == "ai":
+        # Official GAIK samples use "GenAI" for the software/AI lane.
+        return Participant(
+            id="system", name="GenAI", kind="system", default_lane_for=["automated_task"]
+        )
+    if category == "review":
+        reviewers = spec.get("reviewers") or []
+        name = (
+            " / ".join(r.replace("_", " ").title() for r in reviewers) if reviewers else "Reviewer"
+        )
+        return Participant(id="reviewers", name=name, default_lane_for=["human_review"])
+    users = spec.get("intended_users") or []
+    name = " / ".join(u.replace("_", " ").title() for u in users) if users else "User"
+    return Participant(id="users", name=name, default_lane_for=["user_task"])
+
+
+def derived_participants(blueprint: Blueprint) -> list[Participant]:
+    """The participants behind the lanes the generator derives when
+    ``business_process.participants`` is empty, in lane order.
+
+    Only the lanes the generator would draw are returned. Setting the result as
+    the participants draws the same lanes, with the same names, in the same order.
+    """
+    if not blueprint.workflow.steps:
+        return []
+    process = blueprint.business_process.model_copy(update={"participants": []})
+    builder = _BpmnBuilder(blueprint.model_copy(update={"business_process": process}))
+    builder.build()
+    category_of = {lane_id: category for category, (_, lane_id, _, _) in _DERIVED_LANES.items()}
+    ordered = sorted(builder.lanes.values(), key=lambda lane: (lane.priority, lane.id))
+    return [
+        _derived_participant(blueprint, category_of[lane.id])
+        for lane in ordered
+        if lane.id in category_of
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +245,82 @@ def _safe(token: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The generated report and submission boxes: when the diagram adds them.
+# Plain dicts (a blueprint's JSON, or a draft that does not validate), so that
+# wizard_api's draft note reads a marker as the drawing does.
+# ---------------------------------------------------------------------------
+
+
+def _as_list(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _as_dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _true(value: Any) -> bool:
+    """A boolean as the blueprint model reads it (pydantic's lax mode)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value == 1
+    return isinstance(value, str) and value.strip().lower() in ("true", "1", "yes", "on", "t", "y")
+
+
+def wants_report(output_types: Any) -> bool:
+    """``technical_spec.output_types`` asks for a PDF report."""
+    out = [output_types] if isinstance(output_types, str) else _as_list(output_types)
+    return any(str(o).lower() in ("pdf", "report") for o in out)
+
+
+def final_report_step_ids(steps: Any, artifacts: Any) -> List[str]:
+    """The steps that write the final report themselves: each outputs a
+    generated artifact of type pdf or report, with ``final_output: true``, that
+    it produces. An upload's PDF, an intermediate PDF the process goes on to
+    use, or a step of type "decision" (drawn as a gateway) is not the report."""
+    artifacts = _as_dict(artifacts)
+    out = []
+    for step in _as_list(steps):
+        step = _as_dict(step)
+        if step.get("type") == "decision":  # drawn as a gateway: it writes nothing
+            continue
+        for art_id in _as_list(step.get("outputs")):
+            art = _as_dict(artifacts.get(art_id)) if isinstance(art_id, str) else {}
+            source = art.get("source")
+            if (
+                str(art.get("type")).lower() in ("pdf", "report")
+                and str(getattr(source, "value", source)).lower() == "generated"
+                and _true(art.get("final_output"))
+                and art.get("produced_by") == step.get("id")
+            ):
+                out.append(step.get("id"))
+                break
+    return out
+
+
+def named_report_step(steps: Any) -> bool:
+    """The older rule: a step whose id or component names a PDF or report
+    generator ("pdf" or "report_gen" in it) is taken for the report."""
+    for step in _as_list(steps):
+        step = _as_dict(step)
+        ident = f"{step.get('id') or ''} {step.get('component') or ''}".lower()
+        if "pdf" in ident or "report_gen" in ident:
+            return True
+    return False
+
+
+def integration_marker(step: Any) -> Optional[str]:
+    """The step's ``parameters.integration_target``, when it is a string and the
+    step is not of type "decision"."""
+    step = _as_dict(step)
+    if step.get("type") == "decision":  # drawn as a gateway: it sends nothing
+        return None
+    marker = _as_dict(step.get("parameters")).get("integration_target")
+    return marker if isinstance(marker, str) and marker else None
+
+
+# ---------------------------------------------------------------------------
 # Internal model objects
 # ---------------------------------------------------------------------------
 
@@ -198,6 +334,7 @@ class _Node:
         self.name = name
         self.lane = lane  # lane id
         self.w, self.h = SIZE[size_key]
+        self.documentation = ""
         self.rank = 0
         self.x = 0
         self.y = 0
@@ -240,9 +377,26 @@ class _Lane:
 # ---------------------------------------------------------------------------
 
 
+#: The lane priority of the first extra lane (``generate_bpmn``'s
+#: ``extra_lane_ids``): after every other lane, in the participants' order.
+_EXTRA_LANE_PRIORITY = 10
+
+
 class _BpmnBuilder:
-    def __init__(self, blueprint: Blueprint):
+    def __init__(
+        self,
+        blueprint: Blueprint,
+        include_data_objects: bool = True,
+        extra_lane_ids: frozenset[str] = frozenset(),
+    ):
         self.bp = blueprint
+        self.extra_lane_ids = frozenset(extra_lane_ids)
+        # Without data objects the per-row data band is not reserved, so every
+        # row (and the minimum lane height) loses ROW_DATA_H.
+        self.include_data_objects = include_data_objects
+        self.row_data_h = ROW_DATA_H if include_data_objects else 0
+        self.row_h = self.row_data_h + TASK_LABEL_H + ROW_TASK_H
+        self.base_lane_h = BASE_LANE_H if include_data_objects else BASE_LANE_H - ROW_DATA_H
         self.nodes: Dict[str, _Node] = {}
         self.lanes: Dict[str, _Lane] = {}
         self.flows: List[_Flow] = []
@@ -267,9 +421,20 @@ class _BpmnBuilder:
         self._prop_seq = 0
         # placement helper used by integration splice
         self._approval_gateways: List[str] = []
+        # review step id -> (its approval gateway, the approval's "Yes" flows)
+        self._approval_of: Dict[str, Tuple[str, List[_Flow]]] = {}
         self._dataobj_ref_for_artifact: Dict[str, str] = {}
         # exception ids consumed by _enrich_approval (discard path); skipped by _enrich_exceptions
         self._consumed_exception_ids: set = set()
+        # Decision branches to an ancestor in the base workflow. These stay in
+        # the diagram and coverage checks, but do not classify forward joins.
+        self._decision_rework_flows: set[str] = set()
+        # Data store -> candidate senders, in workflow order. Layout chooses
+        # the earliest rank, retaining workflow order for parallel senders.
+        self._store_anchor_of: dict[str, tuple[str, ...]] = {}
+        self._own_delivery_nodes: list[set[str]] = []
+        # set when the "Generate PDF report" task is added
+        self._generated_pdf = False
 
     # -- id allocators ----------------------------------------------------
 
@@ -289,21 +454,48 @@ class _BpmnBuilder:
         self._prop_seq += 1
         return f"Property_{self._prop_seq}"
 
+    def _free_id(self, base: str) -> str:
+        """Keep the usual id unless a drawn element already uses it."""
+        nid, n = base, 2
+        while nid in self.nodes or nid in self.mapping:
+            nid, n = f"{base}_{n}", n + 1
+        return nid
+
     def _map(self, element_id: str, kind: str, blueprint_path: str) -> None:
         self.mapping[element_id] = {"kind": kind, "blueprint_path": blueprint_path}
 
     # -- lanes ------------------------------------------------------------
 
-    def _participant_lane(self, predicate) -> Optional[Tuple[str, str]]:
-        """Return (lane_id, name) for the first business_process participant
-        matching predicate, or None."""
+    def _participant_lane(self, predicate) -> Optional[Tuple[str, str, int]]:
+        """Return (lane_id, name, priority) for the first business_process
+        participant matching predicate, or None."""
         for i, p in enumerate(self.bp.business_process.participants):
             if predicate(p):
                 lid = f"Lane_{_safe(p.id)}"
                 if lid not in self.mapping:
                     self._map(lid, "lane", f"business_process.participants[{i}]")
-                return lid, p.name
+                return lid, p.name, self._priority(p)
         return None
+
+    def _priority(self, p) -> int:
+        """A participant's lane order: an extra lane (``extra_lane_ids``) after
+        every other lane, in the participants' order; else by its role."""
+        if getattr(p, "id", None) in self.extra_lane_ids:
+            ids = [q.id for q in self.bp.business_process.participants]
+            return _EXTRA_LANE_PRIORITY + ids.index(p.id)
+        return self._participant_priority(p)
+
+    @staticmethod
+    def _participant_priority(p) -> int:
+        """Lane order of a participant, from its role, so the lane keeps its
+        place however a node reaches it (a category or a step's performed_by):
+        users 0, the system 1, reviewers 2, as the derived lanes."""
+        lanes_for = getattr(p, "default_lane_for", [])
+        if getattr(p, "kind", "") == "system" or "automated_task" in lanes_for:
+            return _DERIVED_LANES["ai"][2]
+        if "human_review" in lanes_for and "user_task" not in lanes_for:
+            return _DERIVED_LANES["review"][2]
+        return _DERIVED_LANES["user"][2]
 
     def _ensure_lane(self, lid: str, name: str, priority: int) -> str:
         if lid not in self.lanes:
@@ -313,56 +505,41 @@ class _BpmnBuilder:
     def _lane_for_category(self, category: str) -> str:
         """Resolve a lane id for a node category, creating lanes lazily.
 
-        Categories: 'user', 'ai', 'review', 'manual'.
+        Categories: 'user', 'ai', 'review', 'manual'. Without a matching
+        participant the lane is the derived one (``_derived_participant``).
         """
-        spec = self.bp.business_spec if isinstance(self.bp.business_spec, dict) else {}
-
         if category == "ai":
             hit = self._participant_lane(lambda p: getattr(p, "kind", "") == "system")
-            if hit:
-                return self._ensure_lane(hit[0], hit[1], 1)
-            # Official GAIK samples use "GenAI" for the software/AI lane.
-            lid = self._ensure_lane("Lane_gaik_ai", "GenAI", 1)
-            if lid not in self.mapping:
-                self._map(lid, "lane", "derived:system")
-            return lid
-
-        if category == "review":
+        elif category == "review":
             hit = self._participant_lane(
                 lambda p: "human_review" in getattr(p, "default_lane_for", [])
             )
-            if hit:
-                return self._ensure_lane(hit[0], hit[1], 2)
-            reviewers = spec.get("reviewers") or []
-            name = (
-                " / ".join(r.replace("_", " ").title() for r in reviewers)
-                if reviewers
-                else "Reviewer"
+        else:  # user / manual default
+            category = "user"
+            hit = self._participant_lane(
+                lambda p: "user_task" in getattr(p, "default_lane_for", [])
             )
-            lid = self._ensure_lane("Lane_reviewers", name, 2)
-            if lid not in self.mapping:
-                self._map(lid, "lane", "derived:business_spec.reviewers")
-            return lid
-
-        # user / manual default
-        hit = self._participant_lane(lambda p: "user_task" in getattr(p, "default_lane_for", []))
+        _, lid, priority, source = _DERIVED_LANES[category]
         if hit:
-            return self._ensure_lane(hit[0], hit[1], 0)
-        users = spec.get("intended_users") or []
-        name = " / ".join(u.replace("_", " ").title() for u in users) if users else "User"
-        lid = self._ensure_lane("Lane_users", name, 0)
+            return self._ensure_lane(*hit)
+        lid = self._ensure_lane(lid, _derived_participant(self.bp, category).name, priority)
         if lid not in self.mapping:
-            self._map(lid, "lane", "derived:business_spec.intended_users")
+            self._map(lid, "lane", source)
         return lid
 
     def _lane_for_participant(self, participant_id: str, fallback_category: str) -> str:
         for i, p in enumerate(self.bp.business_process.participants):
             if p.id == participant_id:
                 lid = f"Lane_{_safe(p.id)}"
-                priority = 1 if getattr(p, "kind", "") == "system" else 0
                 if lid not in self.mapping:
                     self._map(lid, "lane", f"business_process.participants[{i}]")
-                return self._ensure_lane(lid, p.name, priority)
+                return self._ensure_lane(lid, p.name, self._priority(p))
+        if not self.bp.business_process.participants:
+            # Derived lanes: a derived participant id names its lane.
+            for category, (derived_id, _, _, _) in _DERIVED_LANES.items():
+                if derived_id == participant_id:
+                    return self._lane_for_category(category)
+        # An unknown id falls back to the category lane (validator rule 16 reports it).
         return self._lane_for_category(fallback_category)
 
     # -- step -> node -----------------------------------------------------
@@ -390,15 +567,20 @@ class _BpmnBuilder:
         for i, step in enumerate(steps):
             nid = self._step_node_id(step)
             if step.type == "user_task":
-                tag, size, lane = "bpmn:userTask", "task", self._lane_for_category("user")
+                tag, size, category = "bpmn:userTask", "task", "user"
             elif step.type == "human_review":
-                tag, size, lane = "bpmn:userTask", "task", self._lane_for_category("review")
+                tag, size, category = "bpmn:userTask", "task", "review"
             elif step.type == "decision":
-                tag, size, lane = "bpmn:exclusiveGateway", "gateway", self._lane_for_category("ai")
+                tag, size, category = "bpmn:exclusiveGateway", "gateway", "ai"
             else:  # automated_task
-                tag, size, lane = "bpmn:serviceTask", "task", self._lane_for_category("ai")
+                tag, size, category = "bpmn:serviceTask", "task", "ai"
+            if step.performed_by:
+                lane = self._lane_for_participant(step.performed_by, category)
+            else:
+                lane = self._lane_for_category(category)
             name = self._step_display_name(step)
             node = _Node(nid, tag, name, lane, size)
+            node.documentation = (step.description or "").strip()
             self.nodes[nid] = node
             self._map(nid, step.type, f"workflow.steps[{i}]")
 
@@ -412,6 +594,18 @@ class _BpmnBuilder:
             node = _Node(nid, tag, ms.name, lane, "task")
             self.nodes[nid] = node
             self._map(nid, "manual_step", f"business_process.manual_steps[{i}]")
+
+    def _build_participant_lanes(self) -> None:
+        """The extra lanes (``extra_lane_ids``) are drawn also while no step is
+        in them, so a step can be moved into a lane the user added. Other
+        participants are lanes only when a node reaches them."""
+        for i, p in enumerate(self.bp.business_process.participants):
+            if p.id not in self.extra_lane_ids:
+                continue
+            lid = f"Lane_{_safe(p.id)}"
+            if lid not in self.mapping:
+                self._map(lid, "lane", f"business_process.participants[{i}]")
+            self._ensure_lane(lid, p.name, self._priority(p))
 
     # -- base sequence-flow graph -----------------------------------------
 
@@ -489,9 +683,13 @@ class _BpmnBuilder:
             self._add_flow("StartEvent_1", manual_node_of[ms.id])
 
         # 3. main edges with parallel fork/join enrichment
-        # forks: a step with >=2 dependents
+        # forks: a step with >=2 dependents. Not after a step of type "decision":
+        # it is drawn as an exclusive gateway, and its dependents are the ways it
+        # chooses between, not steps that all run.
         fork_of: Dict[str, str] = {}
         for sid in list(all_node_of):
+            if self.nodes[all_node_of[sid]].tag == "bpmn:exclusiveGateway":
+                continue
             if outdeg.get(sid, 0) >= 2:
                 pf = f"Gateway_fork_{_safe(sid)}"
                 self.nodes[pf] = _Node(
@@ -569,6 +767,8 @@ class _BpmnBuilder:
                 if not f.name:
                     f.name = "Yes"
             self._add_flow(hid, xg)
+            # A decision after the review follows these (see _enrich_decision_points).
+            self._approval_of[s.id] = (xg, [f for f in outgoing if not f.is_loop])
 
             # Determine the "No" path from the available exceptions and the blueprint's
             # explicit intent. Priority order:
@@ -665,15 +865,203 @@ class _BpmnBuilder:
             return self._step_node_id(prior_auto[-1])
         return None
 
+    # -- one way into the success end, for the boxes every success passes --
+
+    def _reaching(self, into: List[_Flow], forward: List[_Flow]) -> Dict[str, set]:
+        """For each flow, the ids of the flows in ``into`` it leads to, itself
+        included, up to the first of them on each path; loops are left out.
+
+        Walked back once from each of ``into``, not forward again from every way
+        out of every gateway: that took 27 s for a blueprint of 200 steps.
+        """
+        ids = {f.id for f in into}
+        by_tgt: Dict[str, List[_Flow]] = {}
+        for f in forward:
+            by_tgt.setdefault(f.tgt, []).append(f)
+        reaching: Dict[str, set] = {}
+        for last in into:
+            seen, todo = {last.id}, [last]
+            while todo:
+                f = todo.pop()
+                reaching.setdefault(f.id, set()).add(last.id)
+                for prev in by_tgt.get(f.src, ()):
+                    if prev.id not in seen and prev.id not in ids:
+                        seen.add(prev.id)
+                        todo.append(prev)
+        return reaching
+
+    def _meeting_kind(self, into: List[_Flow]) -> str:
+        """The gateway where the flows ``into`` meet.
+
+        Only a split with at least two ways out that lead to different ones of
+        these flows counts: a review's "No" to a rejection end, or a path that
+        ends without success, is no choice between them, and neither are ways
+        that all lead to the same flows (a decision whose branches meet again
+        before them, or one that sends a case back to an earlier step). When an
+        exclusive split counts, one of the flows runs (an exclusive gateway);
+        when only parallel ones (or none), all do (a parallel join). Both at
+        once (a decision's ending beside steps that all run) needs an inclusive
+        join, which waits for the branches that are active in that run.
+        """
+        forward = [
+            flow
+            for flow in self.flows
+            if not flow.is_loop and flow.id not in self._decision_rework_flows
+        ]
+        forward_ids = {flow.id for flow in forward}
+        into = [flow for flow in into if flow.id in forward_ids]
+        reaching = self._reaching(into, forward)
+        ways_of: Dict[str, List[_Flow]] = {}
+        predecessors: Dict[str, List[str]] = {}
+        for f in forward:
+            ways_of.setdefault(f.src, []).append(f)
+            predecessors.setdefault(f.tgt, []).append(f.src)
+        # A successful bypass deactivates an input of an upstream join. Keep
+        # that empty alternative in the comparison, while ignoring rejection.
+        successful, todo = set(), ["EndEvent_success"]
+        while todo:
+            node = todo.pop()
+            if node not in successful:
+                successful.add(node)
+                todo.extend(predecessors.get(node, ()))
+        kinds = set()
+        for node in self.nodes.values():
+            if node.tag not in ("bpmn:exclusiveGateway", "bpmn:parallelGateway"):
+                continue
+            reached = {
+                frozenset(reaching.get(f.id, ()))
+                for f in ways_of.get(node.id, ())
+                if f.id in reaching or f.tgt in successful
+            }
+            if len(reached) >= 2:
+                kinds.add(node.tag)
+        if "bpmn:exclusiveGateway" in kinds:
+            if "bpmn:parallelGateway" in kinds:
+                return "bpmn:inclusiveGateway"
+            return "bpmn:exclusiveGateway"
+        return "bpmn:parallelGateway"
+
+    def _settle_joins(self) -> None:
+        """A join before a step that depends on several steps waits for all of
+        them; after a decision, they can be alternatives, and the join would wait
+        for ever. Each join becomes the gateway its incoming flows meet at."""
+        for node in list(self.nodes.values()):
+            # Known by its mapping, not its id: a workflow step of type "decision"
+            # with an id like join_check is drawn as Gateway_join_check too.
+            if self.mapping.get(node.id, {}).get("kind") != "parallel_join":
+                continue
+            into = [f for f in self.flows if f.tgt == node.id and not f.is_loop]
+            if len(into) > 1:
+                node.tag = self._meeting_kind(into)
+
+    def _success_entry(self) -> Optional[_Flow]:
+        """The one flow into the success end that a PDF task or a send task is
+        spliced onto, so that every successful path passes it.
+
+        Before, each box was spliced onto one of the flows into the end, so with
+        an auto-approval beside a review (two ways to finish) the report and the
+        submission landed on different paths. Several flows into the end now meet
+        first, at the gateway `_meeting_kind` picks: exclusive when one runs,
+        parallel when all run, or inclusive for a mix of alternatives and
+        parallel work.
+        """
+        into_end = [f for f in self.flows if f.tgt == "EndEvent_success" and not f.is_loop]
+        if not into_end:
+            return None
+        if len(into_end) == 1:
+            return into_end[0]
+        # A workflow step of type "decision" is drawn as Gateway_<its id>: one
+        # with the id merge_success keeps that element, and the merge takes a
+        # free id.
+        merge_id, n = "Gateway_merge_success", 2
+        while merge_id in self.nodes:
+            merge_id, n = f"Gateway_merge_success_{n}", n + 1
+        kind = self._meeting_kind(into_end)
+        self.nodes[merge_id] = _Node(
+            merge_id, kind, "", self.nodes["EndEvent_success"].lane, "gateway"
+        )
+        self._map(merge_id, "merge_gateway", "derived:merge_before_end")
+        for f in into_end:
+            f.tgt = merge_id
+        return self._add_flow(merge_id, "EndEvent_success")
+
     # -- enrichment: integration target -> data store + send task ---------
 
-    def _enrich_integration(self) -> None:
+    def _step_dicts(self) -> List[dict]:
+        """The workflow steps as the shared rules above read them."""
+        return [
+            {
+                "id": s.id,
+                "type": str(getattr(s.type, "value", s.type)),
+                "component": s.component,
+                "outputs": list(s.outputs or []),
+                "parameters": s.parameters,
+            }
+            for s in self.bp.workflow.steps
+        ]
+
+    def _own_report_steps(self) -> List[str]:
+        """The workflow steps that write the final report themselves
+        (`final_report_step_ids`)."""
+        artifacts = {k: a.model_dump(mode="json") for k, a in self.bp.artifacts.items()}
+        return final_report_step_ids(self._step_dicts(), artifacts)
+
+    def _reviewed_report_nodes(self, reports: set[str]) -> set[str]:
+        """An earlier report replaces the fallback only if each later review
+        explicitly takes its final report artifacts as inputs."""
+        accepted = set()
+        for step in self.bp.workflow.steps:
+            node = self._lookup_node_for_step(step.id)
+            if node not in reports:
+                continue
+            final_outputs = {
+                artifact_id
+                for artifact_id in step.outputs
+                if (artifact := self.bp.artifacts.get(artifact_id)) is not None
+                and artifact.type.lower() in ("pdf", "report")
+                and artifact.source == "generated"
+                and artifact.final_output
+                and artifact.produced_by == step.id
+            }
+            downstream = self._reachable(node, forward_only=True) - {node}
+            if all(
+                final_outputs <= set(review.inputs)
+                for review in self.bp.workflow.steps
+                if review.type == "human_review"
+                and self._lookup_node_for_step(review.id) in downstream
+            ):
+                accepted.add(node)
+        return accepted
+
+    def _own_submission_steps(self, target: Optional[str] = None) -> List[str]:
+        """The workflow steps that send to an integration target themselves: their
+        ``parameters.integration_target`` is the target's exact name (any target
+        when ``target`` is None)."""
+        spec = self.bp.technical_spec if isinstance(self.bp.technical_spec, dict) else {}
+        known = [str(t) for t in _as_list(spec.get("integration_targets"))]
+        out = []
+        for step in self._step_dicts():
+            marked = integration_marker(step)
+            if marked in known and (target is None or marked == target):
+                out.append(step["id"])
+        return out
+
+    def _enrich_integration(self, reports: set[str]) -> None:
         spec = self.bp.technical_spec if isinstance(self.bp.technical_spec, dict) else {}
         targets = spec.get("integration_targets") or []
         if not targets:
             return
+        if "EndEvent_success" not in self._reachable("StartEvent_1"):
+            return
+        approvals = set(self._approval_gateways)
+        requirements = reports | approvals
+        before_report = self._reachable("StartEvent_1", without=reports) if reports else set()
+        after_rejection: set[str] = set()
+        for flow in self.flows:
+            if flow.src in approvals and flow.is_loop:
+                after_rejection.update(self._reachable(flow.tgt, skip_approval=True))
         for idx, target in enumerate(targets):
-            ds_id = f"DataStore_{_safe(target)}"
+            ds_id = self._free_id(f"DataStore_{_safe(target)}")
             ds_name = _humanize_token(target)
             # Persistent repositories use clean names (e.g. "Incident Reporting Database").
             if not ds_name.lower().endswith(("database", "repository", "system", "store")):
@@ -683,7 +1071,26 @@ class _BpmnBuilder:
             self.data_stores.append((ds_id, ds_label, target))
             self._map(ds_id, "data_store", f"technical_spec.integration_targets[{idx}]")
 
-            send_id = f"Activity_submit_{_safe(target)}"
+            own_nodes = self._step_nodes(self._own_submission_steps(str(target)))
+            # An auto-approved path can bypass a review. A sender can stand in
+            # for the fallback only after any required report, and once no review
+            # follows it and no rejected path reaches it without a new approval.
+            after_requirements = {
+                node
+                for node in own_nodes - before_report - after_rejection
+                if not requirements or not self._reachable(node, forward_only=True) & requirements
+            }
+            if not self._generated_pdf and self._passes_every_way(after_requirements):
+                self._own_delivery_nodes.append(after_requirements)
+                self._store_anchor_of[ds_id] = tuple(
+                    node for node in self.nodes if node in after_requirements
+                )
+                for node in sorted(after_requirements):
+                    self.nodes[node].data_out.append((self._next_assoc_id(), ds_id))
+                continue
+
+            send_id = self._free_id(f"Activity_submit_{_safe(target)}")
+            self._store_anchor_of[ds_id] = (send_id,)
             send_node = _Node(
                 send_id,
                 "bpmn:sendTask",
@@ -695,16 +1102,10 @@ class _BpmnBuilder:
             self._map(send_id, "send_task", f"derived:submit:{target}")
             send_node.data_out.append((self._next_assoc_id(), ds_id))
 
-            # splice the send task onto the primary success edge into the end event
-            success_edges = [f for f in self.flows if f.tgt == "EndEvent_success" and not f.is_loop]
-            # prefer an edge that originates at an approval gateway (the "Yes" path)
-            chosen = None
-            for f in success_edges:
-                if f.src in self._approval_gateways:
-                    chosen = f
-                    break
-            if chosen is None and success_edges:
-                chosen = success_edges[0]
+            # Splice the send task onto the one way into the success end, so every
+            # successful path submits (after the PDF report, which is spliced
+            # first); a further target is spliced after the previous send task.
+            chosen = self._success_entry()
             if chosen is not None:
                 # src -> send_task -> end (keep the original edge name on src->send)
                 end_target = chosen.tgt
@@ -713,57 +1114,60 @@ class _BpmnBuilder:
             else:
                 # no end edge yet (unusual) -- attach send task after the last terminal
                 self._add_flow(send_id, "EndEvent_success")
-            # only the first integration target is spliced inline; further
-            # targets get their own send task after the first one
-            if idx == 0:
-                prev_send = send_id
-            else:
-                # chain subsequent submissions after the previous send task
-                # (rare; keeps the graph connected)
-                pass
 
     # -- enrichment: PDF generation service task --------------------------
 
-    def _enrich_pdf_generation(self) -> None:
+    def _enrich_pdf_generation(self, reports: set[str]) -> None:
         """When `output_types` includes 'pdf' and no explicit PDF-generation step
         exists in the workflow, inject a synthetic service task in the GAIK AI lane
         labelled 'Generate PDF report'.
 
         Placement (generic across use cases): the PDF report is the rendering of
         the *approved final output*, so it is spliced onto the success path as
-        late as possible while still being a system action --
-          1. the approved ("Yes") edge from the last approval gateway into the
-             end event, when a human_review exists -- so the reviewer approves the
-             content *before* the PDF is rendered; otherwise
-          2. the edge into the success end event, when there is no review.
+        late as possible, on the one way into the success end
+        (`_success_entry()`): the approved ("Yes") edge when a review is the only
+        way to finish, so the reviewer approves the content *before* the PDF is
+        rendered; the point where all the ways to finish meet when there are
+        several (an auto-approval beside a review), so every one renders it.
         This runs before `_enrich_integration()`, so a subsequent Send Task is
         spliced *after* the PDF -- the natural "generate the report, then submit
         it" order.
 
-        Nothing is added when the workflow already contains an explicit step whose
-        id or component names a PDF/report generator (case-insensitive), so
-        intentionally modelled blueprints are never double-counted.
+        An explicit final report may precede human review when that review
+        takes its final report artifacts as inputs. Revision after corrections
+        is an explicit workflow step.
+
+        Nothing is added when every way to the success end passes a step that
+        writes the final report itself (`_own_report_steps`: a generated
+        pdf/report artifact with final_output that it produces), or, as before,
+        when a step's id or component names a PDF/report generator after the
+        approvals on every normal completion path. An explicit "end" branch
+        stops the case and never enters this finishing path. When another
+        normal completion skips the report, the fallback stays at the end.
         """
         spec = self.bp.technical_spec if isinstance(self.bp.technical_spec, dict) else {}
-        out = spec.get("output_types") or []
-        if isinstance(out, str):
-            out = [out]
-        if not any(str(o).lower() in ("pdf", "report") for o in out):
+        if not wants_report(spec.get("output_types")):
             return
+        if "EndEvent_success" not in self._reachable("StartEvent_1"):
+            return
+        own_reports = self._step_nodes(self._own_report_steps())
+        rejected = own_reports - reports
+        approvals = set(self._approval_gateways)
+        before_approval = self._reachable("StartEvent_1", without=approvals) if approvals else set()
+        named = {
+            node
+            for step in self._step_dicts()
+            if named_report_step([step])
+            and (node := self._lookup_node_for_step(step["id"]))
+            and self.nodes[node].tag.endswith("Task")
+            and node not in rejected | before_approval
+            and not self._reachable(node, forward_only=True) & approvals
+        }
+        if self._passes_every_way(reports | named):
+            return
+        self._generated_pdf = True
 
-        # Skip if an explicit PDF generation step is already in the workflow.
-        for s in self.bp.workflow.steps:
-            sid_low = s.id.lower()
-            comp_low = (s.component or "").lower()
-            if (
-                "pdf" in sid_low
-                or "pdf" in comp_low
-                or "report_gen" in sid_low
-                or "report_gen" in comp_low
-            ):
-                return
-
-        pdf_id = "Activity_generate_pdf"
+        pdf_id = self._free_id("Activity_generate_pdf")
         pdf_node = _Node(
             pdf_id,
             "bpmn:serviceTask",
@@ -774,21 +1178,10 @@ class _BpmnBuilder:
         self.nodes[pdf_id] = pdf_node
         self._map(pdf_id, "pdf_generation", "derived:pdf_output")
 
-        # Find the best splice point.
-        splice_edge = None
-        # 1. Prefer the approved ("Yes") edge from an approval gateway into the
-        #    end event -- this is the final approval, after which the report is
-        #    rendered. (With nested reviews, only the last gateway leads to end.)
-        for f in self.flows:
-            if f.src in self._approval_gateways and f.tgt == "EndEvent_success" and not f.is_loop:
-                splice_edge = f
-                break
-        # 2. Fallback: any non-loop edge into the success end event.
-        if splice_edge is None:
-            for f in self.flows:
-                if f.tgt == "EndEvent_success" and not f.is_loop:
-                    splice_edge = f
-                    break
+        # The one way into the success end: the approved ("Yes") flow when a review
+        # is the only way to finish, else the point where all the ways meet, so
+        # every successful path renders the report.
+        splice_edge = self._success_entry()
 
         if splice_edge is not None:
             original_tgt = splice_edge.tgt
@@ -801,27 +1194,218 @@ class _BpmnBuilder:
 
     def _enrich_decision_points(self) -> None:
         for i, dp in enumerate(self.bp.business_process.decision_points):
+            # Earlier decisions can establish a forward path between steps
+            # that the dependency graph alone does not connect. Include those
+            # paths, while leaving already identified rework out of ancestry.
+            predecessors: Dict[str, List[str]] = {}
+            for flow in self.flows:
+                if not flow.is_loop and flow.id not in self._decision_rework_flows:
+                    predecessors.setdefault(flow.tgt, []).append(flow.src)
             after_node = self._lookup_node_for_step(dp.after)
             if not after_node:
                 continue
-            xg = f"Gateway_decision_{_safe(dp.id)}"
-            self.nodes[xg] = _Node(
-                xg, "bpmn:exclusiveGateway", dp.name, self.nodes[after_node].lane, "gateway"
+            ancestors, todo = set(), [after_node]
+            while todo:
+                node = todo.pop()
+                if node in ancestors:
+                    continue
+                ancestors.add(node)
+                todo.extend(predecessors.get(node, ()))
+            if dp.after in self._approval_of:
+                # After a review: the decision comes after the approval, on its
+                # "Yes"; the "No" and any rework path stay with the approval.
+                approval, yes_flows = self._approval_of[dp.after]
+                xg = self._new_decision_gateway(i, dp, approval)
+                outgoing = [f for f in yes_flows if f in self.flows and f.src == approval]
+                for f in outgoing:
+                    f.src = xg
+                self._add_flow(approval, xg, name="Yes")
+                after_node = approval
+            else:
+                xg = self._new_decision_gateway(i, dp, after_node)
+                # reroute the after_node's forward (non-loop) edges through the gateway
+                outgoing = [f for f in self.flows if f.src == after_node and not f.is_loop]
+                for f in outgoing:
+                    f.src = xg
+                self._add_flow(after_node, xg)
+            # Each branch's step, and the nodes a flow into it can lead to: the
+            # step itself, or the join before it when it depends on several.
+            stop = (
+                self._decision_end(dp.id, xg)
+                if any(br.target in ("end", "") for br in dp.branches)
+                else None
             )
-            self._map(xg, "decision_point", f"business_process.decision_points[{i}]")
-            # reroute the after_node's forward (non-loop) edges through the gateway
-            outgoing = [f for f in self.flows if f.src == after_node and not f.is_loop]
-            for f in outgoing:
-                f.src = xg
-            self._add_flow(after_node, xg)
-            for br in dp.branches:
-                tgt = (
-                    "EndEvent_success"
-                    if br.target in ("end", "")
-                    else self._lookup_node_for_step(br.target)
+            targets = [
+                stop if br.target in ("end", "") else self._lookup_node_for_step(br.target)
+                for br in dp.branches
+            ]
+            entries = [self._entries_of(br.target, tgt) for br, tgt in zip(dp.branches, targets)]
+            for br, entry in zip(dp.branches, entries):
+                if br.target in ("end", ""):
+                    # Replace a terminal step's existing completion edge too,
+                    # rather than leaving an unlabelled success alternative.
+                    entry.add("EndEvent_success")
+            outgoing = self._dissolve_fork(after_node, xg, outgoing, set().union(*entries))
+            for br, tgt, entry in zip(dp.branches, targets, entries):
+                if not tgt:
+                    continue
+                # A branch to where the step already led (the step it is after
+                # depends_on: the usual way a decision is written) is that flow,
+                # now from the gateway, also when it goes through the join before
+                # the step: name it, rather than drawing it twice. Any other
+                # branch goes to the step itself: into a join the decision does
+                # not feed, it would make the join wait for a token that comes
+                # only when this branch is taken.
+                moved = next((f for f in outgoing if f.tgt in entry), None)
+                if moved is not None:
+                    outgoing.remove(moved)
+                    moved.name = br.condition or moved.name
+                    if br.target in ("end", ""):
+                        moved.tgt = tgt
+                else:
+                    moved = self._add_flow(xg, tgt, name=br.condition)
+                if tgt in ancestors:
+                    self._decision_rework_flows.add(moved.id)
+
+    # -- the agent's own report and send steps: on every way to the end? --
+
+    def _step_nodes(self, step_ids: list[str]) -> set[str]:
+        return {node for node in map(self._lookup_node_for_step, step_ids) if node}
+
+    def _reachable(
+        self,
+        start: str,
+        *,
+        without: Set[str] = frozenset(),
+        skip_approval: bool = False,
+        forward_only: bool = False,
+    ) -> set[str]:
+        """Reachable nodes; forward_only leaves explicit and decision rework out.
+
+        Coverage checks keep the default, which follows every drawn flow.
+        """
+        successors: dict[str, list[str]] = {}
+        for flow in self.flows:
+            if forward_only and (flow.is_loop or flow.id in self._decision_rework_flows):
+                continue
+            if skip_approval and flow.src in self._approval_gateways and flow.name == "Yes":
+                continue
+            successors.setdefault(flow.src, []).append(flow.tgt)
+        seen, todo = set(), [start]
+        while todo:
+            node = todo.pop()
+            if node in seen or node in without:
+                continue
+            seen.add(node)
+            todo.extend(successors.get(node, []))
+        return seen
+
+    def _passes_every_way(self, nodes: set[str]) -> bool:
+        """Every way from the start to the success end passes one of ``nodes``:
+        with them taken out, the success end cannot be reached over the drawn
+        flows (all of them, loops and rework ways too; a visited set handles the
+        cycles). A way that skips them all, such as a decision's branch to "end"
+        past them, another branch of a fork, or a choice that reaches the rest of
+        the process past them, makes this false."""
+        return (
+            bool(nodes)
+            and "EndEvent_success" in self._reachable("StartEvent_1")
+            and "EndEvent_success" not in self._reachable("StartEvent_1", without=nodes)
+        )
+
+    def _map_done_choices(self, reports: set[str]) -> None:
+        """Tell the canvas what the agent's own finishing steps already cover.
+
+        An edit can add a direct path to success. Only promise an action is
+        complete if every path to this anchor passes it, including the anchor
+        itself. Otherwise the dialog describes the fallback conditionally.
+        """
+        spec = self.bp.technical_spec if isinstance(self.bp.technical_spec, dict) else {}
+        skipped_by_action: dict[str, set[str]] = {}
+        if wants_report(spec.get("output_types")) and self._passes_every_way(reports):
+            skipped_by_action["done_report"] = self._reachable("StartEvent_1", without=reports)
+        if self._own_delivery_nodes:
+            skipped_by_action["done_delivery"] = set().union(
+                *(
+                    self._reachable("StartEvent_1", without=nodes)
+                    for nodes in self._own_delivery_nodes
                 )
-                if tgt:
-                    self._add_flow(xg, tgt, name=br.condition)
+            )
+        if not skipped_by_action:
+            return
+        reachable = self._reachable("StartEvent_1")
+        for node, entry in self.mapping.items():
+            if node in reachable and (
+                entry["blueprint_path"].startswith("workflow.steps[")
+                or entry["kind"] == "decision_point"
+            ):
+                entry.update(
+                    (key, "conditional" if node in skipped else "complete")
+                    for key, skipped in skipped_by_action.items()
+                )
+
+    def _new_decision_gateway(self, i: int, dp, beside: str) -> str:
+        """The exclusive gateway a decision point is drawn as, in the lane of ``beside``."""
+        xg = f"Gateway_decision_{_safe(dp.id)}"
+        self.nodes[xg] = _Node(
+            xg, "bpmn:exclusiveGateway", dp.name, self.nodes[beside].lane, "gateway"
+        )
+        self._map(xg, "decision_point", f"business_process.decision_points[{i}]")
+        return xg
+
+    def _decision_end(self, decision_id: str, beside: str) -> str:
+        """An explicit stop is separate from normal report/delivery completion."""
+        end = self._free_id(f"EndEvent_decision_{_safe(decision_id)}")
+        self.nodes[end] = _Node(
+            end, "bpmn:endEvent", "Process ended", self.nodes[beside].lane, "event"
+        )
+        self._map(end, "end_event", f"derived:end_after_decision:{decision_id}")
+        return end
+
+    def _entries_of(self, step_id: str, node: Optional[str]) -> set:
+        """The nodes a flow into ``step_id`` (drawn as ``node``) can lead to: the
+        step, and the join before it when it depends on several steps."""
+        if not node:
+            return set()
+        join = f"Gateway_join_{_safe(step_id)}"
+        return {node, join} if self.mapping.get(join, {}).get("kind") == "parallel_join" else {node}
+
+    def _dissolve_fork(
+        self, step_node: str, gateway: str, outgoing: List[_Flow], targets: set
+    ) -> List[_Flow]:
+        """A decision after a step with several dependents chooses between them.
+
+        The base edges give such a step a parallel fork, as if all its
+        dependents ran. The dependents a branch of the decision leads to are
+        alternatives: their flows leave from the decision gateway instead. When
+        the decision chooses between all of them, the fork goes; when some are
+        not chosen between, they still always run, so the fork stays after the
+        step, with the decision as one of its ways. Returns the gateway's
+        outgoing flows after that.
+        """
+        # Only the fork after the step: a join it feeds (another step waits for it
+        # and others) chooses nothing, and removing it would leave the flows of
+        # those others going nowhere.
+        forks = [f for f in outgoing if self.mapping.get(f.tgt, {}).get("kind") == "parallel_fork"]
+        for into_fork in forks:
+            fork = into_fork.tgt
+            out_of_fork = [f for f in self.flows if f.src == fork and not f.is_loop]
+            chosen = [f for f in out_of_fork if f.tgt in targets]
+            if not chosen:
+                continue
+            for f in chosen:
+                f.src = gateway
+            outgoing = [f for f in outgoing if f is not into_fork] + chosen
+            if len(chosen) == len(out_of_fork):
+                self.flows.remove(into_fork)
+                del self.nodes[fork]
+                self.mapping.pop(fork, None)
+                continue
+            # step -> fork -> (the steps that always run, and the decision)
+            into_fork.src = step_node
+            self.flows = [f for f in self.flows if not (f.src == step_node and f.tgt == gateway)]
+            self._add_flow(fork, gateway)
+        return outgoing
 
     # -- enrichment: exception flows --------------------------------------
 
@@ -845,7 +1429,8 @@ class _BpmnBuilder:
                     f.name = "OK"
             self._add_flow(attached, xg)
             if ex.outcome.startswith("loop_to:"):
-                tgt = self._lookup_node_for_step(ex.outcome.split(":", 1)[1])
+                # Stripped like the approval's loop_to (and the draft check's).
+                tgt = self._lookup_node_for_step(ex.outcome.split(":", 1)[1].strip())
                 if tgt:
                     self._add_flow(xg, tgt, name=ex.condition or "exception", is_loop=True)
             else:  # outcome == "end"
@@ -1016,7 +1601,7 @@ class _BpmnBuilder:
         top = float(POOL_Y)
         for lane in ordered_lanes:
             rows = max_stack_per_lane.get(lane.id, 1)
-            lane.height = max(BASE_LANE_H, LANE_PAD_TOP + rows * ROW_H + LANE_PAD_BOTTOM)
+            lane.height = max(self.base_lane_h, LANE_PAD_TOP + rows * self.row_h + LANE_PAD_BOTTOM)
             lane.top = top
             top += lane.height
         pool_height = top - POOL_Y
@@ -1032,8 +1617,8 @@ class _BpmnBuilder:
             self.node_row[node.id] = idx
             lane = self.lanes[node.lane]
             col_cx = CONTENT_X0 + node.rank * X_SPACING + COL_W / 2
-            row_top = lane.top + LANE_PAD_TOP + idx * ROW_H
-            task_cy = row_top + ROW_DATA_H + TASK_LABEL_H + ROW_TASK_H / 2
+            row_top = lane.top + LANE_PAD_TOP + idx * self.row_h
+            task_cy = row_top + self.row_data_h + TASK_LABEL_H + ROW_TASK_H / 2
             node.x = col_cx - node.w / 2
             node.y = task_cy - node.h / 2
             self.bounds[node.id] = (node.x, node.y, node.w, node.h)
@@ -1060,7 +1645,7 @@ class _BpmnBuilder:
                 ax, ay, aw, ah = self.bounds[anchor]
                 lane = self.lanes[self.nodes[anchor].lane]
                 idx = self.node_row[anchor]
-                row_top = lane.top + LANE_PAD_TOP + idx * ROW_H
+                row_top = lane.top + LANE_PAD_TOP + idx * self.row_h
                 # sit near the top of the data zone so there is a clear gap down
                 # to the task below it
                 oy = row_top + DATA_OBJ_TOP_PAD
@@ -1080,17 +1665,22 @@ class _BpmnBuilder:
                         h_obj,
                     )
 
-        # data stores: directly below their send task, beneath the pool
+        # Data stores: below their sender and the pool, stacking when senders
+        # for different destinations share the same column.
         w_ds, h_ds = SIZE["dataStore"]
         pool_bottom = POOL_Y + pool_height
-        for ds_id, ds_name, target in self.data_stores:
-            send_id = f"Activity_submit_{_safe(target)}"
+        store_rows: dict[float, int] = {}
+        for ds_id, _, _ in self.data_stores:
+            candidates = self._store_anchor_of.get(ds_id, ())
+            send_id = min(candidates, key=lambda node: self.nodes[node].rank, default="")
             if send_id in self.bounds:
                 sx, sy, sw, sh = self.bounds[send_id]
                 cx = sx + sw / 2
             else:
                 cx = CONTENT_X0 + w_ds
-            self.bounds[ds_id] = (cx - w_ds / 2, pool_bottom + 30, w_ds, h_ds)
+            row = store_rows.get(cx, 0)
+            store_rows[cx] = row + 1
+            self.bounds[ds_id] = (cx - w_ds / 2, pool_bottom + 30 + row * (h_ds + 12), w_ds, h_ds)
 
         # annotations: a notes column just to the right of the pool
         w_an, h_an = SIZE["annotation"]
@@ -1117,16 +1707,24 @@ class _BpmnBuilder:
     def build(self) -> str:
         self._build_step_nodes()
         self._build_manual_steps()
+        self._build_participant_lanes()
         self._build_base_edges()
         self._enrich_approval()
         self._enrich_decision_points()
         self._enrich_exceptions()
+        self._settle_joins()
         # PDF generation is placed on the approved path *before* integration so
         # the order reads "generate the report -> submit it", and so a human
         # review approves the output before the PDF is rendered.
-        self._enrich_pdf_generation()
-        self._enrich_integration()
-        self._build_data_objects()
+        reports = self._step_nodes(self._own_report_steps())
+        spec = self.bp.technical_spec if isinstance(self.bp.technical_spec, dict) else {}
+        if wants_report(spec.get("output_types")):
+            reports = self._reviewed_report_nodes(reports)
+        self._enrich_pdf_generation(reports)
+        self._enrich_integration(reports)
+        self._map_done_choices(reports)
+        if self.include_data_objects:
+            self._build_data_objects()
         self._build_external_parties()
         self._build_annotations()
         self._assign_lane_membership()
@@ -1223,10 +1821,19 @@ class _BpmnBuilder:
 
     def _emit_node(self, L: List[str], node: _Node) -> None:
         inner: List[str] = []
+        if node.documentation:
+            # BPMN puts documentation first among an element's children.
+            inner.append(
+                f"      <bpmn:documentation>{_esc(node.documentation)}</bpmn:documentation>"
+            )
         for fid in node.incoming:
             inner.append(f"      <bpmn:incoming>{fid}</bpmn:incoming>")
         for fid in node.outgoing:
             inner.append(f"      <bpmn:outgoing>{fid}</bpmn:outgoing>")
+        if node.tag == "bpmn:endEvent" and node.id != "EndEvent_success":
+            # Rejection, exceptions and explicit stops end the whole case,
+            # including tokens waiting in another branch of a parallel fork.
+            inner.append(f'      <bpmn:terminateEventDefinition id="Terminate_{node.id}" />')
         # data associations (tasks only)
         for assoc_id, ref_id, prop_id in node.data_in:
             inner.append(f'      <bpmn:property id="{prop_id}" name="__targetRef_placeholder" />')
@@ -1293,6 +1900,7 @@ class _BpmnBuilder:
                 "bpmn:endEvent",
                 "bpmn:exclusiveGateway",
                 "bpmn:parallelGateway",
+                "bpmn:inclusiveGateway",
             )
             extra = ' isMarkerVisible="true"' if node.tag == "bpmn:exclusiveGateway" else ""
             L.append(f'      <bpmndi:BPMNShape id="{node.id}_di" bpmnElement="{node.id}"{extra}>')
@@ -1362,20 +1970,17 @@ class _BpmnBuilder:
         # last-resort (should not happen now that every element is in bounds)
         return CONTENT_X0, POOL_Y
 
-    def _border_point(self, element_id: str, toward: Tuple[float, float]) -> Tuple[float, float]:
-        """Point on element_id's rectangle border on the ray toward `toward`."""
+    def _element_rect(self, element_id: str) -> tuple[float, float, float, float]:
         b = self.bounds.get(element_id)
-        if b is None:
-            return self._element_center(element_id)
-        x, y, w, h = b
-        cx, cy = x + w / 2, y + h / 2
-        dx, dy = toward[0] - cx, toward[1] - cy
-        if abs(dx) < 1e-6 and abs(dy) < 1e-6:
-            return cx, cy
-        sx = (w / 2) / abs(dx) if abs(dx) > 1e-6 else float("inf")
-        sy = (h / 2) / abs(dy) if abs(dy) > 1e-6 else float("inf")
-        s = min(sx, sy)
-        return cx + dx * s, cy + dy * s
+        if b is not None:
+            return b
+        cx, cy = self._element_center(element_id)
+        return cx, cy, 0.0, 0.0
+
+    @staticmethod
+    def _emit_waypoints(lines: list[str], points: list[tuple[int, int]]) -> None:
+        for x, y in points:
+            lines.append(f'        <omgdi:waypoint x="{x}" y="{y}" />')
 
     def _emit_edge(self, L: List[str], f: _Flow) -> None:
         src = self.nodes.get(f.src)
@@ -1396,36 +2001,23 @@ class _BpmnBuilder:
             L.append(f'        <omgdi:waypoint x="{int(tx)}" y="{int(low)}" />')
             L.append(f'        <omgdi:waypoint x="{int(tx)}" y="{int(ty)}" />')
         else:
-            sx, sy = src.x + src.w, src.cy
-            tx, ty = tgt.x, tgt.cy
-            if abs(sy - ty) < 1:
-                L.append(f'        <omgdi:waypoint x="{int(sx)}" y="{int(sy)}" />')
-                L.append(f'        <omgdi:waypoint x="{int(tx)}" y="{int(ty)}" />')
-            else:
-                midx = (sx + tx) / 2
-                L.append(f'        <omgdi:waypoint x="{int(sx)}" y="{int(sy)}" />')
-                L.append(f'        <omgdi:waypoint x="{int(midx)}" y="{int(sy)}" />')
-                L.append(f'        <omgdi:waypoint x="{int(midx)}" y="{int(ty)}" />')
-                L.append(f'        <omgdi:waypoint x="{int(tx)}" y="{int(ty)}" />')
+            points = route_edge((src.x, src.y, src.w, src.h), (tgt.x, tgt.y, tgt.w, tgt.h))
+            self._emit_waypoints(L, points)
         L.append("      </bpmndi:BPMNEdge>")
 
     def _emit_data_edge(self, L: List[str], edge_id: str, a_id: str, b_id: str) -> None:
         """A dashed data-association edge from a_id to b_id, attached to each
-        shape's border (never the centre) so it does not run through shapes."""
-        ax, ay = self._border_point(a_id, self._element_center(b_id))
-        bx, by = self._border_point(b_id, self._element_center(a_id))
+        shape's border (never the centre) and drawn with right angles."""
+        points = route_edge(self._element_rect(a_id), self._element_rect(b_id))
         L.append(f'      <bpmndi:BPMNEdge id="{edge_id}_di" bpmnElement="{edge_id}">')
-        L.append(f'        <omgdi:waypoint x="{int(ax)}" y="{int(ay)}" />')
-        L.append(f'        <omgdi:waypoint x="{int(bx)}" y="{int(by)}" />')
+        self._emit_waypoints(L, points)
         L.append("      </bpmndi:BPMNEdge>")
 
     def _emit_msg_edge(self, L: List[str], mid: str, src: str, tgt: str) -> None:
         # attach at borders so the dashed message flow meets the pool / task cleanly
-        sx, sy = self._border_point(src, self._element_center(tgt))
-        tx, ty = self._border_point(tgt, self._element_center(src))
+        points = route_edge(self._element_rect(src), self._element_rect(tgt))
         L.append(f'      <bpmndi:BPMNEdge id="{mid}_di" bpmnElement="{mid}">')
-        L.append(f'        <omgdi:waypoint x="{int(sx)}" y="{int(sy)}" />')
-        L.append(f'        <omgdi:waypoint x="{int(tx)}" y="{int(ty)}" />')
+        self._emit_waypoints(L, points)
         L.append("      </bpmndi:BPMNEdge>")
 
 
@@ -1434,8 +2026,56 @@ class _BpmnBuilder:
 # ---------------------------------------------------------------------------
 
 
-def generate_bpmn(blueprint: Blueprint) -> str:
+def route_edge(
+    src: tuple[int, int, int, int], tgt: tuple[int, int, int, int]
+) -> list[tuple[int, int]]:
+    """Right-angle waypoints for a connection from shape `src` to shape `tgt`.
+
+    Both shapes are ``(x, y, width, height)``. Consecutive waypoints share x or
+    y; the first lies on the source's border and the last on the target's.
+
+    - target to the right: exit right, enter left, with a middle vertical
+      segment when the centres' ys differ;
+    - shapes stacked (their x ranges overlap): one vertical segment;
+    - target to the left: loop back below both shapes, as the rework loop does.
+    """
+    sx, sy, sw, sh = src
+    tx, ty, tw, th = tgt
+    s_cy, t_cy = sy + sh / 2, ty + th / 2
+    if tx >= sx + sw:
+        x0, x1 = int(sx + sw), int(tx)
+        y0, y1 = int(s_cy), int(t_cy)
+        if abs(s_cy - t_cy) < 1:
+            return [(x0, y0), (x1, y0)]
+        midx = int((sx + sw + tx) / 2)
+        return [(x0, y0), (midx, y0), (midx, y1), (x1, y1)]
+    left, right = max(sx, tx), min(sx + sw, tx + tw)
+    if left <= right:
+        x = int((left + right) / 2)
+        if t_cy >= s_cy:
+            return [(x, int(sy + sh)), (x, int(ty))]
+        return [(x, int(sy)), (x, int(ty + th))]
+    low = int(max(sy + sh, ty + th) + 50)
+    xs, xt = int(sx + sw / 2), int(tx + tw / 2)
+    return [(xs, int(sy + sh)), (xs, low), (xt, low), (xt, int(ty + th))]
+
+
+def generate_bpmn(
+    blueprint: Blueprint,
+    *,
+    include_data_objects: bool = True,
+    extra_lane_ids: frozenset[str] = frozenset(),
+) -> str:
     """Generate BPMN 2.0 XML from a blueprint.
+
+    With ``include_data_objects=False`` the artifacts are left out (no data
+    objects, no data associations to them) and the rows lose their data band,
+    so the diagram is more compact. Data stores stay.
+
+    ``extra_lane_ids`` names participants drawn as lanes even when no node is
+    in them (lanes a user added in an editor). They come after every other
+    lane, in their order in ``participants``, so adding one moves no other
+    lane. Without it, a participant no node reaches is not drawn.
 
     Side effect: writes the element->blueprint id map to
     ``blueprint.visualizations["bpmn_mapping"]`` so the linkage is recorded in
@@ -1444,7 +2084,9 @@ def generate_bpmn(blueprint: Blueprint) -> str:
     if not blueprint.workflow.steps:
         # minimal valid empty diagram
         return _empty_bpmn()
-    builder = _BpmnBuilder(blueprint)
+    builder = _BpmnBuilder(
+        blueprint, include_data_objects=include_data_objects, extra_lane_ids=extra_lane_ids
+    )
     xml = builder.build()
     if not isinstance(blueprint.visualizations, dict):
         blueprint.visualizations = {}

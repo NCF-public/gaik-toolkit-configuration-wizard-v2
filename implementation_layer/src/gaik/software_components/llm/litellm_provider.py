@@ -8,6 +8,7 @@ from typing import Any
 import litellm
 from pydantic import BaseModel
 
+from gaik.observability.tracing import record_request, record_response
 from gaik.software_components.endpoints import check_endpoint, log_endpoint
 from gaik.software_components.llm.base import (
     DEFAULT_MAX_RETRIES,
@@ -16,6 +17,7 @@ from gaik.software_components.llm.base import (
     ChatResponse,
     UsageCounter,
 )
+from gaik.software_components.llm.blocked import blocked_request_error, check_openai_choice
 from gaik.software_components.llm.parameters import normalize_chat_kwargs
 
 
@@ -63,23 +65,46 @@ class LiteLLMProvider:
                 options[target] = self._config[source]
         options.setdefault("timeout", DEFAULT_TIMEOUT_SECONDS)
         options.setdefault("num_retries", DEFAULT_MAX_RETRIES)
+        # An address passed with the call receives the key just as the configured
+        # base_url does, so it is checked the same way. LiteLLM takes either name.
+        for name in ("api_base", "base_url"):
+            if kwargs.get(name) is not None:
+                check_endpoint(
+                    kwargs[name],
+                    provider="litellm",
+                    allowed_hosts=self._config.get("allowed_endpoint_hosts"),
+                    what=name,
+                )
         options.update(kwargs)
         if chat:
             model = options.get("model", self.model)
             options = normalize_chat_kwargs(model, options, config=self._config)
         return options
 
+    def _completion(self, messages: list[ChatMessage], options: dict[str, Any]) -> tuple[str, Any]:
+        """The model and ``litellm.completion``'s response, with a content-filter
+        refusal raised as ContentBlockedError."""
+        model = options.pop("model", self.model)
+        try:
+            return model, litellm.completion(model=model, messages=messages, **options)
+        except Exception as error:
+            blocked = blocked_request_error(error, provider=self.provider, model=model)
+            if blocked is not None:
+                raise blocked from error
+            raise
+
     def chat(self, messages: list[ChatMessage], **kwargs: Any) -> ChatResponse:
         options = self._options(kwargs)
-        response = litellm.completion(
-            model=options.pop("model", self.model), messages=messages, **options
-        )
+        record_request(options)
+        model, response = self._completion(messages, options)
         usage = (
             {k: v for k, v in response.usage.model_dump().items() if isinstance(v, int)}
             if response.usage
             else {}
         )
         self.usage.add(usage)
+        record_response(response)
+        check_openai_choice(response.choices[0], provider=self.provider, model=str(model))
         return ChatResponse(
             text=response.choices[0].message.content or "",
             model=response.model,
@@ -99,13 +124,19 @@ class LiteLLMProvider:
 
     def chat_stream(self, messages: list[ChatMessage], **kwargs: Any) -> Iterator[str]:
         options = self._options(kwargs)
-        stream = litellm.completion(
-            model=options.pop("model", self.model), messages=messages, stream=True, **options
-        )
+        model, stream = self._completion(messages, {**options, "stream": True})
         try:
             for chunk in stream:
+                if chunk.choices:
+                    check_openai_choice(chunk.choices[0], provider=self.provider, model=str(model))
                 if chunk.choices and chunk.choices[0].delta.content:
                     yield chunk.choices[0].delta.content
+        except Exception as error:
+            # LiteLLM can raise its filter error while the stream is read, too.
+            blocked = blocked_request_error(error, provider=self.provider, model=str(model))
+            if blocked is not None:
+                raise blocked from error
+            raise
         finally:
             close = getattr(stream, "close", None)
             if callable(close):
@@ -116,4 +147,5 @@ class LiteLLMProvider:
         if not model:
             raise ValueError("LiteLLM embeddings require an explicit embedding_model")
         response = litellm.embedding(model=model, input=texts, **self._options(kwargs, chat=False))
+        record_response(response)
         return [item["embedding"] for item in sorted(response.data, key=lambda item: item["index"])]

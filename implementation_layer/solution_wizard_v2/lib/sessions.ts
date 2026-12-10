@@ -4,6 +4,7 @@
 
 import { ownerId } from "@/lib/owner-id";
 import {
+  apiAnswerRecording,
   apiClaimLegacySessions,
   apiCreateSession,
   apiDeleteSession,
@@ -17,6 +18,7 @@ import {
   apiReopenGate,
   WizardApiError,
   type ApiSessionDetail,
+  type SessionRecording,
   type ApiSessionSummary,
   wizardApiEnabled,
 } from "@/lib/wizard-api-client";
@@ -31,6 +33,12 @@ import {
   type WizardSession,
 } from "@/lib/mock-sessions";
 import * as mock from "@/lib/mock-sessions";
+import {
+  FIRST_RECORDING_NOTICE,
+  UNKNOWN_NOTICE,
+  noticeVersion,
+  type StandingNotice,
+} from "@/lib/recording-notice";
 
 export {
   GATE_STEPS,
@@ -80,6 +88,11 @@ function gateReopenedIn(detail: ApiSessionDetail): GateReopened | null {
 function metadataDigest(detail: ApiSessionDetail, key: string): string | null {
   const value = detail.metadata[key];
   return typeof value === "string" && value ? value : null;
+}
+
+/** The API's recording value, or undefined from an API that has none. */
+function recordingState(value: unknown): WizardSession["recording"] {
+  return value === "stored" || value === "not_stored" || value === "not_asked" ? value : undefined;
 }
 
 function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
@@ -133,6 +146,13 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
           validationRules: detail.target_output_spec.validation_rules ?? [],
         }
       : null,
+    extractionProposal: detail.extraction_proposal
+      ? {
+          promptMarkdown: detail.extraction_proposal.prompt_markdown ?? "",
+          schemaGenerated: Boolean(detail.extraction_proposal.schema_generated),
+          schemaCode: detail.extraction_proposal.schema_code ?? "",
+        }
+      : null,
     assumptions: (detail.assumptions ?? []).map((a) => ({
       id: a.id,
       text: a.text,
@@ -158,6 +178,7 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
       ? { userMessage: detail.pending_turn.user_message, startedAt: detail.pending_turn.started_at }
       : null,
     agentLive: typeof detail.agent_live === "boolean" ? detail.agent_live : null,
+    recording: recordingState(detail.aiops_recording),
     gateReopened: gateReopenedIn(detail),
     // wizard_api's reading of the wizard's files (artifact_sync.step_reached).
     reachedStep: typeof detail.metadata.agent_step === "number" ? detail.metadata.agent_step : null,
@@ -271,6 +292,73 @@ export async function createSession(
   }
   const detail = await apiCreateSession(ownerId(email), title);
   return detailToWizardSession(detail);
+}
+
+/**
+ * "answered": the session already has the other answer, `inForce`, given to the
+ * wording of version `notice`, or to a wording this app does not know.
+ */
+export type RecordingAnswerResult =
+  /** Taken. `notice` is the wording the answer that stands was given to: the one sent, unless
+   *  the same answer already stood, given to another wording. */
+  | { status: "ok"; notice: StandingNotice }
+  | { status: "answered"; inForce: SessionRecording | null; notice: StandingNotice }
+  | { status: "failed" };
+
+function answerInForce(value: unknown): SessionRecording | null {
+  return value === "stored" || value === "not_stored" ? value : null;
+}
+
+/**
+ * Gives the session's answer to whether its usage data may be stored. It is
+ * taken once: when the session already has the other answer, that one stands
+ * and is returned, so the page can say which. `notice` is the version of the
+ * wording the user answered (lib/recording-notice.ts), kept with the answer.
+ */
+export async function answerSessionRecording(
+  id: string,
+  answer: SessionRecording,
+  notice: number = FIRST_RECORDING_NOTICE,
+): Promise<RecordingAnswerResult> {
+  if (!wizardApiEnabled()) {
+    const result = mock.answerRecording(id, answer, notice);
+    if (result === "missing") return { status: "failed" };
+    if (result === "ok") {
+      return { status: "ok", notice: mock.getSession(id)?.recordingNotice ?? notice };
+    }
+    const standing = mock.getSession(id);
+    return {
+      status: "answered",
+      inForce: answerInForce(standing?.recording),
+      notice: standing?.recordingNotice ?? FIRST_RECORDING_NOTICE,
+    };
+  }
+  try {
+    const res = await apiAnswerRecording(id, answer, notice);
+    if (res.ok) {
+      // The same answer may already stand, given elsewhere to another wording: the API
+      // takes it and names the wording that stands. One that names none took it as sent.
+      const taken = (await res.json().catch(() => null)) as { aiops_notice_version?: unknown } | null;
+      const standing = taken?.aiops_notice_version;
+      return {
+        status: "ok",
+        notice: standing === undefined || standing === null ? notice : (noticeVersion(standing) ?? UNKNOWN_NOTICE),
+      };
+    }
+    if (res.status !== 409) return { status: "failed" };
+    const body = (await res.json().catch(() => null)) as {
+      detail?: { aiops_recording?: unknown; aiops_notice_version?: unknown };
+    } | null;
+    return {
+      status: "answered",
+      inForce: answerInForce(body?.detail?.aiops_recording),
+      // An API that names none answered the first wording. One that names a wording this app
+      // does not know (a newer API) is passed on as that: the page claims nothing of the text.
+      notice: noticeVersion(body?.detail?.aiops_notice_version) ?? UNKNOWN_NOTICE,
+    };
+  } catch {
+    return { status: "failed" };
+  }
 }
 
 /**
@@ -497,18 +585,26 @@ export async function saveBlueprintAfterBpmnSync(
   return patchSessionBlueprint(id, blueprint, "BPMN canvas sync");
 }
 
+/**
+ * Undefined when the save failed. wizard_api's refusals (409 changed_elsewhere
+ * or agent_busy, 422 unsupported_edit) are thrown as the WizardApiError they
+ * are, for the route to pass on in the api's own words. `baseVersion`: the
+ * version the edit was made on (see apiPatchBlueprint).
+ */
 export async function patchSessionBlueprint(
   id: string,
   blueprint: Blueprint,
   note = "Blueprint päivitetty",
+  baseVersion?: number,
 ): Promise<WizardSession | undefined> {
   if (!wizardApiEnabled()) {
     return mock.updateBlueprint(id, blueprint, note);
   }
   try {
-    const detail = await apiPatchBlueprint(id, blueprint, note);
+    const detail = await apiPatchBlueprint(id, blueprint, note, baseVersion);
     return detailToWizardSession(detail);
-  } catch {
+  } catch (err) {
+    if (err instanceof WizardApiError && (err.status === 409 || err.status === 422)) throw err;
     return undefined;
   }
 }

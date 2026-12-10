@@ -1,6 +1,7 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { RunButton } from "@/components/demo/run-button";
 import { Card, CardContent } from "@/components/ui/card";
 import { apiFetch, failureMessage } from "@/lib/api-client";
 import { parseSSEEvents } from "@/lib/sse";
@@ -53,11 +54,6 @@ const PIPELINES = {
     { icon: ListChecks, label: "Match", detail: "Each line to its BOM" },
     { icon: Calculator, label: "Price", detail: "Material plus fees" },
     { icon: FileText, label: "Order draft", detail: "Totals and PDF" },
-  ],
-  single: [
-    { icon: FileText, label: "Document", detail: "One purchase order PDF" },
-    { icon: Sparkles, label: "Extract", detail: "AI reads the fields" },
-    { icon: Table2, label: "Structured data", detail: "Header and line items" },
   ],
 };
 
@@ -231,7 +227,7 @@ const MULTI_GUIDE_STEPS: GuideStep[] = [
   {
     icon: Layers,
     title: "Pick an example",
-    text: "Single-file purchase order, or purchase order + BOMs + price list. The two cards below switch between them.",
+    text: "Extraction from one purchase order, or an order priced from its BOMs and a price list. The switch at the top of the example changes it.",
   },
   {
     icon: FileSearch,
@@ -256,7 +252,7 @@ const SINGLE_GUIDE_STEPS: GuideStep[] = [
   {
     icon: Layers,
     title: "Pick an example",
-    text: "Single-file purchase order, or purchase order + BOMs + price list.",
+    text: "Extraction from one purchase order, or an order priced from its BOMs and a price list.",
   },
   {
     icon: FileSearch,
@@ -312,6 +308,13 @@ export function ExampleShowcase({ onCreate }: { onCreate?: () => void }) {
     abortRef.current?.abort();
     setCaseKey(next);
     setActiveFile("PO.pdf");
+    setProcessing(false);
+    setStep(-1);
+  };
+
+  const stopRun = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
     setProcessing(false);
     setStep(-1);
   };
@@ -394,11 +397,15 @@ export function ExampleShowcase({ onCreate }: { onCreate?: () => void }) {
         }
       }
     } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") return;
+      if (
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      )
+        return;
       toast.error("An error occurred");
       console.error(error);
     } finally {
-      setProcessing(false);
+      if (abortRef.current === controller) setProcessing(false);
     }
   };
 
@@ -461,11 +468,15 @@ export function ExampleShowcase({ onCreate }: { onCreate?: () => void }) {
           ?.scrollIntoView({ behavior: "smooth", block: "start" }),
       );
     } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") return;
+      if (
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      )
+        return;
       toast.error(error instanceof Error ? error.message : "An error occurred");
       console.error(error);
     } finally {
-      setProcessing(false);
+      if (abortRef.current === controller) setProcessing(false);
     }
   };
 
@@ -481,73 +492,124 @@ export function ExampleShowcase({ onCreate }: { onCreate?: () => void }) {
       <Card>
         <CardContent className="space-y-6 pt-6">
           {/* Which example to look at */}
-          <div
-            role="radiogroup"
-            aria-label="Example"
-            className="grid gap-3 sm:grid-cols-2"
-          >
-            {EXAMPLE_CASES.map(({ value, title, description }) => (
-              <label
-                key={value}
-                className={cn(
-                  "has-checked:border-primary has-checked:bg-primary/5 flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-colors",
-                  caseKey !== value && "hover:bg-muted/50",
-                  processing && "cursor-not-allowed opacity-60",
-                )}
-              >
-                <input
-                  type="radio"
-                  name="example-case"
-                  value={value}
-                  checked={caseKey === value}
-                  disabled={processing}
-                  onChange={() => changeCase(value)}
-                  className="sr-only"
-                />
-                <span className="bg-primary/10 text-primary flex size-9 shrink-0 items-center justify-center rounded-lg">
-                  {value === "single" ? (
-                    <FileText className="size-4" />
-                  ) : (
-                    <Files className="size-4" />
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+            <div
+              role="radiogroup"
+              aria-label="Example"
+              className="bg-muted grid w-full grid-cols-2 rounded-lg p-[3px] sm:inline-grid sm:w-fit"
+            >
+              {EXAMPLE_CASES.map(({ value, title }) => (
+                <label
+                  key={value}
+                  className={cn(
+                    "has-checked:bg-background has-checked:text-foreground text-muted-foreground has-focus-visible:ring-ring flex cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors has-checked:shadow-sm has-focus-visible:ring-2",
+                    processing && "cursor-not-allowed opacity-60",
                   )}
-                </span>
-                <span>
-                  <span className="block font-semibold">{title}</span>
-                  <span className="text-muted-foreground block text-sm">
-                    {description}
-                  </span>
-                </span>
-              </label>
-            ))}
+                >
+                  <input
+                    type="radio"
+                    name="example-case"
+                    value={value}
+                    checked={caseKey === value}
+                    disabled={processing}
+                    onChange={() => changeCase(value)}
+                    className="sr-only"
+                  />
+                  {value === "single" ? (
+                    <FileText className="size-4" aria-hidden />
+                  ) : (
+                    <Files className="size-4" aria-hidden />
+                  )}
+                  {title}
+                </label>
+              ))}
+            </div>
+            <p className="text-muted-foreground text-sm">
+              {
+                EXAMPLE_CASES.find((entry) => entry.value === caseKey)
+                  ?.description
+              }
+            </p>
           </div>
 
-          {/* The path from documents to the result */}
-          <ol
-            className={cn(
-              "grid gap-2",
-              single ? "sm:grid-cols-3" : "sm:grid-cols-5",
-            )}
-          >
-            {PIPELINES[caseKey].map(({ icon: Icon, label, detail }, index) => (
-              <li
-                key={label}
-                className="bg-muted/40 relative flex items-center gap-3 rounded-xl border p-3"
-              >
-                <span className="bg-primary/10 text-primary flex size-8 shrink-0 items-center justify-center rounded-lg">
-                  <Icon className="size-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold">{label}</span>
-                  <span className="text-muted-foreground block text-xs">
-                    {detail}
+          {/* The path from documents to a priced order: matching and pricing need saying. */}
+          {!single && (
+            <ol className="grid gap-2 sm:grid-cols-5">
+              {PIPELINES.multi.map(({ icon: Icon, label, detail }, index) => (
+                <li
+                  key={label}
+                  className="bg-muted/40 relative flex items-center gap-3 rounded-xl border p-3"
+                >
+                  <span className="bg-primary/10 text-primary flex size-8 shrink-0 items-center justify-center rounded-lg">
+                    <Icon className="size-4" />
                   </span>
-                </span>
-                {index < PIPELINES[caseKey].length - 1 && (
-                  <ArrowRight className="text-muted-foreground/50 absolute top-1/2 -right-2.5 z-10 hidden size-4 -translate-y-1/2 sm:block" />
-                )}
-              </li>
-            ))}
-          </ol>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold">{label}</span>
+                    <span className="text-muted-foreground block text-xs">
+                      {detail}
+                    </span>
+                  </span>
+                  {index < PIPELINES.multi.length - 1 && (
+                    <ArrowRight className="text-muted-foreground/50 absolute top-1/2 -right-2.5 z-10 hidden size-4 -translate-y-1/2 sm:block" />
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+
+          {/* Process: above the documents, so the run is in reach without scrolling past them. */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <RunButton
+                running={processing}
+                onRun={processExample}
+                onStop={stopRun}
+                icon={Play}
+                className="h-11 rounded-xl px-6 font-semibold shadow-sm"
+              >
+                {hasResult
+                  ? "Process the example again"
+                  : "Process the example"}
+              </RunButton>
+              <button
+                type="button"
+                onClick={onCreate}
+                className="text-primary inline-flex items-center gap-1.5 text-sm font-medium hover:underline"
+              >
+                <Wand2 className="size-4" />
+                Want other fields or your own documents? Test with your own data
+              </button>
+            </div>
+
+            {(processing || step >= 0) && !hasResult && (
+              <ol className="grid gap-2 sm:grid-cols-3">
+                {stepLabels.map((label, index) => {
+                  const done = index < step;
+                  const current = index === step && processing;
+                  return (
+                    <li
+                      key={label}
+                      className={cn(
+                        "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors",
+                        done && "border-emerald-500/30 bg-emerald-500/5",
+                        current && "border-primary bg-primary/5",
+                        !done && !current && "text-muted-foreground",
+                      )}
+                    >
+                      {done ? (
+                        <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                      ) : current ? (
+                        <Loader2 className="text-primary size-4 shrink-0 animate-spin" />
+                      ) : (
+                        <span className="border-muted-foreground/40 size-4 shrink-0 rounded-full border" />
+                      )}
+                      {label}
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </div>
 
           {/* The documents, and what is read from each */}
           <div
@@ -616,7 +678,7 @@ export function ExampleShowcase({ onCreate }: { onCreate?: () => void }) {
                 <div className="space-y-3">
                   <p className="text-sm font-semibold">
                     {active.method === "ai"
-                      ? "Extracted by AI"
+                      ? "Fields AI reads"
                       : "Read from the sheet"}
                   </p>
                   {(
@@ -660,70 +722,6 @@ export function ExampleShowcase({ onCreate }: { onCreate?: () => void }) {
                 </div>
               </div>
             </div>
-          </div>
-
-          {/* Process */}
-          <div className="space-y-3 border-t pt-5">
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                type="button"
-                size="lg"
-                disabled={processing}
-                onClick={processExample}
-                className="h-11 rounded-xl px-6 font-semibold shadow-sm"
-              >
-                {processing ? (
-                  <>
-                    <Loader2 className="mr-2 size-4 animate-spin" />
-                    Processing...
-                  </>
-                ) : (
-                  <>
-                    <Play className="mr-2 size-4" />
-                    {hasResult
-                      ? "Process the example again"
-                      : "Process the example"}
-                  </>
-                )}
-              </Button>
-              <button
-                type="button"
-                onClick={onCreate}
-                className="text-primary inline-flex items-center gap-1.5 text-sm font-medium hover:underline"
-              >
-                <Wand2 className="size-4" />
-                Want other fields or your own documents? Test with your own data
-              </button>
-            </div>
-
-            {(processing || step >= 0) && !hasResult && (
-              <ol className="grid gap-2 sm:grid-cols-3">
-                {stepLabels.map((label, index) => {
-                  const done = index < step;
-                  const current = index === step && processing;
-                  return (
-                    <li
-                      key={label}
-                      className={cn(
-                        "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors",
-                        done && "border-emerald-500/30 bg-emerald-500/5",
-                        current && "border-primary bg-primary/5",
-                        !done && !current && "text-muted-foreground",
-                      )}
-                    >
-                      {done ? (
-                        <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
-                      ) : current ? (
-                        <Loader2 className="text-primary size-4 shrink-0 animate-spin" />
-                      ) : (
-                        <span className="border-muted-foreground/40 size-4 shrink-0 rounded-full border" />
-                      )}
-                      {label}
-                    </li>
-                  );
-                })}
-              </ol>
-            )}
           </div>
         </CardContent>
       </Card>

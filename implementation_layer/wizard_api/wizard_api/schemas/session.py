@@ -1,9 +1,18 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from wizard_api.session_state import MAX_STEP, MIN_STEP, validate_gate_statuses, validate_step
+from wizard_api.session_state import (
+    MAX_STEP,
+    MIN_STEP,
+    NOTICE_LATEST,
+    NOTICE_WITHOUT_TEXT,
+    RECORDING_NOT_ASKED,
+    validate_gate_statuses,
+    validate_step,
+)
 
 
 class SessionCreate(BaseModel):
@@ -13,6 +22,12 @@ class SessionCreate(BaseModel):
     # new session id. A caller-chosen path pointed one user's session at another
     # user's files (review K2).
     metadata: dict = Field(default_factory=dict)
+    #: The user's answer to whether the session's data may be stored for AIOps.
+    #: Left out, the session was not asked, and nothing of it is stored.
+    aiops_recording: Literal["stored", "not_stored"] | None = None
+    #: The version of the recording notice that answer was given to
+    #: (``session_state.NOTICE_*``); it counts only with an answer.
+    aiops_notice_version: int = Field(default=NOTICE_WITHOUT_TEXT, ge=1, le=NOTICE_LATEST)
 
     @field_validator("user_id")
     @classmethod
@@ -22,6 +37,17 @@ class SessionCreate(BaseModel):
         if ".." in value or "/" in value or "\\" in value:
             raise ValueError("user_id must not contain path segments")
         return value
+
+
+class RecordingAnswer(BaseModel):
+    """The user's answer to whether the session's data may be stored for AIOps."""
+
+    aiops_recording: Literal["stored", "not_stored"]
+    #: The version of the notice the user was shown when answering
+    #: (``session_state.NOTICE_*``). A caller that names none answered the first
+    #: notice, which said message text is not stored. A version later than the
+    #: newest notice is refused: nobody was shown it.
+    notice_version: int = Field(default=NOTICE_WITHOUT_TEXT, ge=1, le=NOTICE_LATEST)
 
 
 class SessionUpdate(BaseModel):
@@ -54,6 +80,8 @@ class SessionResponse(BaseModel):
     metadata: dict
     output_dir: str
     active_version: int = Field(ge=1)
+    aiops_recording: str = RECORDING_NOT_ASKED
+    aiops_notice_version: int = NOTICE_WITHOUT_TEXT
     created_at: datetime
     updated_at: datetime
 

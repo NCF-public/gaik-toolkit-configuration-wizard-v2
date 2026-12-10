@@ -53,6 +53,15 @@ export const POST = withLogging("chat.post", async (
   }
   setContextUserId(owned.user.email);
 
+  // The message that starts the session (the start view's, held for the
+  // recording answer) was written for an empty conversation. One that has
+  // begun meanwhile, in another tab, or has a reply on its way, does not get
+  // it: the chat that sent it puts the words back in its field. The session
+  // is read here, so a tab that has not read the page again cannot add it.
+  if (body?.opening === true && ((owned.session.messages?.length ?? 0) > 0 || owned.session.pendingTurn)) {
+    return Response.json({ error: "conversation_begun" }, { status: 409 });
+  }
+
   // Read the locale before the agent call, not after it: it is what pins the
   // agent's reply language. The whole chain already existed — the client sends
   // it, wizard_api accepts it, the bootstrap prompt uses it — and this call was
@@ -86,6 +95,19 @@ export const POST = withLogging("chat.post", async (
           status: 429,
           headers: retryAfter ? { ...json, "Retry-After": retryAfter } : json,
         });
+      }
+      if (upstream.status === 402) {
+        // A usage cap is reached: whose it is (session, user, deployment) picks
+        // the chat's message. Only a known scope is passed on.
+        const upstreamBody = await upstream.json().catch(() => ({}));
+        const scope = upstreamBody?.detail?.scope;
+        return new Response(
+          JSON.stringify({
+            error: "usage_cap",
+            scope: scope === "user" || scope === "deployment" ? scope : "session",
+          }),
+          { status: 402, headers: json },
+        );
       }
       if (upstream.status === 413 || upstream.status === 503) {
         // Too long, or no free agent slot: the chat says which, and the gate

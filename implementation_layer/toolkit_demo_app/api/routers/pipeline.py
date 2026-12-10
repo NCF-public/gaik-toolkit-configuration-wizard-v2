@@ -23,6 +23,7 @@ try:
         on_aitta,
         require_vision,
         load_schema,
+        safe_schema_key,
         save_schema,
         sse_event,
         validate_audio_file_size,
@@ -54,6 +55,7 @@ except ImportError:
         on_aitta,
         require_vision,
         load_schema,
+        safe_schema_key,
         save_schema,
         sse_event,
         validate_audio_file_size,
@@ -107,9 +109,9 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 try:
-    from utils.upload_check import upload_problem
+    from utils.upload_check import upload_problem, without_image_metadata
 except ImportError:
-    from api.utils.upload_check import upload_problem
+    from api.utils.upload_check import upload_problem, without_image_metadata
 
 router = APIRouter()
 
@@ -210,7 +212,7 @@ def _get_or_create_schema(
     if schema_key:
         loaded = load_schema(schema_key, user_requirements)
         if loaded is not None and not regenerate_schema:
-            logger.info("Loaded existing schema for key %s", schema_key)
+            logger.info("Loaded existing schema for key %s", safe_schema_key(schema_key))
             schema, requirements = loaded
             return schema, requirements, False
 
@@ -220,7 +222,7 @@ def _get_or_create_schema(
 
     if schema_key and loaded is None and not regenerate_schema:
         save_schema(schema, requirements, schema_key, user_requirements)
-        logger.info("Saved schema for key %s", schema_key)
+        logger.info("Saved schema for key %s", safe_schema_key(schema_key))
 
     return wrap_schema_with_numeric_normalizers(schema), requirements, True
 
@@ -333,7 +335,7 @@ async def audio_pipeline(
     - **generate_pdf**: Whether to generate a PDF report
     - **pdf_title**: Title for the generated PDF report
     - **enhanced**: Whether to enhance transcript with LLM
-    - **compress_audio**: Whether to compress audio before sending
+    - **compress_audio**: Accepted for backward compatibility; the Transcriber ignores it
     """
     job_id = str(uuid.uuid4())
     remember_owner(job_id, user)
@@ -362,6 +364,7 @@ async def audio_pipeline(
     content = await validate_audio_file_size(file)
     if (problem := await upload_problem(suffix, content)) is not None:
         raise HTTPException(status_code=problem.status, detail=problem.message)
+    content = await without_image_metadata(suffix, content)
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(content)
         tmp_path = tmp.name
@@ -560,6 +563,7 @@ async def document_pipeline(
     content = await validate_file_size(file)
     if (problem := await upload_problem(suffix, content)) is not None:
         raise HTTPException(status_code=problem.status, detail=problem.message)
+    content = await without_image_metadata(suffix, content)
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(content)
         tmp_path = tmp.name
@@ -898,6 +902,7 @@ async def audio_pipeline_stream(
             yield sse_event("error", {"message": problem.message})
 
         return StreamingResponse(error_gen(), media_type="text/event-stream")
+    content = await without_image_metadata(suffix, content)
 
     # Save uploaded file
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -1092,7 +1097,7 @@ async def audio_pipeline_stream(
                             transcription.enhanced_transcript or transcription.raw_transcript
                         )
                         pdf_data = [{"transcript": transcript}]
-                    pdf_generator.run(pdf_data, pdf_path)
+                    await asyncio.to_thread(pdf_generator.run, pdf_data, pdf_path)
 
                     PDF_STORAGE[job_id] = pdf_path
                     PDF_TIMESTAMPS[job_id] = datetime.now()
@@ -1211,7 +1216,8 @@ async def text_pipeline_stream(
 
             from gaik.software_components.extractor.extractor import DataExtractor
 
-            extraction_model, requirements, generated_new_schema = _get_or_create_schema(
+            extraction_model, requirements, generated_new_schema = await asyncio.to_thread(
+                _get_or_create_schema,
                 config=config,
                 user_requirements=user_requirements,
                 schema_key=schema_key,
@@ -1234,7 +1240,8 @@ async def text_pipeline_stream(
             )
             # Each value comes with a quote, so a person can see where it was read.
             traced_model, traced_task = ask_for_sources(extraction_model, user_requirements)
-            extracted_data = extractor.extract(
+            extracted_data = await asyncio.to_thread(
+                extractor.extract,
                 extraction_model=traced_model,
                 requirements=requirements,
                 user_requirements=traced_task,
@@ -1269,7 +1276,7 @@ async def text_pipeline_stream(
 
                     # Use extracted_data if available, otherwise create from input text
                     pdf_data = extracted_data if extracted_data else [{"input_text": text}]
-                    pdf_generator.run(pdf_data, pdf_path)
+                    await asyncio.to_thread(pdf_generator.run, pdf_data, pdf_path)
 
                     PDF_STORAGE[job_id] = pdf_path
                     PDF_TIMESTAMPS[job_id] = datetime.now()
@@ -1388,6 +1395,7 @@ async def document_pipeline_stream(
             yield sse_event("error", {"message": problem.message})
 
         return StreamingResponse(error_gen(), media_type="text/event-stream")
+    content = await without_image_metadata(suffix, content)
 
     file_name = file.filename
 
@@ -1525,7 +1533,7 @@ async def document_pipeline_stream(
                         if extracted_data
                         else [{"parsed_content": parsed_content or "No content extracted"}]
                     )
-                    pdf_generator.run(pdf_data, pdf_path)
+                    await asyncio.to_thread(pdf_generator.run, pdf_data, pdf_path)
 
                     PDF_STORAGE[job_id] = pdf_path
                     PDF_TIMESTAMPS[job_id] = datetime.now()

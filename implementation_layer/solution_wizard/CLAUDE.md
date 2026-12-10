@@ -2,12 +2,19 @@
 
 ## Schema corrections reach the PoC through the model file
 
-The PoC's `load_schema()` reads `schemas/output_schema_model.json` and never imports
-`output_schema.py`. After editing `output_schema.py` (SKILL.md Step 4.5), run
-`python scripts/refresh_schema_model.py --schemas-dir <output_dir>/poc/schemas`: it says at
-once whether the edit can be saved. The audio and document PoCs also write the model file
-again themselves when `output_schema.py` is newer, and stop when it does not import or
-cannot be saved.
+With gaik 0.11 or later, the audio and document PoCs' `load_schema()` rebuilds the model
+from `schemas/output_schema_model.json` without importing `output_schema.py`; the PoC
+itself imports `output_schema.py` only when it is newer than the model file, to write the
+model file again, and stops when it does not import or cannot be saved. With gaik 0.10
+`load_schema()` imports `output_schema.py`, and the custom (`_generic`) and hybrid PoCs
+import it directly with every release. After editing `output_schema.py` (SKILL.md Step 4.5),
+run `python scripts/refresh_schema_model.py --schemas-dir <output_dir>/poc/schemas`: it says
+at once whether the edit can be saved. It refuses field constraints (`ge`, `max_length`
+and the like) as well as validators, methods and other options the saved format cannot
+hold. A pattern on a text field is kept only as the schema generator writes it,
+`Annotated[str, constr(pattern=r"...")]` (also inside `Optional[...]` or `list[...]`);
+`Field(pattern=...)`, a bare `constr(pattern=...)` type and `StringConstraints(pattern=...)`
+are refused.
 
 ## Schema generation constraints
 
@@ -78,3 +85,13 @@ with no effort its requirements parses send GPT-6 Sol/Luna and GPT-5.6
 `reasoning_effort='none'`, so their `temperature=0` applies. Follow SKILL.md Phase 6 and
 the card's current options instead of the obsolete blanket restriction against every
 model newer than GPT-5.4.
+
+## One SKILL.md, four hosts
+
+The demo's wizard chat, the `solution-wizard` Claude Code skill, the interactive runner
+and Solution Wizard v2 all follow `SKILL.md`. An instruction for one host says so: "the
+wizard's web app", "the web session" and "the sandbox" are v2's, and the others follow
+the "elsewhere" instruction. The paragraph "Where this skill runs" is the rule (v2 is
+the host with the `reopen_gate` tool); keep a new v2-only instruction inside it, and
+`toolkit_demo_app/api/tests/test_solution_wizard_skill_hosts.py` keeps the demo's prompt
+in step with it.

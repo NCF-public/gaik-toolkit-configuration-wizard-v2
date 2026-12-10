@@ -13,7 +13,7 @@ import os
 import re
 import uuid
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,6 +122,142 @@ def test_a_case_holds_so_many_files_and_so_many_bytes(out, monkeypatch):
     assert case_service.save_input(out, case["id"], "c.txt", b"x" * 12) == "c.txt"
 
 
+def test_the_pocs_test_data_holds_as_many_files_and_bytes_as_a_case(out, monkeypatch):
+    """The PoC's test data is bounded like a case's input, not by the per-file limit alone."""
+    monkeypatch.setattr(case_service, "MAX_INPUTS_PER_CASE", 2)
+    monkeypatch.setattr(case_service, "MAX_CASE_INPUT_BYTES", 20)
+    poc = os.path.join(out, "poc")
+    case_service.save_sample_input(out, poc, "a.txt", b"x" * 8)
+    case_service.save_sample_input(out, poc, "b.txt", b"x" * 8)
+
+    with pytest.raises(poc_service.InputRejectedError, match="already has 2 files"):
+        case_service.save_sample_input(out, poc, "c.txt", b"x")
+    # The same name replaces the file, so only the difference counts.
+    assert case_service.save_sample_input(out, poc, "b.txt", b"x" * 12) == "b.txt"
+    with pytest.raises(poc_service.InputTooLargeError, match="test data would exceed"):
+        case_service.save_sample_input(out, poc, "b.txt", b"x" * 13)
+    assert sorted(e["name"] for e in poc_service.list_sample_inputs(poc)) == ["a.txt", "b.txt"]
+
+
+def test_a_space_before_the_name_does_not_take_a_file_out_of_the_count(out, monkeypatch):
+    monkeypatch.setattr(case_service, "MAX_INPUTS_PER_CASE", 1)
+    poc = os.path.join(out, "poc")
+    case_service.save_sample_input(out, poc, "folder/ a.txt", b"x")
+
+    with pytest.raises(poc_service.InputRejectedError, match="already has 1 files"):
+        case_service.save_sample_input(out, poc, "folder/ b.txt", b"x")
+
+
+def test_the_wizards_example_inputs_take_none_of_the_users_room(out, monkeypatch):
+    """The wizard writes examples into sample_input/; only uploads fill the case's room."""
+    monkeypatch.setattr(case_service, "MAX_INPUTS_PER_CASE", 1)
+    monkeypatch.setattr(case_service, "MAX_CASE_INPUT_BYTES", 10)
+    poc = os.path.join(out, "poc")
+    os.makedirs(poc_service.sample_input_dir(poc))
+    for example in ("example_1.txt", "example_2.txt"):
+        with open(os.path.join(poc_service.sample_input_dir(poc), example), "wb") as fh:
+            fh.write(b"x" * 8)
+
+    assert case_service.save_sample_input(out, poc, "mine.txt", b"x" * 10) == "mine.txt"
+    with pytest.raises(poc_service.InputRejectedError, match="already has 1 files"):
+        case_service.save_sample_input(out, poc, "more.txt", b"x")
+
+
+def test_the_wizards_example_inputs_count_toward_the_sessions_input(out, monkeypatch):
+    monkeypatch.delenv("WIZARD_MAX_SESSION_INPUT_MB", raising=False)
+    monkeypatch.setattr(case_service, "MAX_SESSION_INPUT_BYTES", 20)
+    poc = os.path.join(out, "poc")
+    os.makedirs(poc_service.sample_input_dir(poc))
+    with open(os.path.join(poc_service.sample_input_dir(poc), "example.txt"), "wb") as fh:
+        fh.write(b"x" * 12)
+
+    with pytest.raises(poc_service.InputTooLargeError, match="session's input would exceed"):
+        case_service.save_sample_input(out, poc, "mine.txt", b"x" * 9)
+
+
+def test_the_pocs_test_data_and_the_cases_share_the_sessions_input(out, monkeypatch):
+    monkeypatch.delenv("WIZARD_MAX_SESSION_INPUT_MB", raising=False)
+    monkeypatch.setattr(case_service, "MAX_SESSION_INPUT_BYTES", 20)
+    poc = os.path.join(out, "poc")
+    case = case_service.create_case(out, created_by="u")
+    case_service.save_sample_input(out, poc, "sample.wav", b"x" * 12)
+
+    with pytest.raises(poc_service.InputTooLargeError, match="session's input would exceed"):
+        case_service.save_input(out, case["id"], "a.wav", b"x" * 9)
+    case_service.save_input(out, case["id"], "a.wav", b"x" * 8)
+    with pytest.raises(poc_service.InputTooLargeError, match="session's input would exceed"):
+        case_service.save_sample_input(out, poc, "more.wav", b"x")
+
+
+def test_replacing_a_test_file_counts_only_the_difference_in_the_sessions_input(out, monkeypatch):
+    monkeypatch.delenv("WIZARD_MAX_SESSION_INPUT_MB", raising=False)
+    monkeypatch.setattr(case_service, "MAX_SESSION_INPUT_BYTES", 20)
+    poc = os.path.join(out, "poc")
+    case_service.save_sample_input(out, poc, "a.txt", b"x" * 15)
+
+    # 15 + 18 is over 20, but the 18 bytes take the place of the 15.
+    assert case_service.save_sample_input(out, poc, "a.txt", b"x" * 18) == "a.txt"
+    with pytest.raises(poc_service.InputTooLargeError, match="session's input would exceed"):
+        case_service.save_sample_input(out, poc, "a.txt", b"x" * 21)
+
+
+def test_an_upload_over_a_wizard_example_takes_one_of_the_users_files(out, monkeypatch):
+    monkeypatch.setattr(case_service, "MAX_INPUTS_PER_CASE", 1)
+    poc = os.path.join(out, "poc")
+    os.makedirs(poc_service.sample_input_dir(poc))
+    with open(os.path.join(poc_service.sample_input_dir(poc), "example.txt"), "wb") as fh:
+        fh.write(b"x" * 8)
+
+    assert case_service.save_sample_input(out, poc, "example.txt", b"y" * 4) == "example.txt"
+    assert poc_service.uploaded_sample_inputs(poc) == ["example.txt"]
+    with pytest.raises(poc_service.InputRejectedError, match="already has 1 files"):
+        case_service.save_sample_input(out, poc, "other.txt", b"x")
+
+
+def test_a_removed_test_file_frees_the_users_room(out, monkeypatch):
+    monkeypatch.setattr(case_service, "MAX_INPUTS_PER_CASE", 1)
+    poc = os.path.join(out, "poc")
+    case_service.save_sample_input(out, poc, "a.txt", b"x")
+
+    assert case_service.delete_sample_input(out, poc, "a.txt") is True
+    assert case_service.delete_sample_input(out, poc, "a.txt") is False
+    assert case_service.save_sample_input(out, poc, "b.txt", b"x") == "b.txt"
+    assert poc_service.uploaded_sample_inputs(poc) == ["b.txt"]
+
+
+def test_a_test_file_is_removed_under_the_sessions_input_lock(out):
+    """A removal waits while an upload holds the lock: both rewrite the list of uploads."""
+    poc = os.path.join(out, "poc")
+    case_service.save_sample_input(out, poc, "a.txt", b"x")
+    stored = os.path.join(poc_service.sample_input_dir(poc), "a.txt")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with case_service._session_locked(out):
+            removal = pool.submit(case_service.delete_sample_input, out, poc, "a.txt")
+            finished, _ = wait([removal], timeout=0.5)
+            assert not finished
+            assert os.path.isfile(stored)
+        assert removal.result(timeout=10) is True
+    assert not os.path.exists(stored)
+
+
+def test_a_test_file_removed_while_the_input_is_counted_counts_as_gone(out, monkeypatch):
+    """The agent can remove one of its examples between the listing and the size."""
+    poc = os.path.join(out, "poc")
+    case_service.save_sample_input(out, poc, "kept.txt", b"x" * 3)
+    case_service.save_sample_input(out, poc, "gone.txt", b"x" * 5)
+    getsize = os.path.getsize
+
+    def removed_meanwhile(path):
+        if os.path.basename(path) == "gone.txt":
+            raise FileNotFoundError(path)
+        return getsize(path)
+
+    monkeypatch.setattr(poc_service.os.path, "getsize", removed_meanwhile)
+    assert case_service._session_input_bytes(out) == 3
+    assert [e["name"] for e in poc_service.list_sample_inputs(poc)] == ["kept.txt"]
+
+
 def test_a_session_holds_so_many_cases(out, monkeypatch):
     monkeypatch.setattr(case_service, "MAX_CASES_PER_SESSION", 1)
     case_service.create_case(out, created_by="u")
@@ -185,7 +321,7 @@ def test_a_sessions_input_is_bounded_across_its_cases(out, monkeypatch):
     second = case_service.create_case(out, created_by="u")
     case_service.save_input(out, first["id"], "a.txt", b"x" * 12)
 
-    with pytest.raises(poc_service.InputTooLargeError, match="session's case input"):
+    with pytest.raises(poc_service.InputTooLargeError, match="session's input would exceed"):
         case_service.save_input(out, second["id"], "b.txt", b"x" * 9)
     assert case_service.save_input(out, second["id"], "b.txt", b"x" * 8) == "b.txt"
 
@@ -1054,6 +1190,20 @@ def test_the_gateway_branches_keep_their_names():
     assert {f["name"] for f in flows if f["from"] == "G"} == {"Yes", "No"}
 
 
+def test_an_inclusive_gateway_keeps_its_lane_and_the_task_after_it():
+    xml = (
+        BPMN.replace("exclusiveGateway", "inclusiveGateway")
+        .replace('sourceRef="T_ext" targetRef="T_rev"', 'sourceRef="T_ext" targetRef="G"')
+        .replace('sourceRef="T_rev" targetRef="G"', 'sourceRef="G" targetRef="T_rev"')
+        .replace('sourceRef="G" targetRef="E_ok"', 'sourceRef="T_rev" targetRef="E_ok"')
+    )
+    process = case_service.process_from_bpmn(xml)
+    gateway = next(node for node in process["nodes"] if node["id"] == "G")
+    assert gateway["kind"] == "inclusiveGateway"
+    assert gateway["lane"] == "L_rev"
+    assert case_service.reviewer_task(process) == "T_rev"
+
+
 # ---------------------------------------------------------------------------
 # The sandbox run of a case
 # ---------------------------------------------------------------------------
@@ -1155,8 +1305,15 @@ PACKAGE_DRAFT = {
                 "component": "AudioToStructuredData",
                 "inputs": ["report_audio"],
                 "outputs": ["ticket"],
+                "depends_on": ["record"],
             },
-            {"id": "review", "name": "Review ticket", "type": "human_review", "inputs": ["ticket"]},
+            {
+                "id": "review",
+                "name": "Review ticket",
+                "type": "human_review",
+                "inputs": ["ticket"],
+                "depends_on": ["extract"],
+            },
         ]
     },
     "business_process": {
@@ -1296,6 +1453,74 @@ def test_a_running_case_is_settled_even_when_the_bpmn_no_longer_parses(
 
 
 @requires_postgres
+def test_settling_a_cases_run_copies_what_its_relay_said_before_the_job_goes(
+    client, db_session, monkeypatch
+):
+    """A case's run has no stream that ends, and the relay's log goes with the Job."""
+    from wizard_api.services.sandbox_runner import RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={"file": ("report.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    monkeypatch.setattr(SandboxRunner, "create_run", lambda self, *a, **k: "run-9")
+    assert client.post(f"/sessions/{sid}/cases/{case['id']}/submit", json={}).status_code == 200
+    monkeypatch.setattr(
+        SandboxRunner,
+        "status",
+        lambda self, run_id, **k: RunStatus(run_id, "succeeded", exit_code=0),
+    )
+    monkeypatch.setattr(SandboxRunner, "read_log", lambda self, run_id: _log())
+    events: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        SandboxRunner, "log_relay_notes", lambda self, run_id: events.append(("notes", run_id))
+    )
+    monkeypatch.setattr(
+        SandboxRunner, "delete_run", lambda self, run_id: events.append(("delete", run_id))
+    )
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}")
+
+    assert settled.status_code == 200
+    assert events == [("notes", "run-9"), ("delete", "run-9")]
+
+
+@requires_postgres
+def test_a_relay_that_cannot_be_read_does_not_change_how_a_case_settles(
+    client, db_session, monkeypatch
+):
+    from wizard_api.services.sandbox_runner import RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={"file": ("report.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    monkeypatch.setattr(SandboxRunner, "create_run", lambda self, *a, **k: "run-9")
+    assert client.post(f"/sessions/{sid}/cases/{case['id']}/submit", json={}).status_code == 200
+    monkeypatch.setattr(
+        SandboxRunner,
+        "status",
+        lambda self, run_id, **k: RunStatus(run_id, "succeeded", exit_code=0),
+    )
+    monkeypatch.setattr(SandboxRunner, "read_log", lambda self, run_id: _log())
+    monkeypatch.setattr(SandboxRunner, "delete_run", lambda self, run_id: None)
+
+    def broken(self, run_id):
+        raise RuntimeError("the cluster is away")
+
+    monkeypatch.setattr(SandboxRunner, "log_relay_notes", broken)
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}")
+
+    assert settled.status_code == 200
+    assert settled.json()["status"] != "running"
+
+
+@requires_postgres
 def test_a_run_under_a_process_without_a_start_event_goes_to_review(
     client, db_session, monkeypatch
 ):
@@ -1361,8 +1586,24 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     )
     started = {}
 
-    def create_run(self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None):
-        started.update(session_id=session_id, case_id=case_id, user_id=user_id)
+    def create_run(
+        self,
+        session_id,
+        *,
+        run_id=None,
+        kind=None,
+        case_id=None,
+        user_id=None,
+        monitored=False,
+        blueprint_version=None,
+    ):
+        started.update(
+            session_id=session_id,
+            case_id=case_id,
+            user_id=user_id,
+            monitored=monitored,
+            blueprint_version=blueprint_version,
+        )
         return "run-9"
 
     monkeypatch.setattr(SandboxRunner, "create_run", create_run)
@@ -1373,6 +1614,9 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     assert res.json()["status"] == "running"
     assert started["session_id"] == sid and started["case_id"] == case["id"]
     assert started["user_id"]  # the run fetches the package as the session's owner
+    # The session was not asked whether its data may be stored: the run sends nothing.
+    assert started["monitored"] is False
+    assert started["blueprint_version"] == "1"
 
 
 @requires_postgres
@@ -1439,7 +1683,9 @@ def test_a_job_made_after_its_claim_went_stale_is_removed(client, db_session, mo
     out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
     deleted = []
 
-    def slow_create(self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None):
+    def slow_create(
+        self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None, **_monitoring
+    ):
         # Meanwhile the claim goes stale and another submit takes the case.
         case_service.release_submission(out, case_id)
         case_service.claim_submission(out, case_id)
@@ -2247,3 +2493,100 @@ def test_a_case_input_named_like_a_package_document_is_refused_before_the_run(
     assert started == []
     assert client.get(f"/sessions/{sid}/cases/{case['id']}").json()["status"] == "draft"
     assert zipped.status_code == 409
+
+
+@requires_postgres
+def test_cases_model_lists_compatible_reusable_poc_inputs_and_from_poc_copies_explicitly(
+    client, db_session
+):
+    sid = _session_with_package(client, db_session)
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    sample_dir = Path(out) / "poc" / "sample_input"
+    # Replace the dummy placeholder with a valid WAV and add an incompatible JSON file.
+    buf = io.BytesIO()
+    import wave
+
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 40)
+    wav_bytes = buf.getvalue()
+    (sample_dir / "developer.wav").write_bytes(wav_bytes)
+    (sample_dir / "placeholder.json").write_text('{"note": "not audio"}', encoding="utf-8")
+
+    # Restrict contract to audio so placeholder.json is excluded from reusable suggestions.
+    draft_path = Path(out) / artifact_sync.DRAFT_BLUEPRINT_FILE
+    draft = json.loads(draft_path.read_text(encoding="utf-8"))
+    draft.setdefault("technical_spec", {})["input_types"] = ["audio"]
+    draft_path.write_text(json.dumps(draft), encoding="utf-8")
+
+    model = client.get(f"/sessions/{sid}/cases/model")
+    assert model.status_code == 200
+    reusable = model.json()["reusable_poc_inputs"]
+    assert [item["name"] for item in reusable] == ["developer.wav"]
+
+    case = client.post(f"/sessions/{sid}/cases").json()
+    reused = client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs/from-poc",
+        json={"filename": "developer.wav", "task": "T_report"},
+    )
+    assert reused.status_code == 201, reused.text
+    assert reused.json()["name"] == "developer.wav"
+    assert reused.json()["bytes"] == len(wav_bytes)
+
+    # Incompatible -> 415, duplicate -> 409, missing -> 404.
+    incompatible = client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs/from-poc",
+        json={"filename": "placeholder.json", "task": "T_report"},
+    )
+    assert incompatible.status_code == 415
+    duplicate = client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs/from-poc",
+        json={"filename": "developer.wav", "task": "T_report"},
+    )
+    assert duplicate.status_code == 409
+    missing = client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs/from-poc",
+        json={"filename": "missing.wav", "task": "T_report"},
+    )
+    assert missing.status_code == 404
+
+
+@requires_postgres
+def test_from_poc_rejects_a_step_with_no_types_in_the_session_contract(
+    client, db_session, monkeypatch
+):
+    sid = _session_with_package(client, db_session)
+    _diagram(monkeypatch, BPMN)
+    out = Path(session_service.get_session(db_session, uuid.UUID(sid)).output_dir)
+    (out / artifact_sync.DRAFT_BLUEPRINT_FILE).write_text(
+        json.dumps({"technical_spec": {"input_types": ["txt"]}}), encoding="utf-8"
+    )
+    (out / "poc" / "sample_input" / "report.txt").write_text("Fault report", encoding="utf-8")
+    case = client.post(f"/sessions/{sid}/cases").json()
+    url = f"/sessions/{sid}/cases/{case['id']}"
+
+    result = client.post(f"{url}/inputs/from-poc", json={"filename": "report.txt", "task": "T_rec"})
+
+    assert result.status_code == 415, result.text
+    assert result.json()["detail"]["error"] == "input_type_not_accepted"
+    assert client.get(url).json()["inputs"] == []
+
+
+@requires_postgres
+def test_from_poc_refuses_names_that_leave_the_input_directory(client, db_session):
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    for name in ("../run_poc.py", "/etc/passwd", "..\\run_poc.py"):
+        res = client.post(
+            f"/sessions/{sid}/cases/{case['id']}/inputs/from-poc",
+            json={"filename": name, "task": "T_report"},
+        )
+        assert res.status_code == 422, (name, res.text)
+    # The plain name of a package file outside sample_input/ is not found there.
+    res = client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs/from-poc",
+        json={"filename": "run_poc.py", "task": "T_report"},
+    )
+    assert res.status_code == 404

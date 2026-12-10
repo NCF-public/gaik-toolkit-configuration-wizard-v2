@@ -29,6 +29,7 @@ vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
 vi.mock("@/lib/audit", () => ({ audit: state.audit }));
 
 import { resetDevLoginCounter } from "@/lib/login-throttle";
+import { createClient } from "@/lib/supabase/server";
 import { login } from "./actions";
 
 function form(email: string, password: string): FormData {
@@ -154,5 +155,67 @@ describe("dev sign-in attempts are bounded", () => {
     await attempt("alice@example.test", "wrong");
     await attempt("alice@example.test", "wrong");
     expect(await attempt("alice@example.test", "alice-pw")).toBe("/");
+  });
+});
+
+
+describe("Supabase sign-in on a dev-login image", () => {
+  const user = { id: "u1", email: "ada@example.test", email_confirmed_at: "2026-11-20T10:00:00Z" };
+
+  function supabaseWith(row: unknown, account: object = user) {
+    const signOut = vi.fn(async () => ({}));
+    const query = {
+      select: () => query,
+      eq: () => query,
+      maybeSingle: async () => ({ data: row, error: null }),
+    };
+    vi.mocked(createClient).mockResolvedValue({
+      auth: {
+        signInWithPassword: vi.fn(async () => ({ data: { user: account }, error: null })),
+        signOut,
+      },
+      from: () => query,
+    } as never);
+    return signOut;
+  }
+
+  beforeEach(() => {
+    process.env.WIZARD_AUTH_MODE = "supabase";
+    process.env.WIZARD_SUPABASE_ACCESS = "access_requests";
+  });
+  afterEach(async () => {
+    (await import("@/lib/supabase-auth")).forgetAccessReads();
+    delete process.env.WIZARD_AUTH_MODE;
+    delete process.env.WIZARD_SUPABASE_ACCESS;
+    delete process.env.WIZARD_SUPABASE_PENDING_HOURS;
+  });
+
+  it("signs in a waiting account within WIZARD_SUPABASE_PENDING_HOURS, and not after", async () => {
+    process.env.WIZARD_SUPABASE_PENDING_HOURS = "48";
+    const row = { status: "pending", email: "ada@example.test" };
+    const signedUp = (hoursAgo: number) => ({
+      ...user,
+      created_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
+    });
+    supabaseWith(row, signedUp(1));
+    expect(await attempt("ada@example.test", "right-pw")).toBe("/");
+    (await import("@/lib/supabase-auth")).forgetAccessReads();
+    const signOut = supabaseWith(row, signedUp(49));
+    expect(await attempt("ada@example.test", "right-pw")).toBe("/login?error=pending");
+    expect(signOut).toHaveBeenCalled();
+  });
+
+  it("signs in through Supabase, not with the dev accounts", async () => {
+    supabaseWith({ status: "approved", email: "ada@example.test" });
+    expect(await attempt("alice@example.test", "alice-pw")).toBe("/");
+    expect(lastAudit()).toMatchObject({ mode: "supabase", outcome: "success" });
+  });
+
+  it("signs an account the demo has not approved out again and says it waits", async () => {
+    const signOut = supabaseWith({ status: "pending" });
+    expect(await attempt("ada@example.test", "right-pw")).toBe("/login?error=pending");
+    expect(signOut).toHaveBeenCalled();
+    expect(lastAudit()).toMatchObject({ outcome: "denied", reason: "no_access", mode: "supabase" });
+    expect(state.cookieSet).not.toHaveBeenCalled();
   });
 });

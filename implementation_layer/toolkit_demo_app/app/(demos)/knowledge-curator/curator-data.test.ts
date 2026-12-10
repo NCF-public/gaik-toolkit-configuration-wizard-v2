@@ -106,6 +106,32 @@ describe("the facts", () => {
       unresolved: 1,
     });
   });
+  test("totals count a resolved conflict that follows no side as unresolved, as gaik reads it", () => {
+    const edited: SectionKnowledge[] = [
+      {
+        section_id: "roof",
+        units: [],
+        missing: [],
+        conflicts: [
+          {
+            topic: "age",
+            description: "d",
+            status: "resolved",
+            unit_ids: ["u1", "u2"],
+            preferred_unit_ids: [],
+          },
+          {
+            topic: "material",
+            description: "d",
+            status: "resolved",
+            unit_ids: ["u1", "u2"],
+            preferred_unit_ids: ["u1"],
+          },
+        ],
+      },
+    ];
+    expect(totalsOf(edited).unresolved).toBe(1);
+  });
   test("countBy counts and sorts", () => {
     expect(countBy(facts, (f) => f.source.file)).toEqual([
       ["notes.txt", 2],
@@ -133,4 +159,22 @@ describe("the examples", () => {
       );
     }
   });
+});
+
+test("the examples rank primary sources first, as their instructions describe", () => {
+  for (const example of EXAMPLES) {
+    expect(example.source_precedence).toEqual(["primary", "secondary"]);
+    // The text no longer decides conflicts: the precedence does. On a gaik without
+    // it the model reads the ranking from the instructions, so the summary names neither.
+    expect(example.instructions).not.toContain("prefer the primary");
+    expect(example.summary).not.toContain("instructions say");
+  }
+});
+
+test("the example with conflicts does not promise them settled where gaik cannot rank sources", () => {
+  // Its instructions only label the sources primary or secondary, so on gaik 0.11.1
+  // the model may well leave its conflicts open.
+  const sale = EXAMPLES.find((example) => example.id === "sale")!;
+  expect(sale.tags).toContain("conflicts");
+  expect(sale.summary).toContain("may leave the conflicts open");
 });

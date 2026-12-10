@@ -1,3 +1,4 @@
+import logging
 import math
 import os
 from pathlib import Path
@@ -101,6 +102,16 @@ def user_header_required() -> bool:
     return os.getenv("WIZARD_REQUIRE_USER_HEADER", "").strip() == "1"
 
 
+def trace_text_enabled() -> bool:
+    """When set, a chat turn's message and reply text go on its spans (WP5).
+
+    Off by default, so an environment stores text only once it is switched on.
+    The session has the last word: its user must have allowed storing under a
+    notice that names the text (``session_state.text_may_be_stored``).
+    """
+    return os.getenv("WIZARD_AIOPS_RECORD_TEXT", "").strip() == "1"
+
+
 def _int_env(name: str, default: int) -> int:
     try:
         value = int(os.getenv(name, "").strip() or default)
@@ -169,9 +180,125 @@ def agent_max_budget_usd() -> float | None:
     return value if 0 < value < math.inf else None
 
 
+def _usd_cap_env(name: str, default: float) -> float | None:
+    """A spend cap in estimated USD. Unset is ``default``; ``0`` turns the cap off.
+
+    A negative, unreadable or infinite value is the default, so a typo does not
+    lift the cap.
+    """
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    if value == 0:
+        return None
+    return value if 0 < value < math.inf else default
+
+
+def usd_eur_rate() -> float | None:
+    """Euros per US dollar for the cost on traces (``gaik.cost.eur``); None leaves it off.
+
+    The agent SDK prices its queries in USD. ``WIZARD_USD_EUR_RATE`` is a fixed rate set
+    per deployment and changed by hand, so a trace's euros never depend on a network
+    call; each span also keeps the rate it used. Unset, unreadable, zero, negative or
+    infinite leaves the traces in USD only.
+    """
+    raw = os.getenv("WIZARD_USD_EUR_RATE", "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if 0 < value < math.inf else None
+
+
+def session_max_cost_usd() -> float | None:
+    """Estimated USD one session may spend in all, across agent restarts; None is off.
+
+    Counted from the agent's own cost estimate after each chat message and kept
+    in the session (services/usage_caps.py). The default is about 5 euros.
+    """
+    return _usd_cap_env("WIZARD_SESSION_MAX_COST_USD", 5.4)
+
+
+def user_max_cost_usd() -> float | None:
+    """Estimated USD one user may spend across all their sessions; None is off.
+
+    Deleting a session does not give its spend back. The default is about 10 euros.
+    """
+    return _usd_cap_env("WIZARD_USER_MAX_COST_USD", 10.8)
+
+
+def deployment_max_cost_usd() -> float | None:
+    """Estimated USD the whole deployment may spend in one calendar month (UTC); None is off.
+
+    Below the model provider's own monthly cap, which stays the hard limit: this
+    one is the API's estimate, not the bill.
+    """
+    return _usd_cap_env("WIZARD_DEPLOYMENT_MAX_COST_USD", 2000.0)
+
+
+def max_sessions_per_user() -> int | None:
+    """Sessions one user may have in progress at a time; None (``0``) means no limit.
+
+    A session with all four gates approved is done and holds no place; a removed one
+    gives its place back. A negative or unreadable value is the default, 3.
+    """
+    raw = os.getenv("WIZARD_MAX_SESSIONS_PER_USER", "").strip()
+    if not raw:
+        return 3
+    try:
+        value = int(raw)
+    except ValueError:
+        return 3
+    if value == 0:
+        return None
+    return value if value > 0 else 3
+
+
+def cost_warn_ratio() -> float:
+    """The share of a session's or user's cap after which the chat says so once.
+
+    Between 0 and 1, both left out; anything else is the default, 0.8.
+    """
+    try:
+        value = float(os.getenv("WIZARD_COST_WARN_RATIO", "").strip() or 0.8)
+    except ValueError:
+        return 0.8
+    return value if 0 < value < 1 else 0.8
+
+
 def agent_fallback_model() -> str | None:
     """The model the agent switches to when its own fails or is unavailable; None is off."""
     return os.getenv("WIZARD_AGENT_FALLBACK_MODEL", "").strip() or None
+
+
+#: The reasoning levels the agent SDK's ``effort`` option takes.
+AGENT_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+#: The mistyped values already warned of, so each is logged once.
+_warned_efforts: set[str] = set()
+
+
+def agent_effort() -> str | None:
+    """How hard the agent reasons (the agent SDK's ``effort``); None leaves the model's default.
+
+    ``WIZARD_AGENT_EFFORT`` is one of ``AGENT_EFFORTS``. Anything else is None, so a
+    mistyped value changes nothing instead of failing every session; it is warned
+    of once, as sessions would otherwise be labelled ``default`` without a word.
+    """
+    effort = os.getenv("WIZARD_AGENT_EFFORT", "").strip().lower()
+    if effort in AGENT_EFFORTS:
+        return effort
+    if effort and effort not in _warned_efforts:
+        _warned_efforts.add(effort)
+        logging.getLogger(__name__).warning(
+            "WIZARD_AGENT_EFFORT is not one of %s; it is ignored", ", ".join(AGENT_EFFORTS)
+        )
+    return None
 
 
 def max_metered_calls_per_turn() -> int:

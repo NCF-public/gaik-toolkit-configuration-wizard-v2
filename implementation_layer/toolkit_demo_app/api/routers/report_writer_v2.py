@@ -27,18 +27,18 @@ from pydantic import TypeAdapter, ValidationError
 
 try:
     from utils import get_api_config, sse_event
-    from utils.model_allow_list import chat_models, check_model, transcription_models
+    from utils.model_allow_list import chat_models, check_model, check_transcription_model
     from utils.model_settings import unsupported_option_detail
     from utils.report_runs import require_report_run_grant
 except ImportError:
     from api.utils import get_api_config, sse_event
-    from api.utils.model_allow_list import chat_models, check_model, transcription_models
+    from api.utils.model_allow_list import chat_models, check_model, check_transcription_model
     from api.utils.model_settings import unsupported_option_detail
     from api.utils.report_runs import require_report_run_grant
 try:
-    from utils.upload_check import upload_problem
+    from utils.upload_check import upload_problem, without_image_metadata
 except ImportError:
-    from api.utils.upload_check import upload_problem
+    from api.utils.upload_check import upload_problem, without_image_metadata
 
 try:
     from utils.errors import component_error
@@ -71,6 +71,13 @@ def _gaik():
     from gaik.software_modules.report_writer import ReportSpec, ReportWriter
 
     return ReportWriter, ReportSpec
+
+
+def _takes_source_precedence(spec_class) -> bool:
+    """Whether the installed gaik's ReportSpec has ``source_precedence``. A release
+    before it (0.11.1) refuses a spec with the key and has the curator resolve a
+    conflict from the report instructions."""
+    return "source_precedence" in getattr(spec_class, "model_fields", {})
 
 
 def _examples_root() -> Path:
@@ -146,7 +153,8 @@ def _result(stage: str, workspace: Path, result) -> dict:
 
 @router.get("/examples")
 async def list_examples():
-    """Every example folder with a report_spec.json, with its files."""
+    """Every example folder with a report_spec.json, with its files, and which spec keys
+    of newer gaik releases the installed one takes (``supports``)."""
     examples = []
     for example_id in _example_ids():
         spec = _example(example_id)
@@ -166,7 +174,10 @@ async def list_examples():
                 ),
             }
         )
-    return {"examples": examples}
+    return {
+        "examples": examples,
+        "supports": {"source_precedence": _takes_source_precedence(_gaik()[1])},
+    }
 
 
 @router.get("/examples/{example_id}/spec")
@@ -193,18 +204,16 @@ async def get_example_file(example_id: str, name: str):
 # ---------------------------------------------------------------------------
 
 
-def _check_spec_models(models) -> None:
-    """Each step's model must be one the demo offers (utils/model_allow_list.py)."""
+def _check_spec_models(models, stage: str) -> None:
+    """Each step's model must be one the demo offers (utils/model_allow_list.py); the
+    transcription model in normalize only, the stage that transcribes."""
     if models is None:
         return
     chat = chat_models()
     for step in ("vision", "curator", "writer", "reviewer"):
         check_model(getattr(models, step, None), chat, f"{step} model")
-    check_model(
-        getattr(models, "transcription", None),
-        transcription_models(),
-        "transcription model",
-    )
+    if stage == "normalize":
+        check_transcription_model(getattr(models, "transcription", None))
 
 
 @router.post("/run", dependencies=[Depends(require_report_run_grant)])
@@ -229,7 +238,7 @@ async def run_stage(
         parsed = spec_class.model_validate_json(spec)
     except ValidationError as exc:
         raise HTTPException(400, f"Invalid spec: {_errors(exc)}") from exc
-    _check_spec_models(getattr(parsed, "models", None))
+    _check_spec_models(getattr(parsed, "models", None), stage)
     names = [str(p) for p in _paths(parsed)]
     if bad := [n for n in names if _not_a_file_name(n)]:
         raise HTTPException(400, f"Spec files must be file names, not paths: {bad}")
@@ -272,6 +281,7 @@ async def run_stage(
             problem = await upload_problem(Path(name).suffix, data, check_type=False)
             if problem is not None:
                 raise HTTPException(problem.status, f"{name}: {problem.message}")
+            data = await without_image_metadata(Path(name).suffix, data)
             try:
                 # "x" refuses to overwrite: names that differ only in case collide on a
                 # case-insensitive dev machine.

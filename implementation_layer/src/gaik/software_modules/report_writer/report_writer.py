@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
+from gaik.observability import component_scope, module_span
 from gaik.software_components.input_limits import InputLimits
 from gaik.software_components.knowledge_curator import KnowledgeCurator
 from gaik.software_components.knowledge_curator.models import KnowledgeBase
@@ -51,7 +52,7 @@ def _sample_text(spec: ReportSpec, workspace: Path) -> str | None:
     """The sample report that ``normalize`` wrote, or None if the spec has none."""
     if spec.sample_report is None:
         return None
-    return (workspace / "sample_report.md").read_text(encoding="utf-8")
+    return (workspace / "sample_report.md").read_text(encoding="utf-8-sig")
 
 
 def _split_sections(answer: str, spec: ReportSpec) -> list[ReportSection]:
@@ -100,6 +101,7 @@ class ReportWriter:
         self.config = config
         self.limits = limits
 
+    @module_span("ReportWriter", "normalize")
     def normalize(
         self, spec: ReportSpec, workspace: str | Path, *, progress_callback: Progress = None
     ) -> NormalizedSources:
@@ -127,6 +129,7 @@ class ReportWriter:
         sources.usage = normalizer.usage.snapshot()
         return sources
 
+    @module_span("ReportWriter", "curate")
     def curate(
         self, spec: ReportSpec, workspace: str | Path, *, progress_callback: Progress = None
     ) -> KnowledgeBase:
@@ -142,12 +145,14 @@ class ReportWriter:
             sources,
             spec.sections,
             instructions=spec.instructions,
+            source_precedence=spec.source_precedence,
             progress_callback=progress_callback,
         )
         _clear(workspace / "knowledge")
         knowledge.save(workspace / "knowledge")
         return knowledge
 
+    @module_span("ReportWriter", "synthesize")
     def synthesize(
         self, spec: ReportSpec, workspace: str | Path, *, progress_callback: Progress = None
     ) -> Report:
@@ -191,6 +196,7 @@ class ReportWriter:
         report.save(folder, docx=spec.settings.docx)
         return report
 
+    @module_span("ReportWriter")
     def run(
         self,
         spec: ReportSpec,
@@ -221,10 +227,11 @@ class ReportWriter:
         system = with_source_material_instruction(
             single_call_system_prompt(spec.settings.citations)
         )
-        response = create_llm_client(config).chat(
-            [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-            **spec.settings.writer.chat_kwargs(),
-        )
+        with component_scope("ReportWriter"):  # the module's own call: no component makes it
+            response = create_llm_client(config).chat(
+                [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                **spec.settings.writer.chat_kwargs(),
+            )
         report = Report(
             title=spec.title,
             sections=_split_sections(blocks.strip_echo(response.text), spec),

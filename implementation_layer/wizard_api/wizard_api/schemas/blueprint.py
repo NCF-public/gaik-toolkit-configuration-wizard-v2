@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -6,6 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field
 class BlueprintVersionSummary(BaseModel):
     version: int
     note: str
+    #: Who made the version: ``user``, ``agent``, ``system`` (a new session's
+    #: seed) or ``unknown`` (stored before authors were).
+    author: Literal["user", "agent", "system", "unknown"] = "unknown"
+    #: The owner id of the user who made a ``user`` version, else None.
+    author_id: str | None = None
     created_at: datetime
 
 
@@ -67,6 +73,15 @@ class AssumptionItem(BaseModel):
     impact: str = ""
 
 
+class ExtractionProposal(BaseModel):
+    """The extraction rules written before schema generation (Phase 4) and
+    whether the field definitions have been generated from them (#251)."""
+
+    prompt_markdown: str = ""
+    schema_generated: bool = False
+    schema_code: str = ""
+
+
 class PendingTurn(BaseModel):
     """A chat turn in progress: what the user sent and when."""
 
@@ -88,10 +103,17 @@ class SessionDetailResponse(BaseModel):
     metadata: dict
     output_dir: str
     active_version: int
+    #: ``stored``, ``not_stored`` or ``not_asked``: whether the session's traces
+    #: leave the API for the AIOps stack. Only ``stored`` does.
+    aiops_recording: str = "not_asked"
+    #: The version of the recording notice the answer was given to: 1 said message
+    #: text is not stored, 2 says it is. Text is stored only for a version that says so.
+    aiops_notice_version: int = 1
     versions: list[BlueprintVersionSummary]
     blueprint: BlueprintContent
     business_context: BusinessContext | None = None
     target_output_spec: TargetOutputSpec | None = None
+    extraction_proposal: ExtractionProposal | None = None
     assumptions: list[AssumptionItem] = Field(default_factory=list)
     messages: list[dict]
     #: The message the wizard is answering right now, if any. It is not in

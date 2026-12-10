@@ -14,9 +14,11 @@ const mockFns = vi.hoisted(() => ({
   recordRequirementAnswer: vi.fn(),
   updateBlueprint: vi.fn(),
   renameSession: vi.fn(),
+  answerRecording: vi.fn(),
 }));
 
 vi.mock("@/lib/mock-sessions", () => ({
+  answerRecording: mockFns.answerRecording,
   PHASE_COUNT: 13,
   GATE_STEPS,
   isGateStep,
@@ -36,8 +38,10 @@ vi.mock("@/lib/mock-sessions", () => ({
 }));
 
 const apiFns = vi.hoisted(() => ({
+  apiAnswerRecording: vi.fn(),
   apiClaimLegacySessions: vi.fn(),
   apiCreateSession: vi.fn(),
+  apiDeleteSession: vi.fn(),
   apiGetSession: vi.fn(),
   apiListSessions: vi.fn(),
   apiPatchSession: vi.fn(),
@@ -53,8 +57,10 @@ vi.mock("@/lib/wizard-api-client", async (original) => ({
   // The real error class: the mock store refuses as wizard_api does.
   WizardApiError: (await original<typeof import("@/lib/wizard-api-client")>()).WizardApiError,
   apiGetPocFiles: apiFns.apiGetPocFiles,
+  apiAnswerRecording: apiFns.apiAnswerRecording,
   apiClaimLegacySessions: apiFns.apiClaimLegacySessions,
   apiCreateSession: apiFns.apiCreateSession,
+  apiDeleteSession: apiFns.apiDeleteSession,
   apiGetSession: apiFns.apiGetSession,
   apiListSessions: apiFns.apiListSessions,
   apiPatchSession: apiFns.apiPatchSession,
@@ -67,6 +73,7 @@ vi.mock("@/lib/wizard-api-client", async (original) => ({
 import {
   advanceSession,
   approveGate,
+  answerSessionRecording,
   createSession,
   getPackageDigest,
   getSession,
@@ -158,6 +165,14 @@ describe("sessions.ts — mock mode (WIZARD_API_URL unset)", () => {
     mockFns.getSession.mockReturnValue(undefined);
     expect(await getPackageDigest("s1")).toBeNull();
     expect(apiFns.apiGetPocFiles).not.toHaveBeenCalled();
+  });
+
+  it("answerSessionRecording names the wording the mock store kept with the first answer", async () => {
+    // The same answer again, to a later wording: taken, and the first wording stands.
+    mockFns.answerRecording.mockReturnValue("ok");
+    mockFns.getSession.mockReturnValue({ id: "s1", recording: "stored", recordingNotice: 1 });
+    expect(await answerSessionRecording("s1", "stored", 2)).toEqual({ status: "ok", notice: 1 });
+    expect(mockFns.answerRecording).toHaveBeenCalledWith("s1", "stored", 2);
   });
 
   it("createSession delegates to the mock store", async () => {
@@ -252,6 +267,91 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
     const session = await createSession(ADDRESS, "Demo");
     expect(apiFns.apiCreateSession).toHaveBeenCalledWith(ownerId(ADDRESS), "Demo");
     expect(session.title).toBe("Demo");
+  });
+
+  it("answerSessionRecording says ok when the API took the answer", async () => {
+    apiFns.apiAnswerRecording.mockResolvedValue(new Response("{}", { status: 200 }));
+    // An API that names no wording took the answer as it was sent.
+    expect(await answerSessionRecording("s1", "stored", 2)).toEqual({ status: "ok", notice: 2 });
+    expect(apiFns.apiAnswerRecording).toHaveBeenCalledWith("s1", "stored", 2);
+  });
+
+  it.each([
+    { sent: 2, standing: 1, notice: 1 },
+    { sent: 1, standing: 2, notice: 2 },
+    { sent: 2, standing: 7, notice: "unknown" },
+  ])(
+    "answerSessionRecording names the wording that stands ($standing) when the same answer was sent to another ($sent)",
+    async ({ sent, standing, notice }) => {
+      // The same answer given first elsewhere, to another wording: the API takes this one and
+      // says which wording stands, which decides whether the text is stored.
+      apiFns.apiAnswerRecording.mockResolvedValue(
+        new Response(JSON.stringify({ aiops_recording: "stored", aiops_notice_version: standing }), { status: 200 }),
+      );
+      expect(await answerSessionRecording("s1", "stored", sent)).toEqual({ status: "ok", notice });
+    },
+  );
+
+  it("answerSessionRecording answers the first wording when no version is named", async () => {
+    apiFns.apiAnswerRecording.mockResolvedValue(new Response("{}", { status: 200 }));
+    await answerSessionRecording("s1", "stored");
+    expect(apiFns.apiAnswerRecording).toHaveBeenCalledWith("s1", "stored", 1);
+  });
+
+  it("answerSessionRecording names the answer that stands when the API refuses another", async () => {
+    apiFns.apiAnswerRecording.mockResolvedValue(
+      new Response(JSON.stringify({ detail: { error: "recording_answered", aiops_recording: "stored" } }), {
+        status: 409,
+      }),
+    );
+    expect(await answerSessionRecording("s1", "not_stored")).toEqual({
+      status: "answered",
+      inForce: "stored",
+      notice: 1,
+    });
+  });
+
+  it("answerSessionRecording names the wording the standing answer was given to", async () => {
+    apiFns.apiAnswerRecording.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          detail: { error: "recording_answered", aiops_recording: "stored", aiops_notice_version: 2 },
+        }),
+        { status: 409 },
+      ),
+    );
+    expect(await answerSessionRecording("s1", "not_stored", 2)).toEqual({
+      status: "answered",
+      inForce: "stored",
+      notice: 2,
+    });
+  });
+
+  it.each([3, 7])(
+    "answerSessionRecording says so when the standing answer was given to a wording it does not know (%d)",
+    async (version) => {
+      // A newer API: version 1 here would say "the text of messages is not stored" of a wording nobody read.
+      apiFns.apiAnswerRecording.mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: { error: "recording_answered", aiops_recording: "stored", aiops_notice_version: version },
+          }),
+          { status: 409 },
+        ),
+      );
+      expect(await answerSessionRecording("s1", "not_stored", 2)).toEqual({
+        status: "answered",
+        inForce: "stored",
+        notice: "unknown",
+      });
+    },
+  );
+
+  it.each([404, 500])("answerSessionRecording fails on a %s, and when the API cannot be reached", async (status) => {
+    apiFns.apiAnswerRecording.mockResolvedValue(new Response("", { status }));
+    expect(await answerSessionRecording("s1", "stored")).toEqual({ status: "failed" });
+    apiFns.apiAnswerRecording.mockRejectedValue(new Error("down"));
+    expect(await answerSessionRecording("s1", "stored")).toEqual({ status: "failed" });
   });
 
   it("createSession sends the live API no start option: every session there starts from the chat", async () => {
@@ -416,11 +516,26 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
   it("patchSessionBlueprint / saveBlueprintAfterBpmnSync PATCH the blueprint and return undefined on failure", async () => {
     apiFns.apiPatchBlueprint.mockResolvedValueOnce(apiDetail());
     const saved = await patchSessionBlueprint("s1", blueprint, "note");
-    expect(apiFns.apiPatchBlueprint).toHaveBeenCalledWith("s1", blueprint, "note");
+    expect(apiFns.apiPatchBlueprint).toHaveBeenCalledWith("s1", blueprint, "note", undefined);
     expect(saved?.id).toBe("s1");
 
     apiFns.apiPatchBlueprint.mockRejectedValueOnce(new Error("boom"));
     const failed = await saveBlueprintAfterBpmnSync("s1", blueprint);
     expect(failed).toBeUndefined();
+  });
+
+  it("patchSessionBlueprint sends the base version and lets wizard_api's 409 and 422 refusals through", async () => {
+    const { WizardApiError } = await import("@/lib/wizard-api-client");
+    apiFns.apiPatchBlueprint.mockResolvedValueOnce(apiDetail());
+    await patchSessionBlueprint("s1", blueprint, "note", 4);
+    expect(apiFns.apiPatchBlueprint).toHaveBeenCalledWith("s1", blueprint, "note", 4);
+
+    for (const status of [409, 422]) {
+      const refusal = new WizardApiError(status, "/sessions/s1/blueprint", '{"detail":{"error":"x"}}');
+      apiFns.apiPatchBlueprint.mockRejectedValueOnce(refusal);
+      await expect(patchSessionBlueprint("s1", blueprint, "note", 4)).rejects.toBe(refusal);
+    }
+    apiFns.apiPatchBlueprint.mockRejectedValueOnce(new WizardApiError(500, "/x", "boom"));
+    expect(await patchSessionBlueprint("s1", blueprint, "note", 4)).toBeUndefined();
   });
 });

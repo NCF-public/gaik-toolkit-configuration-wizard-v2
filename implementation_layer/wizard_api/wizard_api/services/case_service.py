@@ -26,7 +26,7 @@ import re
 import shutil
 import uuid
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -224,14 +224,84 @@ def _open_case_dirs(output_dir: str) -> list[Path]:
     return open_dirs
 
 
+def _sample_input_sizes(poc_dir: str) -> dict[str, int]:
+    """The PoC's test inputs (the top level of ``sample_input/``) by name, with their sizes."""
+    return {str(e["name"]): int(e["bytes"]) for e in poc_service.list_sample_inputs(poc_dir)}
+
+
+def _case_input_bytes(output_dir: str) -> int:
+    """What the open cases' inputs add up to. A file removed while they are
+    counted (``delete_input`` takes only the case's lock) counts as gone."""
+    total = 0
+    for case in _open_case_dirs(output_dir):
+        folder = case / INPUTS_DIR
+        try:
+            files = list(folder.iterdir()) if folder.is_dir() else []
+        except FileNotFoundError:
+            continue
+        for p in files:
+            with suppress(FileNotFoundError):
+                if p.is_file():
+                    total += p.stat().st_size
+    return total
+
+
 def _session_input_bytes(output_dir: str) -> int:
-    return sum(
-        p.stat().st_size
-        for case in _open_case_dirs(output_dir)
-        if (case / INPUTS_DIR).is_dir()
-        for p in (case / INPUTS_DIR).iterdir()
-        if p.is_file()
-    )
+    """What the session's input adds up to: its open cases' and the PoC's test inputs."""
+    poc = os.path.join(output_dir, "poc")
+    return _case_input_bytes(output_dir) + sum(_sample_input_sizes(poc).values())
+
+
+def save_sample_input(output_dir: str, poc_dir: str, filename: str, data: bytes) -> str:
+    """Store one of the PoC's test inputs, within the limits a case's input has.
+
+    An upload is at most ``poc_service.MAX_INPUT_BYTES``; without these limits
+    many of them could fill the api's volume, which every session shares. The
+    test data holds as many files and bytes as one case and counts toward the
+    session's input with its cases. A file of the
+    same name replaces the earlier one, so only the difference counts.
+
+    The files and bytes a case may hold count only the user's own uploads: the
+    wizard writes its example inputs into ``sample_input/`` too, and they must
+    not take the user's room. Its top-level files still count toward the
+    session's input; the package's own documents in subfolders do not.
+
+    The counts are taken in ``poc_dir``, the folder the file is written to.
+    """
+    name = poc_service.safe_input_name(filename)
+    with _session_locked(output_dir):
+        present = _sample_input_sizes(poc_dir)
+        uploaded = set(poc_service.uploaded_sample_inputs(poc_dir))
+        held = {n: size for n, size in present.items() if n in uploaded}
+        if name not in held and len(held) >= MAX_INPUTS_PER_CASE:
+            # The reason, for the PoC tab's own words (formatPocUploadError).
+            raise poc_service.InputRejectedError(
+                f"the test data already has {MAX_INPUTS_PER_CASE} files; remove one first",
+                reason="too_many",
+            )
+        if sum(held.values()) - held.get(name, 0) + len(data) > MAX_CASE_INPUT_BYTES:
+            raise poc_service.InputTooLargeError(
+                f"the test data would exceed {MAX_CASE_INPUT_BYTES // (1024 * 1024)} MB in all"
+            )
+        session_limit = max_session_input_bytes()
+        session_bytes = _case_input_bytes(output_dir) + sum(present.values())
+        if session_bytes - present.get(name, 0) + len(data) > session_limit:
+            raise poc_service.InputTooLargeError(
+                f"the session's input would exceed {session_limit // (1024 * 1024)} MB in all"
+            )
+        return poc_service.save_sample_input(poc_dir, filename, data)
+
+
+def delete_sample_input(output_dir: str, poc_dir: str, filename: str) -> bool:
+    """Remove one of the PoC's test inputs, under the session's input lock.
+
+    ``save_sample_input`` rewrites the list of the user's uploads under that
+    lock; a removal outside it could write back a list without a file that was
+    saved meanwhile, and that file would then count as one of the wizard's
+    examples.
+    """
+    with _session_locked(output_dir):
+        return poc_service.delete_sample_input(poc_dir, filename)
 
 
 def _event(case: dict[str, Any], role: str, action: str, detail: str = "") -> None:
@@ -480,7 +550,7 @@ def save_input(
         session_limit = max_session_input_bytes()
         if _session_input_bytes(output_dir) + len(data) > session_limit:
             raise poc_service.InputTooLargeError(
-                f"the session's case input would exceed {session_limit // (1024 * 1024)} MB in all"
+                f"the session's input would exceed {session_limit // (1024 * 1024)} MB in all"
             )
         name = _save_into(inputs_dir(output_dir, case_id), filename, data)
         if task:
@@ -1380,6 +1450,26 @@ _SPEAKS_OF_THE_RUN = re.compile(
 )
 #: How many record numbers one warning names.
 _WARNING_RECORDS_TOLD = 10
+#: What the RAG PoC (solution_wizard/templates/poc/rag/run_poc.py.tmpl) writes
+#: for a reply gaik's ContentBlockedError stopped: "blocked" names the reason and
+#: "answer" is that reason's text. Its tests pin the same texts. A field named
+#: "blocked" in another record is a use case's own data.
+_BLOCKED_ANSWERS = {
+    "content_filter": (
+        "No answer: the model provider's content filter blocked the question or its answer."
+    ),
+    "refusal": "No answer: the model declined to answer.",
+}
+
+
+def _is_blocked_answer(record: dict[str, Any]) -> bool:
+    """Whether the PoC wrote the record for a reply the provider blocked or declined."""
+    reason = record.get("blocked")
+    return (
+        isinstance(reason, str)
+        and reason in _BLOCKED_ANSWERS
+        and record.get("answer") == _BLOCKED_ANSWERS[reason]
+    )
 
 
 def _is_blank(value: Any) -> bool:
@@ -1489,6 +1579,11 @@ def output_warnings(
       model asks for its input or says it was given none. "No attachments were
       provided" alone is a value about the source and is not told; nor is any
       text of a field the spec gives allowed values or a type other than text.
+    - ``answer_blocked``: a record the PoC wrote for a reply the model provider
+      blocked or declined (gaik's ``ContentBlockedError``; ``"blocked"`` names
+      the reason and the answer is that reason's text). It has no answer, so the
+      required-field, sources and no-input checks leave it out, on both sides
+      of each comparison.
 
     No model is asked, and a run with warnings is still a succeeded run: the
     person and the agent are told, and look.
@@ -1515,14 +1610,28 @@ def output_warnings(
             f"{_records_text(empty, total)} {verb} no values: every field is empty.",
         )
 
+    blocked = [i for i, r in enumerate(records, 1) if _is_blocked_answer(r)]
+    if blocked:
+        verb = "has" if len(blocked) == 1 else "have"
+        warn(
+            "answer_blocked",
+            blocked,
+            f"{_records_text(blocked, total)} {verb} no answer: the model provider "
+            "blocked or declined the reply.",
+        )
+    skipped = {*empty, *blocked}
+    blocked_set = set(blocked)
+
     required = (spec or {}).get("required_fields")
     for field in required if isinstance(required, list) else []:
         if not isinstance(field, str) or "." in field:
             continue  # a column of a table field is the review's to check, per row
         blank = [i for i, r in enumerate(records, 1) if _is_blank(r.get(field))]
-        # A record with nothing in it is told once, above.
-        told = [i for i in blank if i not in empty]
-        if told and len(blank) < total:
+        # A record with nothing in it, or a blocked answer, is told once, above; a
+        # blocked answer's text does not fill the field either.
+        told = [i for i in blank if i not in skipped]
+        filled = len(blocked_set.union(blank)) < total
+        if told and filled:
             warn(
                 "required_field_empty",
                 told,
@@ -1539,8 +1648,8 @@ def output_warnings(
         if isinstance(name, str) and "." not in name and _is_sources_field(name)
     }
     sourced = [_has_sources(r, sources_fields) for r in records]
-    without = [i for i, has in enumerate(sourced, 1) if has is False and i not in empty]
-    if without and any(sourced):
+    without = [i for i, has in enumerate(sourced, 1) if has is False and i not in skipped]
+    if without and any(has for i, has in enumerate(sourced, 1) if i not in skipped):
         verb = "names" if len(without) == 1 else "name"
         warn(
             "sources_missing",
@@ -1551,7 +1660,7 @@ def output_warnings(
     no_input = [
         i
         for i, r in enumerate(records, 1)
-        if any(_says_no_input(text) for text in _free_texts(r, spec))
+        if i not in blocked_set and any(_says_no_input(text) for text in _free_texts(r, spec))
     ]
     if no_input:
         verb = "reads" if len(no_input) == 1 else "read"
@@ -1578,6 +1687,7 @@ _KINDS = (
     "endEvent",
     "exclusiveGateway",
     "parallelGateway",
+    "inclusiveGateway",
 )
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import io
 import json
 import os
 import sys
@@ -111,8 +112,221 @@ def test_the_session_loads_no_user_settings_and_no_mcp_servers(output) -> None:
 
     assert options.setting_sources == []
     assert options.mcp_servers in ({}, None)
-    assert "strict-mcp-config" in options.extra_args
+    assert options.strict_mcp_config is True
+    assert "strict-mcp-config" not in options.extra_args  # the documented field instead
     assert set(options.tools) == set(runner.TOOLS)
+    assert options.max_budget_usd is None  # no limit unless --max-budget-usd is given
+
+
+def _cli_command(options: ClaudeAgentOptions, monkeypatch) -> list[str]:
+    """The command line the SDK starts the CLI with, captured without starting it."""
+    seen: list[str] = []
+
+    async def open_process(command, *_args, **_kwargs):
+        seen.extend(command)
+        raise _CLIStartError
+
+    monkeypatch.setattr(anyio, "open_process", open_process)
+
+    async def go() -> None:
+        try:
+            await ClaudeSDKClient(options=options).connect()
+        except Exception:  # noqa: BLE001 - the SDK wraps the stop above in its own error
+            pass
+
+    asyncio.run(go())
+    assert seen, "the SDK did not reach the point where it starts the CLI"
+    return seen
+
+
+def test_the_cli_is_started_with_strict_mcp_config_and_the_budget(output, tmp_path, monkeypatch):
+    cli = tmp_path / "claude"
+    cli.write_text("")
+    env = {"PATH": os.environ.get("PATH", "")}
+    options = runner.build_session_options(output, env, "m", cli_path=str(cli))
+    command = _cli_command(options, monkeypatch)
+    assert command.count("--strict-mcp-config") == 1
+    assert "--max-budget-usd" not in command
+
+    options = runner.build_session_options(output, env, "m", max_budget_usd=2.5, cli_path=str(cli))
+    command = _cli_command(options, monkeypatch)
+    assert command[command.index("--max-budget-usd") + 1] == "2.5"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "five"])
+def test_the_budget_must_be_a_positive_amount(monkeypatch, value) -> None:
+    monkeypatch.setattr(sys, "argv", ["run_wizard_interactive.py", "--max-budget-usd", value])
+    with pytest.raises(SystemExit):
+        runner.parse_args()
+
+
+@pytest.mark.parametrize(
+    ("given", "on_the_command_line", "shown"),
+    [("2.5", "2.5", "$2.50"), ("1000000", "1000000.0", "$1,000,000.00"), (None, None, None)],
+)
+def test_the_budget_option_reaches_the_cli_through_main(
+    tmp_path, monkeypatch, capsys, shell_env, given, on_the_command_line, shown
+) -> None:
+    """main -> run_interactive -> build_session_options -> the CLI's --max-budget-usd."""
+    _temp_is_an_ordinary_folder(monkeypatch, tmp_path)
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "CLAUDE_CODE_USE_FOUNDRY=1\nANTHROPIC_FOUNDRY_API_KEY=k\nANTHROPIC_FOUNDRY_RESOURCE=r\n"
+    )
+    # The .env file is the only source: load_dotenv keeps a variable already set, and
+    # CI sets the Foundry ones to "" where it has no secret for them.
+    for name in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", *_FOUNDRY_NAMES):
+        os.environ.pop(name, None)
+    cli = tmp_path / "claude"
+    cli.write_text("")
+    build = runner.build_session_options
+    monkeypatch.setattr(
+        runner, "build_session_options", lambda *a, **k: build(*a, cli_path=str(cli), **k)
+    )
+    command: list[str] = []
+
+    async def open_process(cmd, *_args, **_kwargs):
+        command.extend(cmd)
+        raise _CLIStartError
+
+    monkeypatch.setattr(anyio, "open_process", open_process)
+    argv = ["run_wizard_interactive.py", "--output-dir", str(tmp_path / "out")]
+    argv += ["--env-file", str(env_file)]
+    if given is not None:
+        argv += ["--max-budget-usd", given]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    with pytest.raises(SystemExit):
+        runner.main()
+
+    assert command, "main did not reach the point where the SDK starts the CLI"
+    printed = capsys.readouterr().out
+    if given is None:
+        assert "--max-budget-usd" not in command
+        assert "Budget:" not in printed
+    else:
+        assert command[command.index("--max-budget-usd") + 1] == on_the_command_line
+        assert f"Budget: {shown} for the whole session" in printed
+        assert "a little over" in printed
+        assert "e+" not in printed
+
+
+@pytest.mark.parametrize(
+    ("amount", "shown"),
+    [(2.5, "$2.50"), (5, "$5.00"), (1e6, "$1,000,000.00"), (0.125, "$0.125"), (0.5, "$0.50")],
+)
+def test_a_budget_is_shown_as_money(amount, shown) -> None:
+    assert runner._money(amount) == shown
+
+
+class _OneResult:
+    """A client whose turn ends with one result message."""
+
+    def __init__(self, message) -> None:
+        self.message = message
+
+    async def receive_response(self):
+        yield self.message
+
+
+def test_a_session_stopped_by_its_budget_says_so(capsys) -> None:
+    from claude_agent_sdk import ResultMessage
+
+    stopped = ResultMessage(
+        subtype="error_max_budget_usd",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=True,
+        num_turns=7,
+        session_id="s",
+        total_cost_usd=2.5123,
+    )
+
+    assert asyncio.run(runner._drain_response(_OneResult(stopped))) is stopped
+
+    printed = capsys.readouterr().out
+    assert "Session stopped: the --max-budget-usd limit was reached ($2.5123)" in printed
+    assert "Session ended with error" not in printed
+
+
+def test_output_to_a_file_or_a_pipe_takes_any_character(tmp_path, monkeypatch, shell_env):
+    """On Windows a redirected stream is cp1252, which has no ≥ or →: the runner's own
+    error message (Copy .env.example → .env) stopped it with a UnicodeEncodeError."""
+    import io
+
+    out, err = io.BytesIO(), io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out, encoding="cp1252"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(err, encoding="cp1252"))
+    for name in _FOUNDRY_NAMES:
+        os.environ.pop(name, None)
+    missing = tmp_path / "no.env"
+    monkeypatch.setattr(sys, "argv", ["run_wizard_interactive.py", "--env-file", str(missing)])
+
+    with pytest.raises(SystemExit) as stopped:
+        runner.main()
+
+    assert stopped.value.code == 1
+    sys.stderr.flush()
+    assert "Copy .env.example → .env" in err.getvalue().decode("utf-8")
+    print("≥ 0.5")
+    sys.stdout.flush()
+    assert out.getvalue().decode("utf-8").strip() == "≥ 0.5"
+
+
+class _Terminal(io.BytesIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _terminal(monkeypatch, encoding: str):
+    raw = _Terminal()
+    stream = io.TextIOWrapper(raw, encoding=encoding)
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(_Terminal(), encoding=encoding))
+    return stream, raw
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "UTF8", "cp65001"])
+def test_a_utf8_terminal_is_left_as_it_is(monkeypatch, encoding) -> None:
+    stream, raw = _terminal(monkeypatch, encoding)
+    before = (stream.encoding, stream.errors)
+
+    runner.use_utf8_output()
+
+    assert (sys.stdout.encoding, sys.stdout.errors) == before == (encoding, "strict")
+    print("≥ ä")
+    sys.stdout.flush()
+    assert raw.getvalue().decode("utf-8").strip() == "≥ ä"
+
+
+def test_a_terminal_in_another_encoding_keeps_it_and_replaces_what_it_cannot_show(
+    monkeypatch,
+) -> None:
+    """Writing UTF-8 to a cp850 console would turn every ä into two wrong signs."""
+    stream, raw = _terminal(monkeypatch, "cp850")
+
+    runner.use_utf8_output()
+
+    assert (sys.stdout.encoding, sys.stdout.errors) == ("cp850", "replace")
+    print("≥ ä")
+    sys.stdout.flush()
+    assert raw.getvalue().decode("cp850").strip() == "? ä"
+
+
+@pytest.mark.parametrize("stream", [None, "string", "closed"])
+def test_output_that_is_no_text_stream_is_left_as_it_is(monkeypatch, stream) -> None:
+    """pythonw has no stdout at all, and a caller may give one without reconfigure."""
+    if stream == "string":
+        stream = io.StringIO()
+    elif stream == "closed":
+        stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        stream.close()
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "stderr", stream)
+
+    runner.use_utf8_output()
+
+    assert sys.stdout is stream
 
 
 # --- the guard through the SDK's own control protocol ------------------------
@@ -287,8 +501,9 @@ def test_the_sdk_runs_the_guard_on_each_tool_call(output, tmp_path) -> None:
 
 
 def test_the_agent_gets_the_system_basics_and_the_env_files_names() -> None:
+    bin_dir = str(Path(os.path.realpath(os.sep)) / "bin")  # C:\bin on Windows
     source = {
-        "PATH": "/bin",
+        "PATH": bin_dir,
         "HOME": "/home/me",
         "ANTHROPIC_FOUNDRY_API_KEY": "k",
         "AZURE_TTS_MODEL": "tts",
@@ -298,7 +513,7 @@ def test_the_agent_gets_the_system_basics_and_the_env_files_names() -> None:
     }
     env = runner.agent_environment(source, {"ANTHROPIC_FOUNDRY_API_KEY", "AZURE_TTS_MODEL"}, [])
 
-    assert env["PATH"] == "/bin" and env["HOME"] == "/home/me"
+    assert env["PATH"] == bin_dir and env["HOME"] == "/home/me"
     assert env["ANTHROPIC_FOUNDRY_API_KEY"] == "k" and env["AZURE_TTS_MODEL"] == "tts"
     assert "GITHUB_TOKEN" not in env and "AWS_SECRET_ACCESS_KEY" not in env
     assert "MY_SHELL_VAR" not in env
@@ -395,7 +610,12 @@ def test_the_cli_gets_only_the_env_files_names_and_the_system_basics(
     assert seen["DOCLING_API_BASE"] == "https://x"
     assert seen["ANTHROPIC_FOUNDRY_API_KEY"] == "k"
     assert "MY_SHELL_VAR" not in seen
-    added = set(seen) - set(os.environ)
+    # Compared with what the runner may hand on, not with os.environ, which main
+    # has already narrowed to the same names.
+    may_pass = runner.SYSTEM_ENV_VARS | set(runner.AGENT_ENV_DEFAULTS)
+    may_pass |= {"CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_API_KEY"}
+    may_pass |= {"ANTHROPIC_FOUNDRY_RESOURCE", "DOCLING_API_BASE"}  # the .env file's names
+    added = {name for name in seen if name.upper() not in {n.upper() for n in may_pass}}
     assert all(name == "PWD" or name.startswith("CLAUDE") for name in added), added
 
 
@@ -633,3 +853,198 @@ def test_the_guard_never_writes_the_repository(output) -> None:
     options = runner.build_session_options(output, {}, "m")
     guard = options.hooks["PreToolUse"][0].hooks[0].__self__
     assert agent_tool_guard.under_any(Path(os.path.realpath(runner.REPO_ROOT)), guard.protected)
+
+
+def test_a_folder_on_path_and_one_holding_it_are_refused(home, tmp_path, monkeypatch) -> None:
+    """A shell finds the programs it runs by name there."""
+    tools = tmp_path / "tools" / "bin"
+    tools.mkdir(parents=True)
+    monkeypatch.setenv("PATH", str(tools))
+    for folder in (tools, tools.parent):
+        with pytest.raises(ValueError, match="on PATH"):
+            runner.resolve_output_dir(str(folder), home)
+    # PATH is not searched below its folders.
+    assert runner.resolve_output_dir(str(tools / "case"), home) == Path(
+        os.path.realpath(tools / "case")
+    )
+
+
+def test_a_project_folder_with_its_own_activated_environment_is_accepted(home, monkeypatch) -> None:
+    """The PoC's .venv in the output folder, activated, puts its bin/ on PATH."""
+    case = home / "work" / "case"
+    (case / ".git").mkdir(parents=True)
+    venv_bin = case / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (case / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    monkeypatch.setenv("PATH", str(venv_bin))
+    assert runner.resolve_output_dir(str(case), home) == Path(os.path.realpath(case))
+
+
+@pytest.mark.parametrize(
+    "inside, match",
+    [
+        ("repo/.git/hooks", "hidden folder .git"),
+        ("repo/.vscode", "hidden folder .vscode"),
+        ("repo/.claude/case", "hidden folder .claude"),
+        ("app/node_modules/pkg", "loads packages"),
+        ("py/Lib/site-packages", "loads packages"),
+        ("env/case", "Python environment"),
+    ],
+)
+def test_a_folder_programs_load_settings_hooks_or_code_from_is_refused(
+    home, monkeypatch, inside, match
+) -> None:
+    monkeypatch.setenv("PATH", "")
+    env = home / "work" / "env"
+    env.mkdir()
+    (env / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    with pytest.raises(ValueError, match=match):
+        runner.resolve_output_dir(str(home / "work" / inside), home)
+
+
+@pytest.mark.parametrize(
+    "platform, refused, accepted",
+    [
+        (
+            "win32",
+            ["Documents", "Documents/PowerShell/case", "Documents/WindowsPowerShell"],
+            ["Documents/case"],
+        ),
+        (
+            "darwin",
+            ["Library/LaunchAgents/x", "Library", "Library/Application Support/Code/User"],
+            [
+                "work/case",
+                "Library/CloudStorage/OneDrive-Personal/case",
+                "Library/Mobile Documents/com~apple~CloudDocs/case",
+            ],
+        ),
+    ],
+)
+def test_the_folders_a_shell_or_the_desktop_loads_at_start_are_refused(
+    home, monkeypatch, platform, refused, accepted
+) -> None:
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(runner.sys, "platform", platform)
+    monkeypatch.setattr(runner, "_documents_dir", lambda home: home / "Documents")
+    for folder in refused:
+        with pytest.raises(ValueError, match="settings folder"):
+            runner.resolve_output_dir(str(home / folder), home)
+    for folder in accepted:
+        assert runner.resolve_output_dir(str(home / folder), home) == Path(
+            os.path.realpath(home / folder)
+        )
+
+
+def test_on_macos_the_home_folder_that_holds_library_is_refused(home, monkeypatch) -> None:
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(runner.sys, "platform", "darwin")
+    with pytest.raises(ValueError, match="home folder"):
+        runner.resolve_output_dir(str(home), home)
+
+
+def test_on_macos_a_settings_folder_in_a_cloud_drive_is_still_refused(home, monkeypatch):
+    """The cloud-drive folders are exempt from the ~/Library rule only."""
+    config = home / "Library" / "CloudStorage" / "Dropbox" / "config"
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setattr(runner.sys, "platform", "darwin")
+    with pytest.raises(ValueError, match="settings folder"):
+        runner.resolve_output_dir(str(config / "case"), home)
+    case = home / "Library" / "CloudStorage" / "Dropbox" / "case"
+    assert runner.resolve_output_dir(str(case), home) == Path(os.path.realpath(case))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe and Git Bash take quotes off")
+def test_a_quoted_windows_path_entry_counts_without_its_quotes(home, tmp_path, shell_env):
+    """As main runs it: the agent's environment first, then the output folder."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    runner.use_agent_environment(runner.agent_environment({"PATH": f'"{tools}"'}, set(), []))
+    assert os.environ["PATH"] == str(tools)
+    with pytest.raises(ValueError, match="on PATH"):
+        runner.resolve_output_dir(str(tools), home)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a quote is part of a POSIX name")
+def test_a_quote_in_a_posix_path_entry_is_part_of_its_name(home, tmp_path, shell_env):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    runner.use_agent_environment(runner.agent_environment({"PATH": f'{tools}"'}, set(), []))
+    assert os.environ["PATH"] == f'{tools}"'
+    assert runner.resolve_output_dir(str(tools), home) == Path(os.path.realpath(tools))
+
+
+def test_a_settings_file_linked_from_elsewhere_keeps_its_folder_out(home, tmp_path) -> None:
+    """A dotfiles folder whose files the home folder links to is loaded at start too."""
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "bashrc").write_text("")
+    try:
+        (home / ".bashrc").symlink_to(dotfiles / "bashrc")
+    except OSError:
+        pytest.skip("no symlink privilege")
+    with pytest.raises(ValueError, match="settings folder"):
+        runner.resolve_output_dir(str(dotfiles), home)
+
+
+@pytest.mark.parametrize("name", [".venv", "venv"])
+def test_an_environment_on_path_the_agent_never_writes_in_is_accepted(home, monkeypatch, name):
+    """The guard writes in no Python environment, so the PoC's own, activated,
+    leaves its use-case folder valid; a plain folder on PATH there does not."""
+    case = home / "work" / "case"
+    venv_bin = case / name / "bin"
+    venv_bin.mkdir(parents=True)
+    (case / name / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    monkeypatch.setenv("PATH", str(venv_bin))
+    assert runner.resolve_output_dir(str(case), home) == Path(os.path.realpath(case))
+    (case / "tools").mkdir()
+    monkeypatch.setenv("PATH", str(case / "tools"))
+    with pytest.raises(ValueError, match="on PATH"):
+        runner.resolve_output_dir(str(case), home)
+
+
+def test_the_agent_gets_only_the_absolute_entries_of_path() -> None:
+    """A relative entry is searched from the agent's working folder."""
+    absolute = str(Path(os.path.realpath(os.sep)) / "usr" / "bin")
+    path = os.pathsep.join([absolute, "bin", "", "../out"])
+    env = runner.agent_environment({"PATH": path}, set(), [])
+    assert env["PATH"] == absolute
+
+
+def _dir_link_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError:
+        pass
+    try:
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    except (ImportError, OSError):
+        pytest.skip("no symlink privilege and no junctions")
+
+
+def test_an_output_folder_typed_through_a_link_with_a_hidden_name_is_refused(home) -> None:
+    """The link's name is what git or an editor loads it as."""
+    plain = home / "work" / "plain"
+    plain.mkdir()
+    repo = home / "work" / "repo"
+    repo.mkdir()
+    _dir_link_or_skip(repo / ".git", plain)
+    with pytest.raises(ValueError, match="hidden folder .git"):
+        runner.resolve_output_dir(str(repo / ".git"), home)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX entry with a trailing space")
+def test_a_path_entry_reaches_the_agent_as_it_was_judged() -> None:
+    env = runner.agent_environment({"PATH": "/usr/bin :/opt/x"}, set(), [])
+    assert env["PATH"] == "/usr/bin :/opt/x"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows drive-less paths")
+def test_a_windows_path_entry_without_a_drive_is_left_out() -> None:
+    unc = "\\\\server\\share\\bin"
+    env = runner.agent_environment({"PATH": f"C:\\Windows;\\tools;{unc}"}, set(), [])
+    assert env["PATH"] == f"C:\\Windows;{unc}"
