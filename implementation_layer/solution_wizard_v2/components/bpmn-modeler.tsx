@@ -162,6 +162,11 @@ export const BpmnModeler = forwardRef<
     onEditingEnd?: () => void;
     /** A new value imports `xml` again even when the text is the same (after an edit was refused). */
     importKey?: number;
+    /**
+     * An edit is on its way, or the diagram after it is being read again: the
+     * canvas says it is busy (`aria-busy`) until that diagram is on it.
+     */
+    busy?: boolean;
     /** The diagram can be looked at, moved and its elements picked, but not changed. */
     readOnly?: boolean;
     /** The minimap's name for a screen reader, in the UI language. */
@@ -183,6 +188,7 @@ export const BpmnModeler = forwardRef<
     onImported,
     onEditingEnd,
     importKey = 0,
+    busy = false,
     readOnly = false,
     minimapLabel,
     onToggleFullscreen,
@@ -214,6 +220,11 @@ export const BpmnModeler = forwardRef<
   const [modeler, setModeler] = useState<BpmnCanvas | null>(null);
   const [error, setError] = useState(false);
   const [ready, setReady] = useState(false);
+  // The diagram and import key last put on the canvas (or that failed to load):
+  // until they are the ones given, an import is on its way and replaces the
+  // canvas, its selection and its context pad.
+  const [importedFor, setImportedFor] = useState<{ xml: string; key: number } | null>(null);
+  const importPending = importedFor?.xml !== xml || importedFor?.key !== importKey;
 
   const viewMode = useRef<BpmnViewMode>("start");
   // True while this component moves the view itself; any other change of the
@@ -482,7 +493,10 @@ export const BpmnModeler = forwardRef<
       } catch (err) {
         importing.current = false;
         console.error("[BpmnModeler] import failed:", err);
-        if (!cancelled) setError(true);
+        if (!cancelled) {
+          setError(true);
+          setImportedFor({ xml, key: importKey });
+        }
         return;
       }
       importing.current = false;
@@ -499,6 +513,7 @@ export const BpmnModeler = forwardRef<
       if (again) (modeler.get("selection") as Selection).select(again);
       else callbacks.current.onSelectionChange?.(null);
       setReady(true);
+      setImportedFor({ xml, key: importKey });
       callbacks.current.onImported?.();
     })();
 
@@ -559,7 +574,7 @@ export const BpmnModeler = forwardRef<
         className={`bpmn-viewer-themed bpmn-editable isolate h-full overflow-hidden ${className}`}
         role="application"
         aria-label={ariaLabel}
-        aria-busy={!ready}
+        aria-busy={!ready || importPending || busy}
         data-read-only={readOnly}
       />
     </>
