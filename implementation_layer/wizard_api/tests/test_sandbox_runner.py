@@ -6,16 +6,21 @@ manifest describes, that output arrives during the run rather than at the end,
 and that a run cut off at the deadline is not reported as a plain failure.
 """
 
+import json
+import re
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from wizard_api.services import sandbox_runner
 from wizard_api.services.sandbox_runner import (
     CHECK_DEADLINE_SECONDS,
     CHECK_KIND,
     CONTAINER_START_TIMEOUT_SECONDS,
     JOB_NAME_PREFIX,
+    RELAY_CONTAINER,
     RUN_CONTAINER,
     RUN_KIND_LABEL,
     SESSION_LABEL,
@@ -38,19 +43,39 @@ SESSION = "0b5b7b2b-a9ce-4896-b224-8d73614a9bb7"
 # ---------------------------------------------------------------------------
 
 
+def test_a_run_id_holds_nothing_of_the_sessions_id():
+    """The id is stored in the monitoring stack, which knows the session by a pseudonym only."""
+    letters = SESSION.replace("-", "")
+    ids = [new_run_id(SESSION) for _ in range(50)]
+
+    for rid in ids:
+        tail = rid.split("-", 1)[1]
+        assert tail != letters[-8:]
+        assert tail not in letters
+    assert len(set(ids)) == 50  # two runs of one session in the same second get two names
+
+
+def test_a_monitored_run_sends_the_stack_no_piece_of_the_sessions_id(toolkit_way_in):
+    batch = FakeBatch()
+
+    _runner(batch=batch).create_run(SESSION, monitored=True, blueprint_version="2")
+
+    manifest = batch.created[0]["body"]
+    sent = (
+        _run_env(manifest)["OTEL_RESOURCE_ATTRIBUTES"]["value"]
+        + {e["name"]: e for e in _relay(manifest)["env"]}["SPAN_RELAY_LABELS"]["value"]
+    )
+    assert SESSION not in sent
+    assert SESSION.replace("-", "")[-8:] not in sent
+
+
 def test_the_run_id_is_a_legal_job_name_component():
     rid = new_run_id(SESSION, now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
 
-    assert rid == "20260929083000-614a9bb7"
+    assert re.fullmatch(r"20260929083000-[0-9a-f]{8}", rid)
     assert job_name(rid).startswith(JOB_NAME_PREFIX)
     # DNS-1123 label: lowercase alphanumerics and dashes only.
     assert all(c.islower() or c.isdigit() or c == "-" for c in job_name(rid))
-
-
-def test_a_session_id_with_nothing_usable_still_yields_a_name():
-    rid = new_run_id("///", now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
-
-    assert rid == "20260929083000"
 
 
 # ---------------------------------------------------------------------------
@@ -171,14 +196,29 @@ def test_finished_covers_every_terminal_phase():
 
 
 class FakeBatch:
-    def __init__(self, job=None, existing=None):
+    def __init__(self, job=None, existing=None, sidecars=True, trial_error=None):
         self.created: list[dict] = []
         self.deleted: list[str] = []
         self._job = job or _job(active=1, conditions=[])
         # Jobs already in the project, as list_namespaced_job returns them.
         self.existing: list = list(existing or [])
+        # Whether the cluster keeps an init container's restart setting, and the
+        # Jobs it was asked to make as a trial (a dry run), which it never makes.
+        self.sidecars, self.trial_error = sidecars, trial_error
+        self.trials: list[dict] = []
 
-    def create_namespaced_job(self, namespace, body, _request_timeout=None):
+    def create_namespaced_job(
+        self, namespace, body, _request_timeout=None, dry_run=None, _preload_content=True
+    ):
+        if dry_run:
+            self.trials.append(body)
+            if self.trial_error:
+                raise self.trial_error
+            stored = json.loads(json.dumps(body))
+            if not self.sidecars:
+                for container in stored["spec"]["template"]["spec"].get("initContainers") or []:
+                    container.pop("restartPolicy", None)
+            return SimpleNamespace(data=json.dumps(stored).encode())
         self.created.append({"namespace": namespace, "body": body, "timeout": _request_timeout})
 
     def list_namespaced_job(self, namespace, label_selector, _request_timeout=None):
@@ -227,7 +267,7 @@ class FakeCore:
             return _pod()
         return self._pods.pop(0) if len(self._pods) > 1 else self._pods[0]
 
-    def list_namespaced_pod(self, namespace, label_selector):
+    def list_namespaced_pod(self, namespace, label_selector, _request_timeout=None):
         self._calls += 1
         if self._calls <= self._pod_after:
             return SimpleNamespace(items=[])
@@ -238,9 +278,26 @@ class FakeCore:
         return FakeLogStream(self._chunks)
 
 
-def _runner(batch=None, core=None):
+class FakeVersion:
+    """The cluster's version as the API gives it: two strings, the minor sometimes with a plus."""
+
+    def __init__(self, major="1", minor="35", error=None):
+        self.major, self.minor, self.error, self.asked = major, minor, error, 0
+
+    def get_code(self, **kwargs):
+        self.asked += 1
+        if self.error:
+            raise self.error
+        return SimpleNamespace(major=self.major, minor=self.minor)
+
+
+def _runner(batch=None, core=None, version=None):
     return SandboxRunner(
-        namespace="gaik-staging", image=IMAGE, batch=batch or FakeBatch(), core=core or FakeCore([])
+        namespace="gaik-staging",
+        image=IMAGE,
+        batch=batch or FakeBatch(),
+        core=core or FakeCore([]),
+        version=version or FakeVersion(),
     )
 
 
@@ -548,6 +605,10 @@ def test_the_preflight_keeps_the_sandbox_limits_and_a_shorter_deadline():
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     # the fetch step is untouched: the check reads the same package a run does
     assert pod["initContainers"][0]["name"] == "fetch-poc"
+
+
+def _run_env_of(container):
+    return {e["name"]: e for e in container.get("env") or []}
 
 
 def _run_env(manifest):
@@ -1049,3 +1110,848 @@ def test_a_runner_image_named_by_tag_is_reported_once(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger=sandbox_runner.__name__):
         assert sandbox_runner.runner_image() == pinned
     assert not caplog.records
+
+
+# ---------------------------------------------------------------------------
+# Where a run sends gaik's spans
+# ---------------------------------------------------------------------------
+
+
+def test_runs_send_nothing_while_no_address_is_set(monkeypatch):
+    monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT", raising=False)
+    assert sandbox_runner.poc_otlp_endpoint() is None
+
+
+def test_the_address_runs_send_to_is_read_without_its_trailing_slash(monkeypatch):
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", "https://otlp-toolkit.example.org/")
+    assert sandbox_runner.poc_otlp_endpoint() == "https://otlp-toolkit.example.org"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://otlp-toolkit.example.org",  # a run sends its token there: TLS only
+        "https://otlp.example.org/v1/traces",  # gaik adds the path itself
+        "https://otlp.example.org,OTEL_X=y",
+        "https://otlp.example.org\nOTEL_X=y",
+        "otlp.example.org",
+        "https://otlp.example.org:4318",  # the pod's network policy lets out 443 only
+        "https://otlp.example.org:8443/",
+        "https://otlp.example.org:4430",
+        "https://otlp.example.org:",
+    ],
+)
+def test_an_address_that_is_not_a_plain_https_host_is_refused(monkeypatch, value):
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", value)
+    with pytest.raises(SandboxNotConfiguredError, match="WIZARD_POC_OTLP_ENDPOINT"):
+        sandbox_runner.poc_otlp_endpoint()
+
+
+@pytest.mark.parametrize("value", ["https://otlp.example.org:443", "https://otlp.example.org:443/"])
+def test_an_address_that_names_port_443_is_taken(monkeypatch, value):
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", value)
+    assert sandbox_runner.poc_otlp_endpoint() == "https://otlp.example.org:443"
+
+
+def test_the_only_port_an_address_may_name_is_one_the_network_policy_lets_out():
+    """The check and the policy are two files: this holds them together."""
+    path = sandbox_runner.resolve_manifest().parent / "networkpolicy-sandbox.yaml"
+    policy = yaml.safe_load(path.read_text(encoding="utf-8"))
+    public = [
+        port["port"]
+        for rule in policy["spec"]["egress"]
+        if any("ipBlock" in to for to in rule.get("to") or [])
+        for port in rule["ports"]
+        if port["protocol"] == "TCP"
+    ]
+
+    assert public == [443]
+
+
+def test_the_token_comes_from_the_toolkit_secret_unless_another_is_named(monkeypatch):
+    monkeypatch.delenv("WIZARD_POC_OTLP_SECRET", raising=False)
+    assert sandbox_runner.poc_otlp_secret() == "aiops-otlp-toolkit"
+    monkeypatch.setenv("WIZARD_POC_OTLP_SECRET", "wizard-v2-otlp-toolkit")
+    assert sandbox_runner.poc_otlp_secret() == "wizard-v2-otlp-toolkit"
+    monkeypatch.setenv("WIZARD_POC_OTLP_SECRET", "Not_A_Secret")
+    with pytest.raises(SandboxNotConfiguredError, match="WIZARD_POC_OTLP_SECRET"):
+        sandbox_runner.poc_otlp_secret()
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        ("deployment.environment.name=s4", "s4"),
+        ("service.version=1.2, deployment.environment.name = staging ", "staging"),
+        ("service.version=1.2", None),
+        ("deployment.environment.name=two words", None),
+        # The collector keeps a value only when it starts with a letter or a digit.
+        ("deployment.environment.name=-test", None),
+        ("deployment.environment.name=" + "a" * 100, "a" * 100),
+        ("deployment.environment.name=" + "a" * 101, None),
+        ("", None),
+    ],
+)
+def test_a_run_is_filed_under_the_apis_own_environment(monkeypatch, attributes, expected):
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", attributes)
+    assert sandbox_runner.deployment_environment() == expected
+
+
+def _run_env(manifest):
+    for container in manifest["spec"]["template"]["spec"]["containers"]:
+        if container["name"] == RUN_CONTAINER:
+            return {e["name"]: e for e in container.get("env") or []}
+    raise AssertionError("no run container")
+
+
+@pytest.fixture
+def toolkit_way_in(monkeypatch):
+    monkeypatch.setattr(sandbox_runner, "_RELAY_CAN_RUN", None)
+    monkeypatch.setattr(sandbox_runner, "_RELAY_ASK_AFTER", 0.0)
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", "https://otlp-toolkit.example.org")
+    monkeypatch.delenv("WIZARD_POC_OTLP_SECRET", raising=False)
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=s4")
+
+
+def _relay(manifest):
+    for container in manifest["spec"]["template"]["spec"].get("initContainers") or []:
+        if container["name"] == RELAY_CONTAINER:
+            return container
+    return None
+
+
+def _run_container(manifest):
+    for container in manifest["spec"]["template"]["spec"]["containers"]:
+        if container["name"] == RUN_CONTAINER:
+            return container
+    raise AssertionError("no run container")
+
+
+def test_a_monitored_run_sends_gaiks_spans_to_the_relay_in_its_pod(toolkit_way_in):
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="3"))
+
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"]["value"] == "http://127.0.0.1:4318"
+    assert env["OTEL_SERVICE_NAME"]["value"] == "wizard-poc-run"
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
+        "gaik.run.id=r1,gaik.config.blueprint_version=3,deployment.environment.name=s4"
+    )
+
+
+def test_nothing_of_the_token_is_in_the_run_container(toolkit_way_in):
+    """The run's code is the agent's: the token and the stack's address stay out of it."""
+    plain = _run_container(render_job_manifest(SESSION, "r1", IMAGE))
+    run = _run_container(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert "GAIK_OTLP_TOKEN" not in _run_env_of(run)
+    assert "OTEL_EXPORTER_OTLP_HEADERS" not in _run_env_of(run)
+    text = json.dumps(run)
+    assert "aiops-otlp-toolkit" not in text
+    assert "otlp-toolkit.example.org" not in text
+    # The run itself is the manifest's: same command, same script, same limits.
+    for key in ("command", "args", "resources", "securityContext", "volumeMounts"):
+        assert run[key] == plain[key]
+
+
+def test_a_token_variable_the_manifest_had_is_taken_out_of_a_monitored_run(
+    toolkit_way_in, tmp_path
+):
+    template = yaml.safe_load(sandbox_runner.resolve_manifest().read_text(encoding="utf-8"))
+    for container in template["spec"]["template"]["spec"]["containers"]:
+        container["env"].append({"name": "GAIK_OTLP_TOKEN", "value": "left-behind"})
+        container["env"].append({"name": "OTEL_EXPORTER_OTLP_HEADERS", "value": "Authorization=x"})
+    path = tmp_path / "sandbox-job.yaml"
+    path.write_text(yaml.safe_dump(template), encoding="utf-8")
+
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, template=path, monitored=True))
+
+    assert "GAIK_OTLP_TOKEN" not in env
+    assert "OTEL_EXPORTER_OTLP_HEADERS" not in env
+
+
+def test_the_relay_is_given_the_runs_labels_to_set_itself(toolkit_way_in):
+    """The run container's copy is for gaik; the relay's is the one that counts."""
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="3")
+    env = {e["name"]: e for e in _relay(manifest)["env"]}
+
+    assert env["SPAN_RELAY_LABELS"]["value"] == (
+        "service.name=wizard-poc-run,gaik.run.id=r1,"
+        "gaik.config.blueprint_version=3,deployment.environment.name=s4"
+    )
+
+
+def test_the_relay_gets_no_label_for_a_version_of_another_shape(toolkit_way_in):
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version="v 3")
+    env = {e["name"]: e for e in _relay(manifest)["env"]}
+
+    assert "blueprint_version" not in env["SPAN_RELAY_LABELS"]["value"]
+
+
+def test_the_relay_holds_the_token_as_a_secret_reference_and_never_as_a_value(toolkit_way_in):
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    relay = _relay(manifest)
+    env = {e["name"]: e for e in relay["env"]}
+
+    assert env["GAIK_OTLP_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": "aiops-otlp-toolkit",
+        "key": "token",
+        # Without the Secret the run still starts; the relay drops its spans.
+        "optional": True,
+    }
+    assert "value" not in env["GAIK_OTLP_TOKEN"]
+    assert env["SPAN_RELAY_TARGET"]["value"] == "https://otlp-toolkit.example.org/v1/traces"
+    assert env["SPAN_RELAY_PORT"]["value"] == "4318"
+
+
+def test_the_relay_is_a_sidecar_of_the_runs_pod_with_the_sandboxs_limits(toolkit_way_in):
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    spec = manifest["spec"]["template"]["spec"]
+    relay = _relay(manifest)
+
+    # After the package fetch, and restarting: up before the run, stopped with it,
+    # and its exit never decides the pod's.
+    assert [c["name"] for c in spec["initContainers"]] == ["fetch-poc", RELAY_CONTAINER]
+    assert relay["restartPolicy"] == "Always"
+    assert relay["image"] == _run_container(manifest)["image"] == IMAGE
+    assert relay["command"][:2] == ["python", "-c"]
+    # Python looks for modules where it starts: not among a run's files.
+    assert relay["workingDir"] == "/"
+    # Kubernetes would fill in a $(NAME) in the command from the environment.
+    assert "$(" not in relay["command"][2]
+    assert relay["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    assert set(relay["resources"]["limits"]) == {"cpu", "memory"}
+    assert set(relay["resources"]["requests"]) == {"cpu", "memory"}
+    # It shares the pod's network with the run and nothing else: its one volume is its own.
+    assert relay["volumeMounts"] == [{"name": "span-relay-state", "mountPath": "/relay-state"}]
+    assert not spec.get("shareProcessNamespace")
+
+
+def test_the_relay_keeps_the_runs_count_in_a_volume_no_other_container_mounts(toolkit_way_in):
+    """The pod starts a relay that ended again, and the run's limit must not start over."""
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    spec = manifest["spec"]["template"]["spec"]
+    relay = _relay(manifest)
+    env = {e["name"]: e.get("value") for e in relay["env"]}
+
+    assert env["SPAN_RELAY_STATE"] == relay["volumeMounts"][0]["mountPath"]
+    assert [v for v in spec["volumes"] if v["name"] == "span-relay-state"] == [
+        {"name": "span-relay-state", "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}}
+    ]
+    for container in [*spec["initContainers"], *spec["containers"]]:
+        if container["name"] != RELAY_CONTAINER:
+            mounted = [m["name"] for m in container.get("volumeMounts") or []]
+            assert "span-relay-state" not in mounted, container["name"]
+
+
+def test_a_mount_of_the_relays_volume_the_manifest_had_is_taken_out_of_the_run(
+    toolkit_way_in, tmp_path
+):
+    """With it the run's code could write the count of what it has passed on."""
+    template = yaml.safe_load(sandbox_runner.resolve_manifest().read_text(encoding="utf-8"))
+    spec = template["spec"]["template"]["spec"]
+    spec["volumes"].append({"name": "span-relay-state", "emptyDir": {}})
+    for container in [*spec["initContainers"], *spec["containers"]]:
+        container.setdefault("volumeMounts", []).append(
+            {"name": "span-relay-state", "mountPath": "/count"}
+        )
+    path = tmp_path / "job.yaml"
+    path.write_text(yaml.safe_dump(template), encoding="utf-8")
+
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, path, monitored=True)
+    rendered = manifest["spec"]["template"]["spec"]
+
+    assert [v["name"] for v in rendered["volumes"]].count("span-relay-state") == 1
+    for container in [*rendered["initContainers"], *rendered["containers"]]:
+        mounted = [m["name"] for m in container.get("volumeMounts") or []]
+        assert ("span-relay-state" in mounted) == (container["name"] == RELAY_CONTAINER)
+
+
+def test_a_run_that_sends_nothing_has_no_relay_volume(toolkit_way_in):
+    spec = render_job_manifest(SESSION, "r1", IMAGE)["spec"]["template"]["spec"]
+
+    assert "span-relay-state" not in [v["name"] for v in spec["volumes"]]
+
+
+def _millicores(quantity: str) -> int:
+    return int(quantity[:-1]) if quantity.endswith("m") else int(float(quantity) * 1000)
+
+
+def _mebibytes(quantity: str) -> int:
+    units = {"Mi": 1, "Gi": 1024}
+    return int(quantity[:-2]) * units[quantity[-2:]]
+
+
+def test_every_container_of_a_monitored_run_fits_the_projects_limit_range(toolkit_way_in):
+    """Rahti refuses a pod with a container outside the project's limit range.
+
+    The range of the wizard's project: at least 50m of CPU and 8Mi of memory per
+    container, and a CPU limit of at most eight times the request.
+    """
+    spec = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)["spec"]["template"]["spec"]
+    containers = [*spec["initContainers"], *spec["containers"]]
+
+    assert RELAY_CONTAINER in [c["name"] for c in containers]
+    for container in containers:
+        asked = container["resources"]["requests"]
+        limit = container["resources"]["limits"]
+        assert _millicores(asked["cpu"]) >= 50, container["name"]
+        assert _millicores(limit["cpu"]) <= 8 * _millicores(asked["cpu"]), container["name"]
+        assert _mebibytes(asked["memory"]) >= 8, container["name"]
+        assert _mebibytes(limit["memory"]) >= _mebibytes(asked["memory"]), container["name"]
+
+
+def test_the_relay_asks_for_little_beside_the_run(toolkit_way_in):
+    """It counts against the project's quota beside every monitored run."""
+    relay = _relay(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert relay["resources"] == {
+        "requests": {"cpu": "50m", "memory": "48Mi"},
+        "limits": {"cpu": "250m", "memory": "96Mi"},
+    }
+
+
+def test_a_pod_that_shares_its_processes_is_not_monitored(toolkit_way_in, tmp_path, caplog):
+    """In one process namespace the run could read the relay's environment."""
+    template = yaml.safe_load(sandbox_runner.resolve_manifest().read_text(encoding="utf-8"))
+    template["spec"]["template"]["spec"]["shareProcessNamespace"] = True
+    path = tmp_path / "sandbox-job.yaml"
+    path.write_text(yaml.safe_dump(template), encoding="utf-8")
+
+    with caplog.at_level("WARNING", logger=sandbox_runner.__name__):
+        manifest = render_job_manifest(SESSION, "r1", IMAGE, template=path, monitored=True)
+
+    assert _relay(manifest) is None
+    assert not [name for name in _run_env(manifest) if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert "process namespace" in caplog.text
+
+
+def test_a_run_of_a_session_that_is_not_stored_sends_nothing(toolkit_way_in):
+    manifest = render_job_manifest(SESSION, "r1", IMAGE)
+    env = _run_env(manifest)
+
+    assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert _relay(manifest) is None
+
+
+def test_no_run_sends_anything_while_no_way_in_is_set(monkeypatch):
+    monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT", raising=False)
+    manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    env = _run_env(manifest)
+
+    assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert _relay(manifest) is None
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("WIZARD_POC_OTLP_ENDPOINT", "http://otlp-toolkit.example.org"),
+        ("WIZARD_POC_OTLP_ENDPOINT", "https://otlp.example.org/v1/traces"),
+        ("WIZARD_POC_OTLP_ENDPOINT", "https://otlp.example.org:4318"),
+        ("WIZARD_POC_OTLP_SECRET", "Not_A_Secret"),
+    ],
+)
+def test_a_mistyped_monitoring_setting_starts_the_run_unmonitored(
+    toolkit_way_in, monkeypatch, caplog, variable, value
+):
+    """Monitoring never stops a run: the run starts, sends nothing, and the log says why."""
+    monkeypatch.setenv(variable, value)
+
+    with caplog.at_level("WARNING", logger=sandbox_runner.__name__):
+        manifest = render_job_manifest(SESSION, "r1", IMAGE, monitored=True)
+    env = _run_env(manifest)
+
+    assert _relay(manifest) is None
+    assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert env["WIZARD_RUN_ID"]["value"] == "r1"
+    assert variable in caplog.text and "r1" in caplog.text
+
+
+def test_a_preflight_is_never_monitored(toolkit_way_in):
+    manifest = render_job_manifest(SESSION, "r1-chk", IMAGE, kind=CHECK_KIND, monitored=True)
+    env = _run_env(manifest)
+
+    assert not [name for name in env if name.startswith(("OTEL_", "GAIK_OTLP"))]
+    assert _relay(manifest) is None
+
+
+def test_a_case_run_is_monitored_like_a_run(toolkit_way_in):
+    case = "6f1c1f0e-3b5a-4c47-9a39-1c2b8f7e9d10"
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, case_id=case, monitored=True))
+
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith("gaik.run.id=r1")
+
+
+@pytest.mark.parametrize("version", ["v 3,x=y", ".3", "-3"])
+def test_a_blueprint_version_of_another_shape_is_left_out(toolkit_way_in, version):
+    env = _run_env(
+        render_job_manifest(SESSION, "r1", IMAGE, monitored=True, blueprint_version=version)
+    )
+
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
+        "gaik.run.id=r1,deployment.environment.name=s4"
+    )
+
+
+def test_the_run_keeps_its_model_settings_beside_the_monitoring(toolkit_way_in):
+    env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, monitored=True))
+
+    assert env["AZURE_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "gaik-demo-api-keys"
+    assert env["WIZARD_RUN_ID"]["value"] == "r1"
+
+
+def test_creating_a_monitored_run_submits_a_job_that_sends_its_spans(toolkit_way_in):
+    batch = FakeBatch()
+
+    run_id = _runner(batch=batch).create_run(SESSION, monitored=True, blueprint_version="2")
+
+    env = _run_env(batch.created[0]["body"])
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith(
+        f"gaik.run.id={run_id},gaik.config.blueprint_version=2"
+    )
+
+
+@pytest.mark.parametrize(("major", "minor"), [("1", "28"), ("1", "28+"), ("0", "99")])
+def test_a_cluster_too_old_for_the_relay_gets_the_run_without_it(
+    toolkit_way_in, caplog, major, minor
+):
+    """There the relay would never end and the run would wait for it until its deadline."""
+    batch = FakeBatch()
+
+    with caplog.at_level("WARNING"):
+        run_id = _runner(batch=batch, version=FakeVersion(major, minor)).create_run(
+            SESSION, monitored=True, blueprint_version="2"
+        )
+
+    manifest = batch.created[0]["body"]
+    assert _relay(manifest) is None
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in _run_env(manifest)
+    assert f"run {run_id} starts unmonitored: the relay needs Kubernetes 1.29" in caplog.text
+
+
+@pytest.mark.parametrize(("major", "minor"), [("1", "29"), ("1", "35+"), ("2", "0")])
+def test_a_cluster_new_enough_gets_the_relay(toolkit_way_in, major, minor):
+    batch = FakeBatch()
+
+    _runner(batch=batch, version=FakeVersion(major, minor)).create_run(SESSION, monitored=True)
+
+    assert _relay(batch.created[0]["body"])["restartPolicy"] == "Always"
+
+
+def test_a_version_that_cannot_be_read_starts_runs_unmonitored_until_it_is_asked_again(
+    toolkit_way_in, monkeypatch, caplog
+):
+    batch = FakeBatch()
+    unreadable = FakeVersion(error=RuntimeError("forbidden"))
+
+    with caplog.at_level("WARNING"):
+        _runner(batch=batch, version=unreadable).create_run(SESSION, monitored=True)
+        _runner(batch=batch, version=unreadable).create_run(SESSION, monitored=True)
+    # Five minutes later.
+    monkeypatch.setattr(sandbox_runner, "_RELAY_ASK_AFTER", 0.0)
+    _runner(batch=batch, version=FakeVersion()).create_run(SESSION, monitored=True)
+
+    assert [_relay(one["body"]) is None for one in batch.created] == [True, True, False]
+    # Not by every run: the second one did not ask.
+    assert unreadable.asked == 1
+    assert caplog.text.count("the cluster's version could not be read: RuntimeError") == 1
+    assert caplog.text.count("this cluster has not said it has them") == 2
+
+
+def test_the_clusters_version_is_read_once_for_all_runs(toolkit_way_in):
+    version = FakeVersion()
+
+    for _ in range(3):
+        _runner(version=version).create_run(SESSION, monitored=True)
+
+    assert version.asked == 1
+
+
+def test_a_cluster_with_sidecars_switched_off_gets_the_run_without_the_relay(
+    toolkit_way_in, caplog
+):
+    """New enough by its version, and still the relay would never end there."""
+    batch = FakeBatch(sidecars=False)
+
+    with caplog.at_level("WARNING"):
+        run_id = _runner(batch=batch, version=FakeVersion("1", "31")).create_run(
+            SESSION, monitored=True, blueprint_version="2"
+        )
+
+    manifest = batch.created[0]["body"]
+    assert _relay(manifest) is None
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in _run_env(manifest)
+    assert "span-relay-state" not in [
+        v["name"] for v in manifest["spec"]["template"]["spec"]["volumes"]
+    ]
+    assert f"run {run_id} starts unmonitored: the relay needs Kubernetes 1.29" in caplog.text
+    assert "sidecar containers" in caplog.text
+
+
+def test_the_cluster_is_asked_with_the_runs_own_job_and_makes_nothing_of_it(toolkit_way_in):
+    batch = FakeBatch()
+
+    run_id = _runner(batch=batch).create_run(SESSION, monitored=True)
+
+    assert [t["metadata"]["name"] for t in batch.trials] == [job_name(run_id)]
+    assert _relay(batch.trials[0])["restartPolicy"] == "Always"
+    assert len(batch.created) == 1
+
+
+def test_the_cluster_is_asked_once_for_all_runs(toolkit_way_in):
+    batch, version = FakeBatch(), FakeVersion()
+
+    for _ in range(3):
+        _runner(batch=batch, version=version).create_run(SESSION, monitored=True)
+
+    assert (len(batch.trials), version.asked, len(batch.created)) == (1, 1, 3)
+
+
+def test_a_cluster_too_old_by_its_version_is_not_asked_for_a_trial(toolkit_way_in):
+    batch = FakeBatch()
+
+    _runner(batch=batch, version=FakeVersion("1", "28")).create_run(SESSION, monitored=True)
+
+    assert batch.trials == []
+
+
+def test_a_trial_that_cannot_be_made_starts_runs_unmonitored_until_it_is_tried_again(
+    toolkit_way_in, monkeypatch, caplog
+):
+    """Unmonitored is the safe side: a relay the cluster does not keep running never ends."""
+    refusing = FakeBatch(trial_error=RuntimeError("forbidden"))
+    version = FakeVersion()
+
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            _runner(batch=refusing, version=version).create_run(SESSION, monitored=True)
+    # Five minutes later the cluster answers.
+    monkeypatch.setattr(sandbox_runner, "_RELAY_ASK_AFTER", 0.0)
+    answering = FakeBatch()
+    _runner(batch=answering, version=version).create_run(SESSION, monitored=True)
+
+    assert [_relay(one["body"]) for one in refusing.created] == [None] * 3
+    assert (len(refusing.trials), version.asked) == (1, 2)
+    assert caplog.text.count("could not be asked whether it keeps the relay: RuntimeError") == 1
+    assert _relay(answering.created[0]["body"]) is not None
+
+
+def test_the_cluster_is_asked_again_only_after_five_minutes(toolkit_way_in, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(sandbox_runner.time, "monotonic", lambda: now[0])
+    refusing = FakeBatch(trial_error=RuntimeError("forbidden"))
+
+    def run() -> int:
+        _runner(batch=refusing).create_run(SESSION, monitored=True)
+        return len(refusing.trials)
+
+    assert run() == 1
+    now[0] += 299
+    assert run() == 1
+    now[0] += 2
+    assert run() == 2
+
+
+def test_an_answer_the_api_cannot_read_starts_the_run_unmonitored(toolkit_way_in):
+    """It says nothing about sidecars either way, and nothing is not a yes."""
+
+    class Unreadable(FakeBatch):
+        def create_namespaced_job(self, namespace, body, **kwargs):
+            if kwargs.get("dry_run"):
+                return SimpleNamespace(data=b"not json")
+            return super().create_namespaced_job(namespace, body, **kwargs)
+
+    batch = Unreadable()
+
+    _runner(batch=batch).create_run(SESSION, monitored=True)
+
+    assert _relay(batch.created[0]["body"]) is None
+
+
+def test_the_cluster_is_given_five_seconds_for_each_answer(toolkit_way_in):
+    """Both are asked before a run is made, and a case's claim waits on that."""
+    asked: dict = {}
+
+    class Version(FakeVersion):
+        def get_code(self, **kwargs):
+            asked["version"] = kwargs
+            return super().get_code(**kwargs)
+
+    class Batch(FakeBatch):
+        def create_namespaced_job(self, namespace, body, **kwargs):
+            if kwargs.get("dry_run"):
+                asked["trial"] = kwargs
+            return super().create_namespaced_job(namespace, body, **kwargs)
+
+    _runner(batch=Batch(), version=Version()).create_run(SESSION, monitored=True)
+
+    assert asked["version"]["_request_timeout"] == 5
+    assert asked["trial"]["_request_timeout"] == 5
+
+
+def test_no_trial_is_made_for_a_run_that_sends_nothing(toolkit_way_in, monkeypatch):
+    batch = FakeBatch()
+
+    _runner(batch=batch).create_run(SESSION)
+    _runner(batch=batch).create_run(SESSION, kind=CHECK_KIND, monitored=True)
+    monkeypatch.setenv("WIZARD_POC_OTLP_ENDPOINT", "https://otlp.example.org:4318")
+    _runner(batch=batch).create_run(SESSION, monitored=True)
+    monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT")
+    _runner(batch=batch).create_run(SESSION, monitored=True)
+
+    assert batch.trials == []
+    assert len(batch.created) == 4
+
+
+def test_the_clusters_version_is_not_asked_for_a_run_that_sends_nothing(
+    toolkit_way_in, monkeypatch
+):
+    version = FakeVersion()
+
+    _runner(version=version).create_run(SESSION)
+    _runner(version=version).create_run(SESSION, kind=CHECK_KIND, monitored=True)
+    monkeypatch.delenv("WIZARD_POC_OTLP_ENDPOINT")
+    _runner(version=version).create_run(SESSION, monitored=True)
+
+    assert version.asked == 0
+
+
+class RelayCore:
+    """A cluster whose run pod has, or lacks, a relay with this log."""
+
+    def __init__(self, log="", relay=True, error=None, list_error=None):
+        self.log, self.relay, self.error, self.list_error = log, relay, error, list_error
+        self.log_args: dict | None = None
+        self.list_timeout = None
+
+    def list_namespaced_pod(self, namespace, label_selector, _request_timeout=None):
+        self.list_timeout = _request_timeout
+        if self.list_error:
+            raise self.list_error
+        inits = [SimpleNamespace(name="fetch-poc")]
+        if self.relay:
+            inits.append(SimpleNamespace(name=RELAY_CONTAINER))
+        pod = SimpleNamespace(
+            metadata=SimpleNamespace(name="pod-1"), spec=SimpleNamespace(init_containers=inits)
+        )
+        return SimpleNamespace(items=[pod])
+
+    def read_namespaced_pod_log(self, **kwargs):
+        self.log_args = kwargs
+        if self.error:
+            raise self.error
+        return self.log
+
+
+def test_what_the_relay_could_not_deliver_is_read_from_its_own_container():
+    core = RelayCore(
+        "span relay: not delivered: the stack answered 401\n"
+        "span relay: not delivered: the stack answered 401\n"
+        "span relay: this run's limit is reached, the rest of its spans are dropped\n"
+    )
+
+    notes = _runner(core=core).relay_notes("run-1")
+
+    assert notes == [
+        "span relay: not delivered: the stack answered 401",
+        "span relay: this run's limit is reached, the rest of its spans are dropped",
+    ]
+    assert core.log_args["container"] == RELAY_CONTAINER
+    assert core.log_args["name"] == "pod-1"
+
+
+def test_every_line_the_relay_script_can_write_is_kept():
+    """The shape the notes are held to takes all of the script's own lines."""
+    from wizard_api.services.span_relay_script import RELAY_SCRIPT
+
+    said = re.findall(r'say(?:_once)?\("([^"%]+)', RELAY_SCRIPT)
+    assert len(said) >= 6
+    for words in said:
+        line = f"span relay: {words}".rstrip() + " ConnectionRefusedError"
+        assert _runner(core=RelayCore(line)).relay_notes("run-1") == [line], words
+
+
+def test_a_line_of_another_shape_is_not_copied_from_the_relays_log():
+    core = RelayCore(
+        "Traceback (most recent call last):\n"
+        "span relay: not delivered: <script>alert(1)</script>\n"
+        "span relay: " + "x" * 200 + "\n"
+        "span relay: no token, spans are dropped\n"
+    )
+
+    assert _runner(core=core).relay_notes("run-1") == ["span relay: no token, spans are dropped"]
+
+
+def test_a_run_without_a_relay_has_no_notes_and_its_log_is_not_asked_for():
+    core = RelayCore("span relay: no token, spans are dropped", relay=False)
+
+    assert _runner(core=core).relay_notes("run-1") == []
+    assert core.log_args is None
+
+
+@pytest.mark.parametrize("where", ["error", "list_error"])
+def test_a_relay_log_that_cannot_be_read_is_told_apart_from_one_that_says_nothing(where):
+    """None, not an empty list: the lines may still be there to read later."""
+    core = RelayCore(**{where: RuntimeError("the cluster is away")})
+
+    assert _runner(core=core).relay_notes("run-1") is None
+    assert _runner(core=RelayCore("")).relay_notes("run-1") == []
+
+
+def test_reading_a_relays_log_gives_up_after_a_few_seconds():
+    """The reads sit on the paths that settle a case and delete a run."""
+    core = RelayCore("span relay: no token, spans are dropped")
+
+    _runner(core=core).relay_notes("run-1")
+
+    assert core.list_timeout == sandbox_runner.RELAY_NOTES_TIMEOUT_S == 5
+    assert core.log_args["_request_timeout"] == 5
+
+
+def test_up_to_ten_different_lines_of_a_relay_are_copied():
+    log = "".join(f"span relay: not delivered: the stack answered {500 + n}\n" for n in range(14))
+
+    assert len(_runner(core=RelayCore(log)).relay_notes("run-1")) == 10
+
+
+@pytest.fixture
+def nothing_noted(monkeypatch):
+    monkeypatch.setattr(sandbox_runner, "_RELAY_NOTED", {})
+
+
+def test_what_the_relay_said_is_logged_once_however_often_the_run_is_read(nothing_noted, caplog):
+    """A run is read at the end of its stream, for the agent, and when its Job is removed."""
+    runner = _runner(core=RelayCore("span relay: no token, spans are dropped"))
+
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            runner.log_relay_notes("run-1")
+        runner.log_relay_notes("run-2")
+
+    assert caplog.text.count("run run-1: span relay: no token, spans are dropped") == 1
+    assert caplog.text.count("run run-2: span relay: no token, spans are dropped") == 1
+
+
+def test_a_relay_that_cannot_be_read_never_stops_the_caller(nothing_noted, caplog):
+    runner = _runner(core=RelayCore(error=RuntimeError("gone")))
+    unconfigured = SandboxRunner(namespace=None, image=None)
+
+    with caplog.at_level("WARNING"):
+        runner.log_relay_notes("run-1")
+        unconfigured.log_relay_notes("run-2")
+
+    assert "span relay" not in caplog.text
+
+
+def test_a_run_whose_relay_could_not_be_read_is_read_again_the_next_time(nothing_noted, caplog):
+    """It is not marked as noted, so the place that reads it next tries again."""
+    core = RelayCore("span relay: no token, spans are dropped", error=RuntimeError("away"))
+    runner = _runner(core=core)
+
+    with caplog.at_level("WARNING"):
+        runner.log_relay_notes("run-1")
+        assert "span relay" not in caplog.text
+        core.error = None
+        runner.log_relay_notes("run-1")
+        runner.log_relay_notes("run-1")
+
+    assert caplog.text.count("run run-1: span relay: no token, spans are dropped") == 1
+
+
+def test_runs_noted_side_by_side_are_each_logged_once(nothing_noted, caplog):
+    runner = _runner(core=RelayCore("span relay: no token, spans are dropped"))
+
+    with caplog.at_level("WARNING"):
+        threads = [
+            threading.Thread(target=runner.log_relay_notes, args=(f"run-{n % 5}",))
+            for n in range(40)
+        ]
+        for one in threads:
+            one.start()
+        for one in threads:
+            one.join()
+
+    for n in range(5):
+        assert caplog.text.count(f"run run-{n}: span relay: no token") == 1
+
+
+def test_only_the_newest_runs_are_remembered_as_noted(nothing_noted, monkeypatch):
+    monkeypatch.setattr(sandbox_runner, "_RELAY_NOTED_MAX", 3)
+    runner = _runner(core=RelayCore())
+
+    for number in range(5):
+        runner.log_relay_notes(f"run-{number}")
+
+    assert list(sandbox_runner._RELAY_NOTED) == ["run-2", "run-3", "run-4"]
+
+
+class _Ordered:
+    """A cluster that keeps the order in which a relay's log was read and Jobs were deleted."""
+
+    def __init__(self, jobs=()):
+        self.events: list[str] = []
+        self.core = RelayCore("span relay: not delivered: the stack answered 401")
+        self.batch = FakeBatch(existing=list(jobs))
+        read, delete = self.core.read_namespaced_pod_log, self.batch.delete_namespaced_job
+        self.core.read_namespaced_pod_log = lambda **k: self.events.append("log") or read(**k)
+        self.batch.delete_namespaced_job = lambda **k: (
+            self.events.append("delete " + k["name"]) or delete(**k)
+        )
+
+
+def test_removing_a_run_copies_what_its_relay_said_first(nothing_noted, caplog):
+    """The relay's own log goes with the pod, and the pod goes with the Job."""
+    cluster = _Ordered()
+
+    with caplog.at_level("WARNING"):
+        _runner(batch=cluster.batch, core=cluster.core).delete_run("run-1")
+
+    assert cluster.events == ["log", f"delete {job_name('run-1')}"]
+    assert "run run-1: span relay: not delivered: the stack answered 401" in caplog.text
+
+
+def test_removing_a_sessions_runs_copies_what_each_relay_said_first(nothing_noted, caplog):
+    labels = {
+        sandbox_runner.APP_LABEL: sandbox_runner.APP_NAME,
+        sandbox_runner.INSTANCE_LABEL: sandbox_runner.instance_name(),
+        sandbox_runner.SESSION_LABEL: SESSION,
+    }
+    jobs = [
+        SimpleNamespace(metadata=SimpleNamespace(name=job_name(run), labels=labels))
+        for run in ("run-1", "run-2")
+    ]
+    cluster = _Ordered(jobs)
+
+    with caplog.at_level("WARNING"):
+        _runner(batch=cluster.batch, core=cluster.core).delete_session_runs(SESSION)
+
+    assert cluster.events == [
+        "log",
+        f"delete {job_name('run-1')}",
+        "log",
+        f"delete {job_name('run-2')}",
+    ]
+    for run in ("run-1", "run-2"):
+        assert f"run {run}: span relay: not delivered: the stack answered 401" in caplog.text
+
+
+def test_the_api_logs_what_the_relay_said_and_survives_a_runner_without_one(nothing_noted, caplog):
+    from wizard_api.routers.sessions import _note_relay
+
+    with caplog.at_level("WARNING"):
+        _note_relay(_runner(core=RelayCore("span relay: no token, spans are dropped")), "run-7")
+        _note_relay(object(), "run-8")
+
+    assert "run run-7: span relay: no token, spans are dropped" in caplog.text
+    assert "run-8" not in caplog.text
+
+
+def test_a_run_is_created_unmonitored_unless_asked(toolkit_way_in):
+    batch = FakeBatch()
+
+    _runner(batch=batch).create_run(SESSION)
+
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in _run_env(batch.created[0]["body"])

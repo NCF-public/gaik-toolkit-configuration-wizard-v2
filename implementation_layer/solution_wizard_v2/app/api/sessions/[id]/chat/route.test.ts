@@ -120,7 +120,7 @@ describe("POST /sessions/[id]/chat", () => {
       const res = await post("Luokittele reklamaatiot.", { opening: true });
 
       expect(res.status).toBe(200);
-      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi", null);
+      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi", [], null);
     });
 
     it("does not hold back a later message of a conversation that has begun", async () => {
@@ -283,7 +283,7 @@ describe("POST /sessions/[id]/chat — reply language", () => {
 
     await post("hei");
 
-    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi", null);
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi", [], null);
   });
 });
 
@@ -301,6 +301,7 @@ describe("POST /sessions/[id]/chat — the user's own Anthropic key", () => {
       "s1",
       "hei",
       "fi",
+      [],
       "sk-ant-api03-own-key-for-the-test-000",
     );
   });
@@ -314,5 +315,42 @@ describe("POST /sessions/[id]/chat — the user's own Anthropic key", () => {
     expect(res.status).toBe(404);
     expect(readOwnKey).not.toHaveBeenCalled();
     expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /sessions/[id]/chat — attached files", () => {
+  it("passes the names of the attached files to the agent", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(upstreamSse('{"done":true}'));
+
+    await post("Katso liitteet.", { attachments: ["raportti.docx", "kuva.png"] });
+
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Katso liitteet.", "fi", ["raportti.docx", "kuva.png"], null);
+  });
+
+  it.each([
+    ["not a list", "raportti.docx"],
+    ["more than five", ["a", "b", "c", "d", "e", "f"]],
+    ["an empty name", [""]],
+    ["a name that is not text", [7]],
+    ["a name over 255 characters", ["a".repeat(256)]],
+  ])("refuses %s with 400 and sends nothing", async (_case, attachments) => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    const res = await post("hei", { attachments });
+    expect(res.status).toBe(400);
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+
+  it("says a file the session no longer holds is missing", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(
+      Response.json(
+        { detail: { error: "attachment_not_found", message: "No such attached file." } },
+        { status: 422 },
+      ),
+    );
+    const res = await post("hei", { attachments: ["poistettu.pdf"] });
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "attachment_missing" });
   });
 });

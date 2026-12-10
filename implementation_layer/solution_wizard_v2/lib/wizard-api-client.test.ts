@@ -237,8 +237,8 @@ describe("openAgentChatStream", () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await openAgentChatStream("s1", "hello", "en", "sk-ant-api03-own-key-for-the-test-000");
-    await openAgentChatStream("s1", "hello", "en", null);
+    await openAgentChatStream("s1", "hello", "en", [], "sk-ant-api03-own-key-for-the-test-000");
+    await openAgentChatStream("s1", "hello", "en", [], null);
 
     const headersOf = (call: number) =>
       (fetchMock.mock.calls[call][1] as RequestInit & { headers: Record<string, string> }).headers;

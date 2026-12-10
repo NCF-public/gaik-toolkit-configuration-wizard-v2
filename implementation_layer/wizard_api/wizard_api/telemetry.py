@@ -482,6 +482,17 @@ def configure_logging(stream: Any = None) -> None:
     tree.addHandler(handler)
 
 
+#: The audit records' logger (``wizard_api.audit``), exported at INFO whatever the level.
+AUDIT_LOGGER = f"{API_LOGGER}.audit"
+
+
+class _NotAudit(logging.Filter):
+    """Leave the audit records to their own export handler, so each goes once."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.name != AUDIT_LOGGER
+
+
 class _NotOwnExporter(logging.Filter):
     """Keep the exporter's own complaints out of the records it exports."""
 
@@ -490,7 +501,8 @@ class _NotOwnExporter(logging.Filter):
 
 
 def _setup_logs(resource: Any) -> None:
-    """Send log records at ``WIZARD_OTEL_LOG_LEVEL`` (WARNING unless set) and above.
+    """Send log records at ``WIZARD_OTEL_LOG_LEVEL`` (WARNING unless set) and above,
+    and every audit record (``AUDIT_LOGGER``, INFO).
 
     The pod's own output is not collected in a shared project, so the API sends
     its records to the collector itself; the collector's privacy step runs on
@@ -517,11 +529,56 @@ def _setup_logs(resource: Any) -> None:
 
     handler = _ExportHandler(level=level, logger_provider=provider)
     handler.addFilter(_NotOwnExporter())
+    handler.addFilter(_NotAudit())
     logging.getLogger().addHandler(handler)
+    # The audit records (``wizard_api.audit``) are INFO and go to the collector
+    # whatever WIZARD_OTEL_LOG_LEVEL is: the pod's own output is not collected.
+    audit_handler = _ExportHandler(level=logging.INFO, logger_provider=provider)
+    audit_logger = logging.getLogger(AUDIT_LOGGER)
+    audit_logger.setLevel(logging.INFO)
+    audit_logger.addHandler(audit_handler)
     # WIZARD_OTEL_LOG_LEVEL=INFO must reach the API's INFO lines even where the
     # pod prints only warnings; the pod's handler keeps WIZARD_LOG_LEVEL.
     _let_through(level)
     _log_provider = provider
+
+
+class _AuditPrinter(logging.StreamHandler):
+    """Prints the audit records where the handler of ``configure_logging`` does not."""
+
+
+def setup_for_command(stream: Any = None) -> None:
+    """Give an operator command the audit trail the API process has. Idempotent.
+
+    A command is its own process (``python -m wizard_api.session_admin``): without
+    this its audit records have no handler and are dropped. They are printed to
+    stderr (``stream`` in tests) whatever ``WIZARD_LOG_LEVEL`` is, and sent to the
+    collector when an OTLP endpoint for logs is set, as the API's are. Only the
+    log export is set up: a command serves no requests, and a second sender of
+    the API's metrics would count them twice. An export that cannot be set up is
+    a warning in the command's own output; the command goes on. Call
+    ``shutdown()`` before the command exits, so the record is sent before it does.
+    """
+    configure_logging(stream)
+    audit_logger = logging.getLogger(AUDIT_LOGGER)
+    audit_logger.setLevel(logging.INFO)
+    tree, root = logging.getLogger(API_LOGGER), logging.getLogger()
+    printed = any(
+        isinstance(h, logging.StreamHandler) and h.level <= logging.INFO
+        for h in audit_logger.handlers + tree.handlers + root.handlers
+    )
+    if not printed:
+        printer = _AuditPrinter(stream)
+        printer.setLevel(logging.INFO)
+        printer.setFormatter(logging.Formatter(_LOG_FORMAT))
+        audit_logger.addHandler(printer)
+    if os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        try:
+            from opentelemetry.sdk.resources import Resource
+
+            _setup_logs(Resource.create(resource_attributes()))
+        except Exception:  # noqa: BLE001 - the command's own work must not fail for this
+            logger.warning("the log export could not be set up", exc_info=True)
 
 
 def shutdown() -> None:
@@ -788,6 +845,9 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _SESSION + "/poc/input"): "Test files listed",
     ("POST", _SESSION + "/poc/input/sample"): "Sample test file created",
     ("DELETE", _SESSION + "/poc/input/{filename}"): "Test file removed",
+    ("POST", _SESSION + "/attachments"): "File attached to the chat",
+    ("GET", _SESSION + "/attachments"): "Chat attachments listed",
+    ("DELETE", _SESSION + "/attachments"): "Chat attachment removed",
     ("POST", _SESSION + "/poc/check"): "Package check started",
     ("POST", _SESSION + "/runs"): "Test run started",
     ("GET", _RUN): "Test run status read",

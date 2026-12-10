@@ -8,6 +8,8 @@ import {
   envLayout,
   envValue,
   hasEnvValues,
+  isPlainSetting,
+  keyPages,
   layoutVariables,
   parseEnvExample,
   parseEnvSections,
@@ -279,6 +281,39 @@ describe("envLayout", () => {
     expect(direct.rest.flatMap((s) => names(s.variables))).toContain("ANTHROPIC_FOUNDRY_API_KEY");
   });
 
+  it("links each provider's section to the page where its key is made", () => {
+    const sections = parseEnvSections(GENERATED);
+    const pageOf = (heading: RegExp) => {
+      const section = sections.find((s) => heading.test(s.title ?? ""));
+      if (!section) throw new Error(`no section ${heading}`);
+      return keyPages(section).map((page) => page.url);
+    };
+    expect(pageOf(/^Azure OpenAI/)).toEqual(["https://portal.azure.com"]);
+    expect(pageOf(/^OpenAI$/)).toEqual(["https://platform.openai.com/api-keys"]);
+    expect(pageOf(/Aitta/)).toEqual(["https://aitta-auth.csc.fi/myToken"]);
+    expect(pageOf(/Gemini/)).toEqual(["https://aistudio.google.com/apikey"]);
+    expect(pageOf(/Vertex/)).toEqual(["https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth"]);
+    // No provider's page: a server of one's own, LiteLLM's backends, Docling,
+    // and the services outside GAIK.
+    expect(pageOf(/compatible/)).toEqual([]);
+    expect(pageOf(/LiteLLM/)).toEqual([]);
+    expect(pageOf(/Docling/)).toEqual([]);
+    expect(pageOf(/External services/)).toEqual([]);
+    // The whole Anthropic section, as the disclosure of the rest shows it:
+    // a page for each of its two providers.
+    expect(keyPages(sections.find((s) => /anthropic/i.test(s.title ?? ""))!)).toEqual([
+      { provider: "Anthropic", url: "https://platform.claude.com/settings/keys" },
+      { provider: "Microsoft Foundry", url: "https://portal.azure.com" },
+    ]);
+    // The shared Anthropic section: as the form shows it for each provider.
+    const direct = envLayout(GENERATED, CONFIG("anthropic"));
+    const foundry = envLayout(GENERATED, CONFIG("anthropic_foundry"));
+    if (direct.kind !== "grouped" || foundry.kind !== "grouped") throw new Error("expected grouped layouts");
+    expect(keyPages(direct.shown[0]).map((page) => page.provider)).toEqual(["Anthropic"]);
+    expect(keyPages(foundry.shown[0]).map((page) => page.provider)).toEqual(["Microsoft Foundry"]);
+    expect(keyPages({ title: null, variables: [] })).toEqual([]);
+  });
+
   it("shows every provider the stages use, and the OpenAI key on the line of the section in use", () => {
     const layout = envLayout(GENERATED, CONFIG("azure", "openai_compatible"));
     if (layout.kind !== "grouped") throw new Error("expected a grouped layout");
@@ -416,5 +451,52 @@ describe("envExampleKeyValues", () => {
     ].join("\n");
 
     expect(envExampleKeyValues(text)).toEqual([]);
+  });
+});
+
+describe("isPlainSetting", () => {
+  it("types only known non-secret settings in the clear", () => {
+    for (const name of [
+      "AZURE_OPENAI_ENDPOINT",
+      "OPENAI_MODEL",
+      "AZURE_OPENAI_DEPLOYMENT",
+      "AZURE_API_VERSION",
+      "GOOGLE_CLOUD_PROJECT",
+      "GOOGLE_CLOUD_LOCATION",
+      "OPENAI_BASE_URL",
+      // The rest of the generated `.env.example`'s settings that hold no secret.
+      "ANTHROPIC_FOUNDRY_RESOURCE",
+      "DOCLING_API_BASE",
+      "LOCAL_TRANSCRIBER_API_BASE",
+      "GOOGLE_PROJECT_ID",
+      "GOOGLE_CLOUD_LOCATION_FALLBACK",
+      "GAIK_ALLOWED_ENDPOINT_HOSTS",
+    ]) {
+      expect(isPlainSetting(name), name).toBe(true);
+    }
+    // A blueprint's own names can hold a secret under any wording: masked.
+    for (const name of [
+      "AZURE_OPENAI_API_KEY",
+      "AITTA_TOKEN",
+      "CLIENT_SECRET",
+      "DATABASE_URL",
+      "SMTP_PASS",
+      "DB_PASSWD",
+      "API_KEYS",
+      "STORAGE_CONNECTION_STRING",
+      "SAS_URL",
+      "PROJECT_SECRET",
+      "MAX_TOKENS",
+      // A plain word before the last part does not make the name plain.
+      "PROJECT_PASS",
+      "PROJECT_PASSWD",
+      "PROJECT_CREDENTIALS",
+      "ENDPOINT_AUTH",
+      "ENDPOINT_CONNECTION_STRING",
+      "MODEL_API_KEYS",
+      "GOOGLE_APPLICATION_CREDENTIALS",
+    ]) {
+      expect(isPlainSetting(name), name).toBe(false);
+    }
   });
 });

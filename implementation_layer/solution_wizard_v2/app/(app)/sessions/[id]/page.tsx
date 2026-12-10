@@ -468,6 +468,7 @@ export default async function SessionPage({
           autoSend={wakeMessage}
           busyLabel={t.chatBusy}
           errorLabels={t.chatErrors}
+          attachLabels={t.chatAttach}
           activityLabels={t.chatActivity}
           chatTitle={t.chat}
           greeting={chatGreeting}
