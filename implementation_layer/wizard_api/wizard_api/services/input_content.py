@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -320,7 +321,15 @@ def _zip_kind(data: bytes) -> str:
                             )
         except InvalidInputError:
             raise
-        except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, EOFError) as exc:
+        except (
+            zipfile.BadZipFile,
+            zlib.error,
+            OSError,
+            ValueError,
+            NotImplementedError,
+            EOFError,
+        ) as exc:
+            # zlib.error: an entry whose compressed data is damaged.
             raise InvalidInputError("the file is not a readable archive") from exc
         archive_types = b""
         if "[Content_Types].xml" in names:

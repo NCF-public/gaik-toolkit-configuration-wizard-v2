@@ -108,7 +108,9 @@ async function expectQuestionAboveField(page: Page): Promise<void> {
   expect(between).toEqual([]);
   expect(input.y - (box.y + box.height)).toBeLessThan(72);
   // As wide as the field's card, give or take its padding; never wider than the window.
-  expect(Math.abs(box.x - input.x)).toBeLessThan(24);
+  // The card, not the text: a button before the text (attaching a file) moves it.
+  const card = (await field(page).locator("xpath=..").boundingBox())!;
+  expect(Math.abs(box.x - card.x)).toBeLessThan(24);
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(view.width);
   // Whole in the window, the field under it too: nothing to scroll to.

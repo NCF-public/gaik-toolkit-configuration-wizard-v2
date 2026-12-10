@@ -262,6 +262,22 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
     expect(missing).toBeUndefined();
   });
 
+  it("getSession keeps the files of the message the wizard is answering", async () => {
+    const started = "2026-12-07T10:00:00Z";
+    apiFns.apiGetSession.mockResolvedValueOnce(
+      apiDetail({ pending_turn: { user_message: "Katso", started_at: started, attachments: ["muistio.pdf"] } }),
+    );
+    expect((await getSession("s1"))?.pendingTurn).toEqual({
+      userMessage: "Katso",
+      startedAt: started,
+      attachments: ["muistio.pdf"],
+    });
+    apiFns.apiGetSession.mockResolvedValueOnce(
+      apiDetail({ pending_turn: { user_message: "Hei", started_at: started } }),
+    );
+    expect((await getSession("s1"))?.pendingTurn).toEqual({ userMessage: "Hei", startedAt: started });
+  });
+
   it("createSession posts to the API and maps the result", async () => {
     apiFns.apiCreateSession.mockResolvedValue(apiDetail());
     const session = await createSession(ADDRESS, "Demo");

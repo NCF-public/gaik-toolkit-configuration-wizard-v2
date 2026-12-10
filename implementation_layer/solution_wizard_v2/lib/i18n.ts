@@ -1115,6 +1115,22 @@ export type Dict = {
     };
   };
   chatBusy: string;
+  /** Files attached to a chat message (lib/chat-attachments). */
+  chatAttach: {
+    attach: string;
+    remove: string;
+    uploading: string;
+    onlyFiles: string;
+    reminder: string;
+    perMessage: string;
+    sessionFull: string;
+    sessionBytesFull: string;
+    missing: string;
+    failed: string;
+    tooLarge: string;
+    unreadable: string;
+    removeFailed: string;
+  };
   chatErrors: {
     tooLong: string;
     capacity: string;
@@ -2192,6 +2208,21 @@ const fi: Dict = {
   },
   chatBusy:
     "Wizard vastaa vielä edelliseen viestiin — hetki, ja lähetä uudelleen.",
+  chatAttach: {
+    attach: "Liitä tiedosto",
+    remove: "Poista liite",
+    uploading: "Lähetetään",
+    onlyFiles: "Katso liitteet.",
+    reminder: "Älä liitä henkilötietoja, ellei se ole tarpeen.",
+    perMessage: "Viestiin voi liittää enintään {n} tiedostoa.",
+    sessionFull: "Sessiossa on jo {n} liitettä, joten uusia ei voi lisätä.",
+    sessionBytesFull: "Session liitteet voivat viedä yhteensä enintään {mb} Mt, joten tätä tiedostoa ei voi lisätä.",
+    missing: "Liitettä ei enää löydy. Liitä tiedosto uudelleen.",
+    failed: "Tiedostoa ei saatu liitettyä. Yritä uudelleen.",
+    tooLarge: "Tiedosto on liian suuri. Enimmäiskoko on {mb} Mt.",
+    unreadable: "Tiedostoa ei voitu lukea. Tallenna se uudelleen ja liitä sitten.",
+    removeFailed: "Liitettä ei saatu poistettua. Yritä uudelleen.",
+  },
   chatErrors: {
     tooLong: "Viesti on liian pitkä. Lyhennä viestiä tai lataa aineisto PoC-välilehdellä.",
     capacity: "Wizard palvelee juuri nyt muita sessioita. Yritä hetken kuluttua uudelleen.",
@@ -3296,6 +3327,21 @@ const en: Dict = {
   },
   chatBusy:
     "The wizard is still finishing the previous reply — please wait a moment and resend.",
+  chatAttach: {
+    attach: "Attach a file",
+    remove: "Remove attachment",
+    uploading: "Uploading",
+    onlyFiles: "See the attached files.",
+    reminder: "Do not attach personal data unless it is needed.",
+    perMessage: "A message can carry at most {n} files.",
+    sessionFull: "The session already holds {n} attached files, so no more can be added.",
+    sessionBytesFull: "A session's attached files can take {mb} MB in all, so this file cannot be added.",
+    missing: "An attached file is no longer there. Attach it again.",
+    failed: "The file could not be attached. Try again.",
+    tooLarge: "The file is too large. The limit is {mb} MB.",
+    unreadable: "The file could not be read. Save it again, then attach it.",
+    removeFailed: "The attachment could not be removed. Try again.",
+  },
   chatErrors: {
     tooLong: "The message is too long. Shorten it or upload the material on the PoC tab.",
     capacity: "The wizard is busy with other sessions right now. Please try again in a minute.",
