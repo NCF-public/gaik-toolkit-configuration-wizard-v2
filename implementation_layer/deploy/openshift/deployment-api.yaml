@@ -80,7 +80,8 @@ spec:
                   key: WIZARD_API_TOKEN
             # Encryption at rest of the conversations and blueprints in the
             # database (wizard_api/data_crypto.py; README "Encryption at rest").
-            # The api container only.
+            # The api container and the retention job (it reads the same rows);
+            # never the agent container or a sandbox run.
             - name: WIZARD_DATA_KEYS
               valueFrom:
                 secretKeyRef:

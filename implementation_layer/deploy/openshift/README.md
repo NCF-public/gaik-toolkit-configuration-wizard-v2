@@ -343,7 +343,7 @@ e-mail address.
 
 The api stores the conversations and blueprints encrypted in the database
 (`wizard_api/data_crypto.py`), with keys from the Secret `<name>-data-key`
-(`WIZARD_DATA_KEYS`, api container only). Before it serves it runs
+(`WIZARD_DATA_KEYS`: the api container, and the retention job, which reads the same rows). Before it serves it runs
 `python -m wizard_api.data_crypto start`, which brings every stored value onto
 the current key and logs which key is in use.
 

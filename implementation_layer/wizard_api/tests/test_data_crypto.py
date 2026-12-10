@@ -175,6 +175,26 @@ def test_a_value_for_a_key_not_listed_is_an_error_not_an_empty_value(
 
 
 @requires_postgres
+def test_the_retention_purge_finds_an_encrypted_session_only_with_the_key(
+    db_session, monkeypatch
+) -> None:
+    """The purge reads each session's row; its job has to carry the key the API has."""
+    from wizard_api import session_admin
+
+    use_keys(monkeypatch, f"k1:{KEY_A}")
+    session = new_session(db_session, {"messages": [{"role": "user", "content": "hei"}]})
+    later = datetime.now(UTC) + timedelta(days=200)
+    db_session.expire_all()
+
+    assert session.id in [s.id for s in session_admin.due_for_removal(db_session, 90, later)]
+
+    use_keys(monkeypatch, None)
+    db_session.expire_all()
+    with pytest.raises(DataKeyError):
+        session_admin.due_for_removal(db_session, 90, later)
+
+
+@requires_postgres
 def test_without_keys_the_data_is_plain_and_reads_as_before(db_session, monkeypatch) -> None:
     use_keys(monkeypatch, None)
     session = new_session(db_session, {"messages": ["plain"]})

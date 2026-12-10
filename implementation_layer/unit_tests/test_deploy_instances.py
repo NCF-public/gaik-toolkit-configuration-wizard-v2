@@ -648,6 +648,25 @@ def test_a_second_new_data_key_is_refused(tmp_path: Path) -> None:
     assert "create" not in log.read_text()
 
 
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_the_retention_job_can_read_the_rows_it_removes(instance) -> None:
+    """The purge reads session rows, which are encrypted once the instance has a data key."""
+    job = yaml.safe_load(render("cronjob-session-retention.yaml", instance))
+    api = yaml.safe_load(render("deployment-api.yaml", instance))
+    name = "wizard-v2" + (f"-{instance}" if instance else "")
+
+    def data_key(pod: dict, container: str) -> dict | None:
+        [found] = [c for c in pod["containers"] if c["name"] == container]
+        env = {e["name"]: e for e in found.get("env", [])}
+        return env.get("WIZARD_DATA_KEYS", {}).get("valueFrom", {}).get("secretKeyRef")
+
+    of_job = data_key(job["spec"]["jobTemplate"]["spec"]["template"]["spec"], "purge")
+    of_api = data_key(api["spec"]["template"]["spec"], f"{name}-api")
+
+    assert of_job == of_api
+    assert of_job == {"name": f"{name}-data-key", "key": "WIZARD_DATA_KEYS", "optional": True}
+
+
 def _millicores(cpu: str) -> int:
     return int(cpu[:-1]) if cpu.endswith("m") else int(float(cpu) * 1000)
 
