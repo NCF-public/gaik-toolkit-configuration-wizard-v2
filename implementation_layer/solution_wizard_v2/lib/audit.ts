@@ -31,13 +31,25 @@ export type AuditEvent =
   | "poc.input.upload"
   | "poc.input.sample"
   | "poc.input.delete"
+  | "chat.attachment.upload"
+  | "chat.attachment.delete"
   | "case.create"
   | "case.delete"
   | "case.input.upload"
   | "case.input.delete"
   | "case.submit"
   | "case.step"
-  | "case.review";
+  | "case.review"
+  // Written by the wizard API, not here (wizard_api/audit.py): the gate
+  // decisions it records and the input files it stored after its own checks.
+  // An upload leaves this app's *.input.upload and the API's *.input.stored,
+  // with the same trace id.
+  | "gate.approve"
+  | "gate.reject"
+  | "gate.reopen"
+  | "poc.input.stored"
+  | "case.input.stored"
+  | "session.import";
 
 export type AuditFields = {
   /**

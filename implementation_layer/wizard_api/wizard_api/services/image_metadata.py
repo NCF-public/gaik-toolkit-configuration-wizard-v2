@@ -1,9 +1,9 @@
 """Remove the text an image file carries besides its pixels.
 
-Based on gaik.software_components.image_metadata (in the gaik release after
-0.12.0), with limits on the parts a file may have and on the memory a picture
-saved again may take. The API keeps its own copy, so its uploads are cleaned
-whatever gaik version the image installs.
+Based on gaik.software_components.image_metadata (gaik 0.13.0 and later), with
+limits on the parts a file may have and on the memory a picture saved again may
+take. The API keeps its own copy, so its uploads are cleaned whatever gaik
+version the image installs.
 
 An image file can hold text no one sees in the picture: EXIF fields (a
 description, a comment, the camera's GPS position), XMP and IPTC packets, PNG

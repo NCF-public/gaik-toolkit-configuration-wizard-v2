@@ -396,6 +396,8 @@ test.describe("Workflow tab", () => {
       base_version: 7,
       operations: [{ op: "move_step", step_id: "extract", after: "classify" }],
     });
+    // The refusal draws the server's diagram again; no edit starts until it is drawn.
+    await expect(page.locator(".bpmn-editable")).toHaveAttribute("aria-busy", "false");
 
     // Rename in place: the wizard is replying, so it is not made and the name is back.
     await rows.nth(2).getByRole("button").first().click();
@@ -414,6 +416,8 @@ test.describe("Workflow tab", () => {
     expect(sent[2].operations).toEqual([{ op: "remove_step", step_id: "approve" }]);
     await expect(tasks).toHaveCount(count);
     await expect(rows).toHaveCount(5);
+    // No edit starts until the newer diagram is drawn: the canvas is busy until then.
+    await expect(page.locator(".bpmn-editable")).toHaveAttribute("aria-busy", "false");
 
     // The Delete key on a picked step: remove_step. The server's English words are not shown.
     await rows.nth(0).getByRole("button").first().click();

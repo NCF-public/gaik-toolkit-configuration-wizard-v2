@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   composeEnv,
@@ -6,6 +8,8 @@ import {
   envLayout,
   envValue,
   hasEnvValues,
+  isPlainSetting,
+  keyPages,
   layoutVariables,
   parseEnvExample,
   parseEnvSections,
@@ -67,7 +71,8 @@ const GENERATED = `# Environment variables for Invoice extraction
 
 # --- Native Google Vertex AI ---
 # GOOGLE_PROJECT_ID=your-gcp-project-id
-# Unset: the EU multi-region first, the global endpoint as its fallback.
+# Unset: the EU multi-region, and requests stay there. A fallback location
+# (for example global) only when GOOGLE_CLOUD_LOCATION_FALLBACK names one.
 # A location set here is used as given, without a fallback.
 # GOOGLE_CLOUD_LOCATION=eu
 # GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/to/credentials.json
@@ -111,6 +116,21 @@ const CONFIG = (provider: string, stage?: string) =>
   ].join("\n");
 
 const names = (variables: { name: string }[]) => variables.map((v) => v.name);
+
+describe("the scaffolder's own .env.example", () => {
+  it("gives each Vertex AI location variable the help that is about it", () => {
+    // The form shows the comments above a variable as its help, so the guidance for
+    // the location must not sit above the fallback.
+    const shipped = readFileSync(
+      path.resolve(__dirname, "../../solution_wizard/templates/poc/_common/env.example.tmpl"),
+      "utf8",
+    );
+    const help = Object.fromEntries(parseEnvExample(shipped).map((v) => [v.name, v.help]));
+    expect(help.GOOGLE_CLOUD_LOCATION).toContain("A location set here is used as given");
+    expect(help.GOOGLE_CLOUD_LOCATION_FALLBACK).toContain("Only with GOOGLE_CLOUD_LOCATION unset");
+    expect(help.GOOGLE_CLOUD_LOCATION_FALLBACK).not.toContain("used as given");
+  });
+});
 
 describe("parseEnvExample", () => {
   it("lists each variable once, in the file's order, with the comments above it as help", () => {
@@ -173,7 +193,7 @@ describe("parseEnvSections", () => {
     expect(of("AITTA_API_KEY", "CSC Aitta")?.help).toBe("AITTA_API_TOKEN and AITTA_TOKEN are also accepted.");
     expect(of("AITTA_MODEL", "CSC Aitta")?.help).toBe("");
     expect(of("GOOGLE_CLOUD_LOCATION", "Native Google Vertex AI")?.help).toBe(
-      "Unset: the EU multi-region first, the global endpoint as its fallback. A location set here is used as given, without a fallback.",
+      "Unset: the EU multi-region, and requests stay there. A fallback location (for example global) only when GOOGLE_CLOUD_LOCATION_FALLBACK names one. A location set here is used as given, without a fallback.",
     );
     expect(of("OPENAI_API_KEY", "Explicit OpenAI-compatible endpoint")?.help).toBe(
       "Shares OPENAI_* with the OpenAI section, so one PoC cannot use both providers.",
@@ -259,6 +279,39 @@ describe("envLayout", () => {
     expect(names(direct.shown[0].variables)).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"]);
     expect(names(foundry.shown[0].variables)).toEqual(["ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_RESOURCE"]);
     expect(direct.rest.flatMap((s) => names(s.variables))).toContain("ANTHROPIC_FOUNDRY_API_KEY");
+  });
+
+  it("links each provider's section to the page where its key is made", () => {
+    const sections = parseEnvSections(GENERATED);
+    const pageOf = (heading: RegExp) => {
+      const section = sections.find((s) => heading.test(s.title ?? ""));
+      if (!section) throw new Error(`no section ${heading}`);
+      return keyPages(section).map((page) => page.url);
+    };
+    expect(pageOf(/^Azure OpenAI/)).toEqual(["https://portal.azure.com"]);
+    expect(pageOf(/^OpenAI$/)).toEqual(["https://platform.openai.com/api-keys"]);
+    expect(pageOf(/Aitta/)).toEqual(["https://aitta-auth.csc.fi/myToken"]);
+    expect(pageOf(/Gemini/)).toEqual(["https://aistudio.google.com/apikey"]);
+    expect(pageOf(/Vertex/)).toEqual(["https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth"]);
+    // No provider's page: a server of one's own, LiteLLM's backends, Docling,
+    // and the services outside GAIK.
+    expect(pageOf(/compatible/)).toEqual([]);
+    expect(pageOf(/LiteLLM/)).toEqual([]);
+    expect(pageOf(/Docling/)).toEqual([]);
+    expect(pageOf(/External services/)).toEqual([]);
+    // The whole Anthropic section, as the disclosure of the rest shows it:
+    // a page for each of its two providers.
+    expect(keyPages(sections.find((s) => /anthropic/i.test(s.title ?? ""))!)).toEqual([
+      { provider: "Anthropic", url: "https://platform.claude.com/settings/keys" },
+      { provider: "Microsoft Foundry", url: "https://portal.azure.com" },
+    ]);
+    // The shared Anthropic section: as the form shows it for each provider.
+    const direct = envLayout(GENERATED, CONFIG("anthropic"));
+    const foundry = envLayout(GENERATED, CONFIG("anthropic_foundry"));
+    if (direct.kind !== "grouped" || foundry.kind !== "grouped") throw new Error("expected grouped layouts");
+    expect(keyPages(direct.shown[0]).map((page) => page.provider)).toEqual(["Anthropic"]);
+    expect(keyPages(foundry.shown[0]).map((page) => page.provider)).toEqual(["Microsoft Foundry"]);
+    expect(keyPages({ title: null, variables: [] })).toEqual([]);
   });
 
   it("shows every provider the stages use, and the OpenAI key on the line of the section in use", () => {
@@ -398,5 +451,52 @@ describe("envExampleKeyValues", () => {
     ].join("\n");
 
     expect(envExampleKeyValues(text)).toEqual([]);
+  });
+});
+
+describe("isPlainSetting", () => {
+  it("types only known non-secret settings in the clear", () => {
+    for (const name of [
+      "AZURE_OPENAI_ENDPOINT",
+      "OPENAI_MODEL",
+      "AZURE_OPENAI_DEPLOYMENT",
+      "AZURE_API_VERSION",
+      "GOOGLE_CLOUD_PROJECT",
+      "GOOGLE_CLOUD_LOCATION",
+      "OPENAI_BASE_URL",
+      // The rest of the generated `.env.example`'s settings that hold no secret.
+      "ANTHROPIC_FOUNDRY_RESOURCE",
+      "DOCLING_API_BASE",
+      "LOCAL_TRANSCRIBER_API_BASE",
+      "GOOGLE_PROJECT_ID",
+      "GOOGLE_CLOUD_LOCATION_FALLBACK",
+      "GAIK_ALLOWED_ENDPOINT_HOSTS",
+    ]) {
+      expect(isPlainSetting(name), name).toBe(true);
+    }
+    // A blueprint's own names can hold a secret under any wording: masked.
+    for (const name of [
+      "AZURE_OPENAI_API_KEY",
+      "AITTA_TOKEN",
+      "CLIENT_SECRET",
+      "DATABASE_URL",
+      "SMTP_PASS",
+      "DB_PASSWD",
+      "API_KEYS",
+      "STORAGE_CONNECTION_STRING",
+      "SAS_URL",
+      "PROJECT_SECRET",
+      "MAX_TOKENS",
+      // A plain word before the last part does not make the name plain.
+      "PROJECT_PASS",
+      "PROJECT_PASSWD",
+      "PROJECT_CREDENTIALS",
+      "ENDPOINT_AUTH",
+      "ENDPOINT_CONNECTION_STRING",
+      "MODEL_API_KEYS",
+      "GOOGLE_APPLICATION_CREDENTIALS",
+    ]) {
+      expect(isPlainSetting(name), name).toBe(false);
+    }
   });
 });
