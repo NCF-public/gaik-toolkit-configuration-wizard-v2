@@ -29,6 +29,14 @@ names no actor either: it says who acted (``agent``, ``system`` or
 owner. A record carries identifiers, statuses, counts,
 the file's kind and the refusal's code, never a file name, free text the user
 wrote or anything read from a file.
+
+Which sessions: only one whose user answered a storing question that named
+these records (notice version 3 on, ``session_state.audit_records_were_named``),
+with either answer. A session that answered an earlier notice was told that
+nothing with its id is kept unless allowed, and a session nobody has asked was
+told nothing: neither is named in a record. The operator's ``session.import``
+is the one record written regardless: it is the operator's act, names no user,
+and the copy it names did not exist before.
 """
 
 from __future__ import annotations
@@ -43,6 +51,7 @@ from fastapi import HTTPException
 
 from wizard_api.errors import current_trace_id
 from wizard_api.owner_id import is_owner_id
+from wizard_api.session_state import audit_records_were_named
 
 if TYPE_CHECKING:
     from wizard_api.models import WizardSession
@@ -99,18 +108,30 @@ def _gate_event(after: str) -> str:
 
 def write(
     event: str,
-    session_id: Any,
+    session: Any,
     caller: Caller,
     *,
     outcome: str = "success",
     code: str | None = None,
+    whatever_was_answered: bool = False,
     **fields: Any,
 ) -> None:
-    """Write one audit record. ``fields`` are attribute names to values; None is left out.
+    """Write one audit record of ``session``.
+
+    ``fields`` are attribute names to values; None is left out.
+
+    Nothing is written for a session whose user was not told of these records
+    (see the module's text), unless ``whatever_was_answered``: the operator's
+    import only.
 
     An audit record that cannot be written is a warning: the action it records
     has already happened, and the caller must not see it fail for this."""
     try:
+        if not whatever_was_answered and not audit_records_were_named(
+            getattr(session, "aiops_recording", None),
+            getattr(session, "aiops_notice_version", None),
+        ):
+            return
         attributes: dict[str, Any] = {
             # The collection sink files a record as audit, with the audit table's
             # retention and its append-only guard, only when it carries this
@@ -122,7 +143,7 @@ def write(
             "gaik.audit.caller": caller.kind,
             "gaik.audit.code": code,
             "gaik.trace_id": current_trace_id(),
-            "gaik.session.id": str(session_id),
+            "gaik.session.id": str(session.id),
             "enduser.id": caller.actor,
             **fields,
         }
@@ -133,25 +154,23 @@ def write(
 
 
 def gate_changed(
-    session_id: Any, caller: Caller, gate: str, before: str, after: str, **fields: Any
+    session: Any, caller: Caller, gate: str, before: str, after: str, **fields: Any
 ) -> None:
     """``gate`` went from ``before`` to ``after``: approved, rejected or reopened."""
     write(
         _gate_event(after),
-        session_id,
+        session,
         caller,
         **{"gaik.gate": gate, "gaik.gate.from": before, "gaik.gate.to": after, **fields},
     )
 
 
-def gate_refused(
-    session_id: Any, caller: Caller, gate: str, after: str, exc: HTTPException
-) -> None:
+def gate_refused(session: Any, caller: Caller, gate: str, after: str, exc: HTTPException) -> None:
     """A request to set ``gate`` to ``after`` was refused; the record has its code."""
     outcome, code = refusal(exc)
     write(
         _gate_event(after),
-        session_id,
+        session,
         caller,
         outcome=outcome,
         code=code,
@@ -175,7 +194,7 @@ def input_stored(
     bytes stored, ``source`` "upload" or "poc" (a PoC test file chosen for a case)."""
     write(
         event,
-        session.id,
+        session,
         caller,
         **{
             "gaik.step": session.step,
@@ -205,7 +224,7 @@ def refusals(
         outcome, code = refusal(exc)
         write(
             event,
-            session.id,
+            session,
             caller,
             outcome=outcome,
             code=code,

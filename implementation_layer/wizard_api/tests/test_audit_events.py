@@ -21,6 +21,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from helpers import requires_postgres, write_gate_artifacts
 from wizard_api import audit, telemetry
 from wizard_api.ownership import USER_HEADER
@@ -44,9 +45,18 @@ class _Db:
         pass
 
 
-def _session(gates: dict[str, str] | None = None, step: int = 4, user_id: str = OWNER):
+def _session(
+    gates: dict[str, str] | None = None,
+    step: int = 4,
+    user_id: str = OWNER,
+    answer: str = "not_stored",
+    notice: int = 3,
+):
+    """A session whose user answered the notice that names the audit records."""
     return SimpleNamespace(
         id=uuid.uuid4(),
+        aiops_recording=answer,
+        aiops_notice_version=notice,
         user_id=user_id,
         step=step,
         gate_statuses=ALL_PENDING | (gates or {}),
@@ -273,7 +283,7 @@ def test_a_record_that_cannot_be_written_does_not_fail_the_action(
 
 def test_the_fields_survive_the_exports_text_scrubbing(records, caplog) -> None:
     session = _session()
-    audit.write(audit.GATE_APPROVE, session.id, audit.from_request(OWNER), **{"gaik.gate": "x"})
+    audit.write(audit.GATE_APPROVE, session, audit.from_request(OWNER), **{"gaik.gate": "x"})
     [record] = [r for r in caplog.records if r.name == audit.logger.name]
 
     out = telemetry.exportable_record(record)
@@ -327,8 +337,8 @@ def test_audit_records_reach_the_collector_at_the_default_level(monkeypatch) -> 
 
     with _a_process_of_its_own(monkeypatch) as memory:
         telemetry._setup_logs(Resource.create({}))
-        session_id = uuid.uuid4()
-        audit.write(audit.GATE_APPROVE, session_id, audit.from_request(OWNER))
+        session_id = (session := _session()).id
+        audit.write(audit.GATE_APPROVE, session, audit.from_request(OWNER))
         logging.getLogger("wizard_api.other").info("an ordinary INFO line")
         telemetry._log_provider.force_flush()
 
@@ -361,7 +371,7 @@ def test_the_collection_sink_files_the_record_as_audit(monkeypatch) -> None:
     with _a_process_of_its_own(monkeypatch) as memory:
         telemetry._setup_logs(Resource.create({}))
         caller = audit.from_request(OWNER)
-        audit.write(audit.GATE_APPROVE, uuid.uuid4(), caller, **{"gaik.gate": "gate_2"})
+        audit.write(audit.GATE_APPROVE, _session(), caller, **{"gaik.gate": "gate_2"})
         telemetry._log_provider.force_flush()
         [exported] = memory.get_finished_logs()
         attributes = dict(exported.log_record.attributes)
@@ -397,16 +407,46 @@ def test_the_collection_sink_files_the_record_as_audit(monkeypatch) -> None:
     assert (row.retention_until - row.event_time).days == 365
 
 
-@pytest.mark.parametrize("answer", ["not_stored", "not_asked"])
-def test_a_session_that_is_not_stored_still_gets_its_audit_record(monkeypatch, answer) -> None:
+@pytest.mark.parametrize(
+    ("answer", "notice"),
+    [("not_stored", 2), ("stored", 2), ("not_stored", 1), ("not_asked", 1), ("not_asked", 3)],
+)
+def test_a_session_not_told_of_audit_records_is_named_in_none(records, answer, notice) -> None:
+    """Notices 1 and 2 said nothing with the session's id is kept unless allowed.
+
+    Decided: only a session whose user answered the notice that names the audit
+    records (version 3 on) gets them; an older session and one nobody has asked
+    leave no record of a gate decision, a refusal or a stored input."""
+    session = _session(answer=answer, notice=notice)
+    caller = audit.from_request(OWNER)
+
+    session_service.update_session(
+        _Db(), session, SessionUpdate(gate_statuses={"gate_1": "approved"}), caller=caller
+    )
+    audit.input_stored(audit.POC_INPUT_STORED, session, caller, kind="pdf", size=3)
+    audit.gate_refused(session, caller, "gate_2", "approved", HTTPException(409, "no"))
+
+    assert records() == []
+
+
+def test_the_operators_import_is_recorded_whatever_the_session_answered(records) -> None:
+    """An imported copy has not been asked yet; the record is of the operator's act."""
+    session = _session(answer="not_asked", notice=1)
+
+    audit.write(audit.SESSION_IMPORT, session, audit.Caller("operator"), whatever_was_answered=True)
+
+    [record] = records("session.import")
+    assert record["gaik.session.id"] == str(session.id) and "enduser.id" not in record
+
+
+def test_a_session_that_is_not_stored_still_gets_its_audit_record(monkeypatch) -> None:
     """The storage answer decides the session's spans, not its audit records.
 
-    Decided: an audit record is sent for every session, and the question in the
-    web app says so (``recordingChoice`` in ``solution_wizard_v2/lib/i18n.ts``)."""
+    The notice the user answered (version 3) says audit records are kept with
+    either answer (``recordingChoice`` in ``solution_wizard_v2/lib/i18n.ts``)."""
     from opentelemetry.sdk.resources import Resource
 
-    session = _session()
-    session.aiops_recording = answer
+    session = _session(answer="not_stored", notice=3)
     with _a_process_of_its_own(monkeypatch) as memory:
         telemetry._setup_logs(Resource.create({}))
         # What a request of this session does: its spans stay in the pod.
@@ -441,7 +481,12 @@ def _an_import_that_only_writes_its_record(monkeypatch) -> uuid.UUID:
     session_id = uuid.uuid4()
 
     def imported(path: str, user: str, title: str | None) -> None:
-        audit.write(audit.SESSION_IMPORT, session_id, audit.Caller("operator"))
+        audit.write(
+            audit.SESSION_IMPORT,
+            SimpleNamespace(id=session_id),
+            audit.Caller("operator"),
+            whatever_was_answered=True,
+        )
 
     monkeypatch.setattr(session_admin, "import_session", imported)
     return session_id
@@ -493,7 +538,13 @@ def test_an_import_that_fails_still_sends_what_was_recorded(monkeypatch) -> None
     from wizard_api import session_admin
 
     def refused(path: str, user: str, title: str | None) -> None:
-        audit.write(audit.SESSION_IMPORT, uuid.uuid4(), audit.Caller("operator"), outcome="error")
+        audit.write(
+            audit.SESSION_IMPORT,
+            SimpleNamespace(id=uuid.uuid4()),
+            audit.Caller("operator"),
+            outcome="error",
+            whatever_was_answered=True,
+        )
         raise SystemExit("not imported: the archive is not an export")
 
     monkeypatch.setattr(session_admin, "import_session", refused)
@@ -527,7 +578,8 @@ _COMMAND_WITH_A_STAND_IN_IMPORT = """
 from wizard_api import audit, session_admin
 
 def imported(path, user, title):
-    audit.write(audit.SESSION_IMPORT, "s-1", audit.Caller("operator"))
+    copy = type("Copy", (), {"id": "s-1"})()
+    audit.write(audit.SESSION_IMPORT, copy, audit.Caller("operator"), whatever_was_answered=True)
 
 session_admin.import_session = imported
 session_admin.main(["import", "copy.zip", "--user", "someone"])
@@ -565,10 +617,17 @@ def test_the_import_command_run_as_a_process_prints_its_audit_record() -> None:
 # ---------------------------------------------------------------------------
 
 
+#: The answer to the notice that names the audit records; a session without it gets none.
+ANSWERED = {"aiops_recording": "not_stored", "notice_version": 3}
+
+
 def _created(client) -> dict:
     res = client.post("/sessions", json={"user_id": OWNER, "title": "Audit"}, headers=AS_OWNER)
     assert res.status_code == 201, res.text
-    return res.json()
+    created = res.json()
+    answer = client.post(f"/sessions/{created['id']}/recording", json=ANSWERED, headers=AS_OWNER)
+    assert answer.status_code == 200, answer.text
+    return created
 
 
 def _at_gate_1(client) -> dict:
@@ -704,6 +763,7 @@ def _case_session(client, db_session) -> str:
     # That helper's owner is a plain test id; these records name OWNER.
     session = session_service.get_session(db_session, uuid.UUID(sid))
     session.user_id = OWNER
+    session.aiops_recording, session.aiops_notice_version = "not_stored", 3
     db_session.commit()
     return sid
 

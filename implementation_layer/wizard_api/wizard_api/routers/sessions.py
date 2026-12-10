@@ -1311,7 +1311,7 @@ def update_session(
     except HTTPException as exc:
         # A gate decision that was refused is recorded too, with the refusal's code.
         for key, value in asked.items():
-            audit.gate_refused(session.id, caller, key, value, exc)
+            audit.gate_refused(session, caller, key, value, exc)
         raise
     if approves_gate_3:
         # What the user has now accepted, to tell a later change by.
@@ -1423,7 +1423,7 @@ def reopen_gate(
                 409, "gate_not_approved", str(exc), gate=exc.gate_key, status=exc.status
             ) from exc
     except HTTPException as exc:
-        audit.gate_refused(session.id, caller, f"gate_{gate}", "pending", exc)
+        audit.gate_refused(session, caller, f"gate_{gate}", "pending", exc)
         raise
     logger.info("session %s: gate_%s reopened from the panel", session_id, gate)
     return session_service.session_detail(db, updated)

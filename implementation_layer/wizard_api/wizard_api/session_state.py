@@ -30,6 +30,23 @@ NOTICE_LATEST = NOTICE_WITH_AUDIT
 _NOTICE_NAMES_TEXT = {NOTICE_WITHOUT_TEXT: False, NOTICE_WITH_TEXT: True, NOTICE_WITH_AUDIT: True}
 
 
+#: Whether each notice told the user that audit records are kept with either
+#: answer. Notices 1 and 2 said that only id-less metrics and logs are.
+_NOTICE_NAMES_AUDIT = {NOTICE_WITHOUT_TEXT: False, NOTICE_WITH_TEXT: False, NOTICE_WITH_AUDIT: True}
+
+
+def audit_records_were_named(aiops_recording: str | None, notice_version: int | None) -> bool:
+    """Whether the session's user answered a notice that named the audit records.
+
+    The answer itself does not matter, stored or not: the notice says the
+    records are kept with either. A session nobody has asked, one that answered
+    an earlier notice, and a version this code does not know were told nothing
+    of them: no record names such a session.
+    """
+    answered = aiops_recording in (RECORDING_STORED, RECORDING_NOT_STORED)
+    return answered and _NOTICE_NAMES_AUDIT.get(notice_version, False)
+
+
 def text_may_be_stored(aiops_recording: str, notice_version: int) -> bool:
     """Whether the user allowed storing and the notice they answered named the text.
 

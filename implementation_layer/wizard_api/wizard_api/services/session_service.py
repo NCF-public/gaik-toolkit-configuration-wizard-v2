@@ -669,7 +669,7 @@ def update_session(
             was, now = before.get(key, "pending"), effective_gates.get(key, "pending")
             if was != now:
                 by = {"gaik.gate.by": "patch"} if now == "pending" else {}
-                audit.gate_changed(session.id, who, key, was, now, **by)
+                audit.gate_changed(session, who, key, was, now, **by)
     return session
 
 
@@ -827,7 +827,7 @@ def reopen_gate(
     # The reason is the user's own text: the session keeps it, the record does not.
     who = caller or audit.Caller("agent" if by == "agent" else "system")
     audit.gate_changed(
-        session.id,
+        session,
         who,
         gate_key,
         status,

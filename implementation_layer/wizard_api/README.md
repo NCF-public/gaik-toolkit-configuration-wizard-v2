@@ -540,8 +540,11 @@ Not covered by the choice: the metrics, which carry no session id (the
 `wizard.sessions.created` count has the pseudonymous owner id, for the alert on one
 account creating sessions in a burst), the
 exported log records, in which ids and addresses are replaced before they leave, and
-the audit records (`wizard_api/audit.py`). An audit record is kept for every session
-whatever its user answered, `not_stored` and `not_asked` too: it says who did what in
+the audit records (`wizard_api/audit.py`). An audit record is kept for a session whose
+user answered the question from notice version 3 on, with either answer; a session
+that answered an earlier notice, or that nobody has asked (`not_asked`), is named in
+none, since its user was told that nothing with its id is kept unless allowed. Only
+the operator's `session.import` is recorded regardless. A record says who did what in
 which session (the session id, the requester's owner id, the step, the gate and its
 status, the outcome and a refusal's code) and never has message text, a file name or
 anything read from a file. The collector turns its session id and owner id into keyed

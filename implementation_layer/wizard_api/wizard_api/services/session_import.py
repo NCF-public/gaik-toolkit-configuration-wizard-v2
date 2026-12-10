@@ -329,8 +329,9 @@ def import_archive(
     statuses = {**default_gate_statuses(), **session.gate_statuses}
     audit.write(
         audit.SESSION_IMPORT,
-        session.id,
+        session,
         audit.Caller("operator"),
+        whatever_was_answered=True,
         **{
             "gaik.step": session.step,
             "gaik.gate.statuses": [f"{key}={statuses[key]}" for key in GATE_KEYS],
