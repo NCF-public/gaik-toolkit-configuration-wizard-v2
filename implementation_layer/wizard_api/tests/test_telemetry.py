@@ -1368,7 +1368,7 @@ def test_a_request_that_makes_a_blueprint_version_names_the_new_one(client, db_s
 
     with telemetry.tracer.start_as_current_span("PATCH /sessions/{session_id}/blueprint"):
         telemetry.name_blueprint_version(session.active_version)
-        blueprint_service.add_version(db_session, session, note="saved")
+        blueprint_service.add_version(db_session, session, note="saved", author="user")
         db_session.commit()
 
     (request,) = spans("PATCH /sessions/{session_id}/blueprint")
@@ -1416,7 +1416,7 @@ def test_a_blueprint_version_rolled_back_is_not_named(client, db_session, spans)
 
     with telemetry.tracer.start_as_current_span("PATCH /sessions/{session_id}/blueprint"):
         telemetry.name_blueprint_version(session.active_version)
-        blueprint_service.add_version(db_session, session, note="saved")
+        blueprint_service.add_version(db_session, session, note="saved", author="user")
         db_session.rollback()
         db_session.commit()  # a later commit does not bring the version back
 
@@ -1439,7 +1439,7 @@ def test_a_saved_version_stays_saved_when_naming_it_fails(
         raise RuntimeError("telemetry broke")
 
     with telemetry.tracer.start_as_current_span("PATCH /sessions/{session_id}/blueprint"):
-        blueprint_service.add_version(db_session, session, note="saved")
+        blueprint_service.add_version(db_session, session, note="saved", author="user")
         monkeypatch.setattr(telemetry, "name_blueprint_version", broken)
         db_session.commit()
 

@@ -59,8 +59,10 @@ spec:
                 - name: WIZARD_SESSION_RETENTION_DAYS
                   value: "RETENTION_DAYS_PLACEHOLDER"
               resources:
+                # Rahti admits a container only when its cpu limit is at most 8
+                # times its request.
                 requests:
-                  cpu: 50m
+                  cpu: 100m
                   memory: 128Mi
                 limits:
                   cpu: 500m

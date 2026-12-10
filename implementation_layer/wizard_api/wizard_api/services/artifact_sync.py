@@ -710,7 +710,14 @@ def sync_blueprint_from_draft(
     )
     metadata = dict(session.session_metadata or {})
     if added:
-        blueprint_service.add_version(db, session, note=note, content=content, draft=draft)
+        blueprint_service.add_version(
+            db,
+            session,
+            note=note,
+            content=content,
+            draft=draft,
+            author=blueprint_service.AUTHOR_AGENT,
+        )
         # A new draft from the agent: an undo goes back from it, not from
         # where an earlier undo had walked to.
         metadata = blueprint_service.without_undo_cursor(metadata)

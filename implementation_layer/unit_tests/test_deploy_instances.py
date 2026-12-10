@@ -646,3 +646,18 @@ def test_a_second_new_data_key_is_refused(tmp_path: Path) -> None:
 
     assert result.returncode != 0 and "use rotate" in result.stdout
     assert "create" not in log.read_text()
+
+
+def _millicores(cpu: str) -> int:
+    return int(cpu[:-1]) if cpu.endswith("m") else int(float(cpu) * 1000)
+
+
+def test_the_retention_job_asks_for_cpu_the_cluster_admits() -> None:
+    """Rahti's limit range refuses a container whose cpu limit is over 8 times its request."""
+    job = yaml.safe_load(render("cronjob-session-retention.yaml", SECOND))
+    resources = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"]
+    request = _millicores(resources["requests"]["cpu"])
+    limit = _millicores(resources["limits"]["cpu"])
+
+    assert request >= 50
+    assert limit <= 8 * request

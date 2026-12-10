@@ -14,6 +14,7 @@ import pytest
 from helpers import requires_postgres
 from test_blueprint_operations_api import (
     RENAME,
+    _adopted,
     _create,
     _post,
     _read_bytes,
@@ -103,7 +104,7 @@ def test_undo_restores_the_previous_drafts_file_and_diagram(client, db_session, 
     # The next chat turn adopts nothing, and the agent hears of the undo.
     metadata = body["metadata"]
     assert metadata[artifact_sync.ADOPTED_DRAFT_KEY] == artifact_sync.content_digest(newest.content)
-    assert metadata["pending_user_edits"][-1].startswith("Undid the user's workspace edit")
+    assert metadata["pending_user_edits"][-1].startswith("Undid the user's change")
 
 
 @requires_postgres
@@ -181,7 +182,12 @@ def test_a_stored_draft_that_no_longer_validates_answers_409_cannot_undo(
     sid = created["id"]
     session = _session(db_session, sid)
     blueprint_service.add_version(
-        db_session, session, note="old", content=None, draft={"workflow": "not a workflow"}
+        db_session,
+        session,
+        note="old",
+        content=None,
+        draft={"workflow": "not a workflow"},
+        author="agent",
     )
     db_session.commit()
     _rename(client, sid, "Read the invoice")
@@ -244,10 +250,11 @@ def test_undo_of_another_users_session_is_not_found(client, db_session, not_busy
     _write_draft(created["output_dir"])
     _post(client, sid, created["active_version"], RENAME, headers=alice)
 
-    res = _undo_as(client, sid, 2, bob)
+    active = _active(client, sid)
+    res = _undo_as(client, sid, active, bob)
 
     assert res.status_code == 404
-    assert _undo_as(client, sid, 2, alice).status_code == 200
+    assert _undo_as(client, sid, active, alice).status_code == 200
 
 
 @requires_postgres
@@ -341,6 +348,7 @@ def test_undo_passes_over_a_version_that_shows_the_same(client, db_session, not_
         session,
         note="same again",
         content=None,
+        author="agent",
         draft=_on_disk(created["output_dir"]),
     )
     db_session.commit()
@@ -388,6 +396,7 @@ def test_an_edit_adds_no_extra_version_when_the_file_is_the_active_draft(
 ) -> None:
     created = _create(client)
     sid = created["id"]
+    _adopted(db_session, created)
     _rename(client, sid, "First name")
     count = len(_versions(db_session, sid))
 
@@ -456,7 +465,7 @@ def test_undo_names_the_users_edit_it_reverts(client, db_session, not_busy) -> N
 
     note = _last_edit_note(client, sid)
     assert note == (
-        f"Undid the user's workspace edit (version {edited['active_version']}): "
+        f"Undid the user's change (version {edited['active_version']}): "
         f"the blueprint is back to version {edited['active_version'] - 1}."
     )
     assert "package" not in note
@@ -502,7 +511,7 @@ def test_undo_that_keeps_the_agents_unsaved_file_names_that_version(
     assert _undo(client, sid, active).status_code == 200
 
     note = _last_edit_note(client, sid)
-    assert note.startswith(f"Undid the user's workspace edit (version {active})")
+    assert note.startswith(f"Undid the user's change (version {active})")
     assert f"kept as version {active + 1}" in note
 
 
@@ -514,13 +523,17 @@ def test_undo_of_a_version_nobody_is_known_to_have_written_claims_no_writer(
     sid = created["id"]
     _rename(client, sid, "First name")
     session = _session(db_session, sid)
-    blueprint_service.add_version(
+    version = blueprint_service.add_version(
         db_session,
         session,
         note="Vaihe 5",
         content=None,
         draft={**_on_disk(created["output_dir"]), "marker": "x"},
+        author="user",
     )
+    # A version stored before authors were (migration 007) names none.
+    version.author = None
+    version.author_id = None
     db_session.commit()
     active = _active(client, sid)
 

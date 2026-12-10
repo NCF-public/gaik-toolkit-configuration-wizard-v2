@@ -154,6 +154,7 @@ def patch_blueprint(
     session_id: uuid.UUID,
     payload: BlueprintPatch,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Save the reduced blueprint the Blueprint form or the flow view edited.
 
@@ -207,6 +208,7 @@ def patch_blueprint(
                 base_version=payload.base_version,
                 operations_for=operations_for,
                 note=payload.note,
+                writer=writer,
             )
         return session_service.session_detail(db, session)
     blueprint_service.add_version(
@@ -214,6 +216,8 @@ def patch_blueprint(
         session,
         note=payload.note,
         content=payload.content,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
@@ -376,6 +380,7 @@ def sync_session_bpmn(
     payload: BpmnSyncRequest,
     data_objects: int = _DATA_OBJECTS_QUERY,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Save the diagram edited on the canvas.
 
@@ -402,7 +407,7 @@ def sync_session_bpmn(
         if _canvas_task_count(payload.xml) > edits.MAX_EDIT_STEPS:
             raise edits.too_many_steps()
         return _sync_bpmn_into_draft(
-            db, session, payload.xml, bool(data_objects), payload.base_version
+            db, session, payload.xml, bool(data_objects), payload.base_version, writer
         )
     detail = session_service.session_detail(db, session)
     current = detail.blueprint.model_dump()
@@ -420,6 +425,8 @@ def sync_session_bpmn(
         session,
         note="BPMN canvas sync",
         content=synced,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
@@ -488,7 +495,12 @@ def _canvas_task_count(xml: str) -> int:
 
 
 def _sync_bpmn_into_draft(
-    db: Session, session, xml: str, include_data_objects: bool, base_version: int
+    db: Session,
+    session,
+    xml: str,
+    include_data_objects: bool,
+    base_version: int,
+    writer: str | None = None,
 ) -> SessionDetailResponse:
     from wizard_api.services import bpmn_service
 
@@ -532,6 +544,7 @@ def _sync_bpmn_into_draft(
         base_version=base_version,
         operations_for=operations_for,
         note="BPMN canvas sync",
+        writer=writer,
     )
     return session_service.session_detail(db, session)
 
@@ -570,6 +583,20 @@ def _canvas_step_changes(
         {**after, "steps": steps(after, new=True)},
         unsupported,
     )
+
+
+def _run_monitoring(session: Any) -> dict[str, Any]:
+    """Whether a test run of this session sends gaik's spans, and its blueprint version.
+
+    Only for a session whose user allowed storing its data, as for the session's
+    own traces. gaik's spans hold names, models, tokens and cost and no text; a
+    run's code can send spans of its own, and what keeps text out of the stack
+    then is the stack's way in, not the relay beside the run (``_send_spans``).
+    """
+    return {
+        "monitored": session.aiops_recording == RECORDING_STORED,
+        "blueprint_version": str(session.active_version),
+    }
 
 
 def _busy(exc: Exception) -> HTTPException:
@@ -2429,6 +2456,8 @@ def _latest_run_note(session) -> tuple[str | None, str | None]:
         status = runner.status(run_id, session_id=str(session.id))
         if not status.finished:
             return run_context.running_line(run_id), None
+        # A run whose stream nobody followed to its end is read here first.
+        _note_relay(runner, run_id)
         log = runner.read_log(run_id)
         spec = _run_output_spec(session.id)
         return run_context.collect(session.output_dir, run_id, status, log, spec), run_id
@@ -2642,6 +2671,7 @@ def create_blueprint_version(
     session_id: uuid.UUID,
     payload: VersionCreate,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -2651,6 +2681,8 @@ def create_blueprint_version(
         session,
         note=payload.note or f"Vaihe {session.step}",
         content=payload.content,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
@@ -2728,6 +2760,20 @@ def _save_check_for_agent(runner: Any, output_dir: str, run_id: str, status: Any
         logger.warning("preflight %s could not be saved for the agent", run_id, exc_info=True)
         return False
     return True
+
+
+def _note_relay(runner: Any, run_id: str) -> None:
+    """Copy what a monitored run's relay said into the api's log, before the pod goes.
+
+    The relay's lines are fixed words with a status code or an exception's name
+    (``sandbox_runner.relay_notes``); they are the only record of spans that
+    were not delivered. Once for a run, wherever it is read first
+    (``SandboxRunner.log_relay_notes``).
+    """
+    try:
+        runner.log_relay_notes(run_id)
+    except Exception:  # noqa: BLE001 - monitoring never changes what the run's stream says
+        return
 
 
 def _remove_run_quietly(runner: Any, run_id: str) -> None:
@@ -2835,7 +2881,9 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
     try:
         runner = sandbox_runner.SandboxRunner()
-        run_id = runner.create_run(str(session_id), user_id=session.user_id)
+        run_id = runner.create_run(
+            str(session_id), user_id=session.user_id, **_run_monitoring(session)
+        )
     except sandbox_runner.RunLimitError as exc:
         raise _busy(exc) from exc
     except sandbox_runner.SandboxNotConfiguredError as exc:
@@ -3205,6 +3253,8 @@ async def stream_poc_run(
                 saved = await asyncio.to_thread(
                     _save_check_for_agent, runner, session.output_dir, run_id, status
                 )
+            if status.finished and kind != sandbox_runner.CHECK_KIND:
+                await asyncio.to_thread(_note_relay, runner, run_id)
             if saved:
                 # The session now holds the result; the Job's log, which every
                 # user of the project can read, has nothing left to give.

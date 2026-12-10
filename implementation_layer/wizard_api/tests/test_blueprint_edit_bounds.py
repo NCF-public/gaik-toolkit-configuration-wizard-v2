@@ -185,7 +185,9 @@ def test_the_version_is_checked_again_under_the_lock(
     real = edits._apply
 
     def newer_first(db, session, base_version, change):
-        blueprint_service.add_version(db, session, note="Agent update", content=None)
+        blueprint_service.add_version(
+            db, session, note="Agent update", content=None, author="agent"
+        )
         db.commit()
         return real(db, session, base_version, change)
 
