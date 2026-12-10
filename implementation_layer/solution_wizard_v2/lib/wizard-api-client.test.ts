@@ -232,20 +232,13 @@ describe("openAgentChatStream", () => {
     expect(JSON.parse(init.body as string)).toEqual({ message: "hello", locale: "en" });
   });
 
-  it("sends the user's own Anthropic key in its header, and only when there is one", async () => {
+  it("follows no redirect with a message", async () => {
     vi.stubEnv("WIZARD_API_URL", "http://api.test");
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await openAgentChatStream("s1", "hello", "en", "sk-ant-api03-own-key-for-the-test-000");
-    await openAgentChatStream("s1", "hello", "en", null);
+    await openAgentChatStream("s1", "hello", "en");
 
-    const headersOf = (call: number) =>
-      (fetchMock.mock.calls[call][1] as RequestInit & { headers: Record<string, string> }).headers;
-    expect(headersOf(0)["X-Wizard-Anthropic-Key"]).toBe("sk-ant-api03-own-key-for-the-test-000");
-    expect(headersOf(1)).not.toHaveProperty("X-Wizard-Anthropic-Key");
-    // The key travels in the header alone, never in the body, and follows no redirect.
-    expect(fetchMock.mock.calls[0][1]?.body).not.toContain("sk-ant-");
     expect(fetchMock.mock.calls[0][1]?.redirect).toBe("error");
   });
 

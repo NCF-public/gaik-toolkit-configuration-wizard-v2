@@ -201,6 +201,10 @@ const ICONS = {
   minimize2: (
     <><path d="m14 10 7-7" /><path d="M20 10h-6V4" /><path d="m3 21 7-7" /><path d="M4 14h6v6" /></>
   ),
+  // Lucide's sliders-horizontal: the settings.
+  settings: (
+    <path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" />
+  ),
   search: (
     <><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></>
   ),

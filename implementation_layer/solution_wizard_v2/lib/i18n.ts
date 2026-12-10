@@ -2224,11 +2224,11 @@ const fi: Dict = {
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
     usageSession:
-      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai tässä omalla Anthropic API -avaimella (tilivalikko).",
+      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai pyydä ylläpitäjältä suurempi katto.",
     usageUser:
-      "Tunnuksesi käyttöraja on täynnä. Jatka omalla Anthropic API -avaimella (tilivalikko) tai pyydä uusi tunnus ylläpitäjältä.",
+      "Tunnuksesi käyttöraja on täynnä. Pyydä ylläpitäjältä suurempi katto.",
     usageDeployment:
-      "Wizardin tämän kuun käyttöraja on täynnä. Jatka omalla Anthropic API -avaimella (tilivalikko) tai ota yhteys ylläpitäjään.",
+      "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
     ownKeyRefused:
       "Anthropic ei hyväksynyt API-avaintasi: se voi olla poistettu, saldo loppu tai mallin käyttö estetty. Vaihda tai poista avain tilivalikosta.",
   },
@@ -2236,7 +2236,7 @@ const fi: Dict = {
     menu: "Oma API-avain",
     inUse: "Oma Anthropic API -avain käytössä",
     title: "Oma Anthropic API -avain",
-    body: "Agentti käyttää avaintasi, ja Anthropic laskuttaa viestit tililtäsi. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
+    body: "Agentti käyttää avaintasi, ja Anthropic laskuttaa viestit tililtäsi. Palvelu säilyttää avaimen salattuna, kunnes poistat sen, eikä näytä sitä uudelleen.",
     current: "Käytössä avain, joka päättyy {tail}",
     label: "API-avain",
     replaceLabel: "Uusi avain",
@@ -3354,11 +3354,11 @@ const en: Dict = {
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
     usageSession:
-      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or here with your own Anthropic API key (account menu).",
+      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or ask the administrator for a higher cap.",
     usageUser:
-      "Your account has reached its usage limit. Continue with your own Anthropic API key (account menu) or ask the administrator for a new account.",
+      "Your account has reached its usage limit. Ask the administrator for a higher cap.",
     usageDeployment:
-      "The wizard has reached its usage limit for this month. Continue with your own Anthropic API key (account menu) or contact the administrator.",
+      "The wizard has reached its usage limit for this month. Contact the administrator.",
     ownKeyRefused:
       "Anthropic did not accept your API key: it may be revoked, out of credit or without access to the model. Change or remove it in the account menu.",
   },
@@ -3366,7 +3366,7 @@ const en: Dict = {
     menu: "Own API key",
     inUse: "Your own Anthropic API key is in use",
     title: "Your own Anthropic API key",
-    body: "The agent uses your key, and Anthropic bills the messages to your account. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
+    body: "The agent uses your key, and Anthropic bills the messages to your account. The service keeps the key encrypted until you remove it, and never shows it again.",
     current: "In use: the key ending in {tail}",
     label: "API key",
     replaceLabel: "New key",

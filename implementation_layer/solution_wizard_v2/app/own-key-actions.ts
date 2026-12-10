@@ -1,19 +1,15 @@
 "use server";
 
-import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { getCurrentUser } from "@/lib/current-user";
 import { audit } from "@/lib/audit";
 import { getIncomingTraceId } from "@/lib/request-context";
 import { accountKey } from "@/lib/login-throttle";
 import { checkOwnKey, ownKeyRefusals } from "@/lib/own-key-check";
-import {
-  OWN_KEY_COOKIE,
-  OWN_KEY_FORMAT,
-  OWN_KEY_MAX_AGE_S,
-  ownKeyAvailable,
-  sealOwnKey,
-} from "@/lib/own-key";
+import { logger } from "@/lib/logger";
+import { OWN_KEY_FORMAT } from "@/lib/own-key";
+import { getProfile } from "@/lib/profile";
+import { apiRemoveOwnKey, apiSaveOwnKey } from "@/lib/wizard-api-client";
 
 export type OwnKeyState = {
   error: "format" | "refused" | "unreachable" | "throttled" | "unavailable" | "signedOut" | null;
@@ -22,13 +18,14 @@ export type OwnKeyState = {
 };
 
 /**
- * Keeps the user's own Anthropic API key in this browser, once Anthropic has
- * accepted it. The key is never logged, echoed back or stored on the server.
+ * Keeps the user's own Anthropic API key, once Anthropic has accepted it:
+ * wizard_api stores it encrypted. The key is never logged or echoed back.
  */
 export async function saveOwnKey(_previous: OwnKeyState, formData: FormData): Promise<OwnKeyState> {
   const user = await getCurrentUser();
   if (!user) return { error: "signedOut" };
-  if (!ownKeyAvailable()) return { error: "unavailable" };
+  const own = (await getProfile())?.own_key;
+  if (!own?.allowed || !own.can_be_stored) return { error: "unavailable" };
 
   const key = String(formData.get("key") ?? "").trim();
   if (!OWN_KEY_FORMAT.test(key)) return { error: "format" };
@@ -42,37 +39,41 @@ export async function saveOwnKey(_previous: OwnKeyState, formData: FormData): Pr
   }
 
   const verdict = await checkOwnKey(key);
-  if (verdict === "refused") refusals.recordFailure(account);
-  audit("ownkey.save", {
-    actor: user.email,
-    outcome: verdict === "ok" ? "success" : verdict === "refused" ? "denied" : "error",
-    traceId,
-  });
-  if (verdict !== "ok") return { error: verdict };
+  if (verdict !== "ok") {
+    if (verdict === "refused") refusals.recordFailure(account);
+    audit("ownkey.save", {
+      actor: user.email,
+      outcome: verdict === "refused" ? "denied" : "error",
+      traceId,
+    });
+    return { error: verdict };
+  }
 
-  (await cookies()).set(OWN_KEY_COOKIE, sealOwnKey(key, user.email), {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    maxAge: OWN_KEY_MAX_AGE_S,
-    path: "/",
-  });
+  try {
+    await apiSaveOwnKey(key);
+  } catch (err) {
+    logger.error({ traceId, err }, "ownkey.save failed");
+    audit("ownkey.save", { actor: user.email, outcome: "error", traceId });
+    return { error: "unavailable" };
+  }
+  audit("ownkey.save", { actor: user.email, outcome: "success", traceId });
   // The account menu shows which key is in use on every page.
   revalidatePath("/", "layout");
   return { error: null, saved: true };
 }
 
-/** Forgets the key: the next message runs on the service's own model account. */
+/** Forgets the key: the next message runs on the organisation's model account. */
 export async function removeOwnKey(): Promise<OwnKeyState> {
   const user = await getCurrentUser();
-  (await cookies()).delete(OWN_KEY_COOKIE);
-  if (user) {
-    audit("ownkey.remove", {
-      actor: user.email,
-      outcome: "success",
-      traceId: await getIncomingTraceId(),
-    });
+  if (!user) return { error: "signedOut" };
+  const traceId = await getIncomingTraceId();
+  try {
+    await apiRemoveOwnKey();
+  } catch (err) {
+    logger.error({ traceId, err }, "ownkey.remove failed");
+    return { error: "unavailable" };
   }
+  audit("ownkey.remove", { actor: user.email, outcome: "success", traceId });
   revalidatePath("/", "layout");
   return { error: null, saved: true };
 }

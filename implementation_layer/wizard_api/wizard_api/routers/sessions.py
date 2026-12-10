@@ -2397,7 +2397,10 @@ def _runs_on(db: Session, session: Any) -> tuple[str | None, agent_service.Agent
         # Not a quiet turn on the organisation's account: the user chose theirs.
         log_cause("own_key_unreadable", exc)
         raise api_error(
-            409, "own_key_unreadable", "Your own API key cannot be opened. Save it again."
+            # Not 409, which the chat reads as "still responding".
+            424,
+            "own_key_unreadable",
+            "Your own API key cannot be opened. Save it again.",
         ) from exc
     model, effort = user_tiers.session_choice(db, session)
     try:

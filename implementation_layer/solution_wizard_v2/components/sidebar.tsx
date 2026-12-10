@@ -29,6 +29,8 @@ export type SidebarLabels = {
   help: string;
   demos: string;
   ownKey: OwnKeyLabels;
+  settings: string;
+  approvals: string;
   sessions: SessionListLabels;
 };
 
@@ -49,6 +51,9 @@ export function Sidebar({
   loadFailed,
   demoUrl,
   ownKeyTail,
+  ownKeyAllowed,
+  tier,
+  approvals,
   localeSwitcher,
   signOut,
 }: {
@@ -63,6 +68,12 @@ export function Sidebar({
   demoUrl: string | null;
   /** The last characters of the user's own Anthropic key in use; null when none is. */
   ownKeyTail: string | null;
+  /** The user's usage tier has a key of its own. */
+  ownKeyAllowed: boolean;
+  /** "Advanced · Admin"; null where wizard_api gives no tier. */
+  tier: string | null;
+  /** How many other users' sessions await this user's approval. */
+  approvals: number;
   localeSwitcher: ReactNode;
   signOut: ReactNode;
 }) {
@@ -191,6 +202,7 @@ export function Sidebar({
     demos: labels.demos,
     ownKey: labels.ownKey.menu,
     ownKeyInUse: labels.ownKey.inUse,
+    settings: labels.settings,
   };
   // --- The own Anthropic API key, asked from the account menu.
   // The dialog is drawn over the drawer too, which stays open behind it. Its
@@ -307,6 +319,17 @@ export function Sidebar({
               <Icon name="squarePen" size={16} />
               {labels.newSession}
             </Link>
+            {approvals > 0 && (
+              <Link
+                href="/approvals"
+                data-testid="approvals-link"
+                className="mt-2 flex min-h-9 items-center gap-2 rounded-md px-3 text-[13px] font-medium text-text transition-colors hover:bg-surface-muted pointer-coarse:min-h-11"
+              >
+                <Icon name="userCheck" size={16} className="text-text-muted" />
+                <span className="min-w-0 flex-1 truncate">{labels.approvals}</span>
+                <span className="text-xs tabular-nums text-text-muted">{approvals}</span>
+              </Link>
+            )}
           </div>
 
           <SidebarSessions
@@ -328,7 +351,8 @@ export function Sidebar({
               labels={accountLabels}
               demoUrl={demoUrl}
               ownKeyTail={ownKeyTail}
-              onOwnKey={() => setAskingKey(true)}
+              onOwnKey={ownKeyAllowed ? () => setAskingKey(true) : null}
+              tier={tier}
               localeSwitcher={localeSwitcher}
               signOut={signOut}
             />
@@ -374,7 +398,8 @@ export function Sidebar({
               labels={accountLabels}
               demoUrl={demoUrl}
               ownKeyTail={ownKeyTail}
-              onOwnKey={() => setAskingKey(true)}
+              onOwnKey={ownKeyAllowed ? () => setAskingKey(true) : null}
+              tier={tier}
               localeSwitcher={localeSwitcher}
               signOut={signOut}
             />

@@ -24,7 +24,13 @@ const sessions = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/sessions", () => sessions);
 
-import { approve, releaseWizard } from "./actions";
+const api = vi.hoisted(() => ({ apiApprove: vi.fn(), apiRequestApproval: vi.fn() }));
+vi.mock("@/lib/wizard-api-client", async (actual) => ({
+  ...(await actual<typeof import("@/lib/wizard-api-client")>()),
+  ...api,
+}));
+
+import { approve, releaseWizard, sendForApproval } from "./actions";
 import { WizardApiError } from "@/lib/wizard-api-client";
 
 type Standing = {
@@ -232,5 +238,48 @@ describe("releaseWizard", () => {
     access.requireOwnedSession.mockResolvedValue(null);
     expect(await releaseWizard("s1")).toBe("failed");
     expect(sessions.endAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe("sendForApproval", () => {
+  const asked = { approval: { request: { gate: "gate_1", at: "", fingerprint: "seen" } } };
+
+  it("moves the session onto the gate and sends it, approving nothing", async () => {
+    access.requireOwnedSession.mockResolvedValue({ session: at(3) });
+    sessions.advanceSession.mockResolvedValue(at(4));
+    api.apiRequestApproval.mockResolvedValue(asked);
+
+    expect(await sendForApproval({ error: null }, form(4))).toEqual({ error: null });
+
+    expect(api.apiRequestApproval).toHaveBeenCalledWith("s1", 1);
+    expect(api.apiApprove).not.toHaveBeenCalled();
+    expect(sessions.approveGate).not.toHaveBeenCalled();
+  });
+
+  it("an override approves what was just sent, with its reason", async () => {
+    access.requireOwnedSession.mockResolvedValue({ session: at(4) });
+    api.apiRequestApproval.mockResolvedValue(asked);
+    const data = form(4);
+    data.set("reason", " ok ");
+    expect(await sendForApproval({ error: null }, data)).toEqual({ error: "reason_required" });
+    expect(api.apiRequestApproval).not.toHaveBeenCalled();
+
+    data.set("reason", "Ei toista hyväksyjää");
+    expect(await sendForApproval({ error: null }, data)).toEqual({ error: null });
+    expect(api.apiApprove).toHaveBeenCalledWith({
+      session_id: "s1",
+      gate: 1,
+      fingerprint: "seen",
+      reason: "Ei toista hyväksyjää",
+    });
+  });
+
+  it("says that the wizard is replying, and that the gate has moved on", async () => {
+    access.requireOwnedSession.mockResolvedValue({ session: at(4) });
+    api.apiRequestApproval.mockRejectedValue(busy());
+    expect(await sendForApproval({ error: null }, form(4))).toEqual({ error: "agent_busy" });
+
+    access.requireOwnedSession.mockResolvedValue({ session: at(11) });
+    expect(await sendForApproval({ error: null }, form(4))).toEqual({ error: "changed" });
   });
 });

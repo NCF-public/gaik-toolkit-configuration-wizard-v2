@@ -16,16 +16,19 @@ const INITIAL: OwnKeyState = { error: null };
  * Sets, changes or removes the user's own Anthropic API key. The sidebar renders
  * it when the account menu asks, and it opens as it mounts: a dialog inside the
  * menu would close with it. The key goes to the server once, to be checked with
- * Anthropic and kept in an HttpOnly cookie; the page never gets it back, only
+ * Anthropic and kept encrypted by wizard_api; the page never gets it back, only
  * its last four characters (`tail`).
  */
 export function OwnKeyDialog({
   tail,
+  canSave = true,
   labels,
   onClose,
 }: {
   /** The last characters of the key in use; null when none is. */
   tail: string | null;
+  /** False for a key left from before that the user's tier no longer uses: it can only be removed. */
+  canSave?: boolean;
   labels: OwnKeyLabels;
   onClose: () => void;
 }) {
@@ -83,6 +86,7 @@ export function OwnKeyDialog({
         </form>
       )}
 
+      {canSave && (
       <form action={save} className="mt-4 space-y-3">
         <div>
           <label htmlFor="own-key-input" className="field-label">
@@ -131,6 +135,19 @@ export function OwnKeyDialog({
           />
         </div>
       </form>
+      )}
+      {removed.error && (
+        <p role="alert" className="mt-3 text-sm text-danger-text">
+          {labels.errors[removed.error]}
+        </p>
+      )}
+      {!canSave && (
+        <div className="mt-4 flex justify-end">
+          <button type="button" onClick={() => dialog.current?.close()} className="btn-secondary">
+            {labels.cancel}
+          </button>
+        </div>
+      )}
     </dialog>
   );
 }

@@ -6,7 +6,7 @@
 // mock store answers, so the editor can be tried and tested.
 
 import { NextRequest } from "next/server";
-import { requireOwnedSession } from "@/lib/session-access";
+import { requireOwnedSession, requireReadableSession } from "@/lib/session-access";
 import { withLogging } from "@/lib/with-logging";
 import { audit } from "@/lib/audit";
 import { logger } from "@/lib/logger";
@@ -42,7 +42,7 @@ export const GET = withLogging(
   "poc.file.read",
   async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
     const { id } = await params;
-    const owned = await requireOwnedSession(id);
+    const owned = await requireReadableSession(id);
     if (!owned) return new Response("Session not found", { status: 404 });
     setContextUserId(owned.user.email);
 

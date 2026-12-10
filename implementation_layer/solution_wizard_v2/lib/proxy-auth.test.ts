@@ -82,6 +82,7 @@ describe("verifyAccessToken", () => {
     expect(await verifyAccessToken(token, CONFIG, { fetcher, nowMs: NOW_MS })).toEqual({
       email: "ada@example.test",
       groups: ["wizard-user"],
+      admin: false,
     });
   });
 

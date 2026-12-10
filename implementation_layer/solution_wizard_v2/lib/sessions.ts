@@ -17,6 +17,7 @@ import {
   apiPostMessages,
   apiReopenGate,
   WizardApiError,
+  type AgentChoice,
   type ApiSessionDetail,
   type SessionRecording,
   type ApiSessionSummary,
@@ -178,6 +179,7 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
       ? { userMessage: detail.pending_turn.user_message, startedAt: detail.pending_turn.started_at }
       : null,
     agentLive: typeof detail.agent_live === "boolean" ? detail.agent_live : null,
+    approval: detail.approval ?? null,
     recording: recordingState(detail.aiops_recording),
     gateReopened: gateReopenedIn(detail),
     // wizard_api's reading of the wizard's files (artifact_sync.step_reached).
@@ -279,6 +281,8 @@ export type CreateSessionOptions = {
    * reads it; the live API starts every session that way.
    */
   chatLed?: boolean;
+  /** What the session runs on; left out, the organisation's default. */
+  choice?: AgentChoice;
 };
 
 /** A new session owned by the signed-in user; `email` is their address. */
@@ -290,7 +294,9 @@ export async function createSession(
   if (!wizardApiEnabled()) {
     return options ? mock.createSession(email, title, options) : mock.createSession(email, title);
   }
-  const detail = await apiCreateSession(ownerId(email), title);
+  const detail = await (options?.choice
+    ? apiCreateSession(ownerId(email), title, options.choice)
+    : apiCreateSession(ownerId(email), title));
   return detailToWizardSession(detail);
 }
 

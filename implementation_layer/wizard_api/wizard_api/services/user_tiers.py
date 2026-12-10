@@ -115,6 +115,13 @@ def models_for(tier: str) -> list[str]:
     return [org_settings.default_model()]
 
 
+def default_model_for(tier: str) -> str:
+    """The organisation's default, or the first of the tier's list when it is not on it."""
+    default = org_settings.default_model()
+    models = models_for(tier)
+    return default if default in models else models[0]
+
+
 class ChoiceNotAllowedError(ValueError):
     """The tier does not allow the chosen model or reasoning level."""
 
@@ -126,7 +133,7 @@ def check_choice(tier: str, model: str | None, effort: str | None) -> None:
         return
     if tier != "advanced" or effort not in config.AGENT_EFFORTS:
         raise ChoiceNotAllowedError("Your usage tier does not include that reasoning level.")
-    if not org_settings.takes_effort(model or org_settings.default_model()):
+    if not org_settings.takes_effort(model or default_model_for(tier)):
         raise ChoiceNotAllowedError("That model has no reasoning level.")
 
 
@@ -137,7 +144,7 @@ def resolve_choice(tier: str, model: Any, effort: Any) -> tuple[str, str | None]
     session started on it goes on. The deployment's own reasoning level goes
     with its default model, as before tiers, and with models that take one.
     """
-    default = org_settings.default_model()
+    default = default_model_for(tier)
     chosen = model if isinstance(model, str) and model in models_for(tier) else default
     if tier == "advanced" and effort in config.AGENT_EFFORTS and org_settings.takes_effort(chosen):
         return chosen, effort

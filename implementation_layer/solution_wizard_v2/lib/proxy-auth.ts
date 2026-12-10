@@ -12,6 +12,8 @@
 // Web Crypto only, RS256 only (Keycloak's default): this runs in the proxy
 // (proxy.ts) as well as in Server Actions and route handlers.
 
+import { isAdminByClaims } from "@/lib/admin";
+
 export const ACCESS_TOKEN_HEADER = "x-forwarded-access-token";
 
 /** Clock difference between Keycloak and this pod that a token's times may have. */
@@ -133,7 +135,7 @@ function decodeJson(part: string): Record<string, unknown> | null {
   }
 }
 
-export type ProxyUser = { email: string; groups: string[] };
+export type ProxyUser = { email: string; groups: string[]; admin: boolean };
 
 /**
  * The user a forwarded access token stands for, or null when the token is
@@ -192,7 +194,7 @@ export async function verifyAccessToken(
     ? claims.groups.filter((g): g is string => typeof g === "string").map((g) => g.replace(/^\//, ""))
     : [];
   if (!groups.includes(config.group)) return null;
-  return { email, groups };
+  return { email, groups, admin: isAdminByClaims(claims) };
 }
 
 /**

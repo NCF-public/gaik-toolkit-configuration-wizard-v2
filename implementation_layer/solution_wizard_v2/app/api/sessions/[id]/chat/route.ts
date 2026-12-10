@@ -12,7 +12,6 @@ import {
   wizardAgentChatEnabled,
 } from "@/lib/wizard-api-client";
 import { withLogging } from "@/lib/with-logging";
-import { readOwnKey } from "@/lib/own-key";
 import { chatMessageTooLong } from "@/lib/chat-limits";
 import { STOPPED_NOTE, withStoppedNote } from "@/lib/chat-stopped";
 import { beginMockReply, endMockReply, mockReplyPace } from "@/lib/mock-sessions";
@@ -77,8 +76,7 @@ export const POST = withLogging("chat.post", async (
   if (wizardAgentChatEnabled()) {
     const json = { "Content-Type": "application/json" };
     try {
-      const ownKey = await readOwnKey(owned.user.email);
-      const upstream = await openAgentChatStream(id, userMessage, locale, ownKey);
+      const upstream = await openAgentChatStream(id, userMessage, locale);
       if (upstream.ok && upstream.body) {
         return new Response(upstream.body, { headers: SSE_HEADERS });
       }
@@ -110,6 +108,9 @@ export const POST = withLogging("chat.post", async (
           }),
           { status: 402, headers: json },
         );
+      }
+      if (upstream.status === 424) {
+        return new Response(JSON.stringify({ error: "own_key" }), { status: 424, headers: json });
       }
       if (upstream.status === 413 || upstream.status === 503) {
         // Too long, or no free agent slot: the chat says which, and the gate

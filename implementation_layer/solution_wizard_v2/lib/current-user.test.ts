@@ -45,7 +45,7 @@ describe("getCurrentUser — dev auth mode", () => {
     vi.stubEnv("NEXT_PUBLIC_DEV_AUTH", "true");
     cookiesMock.get.mockReturnValue(await signedCookie("dev@gaik.local"));
     const { getCurrentUser } = await importFresh();
-    expect(await getCurrentUser()).toEqual({ email: "dev@gaik.local" });
+    expect(await getCurrentUser()).toEqual({ email: "dev@gaik.local", admin: true });
   });
 
   it("returns null when no dev cookie is set", async () => {
@@ -87,7 +87,7 @@ describe("getCurrentUser — Supabase mode", () => {
       data: { user: { email: "real@gaik.local", email_confirmed_at: "2026-11-01T10:00:00Z" } },
     });
     const { getCurrentUser } = await importFresh();
-    expect(await getCurrentUser()).toEqual({ email: "real@gaik.local" });
+    expect(await getCurrentUser()).toEqual({ email: "real@gaik.local", admin: false });
   });
 
   it("returns null for a signed-in Supabase account that is not listed", async () => {
@@ -130,7 +130,7 @@ describe("getCurrentUser — Supabase sign-in on a dev-login image", () => {
     supabaseAuthMock.getUser.mockResolvedValue({ data: { user } });
     accessRow.value = { status: "approved", email: "ada@gaik.local" };
     const { getCurrentUser } = await importFresh();
-    expect(await getCurrentUser()).toEqual({ email: "ada@gaik.local" });
+    expect(await getCurrentUser()).toEqual({ email: "ada@gaik.local", admin: false });
   });
 
   it("lets a waiting account in within WIZARD_SUPABASE_PENDING_HOURS of its sign-up", async () => {
@@ -145,7 +145,7 @@ describe("getCurrentUser — Supabase sign-in on a dev-login image", () => {
       },
     });
     supabaseAuthMock.getUser.mockResolvedValue(signedUp(1));
-    expect(await (await importFresh()).getCurrentUser()).toEqual({ email: "ada@gaik.local" });
+    expect(await (await importFresh()).getCurrentUser()).toEqual({ email: "ada@gaik.local", admin: false });
     supabaseAuthMock.getUser.mockResolvedValue(signedUp(49));
     expect(await (await importFresh()).getCurrentUser()).toBeNull();
   });

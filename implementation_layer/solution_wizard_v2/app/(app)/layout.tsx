@@ -11,11 +11,12 @@ import type { SessionRow } from "@/components/sidebar-sessions";
 import { getCurrentUser } from "@/lib/current-user";
 import { gaikDemoUrl } from "@/lib/gaik-demo";
 import { getI18n } from "@/lib/i18n";
-import { ownKeyTail, readOwnKey } from "@/lib/own-key";
 import { logger } from "@/lib/logger";
+import { getProfile } from "@/lib/profile";
 import { sessionRows } from "@/lib/session-rows";
 import { SIDEBAR_COOKIE } from "@/lib/shell";
 import { listSessions } from "@/lib/sessions";
+import { TIER_STRINGS } from "@/lib/tier-strings";
 
 /**
  * The shell of every signed-in page: the sidebar with the user's sessions
@@ -37,8 +38,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     logger.error({ err }, "session.list failed");
   }
   const collapsed = (await cookies()).get(SIDEBAR_COOKIE)?.value === "collapsed";
-  // The page gets only the end of the user's own Anthropic key, never the key.
-  const ownKey = await readOwnKey(user.email);
+  // What the user's usage tier gives them; null without wizard_api.
+  const profile = await getProfile();
+  const s = TIER_STRINGS[locale];
+  const ownKeyAllowed = profile?.own_key.allowed === true;
   // Whose Blueprint form drafts this browser keeps (lib/unsent-blueprint): a pseudonym, not the address.
   const draftsOwner = actorId(user.email);
 
@@ -53,7 +56,16 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         defaultCollapsed={collapsed}
         loadFailed={loadFailed}
         demoUrl={gaikDemoUrl()}
-        ownKeyTail={ownKey ? ownKeyTail(ownKey) : null}
+        // Only the end of the user's own Anthropic key, never the key.
+        ownKeyTail={ownKeyAllowed ? profile.own_key.tail : null}
+        ownKeyAllowed={ownKeyAllowed}
+        tier={
+          profile &&
+          [s.tiers[profile.tier], profile.admin && s.admin, profile.approver && s.approver]
+            .filter(Boolean)
+            .join(" · ")
+        }
+        approvals={profile?.awaiting_approval ?? 0}
         localeSwitcher={<LocaleSwitcher locale={locale} variant="menu" label={t.languageLabel} />}
         signOut={
           <form action={signOut}>
@@ -74,6 +86,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           help: t.helpLink,
           demos: t.gaikDemosLink,
           ownKey: t.ownKey,
+          settings: s.settings,
+          approvals: s.approvals.title,
           sessions: {
             nav: t.sessionsNav,
             days: {

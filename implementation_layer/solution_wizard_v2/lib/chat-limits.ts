@@ -37,6 +37,8 @@ export function chatRefusalLabel(
   if (!labels) return undefined;
   if (status === 413) return labels.tooLong;
   if (status === 503) return labels.capacity;
+  // The user's own key can no longer be opened; they change or remove it.
+  if (status === 424) return labels.ownKeyRefused;
   if (status === 429) return error === "rate_limited" ? labels.rateLimited : labels.agentBusy;
   if (status === 402) {
     if (scope === "user") return labels.usageUser;

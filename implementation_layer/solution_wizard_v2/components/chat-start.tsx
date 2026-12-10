@@ -222,7 +222,9 @@ function ChoiceMenu<T extends string>({
                   <span className={`block text-sm font-medium ${on ? "text-brand-text" : "text-text"}`}>
                     {option.label}
                   </span>
-                  <span className="block text-xs leading-snug text-text-secondary">{option.hint}</span>
+                  {option.hint && (
+                    <span className="block text-xs leading-snug text-text-secondary">{option.hint}</span>
+                  )}
                 </span>
                 {on && <Icon name="check" size={16} className="mt-0.5 shrink-0 text-brand-text" />}
               </button>
@@ -356,6 +358,35 @@ export function ExampleChips({
  * the chosen example is the text the field holds, so editing it unpresses its
  * chip. `focus` puts the cursor back into the field after a press.
  */
+/** The model's and the reasoning level's menu: the value "" is the default. */
+export function AgentChoiceMenu({
+  name,
+  testId,
+  icon,
+  options,
+  chosen,
+  onChoose,
+}: {
+  name: string;
+  testId: string;
+  icon: IconName;
+  options: ReadonlyArray<{ value: string; label: string; hint: string }>;
+  chosen: string;
+  onChoose: (value: string) => void;
+}) {
+  const withIcon = useMemo(() => options.map((option) => ({ ...option, icon })), [options, icon]);
+  return (
+    <ChoiceMenu
+      name={name}
+      testId={testId}
+      options={withIcon}
+      chosen={chosen}
+      onChoose={onChoose}
+      compact="narrowest"
+    />
+  );
+}
+
 export function useStartChips(
   input: string,
   setInput: (value: string) => void,

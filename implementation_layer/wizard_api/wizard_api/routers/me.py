@@ -64,7 +64,7 @@ def _profile(db: Session, row: WizardUser, admin: bool) -> dict[str, Any]:
             {"id": m, "effort": tier == "advanced" and org_settings.takes_effort(m)}
             for m in user_tiers.models_for(tier)
         ],
-        "default_model": org_settings.default_model(),
+        "default_model": user_tiers.default_model_for(tier),
         "efforts": list(config.AGENT_EFFORTS),
         "preferences": {"model": model, "effort": effort},
         "own_key": {
