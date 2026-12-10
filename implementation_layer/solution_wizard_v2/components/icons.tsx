@@ -276,3 +276,25 @@ export function Icon({
     </svg>
   );
 }
+
+/**
+ * Anthropic's mark, where the user's own Anthropic API key is meant. From Simple
+ * Icons (https://simpleicons.org, CC0 1.0); a filled shape on the same 24 px
+ * grid as the icons above, in currentColor.
+ */
+export function AnthropicMark({ size = 16, className }: { size?: number; className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden
+      focusable="false"
+      className={`shrink-0 ${className ?? ""}`}
+    >
+      <path d="M17.304 3.541h-3.672l6.696 16.918H24Zm-10.608 0L0 20.459h3.744l1.37-3.553h7.005l1.369 3.553h3.744L10.536 3.541Zm-.371 10.223L8.616 7.82l2.291 5.945Z" />
+    </svg>
+  );
+}

@@ -47,7 +47,10 @@ export type AuditEvent =
   | "gate.reopen"
   | "poc.input.stored"
   | "case.input.stored"
-  | "session.import";
+  | "session.import"
+  // The user's own API key, saved or removed.
+  | "ownkey.save"
+  | "ownkey.remove";
 
 export type AuditFields = {
   /**

@@ -24,11 +24,13 @@ vi.mock("@/lib/wizard-api-client", () => ({
   wizardAgentChatEnabled: vi.fn(() => false),
   openAgentChatStream: vi.fn(),
 }));
+vi.mock("@/lib/own-key", () => ({ readOwnKey: vi.fn(async () => null) }));
 
 import { POST } from "@/app/api/sessions/[id]/chat/route";
 import { requireOwnedSession } from "@/lib/session-access";
 import { resolveChatReply } from "@/lib/chat-driver";
 import { postMessage } from "@/lib/sessions";
+import { readOwnKey } from "@/lib/own-key";
 import { resetMockSessions, setMockReplyPace, stopMockReply } from "@/lib/mock-sessions";
 import {
   openAgentChatStream,
@@ -118,7 +120,7 @@ describe("POST /sessions/[id]/chat", () => {
       const res = await post("Luokittele reklamaatiot.", { opening: true });
 
       expect(res.status).toBe(200);
-      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi");
+      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi", null);
     });
 
     it("does not hold back a later message of a conversation that has begun", async () => {
@@ -281,6 +283,36 @@ describe("POST /sessions/[id]/chat — reply language", () => {
 
     await post("hei");
 
-    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi");
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi", null);
+  });
+});
+
+describe("POST /sessions/[id]/chat — the user's own Anthropic key", () => {
+  it("passes on the key this browser keeps for the signed-in user", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(readOwnKey).mockResolvedValueOnce("sk-ant-api03-own-key-for-the-test-000");
+    vi.mocked(openAgentChatStream).mockResolvedValue(upstreamSse('{"done":true}'));
+
+    await post("hei");
+
+    // Opened for the session's owner, as requireOwnedSession found them.
+    expect(readOwnKey).toHaveBeenCalledWith("dev@gaik.local");
+    expect(openAgentChatStream).toHaveBeenCalledWith(
+      "s1",
+      "hei",
+      "fi",
+      "sk-ant-api03-own-key-for-the-test-000",
+    );
+  });
+
+  it("does not look for a key when the session is not the caller's", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(requireOwnedSession).mockResolvedValueOnce(null as never);
+
+    const res = await post("hei");
+
+    expect(res.status).toBe(404);
+    expect(readOwnKey).not.toHaveBeenCalled();
+    expect(openAgentChatStream).not.toHaveBeenCalled();
   });
 });

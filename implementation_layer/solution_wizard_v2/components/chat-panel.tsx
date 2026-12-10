@@ -1062,10 +1062,11 @@ export function ChatPanel({
           );
           continue;
         }
-        if (evt.error && evt.code === "agent_busy" && errorLabels) {
-          // The agent had to be restarted mid-turn and the user's own
-          // agents were all busy: the same message as a 429 agent_busy.
-          const note = `⚠︎ ${errorLabels.agentBusy}`;
+        if (evt.error && (evt.code === "agent_busy" || evt.code === "own_key_refused") && errorLabels) {
+          // The agent had to be restarted mid-turn and the user's own agents
+          // were all busy (the same message as a 429 agent_busy), or Anthropic
+          // refused the user's own API key: what to do about it, not a failure.
+          const note = `⚠︎ ${evt.code === "agent_busy" ? errorLabels.agentBusy : errorLabels.ownKeyRefused}`;
           setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: note } : m)));
           continue;
         }

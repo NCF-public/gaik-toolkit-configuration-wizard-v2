@@ -21,6 +21,7 @@ describe("chat refusal message", () => {
     usageSession: "session cap",
     usageUser: "user cap",
     usageDeployment: "deployment cap",
+    ownKeyRefused: "own key refused",
   };
 
   it("says the user's own agents are busy for a 429 agent_busy", () => {
