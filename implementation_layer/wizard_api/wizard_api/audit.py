@@ -112,6 +112,11 @@ def write(
     has already happened, and the caller must not see it fail for this."""
     try:
         attributes: dict[str, Any] = {
+            # The collection sink files a record as audit, with the audit table's
+            # retention and its append-only guard, only when it carries this
+            # class and a name (gaik-aiops/shared/collection/sink).
+            "gaik.event.class": "audit",
+            "event.name": event,
             "gaik.audit.event": event,
             "gaik.audit.outcome": outcome,
             "gaik.audit.caller": caller.kind,

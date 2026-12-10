@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 import uuid
 from types import SimpleNamespace
 
@@ -337,6 +338,63 @@ def test_audit_records_reach_the_collector_at_the_default_level(monkeypatch) -> 
         attributes = dict(exported[0].log_record.attributes)
         assert attributes["gaik.session.id"] == str(session_id)
         assert attributes["enduser.id"] == OWNER
+
+
+def _sink():
+    """The collection sink's own parser, from this repository."""
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    path = root / "gaik-aiops/shared/collection/sink/collection_sink/otlp.py"
+    spec = importlib.util.spec_from_file_location("collection_sink_otlp", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_collection_sink_files_the_record_as_audit(monkeypatch) -> None:
+    """What the API exports is what the sink reads as an audit event, not as a plain log line."""
+    from opentelemetry.sdk.resources import Resource
+
+    with _a_process_of_its_own(monkeypatch) as memory:
+        telemetry._setup_logs(Resource.create({}))
+        caller = audit.from_request(OWNER)
+        audit.write(audit.GATE_APPROVE, uuid.uuid4(), caller, **{"gaik.gate": "gate_2"})
+        telemetry._log_provider.force_flush()
+        [exported] = memory.get_finished_logs()
+        attributes = dict(exported.log_record.attributes)
+
+    sink = _sink()
+    payload = {
+        "resourceLogs": [
+            {
+                "resource": {
+                    "attributes": [{"key": "service.name", "value": {"stringValue": "wizard-api"}}]
+                },
+                "scopeLogs": [
+                    {
+                        "logRecords": [
+                            {
+                                "attributes": [
+                                    {"key": key, "value": {"stringValue": str(value)}}
+                                    for key, value in attributes.items()
+                                ]
+                            }
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    batch = sink.parse_logs(payload, sink.Retention(audit_days=365, log_days=30))
+
+    assert batch.logs == [] and batch.rejected == 0
+    [row] = batch.audit
+    assert row.event_name == "gate.approve" and row.outcome == "success"
+    assert row.attributes["gaik.gate"] == "gate_2"
+    assert (row.retention_until - row.event_time).days == 365
 
 
 @pytest.mark.parametrize("answer", ["not_stored", "not_asked"])
