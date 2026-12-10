@@ -66,6 +66,17 @@ GATE_REOPEN = "gate.reopen"
 POC_INPUT_STORED = "poc.input.stored"
 CASE_INPUT_STORED = "case.input.stored"
 SESSION_IMPORT = "session.import"
+#: The maker sent a gate to the organisation's approvers.
+GATE_REQUEST = "gate.request"
+#: An approver opened the session that awaits their approval.
+APPROVAL_READ = "approval.read"
+#: Written without a session (``write_org``): what an admin or a user changed.
+GATE_OVERRIDE = "gate.override"
+SETTINGS_CHANGE = "settings.change"
+USER_INVITE = "user.invite"
+USER_CHANGE = "user.change"
+USER_REMOVE = "user.remove"
+OWN_KEY_CHANGE = "ownkey.change"
 
 
 @dataclass(frozen=True)
@@ -150,6 +161,30 @@ def write(
         extra = {key: value for key, value in attributes.items() if value is not None}
         logger.info("audit.%s", event, extra=extra)
     except Exception:  # noqa: BLE001 - see the docstring
+        logger.warning("an audit record for %s could not be written", event, exc_info=True)
+
+
+def write_org(event: str, actor: str | None, *, outcome: str = "success", **fields: Any) -> None:
+    """Write one audit record of a change to the organisation's settings or users.
+
+    It is about what ``actor`` did as an admin, or to their own settings, and
+    names no session. Keys are said to have been set or removed, never shown.
+    Free text in it is only the reason an admin writes for an override, of which
+    the form says that it goes to the audit log."""
+    try:
+        attributes = {
+            "gaik.event.class": "audit",
+            "event.name": event,
+            "gaik.audit.event": event,
+            "gaik.audit.outcome": outcome,
+            "gaik.audit.caller": "user",
+            "gaik.trace_id": current_trace_id(),
+            "enduser.id": owner_or_none(actor),
+            **fields,
+        }
+        extra = {key: value for key, value in attributes.items() if value is not None}
+        logger.info("audit.%s", event, extra=extra)
+    except Exception:  # noqa: BLE001 - as in write
         logger.warning("an audit record for %s could not be written", event, exc_info=True)
 
 

@@ -1,12 +1,12 @@
-"""A chat message on the user's own Anthropic API key (X-Wizard-Anthropic-Key).
+"""An Advanced user's own Anthropic API key, kept in the database (PUT /me/key).
 
-The web app sends the key of a user who added one with each of their messages.
-The agent then calls Anthropic with it, on ANTHROPIC_MODEL, and nothing of the
-deployment's own routing (Foundry), endpoint or credentials is left for it to
-use, also in the agent container, whose own variables the bridge overrides. The
-usage caps neither refuse nor count such a turn. An idle live agent on another
-key is replaced by one on the message's key, one in use is not used, and a key
-Anthropic refuses is said so in the chat instead of a reference to the log.
+The sessions of a user who saved one run on it: the agent calls Anthropic with
+it, and nothing of the deployment's own routing (Foundry), endpoint or
+credentials is left for it to use, also in the agent container, whose own
+variables the bridge overrides. The usage caps neither refuse nor count such a
+turn. An idle live agent on another key is replaced by one on the message's key,
+one in use is not used, and a key Anthropic refuses is said so in the chat
+instead of a reference to the log.
 """
 
 import asyncio
@@ -19,12 +19,12 @@ import uuid
 import pytest
 from helpers import requires_postgres
 from sqlalchemy.orm import sessionmaker
-from wizard_api import agent_bridge
+from wizard_api import agent_bridge, config, data_crypto
 from wizard_api.db import get_db
 from wizard_api.main import app
 from wizard_api.models import WizardSession
-from wizard_api.own_key import OWN_KEY_HEADER, key_digest
-from wizard_api.services import agent_service, usage_caps
+from wizard_api.own_key import key_digest
+from wizard_api.services import agent_service, usage_caps, user_tiers
 from wizard_api.services.agent_service import sse
 from wizard_api.services.agent_tool_guard import ToolGuard
 
@@ -216,6 +216,7 @@ def agents(monkeypatch):
         user_id,
         budget_usd=None,
         own_key=None,
+        choice=None,
     ):
         started.append(own_key)
         sessions[session_id] = _live(own_key)
@@ -434,7 +435,10 @@ def turn_client(client, db_engine, monkeypatch):
     monkeypatch.setenv("WIZARD_SESSION_MAX_COST_USD", "5")
     monkeypatch.setenv("WIZARD_USER_MAX_COST_USD", "10")
     monkeypatch.setenv("WIZARD_DEPLOYMENT_MAX_COST_USD", "100")
-    return client
+    monkeypatch.setenv("WIZARD_DATA_KEYS", f"k1:{data_crypto.new_key()}")
+    config.forget_consumed_secret("WIZARD_DATA_KEYS")
+    yield client
+    config.forget_consumed_secret("WIZARD_DATA_KEYS")
 
 
 def _wait_for(condition, seconds: float = 5.0) -> None:
@@ -444,23 +448,10 @@ def _wait_for(condition, seconds: float = 5.0) -> None:
         time.sleep(0.02)
 
 
-@requires_postgres
-def test_a_message_with_a_malformed_key_is_refused_before_an_agent_is_woken(
-    turn_client, monkeypatch
-) -> None:
-    async def no_agent(*args, **kwargs):
-        raise AssertionError("no agent may be started")
-
-    monkeypatch.setattr(agent_service, "get_or_create_session", no_agent)
-    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
-
-    res = turn_client.post(
-        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: "not-a-key"}
-    )
-
-    assert res.status_code == 400
-    assert res.json()["detail"]["error"] == "own_key_invalid"
-    assert "not-a-key" not in res.text
+def _save_key(db_engine, owner: str = "ann", key: str = KEY) -> None:
+    with sessionmaker(bind=db_engine)() as db:
+        user_tiers.ensure_row(db, owner).tier = "advanced"
+        user_tiers.save_own_key(db, owner, key)
 
 
 @requires_postgres
@@ -499,13 +490,12 @@ def test_on_an_own_key_a_reached_cap_neither_refuses_nor_counts_the_turn(
     finally:
         db.close()
 
-    # The session's cap is full: on the deployment's key the message is refused.
+    # The session's cap (Normal's) is full: on the deployment's key the message is refused.
     refused = turn_client.post(f"/sessions/{sid}/chat", json={"message": "Hei"})
     assert refused.status_code == 402
 
-    res = turn_client.post(
-        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
-    )
+    _save_key(db_engine)
+    res = turn_client.post(f"/sessions/{sid}/chat", json={"message": "Hei"})
     assert res.status_code == 200
     _wait_for(lambda: not agent_service.is_busy(sid))
 
@@ -518,7 +508,7 @@ def test_on_an_own_key_a_reached_cap_neither_refuses_nor_counts_the_turn(
 
 @requires_postgres
 def test_a_message_that_meets_an_agent_in_use_on_another_key_is_refused_as_busy(
-    turn_client, monkeypatch
+    turn_client, db_engine, monkeypatch
 ) -> None:
     async def other_key(*args, **kwargs):
         raise agent_service.AgentKeyBusyError("The wizard is still responding.")
@@ -526,9 +516,8 @@ def test_a_message_that_meets_an_agent_in_use_on_another_key_is_refused_as_busy(
     monkeypatch.setattr(agent_service, "get_or_create_session", other_key)
     sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
 
-    res = turn_client.post(
-        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
-    )
+    _save_key(db_engine)
+    res = turn_client.post(f"/sessions/{sid}/chat", json={"message": "Hei"})
 
     assert res.status_code == 409
     assert not agent_service.is_busy(sid)
@@ -536,7 +525,7 @@ def test_a_message_that_meets_an_agent_in_use_on_another_key_is_refused_as_busy(
 
 @requires_postgres
 def test_a_refused_turn_does_not_replace_the_remembered_conversation(
-    turn_client, monkeypatch
+    turn_client, db_engine, monkeypatch
 ) -> None:
     agent = {"lock": asyncio.Lock(), "sdk_session_id": "refused-setup"}
 
@@ -550,9 +539,8 @@ def test_a_refused_turn_does_not_replace_the_remembered_conversation(
     monkeypatch.setattr(agent_service, "stream_turn_for", stream)
     sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
 
-    res = turn_client.post(
-        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
-    )
+    _save_key(db_engine)
+    res = turn_client.post(f"/sessions/{sid}/chat", json={"message": "Hei"})
     assert res.status_code == 200
     _wait_for(lambda: not agent_service.is_busy(sid))
 
@@ -561,7 +549,9 @@ def test_a_refused_turn_does_not_replace_the_remembered_conversation(
 
 
 @requires_postgres
-def test_a_stale_resume_is_retried_on_the_messages_own_key(turn_client, monkeypatch) -> None:
+def test_a_stale_resume_is_retried_on_the_messages_own_key(
+    turn_client, db_engine, monkeypatch
+) -> None:
     given: list[dict] = []
     streams: list[int] = []
 
@@ -582,9 +572,8 @@ def test_a_stale_resume_is_retried_on_the_messages_own_key(turn_client, monkeypa
     monkeypatch.setattr(agent_service, "stream_turn_for", stream)
     sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
 
-    res = turn_client.post(
-        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
-    )
+    _save_key(db_engine)
+    res = turn_client.post(f"/sessions/{sid}/chat", json={"message": "Hei"})
     assert res.status_code == 200
     _wait_for(lambda: not agent_service.is_busy(sid))
 

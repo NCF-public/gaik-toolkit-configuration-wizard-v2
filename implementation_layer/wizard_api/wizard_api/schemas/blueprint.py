@@ -124,5 +124,10 @@ class SessionDetailResponse(BaseModel):
     #: released when idle for long, when its place is needed, or when the user
     #: ends it (POST /agent/end); the next message starts it again.
     agent_live: bool = False
+    #: What the next message runs on: ``model`` and ``effort`` (null: the model's own).
+    agent: dict = Field(default_factory=dict)
+    #: Who approves the session's gates and what has been decided
+    #: (services/gate_approval.view).
+    approval: dict = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime

@@ -23,9 +23,10 @@ SCHEMA = "gaik.ai-generated/1"
 DIGITAL_SOURCE_TYPE = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
 
 
-def model() -> str:
-    """The model this deployment's agent uses."""
-    return agent_service.agent_model()
+def model(session: Any = None) -> str:
+    """The model the session was started on, else the one agents use by default."""
+    chosen = (getattr(session, "session_metadata", None) or {}).get("agent_model")
+    return chosen if isinstance(chosen, str) and chosen else agent_service.agent_model()
 
 
 def marker(session: Any, content: str, now: datetime | None = None) -> dict[str, Any]:
@@ -35,7 +36,7 @@ def marker(session: Any, content: str, now: datetime | None = None) -> dict[str,
         "digital_source_type": DIGITAL_SOURCE_TYPE,
         "generator": GENERATOR,
         "generator_version": os.getenv("APP_VERSION", "dev"),
-        "model": model(),
+        "model": model(session),
         "content": content,
         "session_id": str(session.id),
         "blueprint_version": session.active_version,

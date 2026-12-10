@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import Text, cast, func, or_, select, text, type_coerce, update
+from sqlalchemy import Text, case, cast, func, or_, select, text, type_coerce, update
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.types import TypeDecorator
 
@@ -188,6 +188,41 @@ class EncryptedJSON(TypeDecorator):
         return rest
 
 
+class EncryptedSecret(EncryptedJSON):
+    """A credential: stored encrypted or not at all.
+
+    Unlike what users wrote, it is never written plain: without a key the write
+    raises, and ``WIZARD_DATA_WRITE_PLAIN`` leaves it as it is. A secret that no
+    listed key opens does not stop the api from starting; using it fails, and
+    the one who saved it saves it again.
+    """
+
+    cache_ok = True
+
+    def __init__(self, aad: str):
+        super().__init__(aad, none_as_null=True)
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        if value is None:
+            return None
+        keys = data_keys()
+        if keys is None:
+            raise DataKeyError(f"{self.aad}: no key is set, and a credential is not stored plain")
+        return {ENC: _seal(json.dumps(value).encode(), keys, self.aad.encode())}
+
+    def process_result_value(self, value: Any, dialect: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, dict) or not isinstance(value.get(ENC), str):
+            raise DataKeyError(f"{self.aad}: a stored credential is not in an encrypted form")
+        return json.loads(_open(value[ENC], data_keys(), self.aad.encode()))
+
+
+def secrets_can_be_stored() -> bool:
+    """Whether ``WIZARD_DATA_KEYS`` is set, which a credential needs to be kept."""
+    return data_keys() is not None
+
+
 def stored_json(column: Any) -> Any:
     """``column`` as the JSONB it is stored as, for SQL that reads a plain key."""
     return type_coerce(column, JSONB)
@@ -199,15 +234,26 @@ def stored_json(column: Any) -> Any:
 def _columns() -> list[tuple[Any, Any, Any]]:
     """(table, primary key column, encrypted column) for each encrypted column."""
     from wizard_api.models.blueprint_version import BlueprintVersion  # noqa: PLC0415
+    from wizard_api.models.org_setting import OrgSetting  # noqa: PLC0415
     from wizard_api.models.wizard_session import WizardSession  # noqa: PLC0415
+    from wizard_api.models.wizard_user import WizardUser  # noqa: PLC0415
 
+    users = WizardUser.__table__
+    settings = OrgSetting.__table__
     sessions = WizardSession.__table__
     versions = BlueprintVersion.__table__
     return [
         (sessions, sessions.c.id, sessions.c.metadata),
         (versions, versions.c.id, versions.c.content),
         (versions, versions.c.id, versions.c.draft),
+        (users, users.c.owner_id, users.c.email),
+        (users, users.c.owner_id, users.c.own_key),
+        (settings, settings.c.name, settings.c.secret),
     ]
+
+
+def _is_secret(column: Any) -> bool:
+    return isinstance(column.type, EncryptedSecret)
 
 
 def column_state(db: Any) -> dict[str, dict[str, int]]:
@@ -238,7 +284,18 @@ def mixed_state(db: Any) -> dict[str, int]:
         count = db.execute(
             select(func.count())
             .select_from(table)
-            .where(stored.has_key(ENC), stored.op("-")(cast(apart, ARRAY(Text))) != cast({}, JSONB))
+            .where(
+                # A CASE, so that "-" is never worked out for a plain string
+                # (an address stored before the keys were set).
+                case(
+                    (
+                        func.jsonb_typeof(stored) == "object",
+                        stored.has_key(ENC)
+                        & (stored.op("-")(cast(apart, ARRAY(Text))) != cast({}, JSONB)),
+                    ),
+                    else_=False,
+                )
+            )
         ).scalar_one()
         state[f"{table.name}.{column.name}"] = int(count)
     return state
@@ -271,6 +328,9 @@ def reencrypt(db: Any, batch: int = 50) -> int:
             ~stored.has_key(ENC),
             func.split_part(stored[ENC].astext, ":", 2) != keys.current,
         )
+        if _is_secret(column):
+            # One that no listed key opens is left: its user saves it again.
+            stale &= func.split_part(stored[ENC].astext, ":", 2).in_(keys.keys)
         done: set[Any] = set()
         while True:
             # Locked until the batch commits: a chat turn saved in between
@@ -300,6 +360,8 @@ def write_plain(db: Any, batch: int = 50) -> int:
     _write_plain = True
     try:
         for table, pk, column in _columns():
+            if _is_secret(column):
+                continue
             sealed = type_coerce(column, JSONB).has_key(ENC)
             done: set[Any] = set()
             while True:
@@ -356,8 +418,12 @@ def start(db: Any) -> int:
     """
     keys = data_keys()
     if keys is None:
+        secrets = {f"{t.name}.{c.name}" for t, _, c in _columns() if _is_secret(c)}
         sealed = sum(
-            n for counts in column_state(db).values() for k, n in counts.items() if k != "plain"
+            n
+            for name, counts in column_state(db).items()
+            for k, n in counts.items()
+            if k != "plain" and name not in secrets
         )
         if sealed:
             print(

@@ -75,6 +75,15 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
         # that could set them could lift its own cap.
         "usage_cost_usd",
         "usage_warned",
+        # The model and the reasoning level the session was started with, checked
+        # against its maker's tier (services/user_tiers.py).
+        "agent_model",
+        "agent_effort",
+        # The gate sent for a second person's approval, what became of it, and
+        # whether the agent has heard of it (services/gate_approval.py).
+        "approval_request",
+        "approval_history",
+        "approval_wake",
     }
 )
 
@@ -481,6 +490,9 @@ def session_detail(
     if active is None:
         active = blueprint_service.get_active_version(db, session)
     metadata = session.session_metadata
+    from wizard_api.services import gate_approval, user_tiers
+
+    agent_model, agent_effort = user_tiers.session_choice(db, session)
     # One read of the agent's draft for every field derived from it.
     draft = artifact_sync.read_draft_blueprint(session.output_dir)
     messages = metadata.get("messages")
@@ -521,6 +533,8 @@ def session_detail(
         messages=messages,
         pending_turn=_pending_turn(session),
         agent_live=agent_service.is_live(str(session.id)),
+        agent={"model": agent_model, "effort": agent_effort},
+        approval=gate_approval.view(db, session),
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
@@ -536,6 +550,10 @@ def create_session(db: Session, payload: SessionCreate) -> WizardSession:
     metadata.setdefault("title", title)
     metadata.setdefault("status", "active")
     metadata.setdefault("messages", [])
+    if payload.agent_model:
+        metadata["agent_model"] = payload.agent_model
+    if payload.agent_effort:
+        metadata["agent_effort"] = payload.agent_effort
 
     session = WizardSession(
         id=session_id,
@@ -580,6 +598,10 @@ def answer_recording(
     db.commit()
     db.refresh(session)
     return session.aiops_recording
+
+
+def session_title(session: WizardSession) -> str:
+    return _session_title(session.session_metadata or {})
 
 
 def get_session(db: Session, session_id: uuid.UUID) -> WizardSession | None:

@@ -1,0 +1,538 @@
+"""Usage tiers, the admin's settings and the users' own choices, through the API."""
+
+import uuid
+
+import pytest
+from helpers import requires_postgres
+from sqlalchemy import text
+from wizard_api import config, data_crypto
+from wizard_api.models import WizardSession, WizardUser
+from wizard_api.services import agent_service, org_settings, usage_caps, user_tiers
+
+pytestmark = requires_postgres
+
+ANNA = "o_" + "a" * 32
+MATTI = "o_" + "b" * 32
+LIISA = "o_" + "c" * 32
+ADMIN = {"X-Wizard-User-Id": ANNA, "X-Wizard-User-Admin": "1"}
+KEY = "sk-ant-api03-" + "a1B2_c3D-" * 6
+
+
+def as_user(owner: str) -> dict:
+    return {"X-Wizard-User-Id": owner}
+
+
+@pytest.fixture(autouse=True)
+def models(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv(
+        "WIZARD_ALLOWED_MODELS", "claude-sonnet-5-5,claude-opus-5-5,claude-haiku-5-5"
+    )
+    for name in (
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "WIZARD_NORMAL_MODELS",
+        "WIZARD_EFFORT_MODELS",
+        "WIZARD_AGENT_EFFORT",
+        "WIZARD_AGENT_FALLBACK_MODEL",
+        "WIZARD_LOCKED_SETTINGS",
+        "WIZARD_DEFAULT_TIER",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def data_key(monkeypatch):
+    monkeypatch.setenv("WIZARD_DATA_KEYS", f"k1:{data_crypto.new_key()}")
+    config.forget_consumed_secret("WIZARD_DATA_KEYS")
+    yield
+    config.forget_consumed_secret("WIZARD_DATA_KEYS")
+
+
+@pytest.fixture
+def caps(monkeypatch):
+    monkeypatch.setenv("WIZARD_SESSION_MAX_COST_USD", "5")
+    monkeypatch.setenv("WIZARD_USER_MAX_COST_USD", "10")
+    monkeypatch.setenv("WIZARD_DEPLOYMENT_MAX_COST_USD", "100")
+
+
+def me(client, owner: str, email: str, **headers) -> dict:
+    res = client.post("/me", json={"email": email}, headers={**as_user(owner), **headers})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def give(client, owner: str, **change) -> dict:
+    res = client.patch(f"/admin/users/{owner}", json=change, headers=ADMIN)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def put(client, **values):
+    return client.put("/admin/settings", json={"values": values}, headers=ADMIN)
+
+
+def new_session(client, owner: str, **body):
+    return client.post("/sessions", json={"user_id": owner, **body}, headers=as_user(owner))
+
+
+# --- tiers ------------------------------------------------------------------------
+
+
+def test_a_user_nobody_gave_a_tier_is_normal_with_the_caps_of_before(client, caps) -> None:
+    mine = me(client, MATTI, "Matti@Example.com")
+
+    assert (mine["tier"], mine["admin"], mine["approver"]) == ("normal", False, False)
+    assert [m["id"] for m in mine["models"]] == ["claude-sonnet-5-5"]
+    assert (mine["caps"]["user_usd"], mine["caps"]["session_usd"]) == (10, 5)
+    assert mine["own_key"]["allowed"] is False
+
+
+def test_an_admin_without_a_tier_starts_on_advanced(client, caps) -> None:
+    mine = me(client, ANNA, "anna@example.com", **{"X-Wizard-User-Admin": "1"})
+
+    assert (mine["tier"], mine["admin"]) == ("advanced", True)
+    assert (mine["caps"]["user_usd"], mine["caps"]["session_usd"]) == (54, 21.6)
+    assert {m["id"]: m["effort"] for m in mine["models"]} == {
+        "claude-sonnet-5-5": True,
+        "claude-opus-5-5": True,
+        "claude-haiku-5-5": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("tier", "model", "effort", "status"),
+    [
+        ("advanced", "claude-opus-5-5", "high", 201),
+        ("advanced", "claude-haiku-5-5", "high", 403),  # has no reasoning level
+        ("advanced", "another-model", None, 403),
+        ("normal", "claude-haiku-5-5", None, 201),
+        ("normal", "claude-opus-5-5", None, 403),
+        ("normal", "claude-haiku-5-5", "high", 403),
+        ("lite", "claude-sonnet-5-5", None, 201),  # the default model itself
+        ("lite", "claude-haiku-5-5", None, 403),
+    ],
+)
+def test_the_server_decides_what_a_tier_may_start_a_session_on(
+    client, tier, model, effort, status
+) -> None:
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier=tier)
+    assert put(client, normal_models=["claude-haiku-5-5"]).status_code == 200
+
+    res = new_session(client, MATTI, agent_model=model, agent_effort=effort)
+
+    assert res.status_code == status, res.text
+    if status == 201:
+        assert res.json()["agent"] == {"model": model, "effort": effort}
+    else:
+        assert res.json()["detail"]["error"] == "choice_not_allowed"
+
+
+def test_the_sessions_choice_cannot_be_patched(client) -> None:
+    sid = new_session(client, MATTI).json()["id"]
+
+    res = client.patch(
+        f"/sessions/{sid}",
+        json={"metadata": {"agent_model": "claude-opus-5-5"}},
+        headers=as_user(MATTI),
+    )
+
+    assert res.status_code == 422
+
+
+def test_a_model_the_tier_no_longer_has_falls_back_to_the_default(client) -> None:
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier="advanced")
+    sid = new_session(client, MATTI, agent_model="claude-opus-5-5", agent_effort="max").json()["id"]
+
+    give(client, MATTI, tier="normal")
+
+    detail = client.get(f"/sessions/{sid}", headers=as_user(MATTI)).json()
+    assert detail["agent"] == {"model": "claude-sonnet-5-5", "effort": None}
+
+
+def test_the_deployments_reasoning_level_goes_with_its_model_as_before(client, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    monkeypatch.setenv("WIZARD_AGENT_EFFORT", "high")
+
+    assert new_session(client, MATTI).json()["agent"] == {
+        "model": "claude-haiku-5-5",
+        "effort": "high",
+    }
+
+
+# --- caps -------------------------------------------------------------------------
+
+
+def test_the_cap_is_the_tiers_then_the_admins_then_the_users_own(client, db_session, caps) -> None:
+    me(client, MATTI, "matti@example.com")
+    assert user_tiers.caps(db_session, MATTI) == (10, 5)
+
+    give(client, MATTI, tier="advanced")
+    assert user_tiers.caps(db_session, MATTI) == (54, 21.6)
+
+    give(client, MATTI, cap_usd=20)
+    res = client.put("/me/preferences", json={"own_cap_usd": 12}, headers=as_user(MATTI))
+    assert res.json()["caps"]["user_usd"] == 12
+    res = client.put("/me/preferences", json={"own_cap_usd": 21}, headers=as_user(MATTI))
+    assert res.status_code == 422
+    assert user_tiers.caps(db_session, MATTI)[0] == 12
+
+    # The admin lowers it under the user's own: the lower one holds.
+    give(client, MATTI, cap_usd=3)
+    assert user_tiers.caps(db_session, MATTI)[0] == 3
+    give(client, MATTI, cap_usd=None)
+    client.put("/me/preferences", json={"own_cap_usd": None}, headers=as_user(MATTI))
+    assert user_tiers.caps(db_session, MATTI)[0] == 54
+
+
+def test_an_admin_cannot_give_a_cap_above_the_deployments_highest(client, caps) -> None:
+    me(client, MATTI, "matti@example.com")
+    res = client.patch(f"/admin/users/{MATTI}", json={"cap_usd": 55}, headers=ADMIN)
+    assert res.status_code == 422
+    assert res.json()["detail"]["cap_usd"] == 54
+
+
+def test_a_message_is_refused_at_the_users_own_tiers_cap(client, db_session, caps) -> None:
+    session = db_session.get(WizardSession, uuid.UUID(new_session(client, MATTI).json()["id"]))
+    usage_caps.record_cost(db_session, MATTI, 6.0, session=session)
+    with pytest.raises(usage_caps.UsageCapError) as refused:
+        usage_caps.caps_left(db_session, session)
+    assert refused.value.scope == "session"
+
+    give_row = user_tiers.ensure_row(db_session, MATTI)
+    give_row.tier = "advanced"
+    db_session.commit()
+    assert {c.scope: c.cap for c in usage_caps.caps_left(db_session, session)} == {
+        "session": 21.6,
+        "user": 54,
+        "deployment": 100,
+    }
+
+
+def test_usage_gauges_count_each_user_against_their_own_cap(client, db_session, caps) -> None:
+    for owner in (MATTI, LIISA):
+        me(client, owner, f"{owner[-1]}@example.com")
+        usage_caps.record_cost(db_session, owner, 9.0)
+    give(client, LIISA, tier="advanced")
+
+    stats = usage_caps.usage_stats(db_session)
+
+    assert (stats["users_near"], stats["users_reached"]) == (1, 0)
+
+
+# --- the admin's routes --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "/admin/users", None),
+        ("POST", "/admin/users", {"owner_id": LIISA, "email": "l@example.com", "tier": "lite"}),
+        ("PATCH", f"/admin/users/{MATTI}", {"tier": "advanced"}),
+        ("DELETE", f"/admin/users/{MATTI}", None),
+        ("GET", "/admin/settings", None),
+        ("PUT", "/admin/settings", {"values": {"gate_approval": "second"}}),
+        ("PUT", "/admin/settings/provider-key", {"key": "k" * 40}),
+        ("DELETE", "/admin/settings/provider-key", None),
+        ("GET", "/admin/usage", None),
+    ],
+)
+@pytest.mark.parametrize(
+    "headers",
+    [as_user(MATTI), {"X-Wizard-User-Admin": "1"}, {**as_user(MATTI), "X-Wizard-User-Admin": "0"}],
+)
+def test_only_a_signed_in_admin_reaches_the_admins_routes(
+    client, method, path, body, headers
+) -> None:
+    me(client, MATTI, "matti@example.com")
+
+    assert client.request(method, path, json=body, headers=headers).status_code == 403
+    assert me(client, MATTI, "matti@example.com")["tier"] == "normal"
+
+
+def test_every_admin_route_asks_for_an_admin() -> None:
+    from wizard_api.routers import admin
+
+    for route in admin.router.routes:
+        names = {d.call for d in route.dependant.dependencies}
+        assert user_tiers.require_admin in names, route.path
+
+
+def test_an_invited_user_has_their_tier_at_the_first_sign_in(client) -> None:
+    body = {"owner_id": LIISA, "email": " Liisa@Example.com ", "tier": "lite"}
+    res = client.post("/admin/users", json=body, headers=ADMIN)
+    assert res.status_code == 201
+    assert (res.json()["email"], res.json()["signed_in"]) == ("liisa@example.com", False)
+    assert client.post("/admin/users", json=body, headers=ADMIN).status_code == 409
+
+    assert me(client, LIISA, "liisa@example.com")["tier"] == "lite"
+    listed = client.get("/admin/users", headers=ADMIN).json()["users"]
+    assert [(u["email"], u["signed_in"]) for u in listed] == [("liisa@example.com", True)]
+
+
+def test_the_usage_view_has_amounts_and_names_but_no_messages(client, db_session, caps) -> None:
+    me(client, MATTI, "matti@example.com")
+    sid = new_session(client, MATTI, title="Tilaukset").json()["id"]
+    stored = client.post(
+        f"/sessions/{sid}/messages",
+        json={"user_content": "SALAINEN", "assistant_content": "ok"},
+        headers=as_user(MATTI),
+    )
+    assert stored.status_code == 200
+    session = db_session.get(WizardSession, uuid.UUID(sid))
+    usage_caps.record_cost(db_session, MATTI, 2.0, session=session)
+
+    res = client.get("/admin/usage", headers=ADMIN)
+
+    usage = res.json()
+    assert usage["deployment_used_usd"] == 2
+    assert usage["users"][0] == {
+        "owner_id": MATTI,
+        "email": "matti@example.com",
+        "tier": "normal",
+        "used_usd": 2.0,
+        "cap_usd": 10,
+    }
+    assert [(s["title"], s["used_usd"], s["cap_usd"]) for s in usage["sessions"]] == [
+        ("Tilaukset", 2.0, 5)
+    ]
+    assert "SALAINEN" not in res.text
+
+
+# --- the settings ---------------------------------------------------------------------
+
+
+def test_a_setting_lowers_its_variable_and_never_raises_it(client, caps) -> None:
+    res = put(client, user_cap_usd=11)
+    assert res.status_code == 422
+    assert res.json()["detail"]["error"] == "above_bound"
+    assert res.json()["detail"]["bound"] == 10
+
+    assert put(client, user_cap_usd=4, sessions_per_user=2).status_code == 200
+    assert config.user_max_cost_usd() == 4
+    assert me(client, MATTI, "matti@example.com")["caps"]["user_usd"] == 4
+
+    assert put(client, user_cap_usd=None).status_code == 200
+    assert config.user_max_cost_usd() == 10
+
+
+def test_a_variable_lowered_later_still_bounds_the_stored_setting(
+    client, db_session, caps, monkeypatch
+) -> None:
+    put(client, user_cap_usd=8)
+    monkeypatch.setenv("WIZARD_USER_MAX_COST_USD", "6")
+    assert config.user_max_cost_usd() == 6
+    assert org_settings.value_of("user_cap_usd") == 6
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "5", None.__class__])
+def test_a_limit_takes_only_a_number_above_zero(client, caps, value) -> None:
+    value = {} if value is type(None) else value
+    assert put(client, user_cap_usd=value).status_code == 422
+    assert config.user_max_cost_usd() == 10
+
+
+def test_nothing_is_changed_when_one_of_the_values_is_refused(client, caps) -> None:
+    assert put(client, gate_approval="second", user_cap_usd=99).status_code == 422
+    assert config.gate_approval() == "self"
+
+
+def test_a_locked_setting_stays_at_its_variable(client, db_session, monkeypatch) -> None:
+    put(client, gate_approval="second")
+    monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "gate_approval,provider")
+    org_settings.refresh(db_session, force=True)
+
+    assert config.gate_approval() == "self"
+    res = put(client, gate_approval="second")
+    assert (res.status_code, res.json()["detail"]["error"]) == (409, "locked")
+    res = client.put("/admin/settings/provider-key", json={"key": "k" * 40}, headers=ADMIN)
+    assert res.status_code == 409
+
+
+def test_message_text_is_the_deployments_to_allow_and_the_admins_to_switch_off(
+    client, monkeypatch
+) -> None:
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    assert put(client, record_text=True).status_code == 422
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    assert config.trace_text_enabled()
+    assert put(client, record_text=False).status_code == 200
+    assert not config.trace_text_enabled()
+
+
+def test_the_models_stay_within_the_deployments_list_and_fit_each_other(client) -> None:
+    assert put(client, allowed_models=["claude-sonnet-5-5", "other"]).status_code == 422
+    assert put(client, normal_models=["other"]).status_code == 422
+    # The default cannot be taken away from under the users.
+    res = put(client, allowed_models=["claude-opus-5-5"])
+    assert res.json()["detail"]["error"] == "model_in_use"
+    res = put(client, allowed_models=["claude-opus-5-5"], default_model="claude-opus-5-5")
+    assert res.status_code == 200
+    assert me(client, MATTI, "matti@example.com")["default_model"] == "claude-opus-5-5"
+
+
+def test_an_unknown_gate_approval_value_asks_for_a_second_person(monkeypatch) -> None:
+    monkeypatch.setenv("WIZARD_GATE_APPROVAL", "secnod")
+    assert config.gate_approval() == "second"
+
+
+# --- keys -----------------------------------------------------------------------------
+
+
+def test_a_key_is_stored_encrypted_and_never_given_out(client, db_session, data_key) -> None:
+    me(client, MATTI, "matti@example.com")
+    body = {"key": KEY}
+    assert client.put("/me/key", json=body, headers=as_user(MATTI)).status_code == 403
+    give(client, MATTI, tier="advanced")
+    assert client.put("/me/key", json=body, headers=as_user(MATTI)).status_code == 204
+
+    stored = db_session.execute(text("SELECT own_key::text, email::text FROM wizard_users")).one()
+    assert KEY not in stored[0] and "_enc" in stored[0]
+    assert "matti" not in stored[1]
+    mine = me(client, MATTI, "matti@example.com")
+    assert mine["own_key"]["tail"] == KEY[-4:]
+    assert KEY not in str(mine)
+    assert KEY not in client.get("/admin/users", headers=ADMIN).text
+    assert user_tiers.own_key_for(db_session, MATTI) == KEY
+
+    # Off the tier it is not used, and it can still be removed.
+    give(client, MATTI, tier="normal")
+    assert user_tiers.own_key_for(db_session, MATTI) is None
+    assert client.delete("/me/key", headers=as_user(MATTI)).status_code == 204
+    give(client, MATTI, tier="advanced")
+    assert user_tiers.own_key_for(db_session, MATTI) is None
+
+
+def test_without_a_data_key_no_credential_is_stored(client, db_session, monkeypatch) -> None:
+    monkeypatch.delenv("WIZARD_DATA_KEYS", raising=False)
+    config.forget_consumed_secret("WIZARD_DATA_KEYS")
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier="advanced")
+
+    res = client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI))
+    assert (res.status_code, res.json()["detail"]["error"]) == (409, "no_data_key")
+    res = client.put("/admin/settings/provider-key", json={"key": "k" * 40}, headers=ADMIN)
+    assert (res.status_code, res.json()["detail"]["error"]) == (409, "no_data_key")
+
+
+def test_a_malformed_own_key_is_refused_without_the_value(client, data_key) -> None:
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier="advanced")
+    res = client.put("/me/key", json={"key": "not-a-key"}, headers=as_user(MATTI))
+    assert (res.status_code, res.json()["detail"]["error"]) == (400, "own_key_invalid")
+    assert "not-a-key" not in res.text
+
+
+def test_the_admins_provider_replaces_the_deployments(client, db_session, data_key, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "deployment-secret")
+    monkeypatch.setenv("CLAUDE_CODE_USE_FOUNDRY", "1")
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_RESOURCE", "gaik-resource")
+    assert org_settings.provider(db_session) is None
+
+    assert put(client, provider="anthropic").status_code == 200
+    with pytest.raises(org_settings.ProviderKeyError):
+        org_settings.provider(db_session)  # no key yet: never a quiet return to the old account
+
+    res = client.put("/admin/settings/provider-key", json={"key": KEY}, headers=ADMIN)
+    assert res.status_code == 204
+    assert KEY not in client.get("/admin/settings", headers=ADMIN).text
+    env = agent_service._agent_env(None, org_settings.provider(db_session))
+    assert env[agent_service.OWN_KEY_ENV] == KEY
+    assert env["CLAUDE_CODE_USE_FOUNDRY"] == env["ANTHROPIC_FOUNDRY_API_KEY"] == ""
+
+    assert put(client, provider="foundry", provider_resource="other-resource").status_code == 200
+    env = agent_service._agent_env(None, org_settings.provider(db_session))
+    assert env["ANTHROPIC_FOUNDRY_RESOURCE"] == "other-resource"
+    assert env["ANTHROPIC_FOUNDRY_API_KEY"] == KEY
+    assert agent_service.OWN_KEY_ENV not in env
+
+
+@pytest.mark.parametrize("resource", ["evil.example/x", "a.b", "a#", "-a", "a\n"])
+def test_a_foundry_resource_cannot_name_another_host(client, resource) -> None:
+    assert put(client, provider_resource=resource + "x" * 0).status_code == (
+        200 if resource.strip() == "a" else 422
+    )
+
+
+def test_a_secret_no_listed_key_opens_does_not_stop_the_start(
+    client, db_session, data_key, monkeypatch
+) -> None:
+    me(client, MATTI, "matti@example.com")
+    row = user_tiers.ensure_row(db_session, MATTI)
+    row.email = None
+    db_session.commit()
+    user_tiers.save_own_key(db_session, MATTI, KEY)
+
+    monkeypatch.setenv("WIZARD_DATA_KEYS", f"k2:{data_crypto.new_key()}")
+    config.forget_consumed_secret("WIZARD_DATA_KEYS")
+    assert data_crypto.start(db_session) == 0
+    monkeypatch.delenv("WIZARD_DATA_KEYS", raising=False)
+    config.forget_consumed_secret("WIZARD_DATA_KEYS")
+    assert data_crypto.start(db_session) == 0
+
+
+def test_rotating_the_data_key_rewrites_addresses_and_secrets(
+    client, db_session, monkeypatch, data_key
+) -> None:
+    me(client, MATTI, "matti@example.com")
+    user_tiers.save_own_key(db_session, MATTI, KEY)
+    old = config.get_data_keys_raw()
+    monkeypatch.setenv("WIZARD_DATA_KEYS", f"k2:{data_crypto.new_key()},{old}")
+    config.forget_consumed_secret("WIZARD_DATA_KEYS")
+
+    assert data_crypto.start(db_session) == 0
+
+    state = data_crypto.column_state(db_session)
+    assert state["wizard_users.email"] == state["wizard_users.own_key"] == {"k2": 1}
+    db_session.expire_all()
+    assert db_session.query(WizardUser.own_key).scalar() == KEY
+
+
+def test_an_address_stored_plain_does_not_break_the_start_report(client, db_session, data_key):
+    db_session.execute(
+        text(
+            "INSERT INTO wizard_users (owner_id, email, tier, approver, seen_as_admin, preferences)"
+            " VALUES (:o, '\"a@b.fi\"', 'normal', false, false, '{}')"
+        ),
+        {"o": MATTI},
+    )
+    db_session.commit()
+    assert data_crypto.start(db_session) == 0
+    assert data_crypto.column_state(db_session)["wizard_users.email"] == {"k1": 1}
+
+
+def test_an_agent_on_another_choice_is_not_used_for_the_message() -> None:
+    sonnet = agent_service.AgentChoice("claude-sonnet-5-5")
+    live = {"key_digest": None, "choice_digest": sonnet.digest}
+    assert agent_service._runs_on(live, None, sonnet)
+    for other in (
+        agent_service.AgentChoice("claude-opus-5-5"),
+        agent_service.AgentChoice("claude-sonnet-5-5", "high"),
+        agent_service.AgentChoice(
+            "claude-sonnet-5-5", None, org_settings.Provider("anthropic", "k")
+        ),
+    ):
+        assert not agent_service._runs_on(live, None, other)
+
+
+def test_changes_leave_audit_records_without_the_keys(client, data_key, caplog) -> None:
+    caplog.set_level("INFO", logger="wizard_api.audit")
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier="advanced", approver=True)
+    put(client, gate_approval="second")
+    client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI))
+    client.put("/admin/settings/provider-key", json={"key": KEY}, headers=ADMIN)
+
+    records = [r for r in caplog.records if r.name == "wizard_api.audit"]
+    assert [r.__dict__["event.name"] for r in records] == [
+        "user.change",
+        "settings.change",
+        "ownkey.change",
+        "settings.change",
+    ]
+    assert records[0].__dict__["enduser.id"] == ANNA
+    assert records[0].__dict__["gaik.target.id"] == MATTI
+    assert records[1].__dict__["gaik.setting.value"] == "second"
+    assert KEY not in str([r.__dict__ for r in records])
+    assert "matti@" not in str([r.__dict__ for r in records])

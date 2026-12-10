@@ -4,7 +4,8 @@ The agent SDK reports what each query cost (its own estimate from its price
 table, not the provider's bill). After every chat turn that cost is added to
 
 - the session (``metadata["usage_cost_usd"]``), so it survives agent restarts;
-- the user's row in ``usage_totals``, which a deleted session does not reduce;
+- the user's row in ``usage_totals``, which a deleted session does not reduce
+  (the caps of a user and their sessions are their tier's, ``user_tiers.caps``);
 - the deployment's row for the month (``usage_totals``, key ``YYYY-MM`` in UTC).
 
 Before an agent is woken for a message, a cap that is already reached, or
@@ -118,6 +119,16 @@ def _spent(db: Session, scope: str, key: str) -> float:
     return float(value or 0.0)
 
 
+def deployment_spent(db: Session, period: str) -> float:
+    return _spent(db, DEPLOYMENT, period)
+
+
+def finished(session: WizardSession) -> bool:
+    """Whether all four gates are approved, as ``open_sessions`` counts it."""
+    gates = session.gate_statuses or {}
+    return all(gates.get(key) == "approved" for key in GATE_KEYS)
+
+
 def session_spent(session: WizardSession) -> float:
     try:
         return float((session.session_metadata or {}).get(SESSION_COST_KEY) or 0.0)
@@ -137,10 +148,13 @@ class _Cap:
 
 
 def _caps(db: Session, session: WizardSession, now: datetime | None = None) -> list[_Cap]:
+    from wizard_api.services import user_tiers
+
+    user_cap, session_cap = user_tiers.caps(db, session.user_id)
     caps = []
-    if (cap := config.session_max_cost_usd()) is not None:
+    if (cap := session_cap) is not None:
         caps.append(_Cap("session", cap, session_spent(session)))
-    if (cap := config.user_max_cost_usd()) is not None:
+    if (cap := user_cap) is not None:
         caps.append(_Cap(USER, cap, _spent(db, USER, session.user_id)))
     if (cap := config.deployment_max_cost_usd()) is not None:
         caps.append(_Cap(DEPLOYMENT, cap, _spent(db, DEPLOYMENT, month(now))))
@@ -373,10 +387,11 @@ def record_cost(
     that is not positive.
     """
     from wizard_api import ops_metrics
-    from wizard_api.services import session_service
+    from wizard_api.services import session_service, user_tiers
 
     if not cost or cost <= 0:
         return []
+    user_cap, session_cap = user_tiers.caps(db, user_id)
     ratio = config.cost_warn_ratio()
     notices: list[str] = []
 
@@ -385,7 +400,7 @@ def record_cost(
         metadata = dict(session.session_metadata or {})
         total = session_spent(session) + cost
         metadata[SESSION_COST_KEY] = round(total, 6)
-        cap = config.session_max_cost_usd()
+        cap = session_cap
         if (
             warn
             and cap is not None
@@ -397,7 +412,7 @@ def record_cost(
         session.session_metadata = metadata
 
     user_total = _add(db, USER, user_id, cost)
-    cap = config.user_max_cost_usd()
+    cap = user_cap
     if warn and cap is not None and user_total >= ratio * cap and _warn_once(db, USER, user_id):
         notices.append(USER)
 
@@ -421,20 +436,26 @@ def record_cost(
 def usage_stats(db: Session, now: datetime | None = None) -> dict[str, float]:
     """For the ops gauges: the month's spend, users past the warning share but below
     their cap (near), and users at it (reached)."""
+    from wizard_api.services import org_settings, user_tiers
+
+    org_settings.refresh(db)
     stats = {"deployment_spent": _spent(db, DEPLOYMENT, month(now))}
-    cap = config.user_max_cost_usd()
-    if cap is not None:
-        near = cap * config.cost_warn_ratio()
-        reached = cap - MIN_TURN_BUDGET_USD
-        for state, low, high in (("near", near, reached), ("reached", reached, None)):
-            query = (
-                select(func.count())
-                .select_from(UsageTotal)
-                .where(UsageTotal.scope == USER, UsageTotal.cost_usd >= low)
-            )
-            if high is not None:
-                query = query.where(UsageTotal.cost_usd < high)
-            stats[f"users_{state}"] = float(db.scalar(query) or 0)
+    rows = user_tiers.all_rows(db)
+    near = reached = 0
+    capped = user_tiers.caps_of(None)[0] is not None
+    for key, spent in db.execute(
+        select(UsageTotal.key, UsageTotal.cost_usd).where(UsageTotal.scope == USER)
+    ):
+        cap = user_tiers.caps_of(rows.get(key))[0]
+        if cap is None:
+            continue
+        capped = True
+        if spent >= cap - MIN_TURN_BUDGET_USD:
+            reached += 1
+        elif spent >= cap * config.cost_warn_ratio():
+            near += 1
+    if capped:
+        stats |= {"users_near": float(near), "users_reached": float(reached)}
     return stats
 
 

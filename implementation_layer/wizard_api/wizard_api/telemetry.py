@@ -819,6 +819,7 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("POST", _SESSION + "/recording"): "Storing choice answered",
     ("GET", _SESSION + "/export"): "Session export downloaded",
     ("POST", _SESSION + "/gates/{gate}/reopen"): "Approved step reopened",
+    ("POST", _SESSION + "/gates/{gate}/request-approval"): "Step sent for approval",
     ("POST", _SESSION + "/messages"): "Messages added to the transcript",
     ("POST", _SESSION + "/chat"): "Chat message",
     ("POST", _SESSION + "/chat/stop"): "Reply stopped",

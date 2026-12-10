@@ -1,7 +1,11 @@
 import logging
 import math
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from dotenv import load_dotenv
@@ -117,7 +121,47 @@ def trace_text_enabled() -> bool:
     The session has the last word: its user must have allowed storing under a
     notice that names the text (``session_state.text_may_be_stored``).
     """
-    return os.getenv("WIZARD_AIOPS_RECORD_TEXT", "").strip() == "1"
+    allowed = os.getenv("WIZARD_AIOPS_RECORD_TEXT", "").strip() == "1"
+    # An admin can switch it off, never on: storing text is the deployment's decision.
+    return allowed and override("record_text") is not False
+
+
+#: What an admin changed in the interface, by setting name, as last read from the
+#: database (services/org_settings.py). The functions below read it over their
+#: environment variable, which stays the default and the upper bound.
+_overrides: dict[str, Any] = {}
+
+
+def set_overrides(values: dict[str, Any]) -> None:
+    global _overrides
+    _overrides = dict(values)
+
+
+#: Set while the environment's own values are asked for. A context variable, so
+#: a request on another thread keeps the admin's settings meanwhile.
+_environment_only: ContextVar[bool] = ContextVar("environment_only", default=False)
+
+
+@contextmanager
+def environment_only() -> Iterator[None]:
+    token = _environment_only.set(True)
+    try:
+        yield
+    finally:
+        _environment_only.reset(token)
+
+
+def override(name: str) -> Any:
+    """The admin's value of a setting, or None when the environment's holds."""
+    return None if _environment_only.get() else _overrides.get(name)
+
+
+def _lower(name: str, bound: Any) -> Any:
+    """The admin's value where it is below ``bound``, else ``bound``; None is no limit."""
+    value = override(name)
+    if value is None:
+        return bound
+    return value if bound is None else min(value, bound)
 
 
 def _int_env(name: str, default: int) -> int:
@@ -144,7 +188,7 @@ def max_live_agents_per_user() -> int:
     Without it one user opening sessions in several tabs could take every slot
     of ``WIZARD_MAX_LIVE_AGENTS``. Named like ``WIZARD_MAX_ACTIVE_RUNS_PER_USER``.
     """
-    return _int_env("WIZARD_MAX_LIVE_AGENTS_PER_USER", 2)
+    return _lower("live_agents_per_user", _int_env("WIZARD_MAX_LIVE_AGENTS_PER_USER", 2))
 
 
 def max_chat_turns_per_minute() -> int:
@@ -155,8 +199,8 @@ def max_chat_turns_per_minute() -> int:
     try:
         value = int(os.getenv("WIZARD_MAX_CHAT_TURNS_PER_MINUTE", "").strip() or 0)
     except ValueError:
-        return 0
-    return max(value, 0)
+        value = 0
+    return _lower("chat_turns_per_minute", max(value, 0) or None) or 0
 
 
 def agent_bridge_socket() -> str | None:
@@ -184,8 +228,8 @@ def agent_max_budget_usd() -> float | None:
     try:
         value = float(os.getenv("WIZARD_AGENT_MAX_BUDGET_USD", "").strip() or 0)
     except ValueError:
-        return None
-    return value if 0 < value < math.inf else None
+        value = 0.0
+    return _lower("agent_budget_usd", value if 0 < value < math.inf else None)
 
 
 def _usd_cap_env(name: str, default: float) -> float | None:
@@ -228,7 +272,7 @@ def session_max_cost_usd() -> float | None:
     Counted from the agent's own cost estimate after each chat message and kept
     in the session (services/usage_caps.py). The default is about 5 euros.
     """
-    return _usd_cap_env("WIZARD_SESSION_MAX_COST_USD", 5.4)
+    return _lower("session_cap_usd", _usd_cap_env("WIZARD_SESSION_MAX_COST_USD", 5.4))
 
 
 def user_max_cost_usd() -> float | None:
@@ -236,7 +280,37 @@ def user_max_cost_usd() -> float | None:
 
     Deleting a session does not give its spend back. The default is about 10 euros.
     """
-    return _usd_cap_env("WIZARD_USER_MAX_COST_USD", 10.8)
+    return _lower("user_cap_usd", _usd_cap_env("WIZARD_USER_MAX_COST_USD", 10.8))
+
+
+def advanced_session_max_cost_usd() -> float | None:
+    """``session_max_cost_usd`` for the Advanced tier. The default is about 20 euros.
+
+    Never below what the other tiers have, and off where theirs is off.
+    """
+    return _advanced_cap(
+        "advanced_session_cap_usd",
+        "WIZARD_ADVANCED_SESSION_MAX_COST_USD",
+        21.6,
+        _usd_cap_env("WIZARD_SESSION_MAX_COST_USD", 5.4),
+    )
+
+
+def advanced_user_max_cost_usd() -> float | None:
+    """``user_max_cost_usd`` for the Advanced tier. The default is about 50 euros."""
+    return _advanced_cap(
+        "advanced_user_cap_usd",
+        "WIZARD_ADVANCED_USER_MAX_COST_USD",
+        54.0,
+        _usd_cap_env("WIZARD_USER_MAX_COST_USD", 10.8),
+    )
+
+
+def _advanced_cap(setting: str, env: str, default: float, basic: float | None) -> float | None:
+    if basic is None:
+        return _lower(setting, None)
+    own = _usd_cap_env(env, default)
+    return _lower(setting, None if own is None else max(own, basic))
 
 
 def deployment_max_cost_usd() -> float | None:
@@ -245,7 +319,7 @@ def deployment_max_cost_usd() -> float | None:
     Below the model provider's own monthly cap, which stays the hard limit: this
     one is the API's estimate, not the bill.
     """
-    return _usd_cap_env("WIZARD_DEPLOYMENT_MAX_COST_USD", 2000.0)
+    return _lower("deployment_cap_usd", _usd_cap_env("WIZARD_DEPLOYMENT_MAX_COST_USD", 2000.0))
 
 
 def max_sessions_per_user() -> int | None:
@@ -255,15 +329,13 @@ def max_sessions_per_user() -> int | None:
     gives its place back. A negative or unreadable value is the default, 3.
     """
     raw = os.getenv("WIZARD_MAX_SESSIONS_PER_USER", "").strip()
-    if not raw:
-        return 3
     try:
-        value = int(raw)
+        value = int(raw or 3)
     except ValueError:
-        return 3
-    if value == 0:
-        return None
-    return value if value > 0 else 3
+        value = 3
+    if value < 0:
+        value = 3
+    return _lower("sessions_per_user", value or None)
 
 
 def cost_warn_ratio() -> float:
@@ -272,7 +344,7 @@ def cost_warn_ratio() -> float:
     Between 0 and 1, both left out; anything else is the default, 0.8.
     """
     try:
-        value = float(os.getenv("WIZARD_COST_WARN_RATIO", "").strip() or 0.8)
+        value = float(override("cost_warn_ratio") or os.getenv("WIZARD_COST_WARN_RATIO") or 0.8)
     except ValueError:
         return 0.8
     return value if 0 < value < 1 else 0.8
@@ -280,6 +352,10 @@ def cost_warn_ratio() -> float:
 
 def agent_fallback_model() -> str | None:
     """The model the agent switches to when its own fails or is unavailable; None is off."""
+    value = override("fallback_model")
+    if value is not None:
+        # "" is the admin's "none".
+        return value or None
     return os.getenv("WIZARD_AGENT_FALLBACK_MODEL", "").strip() or None
 
 
@@ -298,6 +374,9 @@ def agent_effort() -> str | None:
     mistyped value changes nothing instead of failing every session; it is warned
     of once, as sessions would otherwise be labelled ``default`` without a word.
     """
+    chosen = override("agent_effort")
+    if chosen is not None:
+        return chosen or None
     effort = os.getenv("WIZARD_AGENT_EFFORT", "").strip().lower()
     if effort in AGENT_EFFORTS:
         return effort
@@ -331,8 +410,10 @@ def max_metered_calls_per_user_per_hour() -> int:
     try:
         value = int(os.getenv("WIZARD_MAX_METERED_CALLS_PER_USER_PER_HOUR", "").strip() or 60)
     except ValueError:
-        return 60
-    return value if value >= 0 else 60
+        value = 60
+    if value < 0:
+        value = 60
+    return _lower("metered_calls_per_hour", value or None) or 0
 
 
 def turn_timeout_seconds() -> int:
@@ -353,3 +434,40 @@ def build_session_output_dir(user_id: str, session_id: UUID) -> str:
     """Per-session artefact path (S1-5 convention stub)."""
     safe_user = user_id.replace("/", "_")
     return str(get_session_output_root() / safe_user / str(session_id))
+
+
+#: Who approves a gate (services/gate_approval.py): the session's maker, a second
+#: person at every gate, or a second person at the PoC's gate (Gate 3) alone.
+GATE_APPROVAL_MODES = ("self", "second", "poc")
+
+
+def gate_approval() -> str:
+    """``WIZARD_GATE_APPROVAL``; unset is ``self``, as before approvers.
+
+    A value it does not know asks for a second person: a typo must not let
+    makers approve their own gates where the deployment meant otherwise.
+    """
+    value = override("gate_approval")
+    if value is None:
+        value = os.getenv("WIZARD_GATE_APPROVAL", "").strip().lower() or "self"
+    return value if value in GATE_APPROVAL_MODES else "second"
+
+
+def own_keys_allowed() -> bool:
+    """Whether the Advanced tier may use an API key of its own (``WIZARD_OWN_KEYS=0``: no)."""
+    allowed = os.getenv("WIZARD_OWN_KEYS", "").strip() != "0"
+    return allowed and override("own_keys") is not False
+
+
+TIERS = ("advanced", "normal", "lite")
+
+
+def default_tier() -> str:
+    """The tier of a user the admin has given none (``WIZARD_DEFAULT_TIER``); ``normal``."""
+    value = os.getenv("WIZARD_DEFAULT_TIER", "").strip().lower()
+    return value if value in TIERS else "normal"
+
+
+def env_list(name: str) -> list[str]:
+    """A comma-separated variable, in order and without repeats."""
+    return list(dict.fromkeys(v.strip() for v in os.getenv(name, "").split(",") if v.strip()))

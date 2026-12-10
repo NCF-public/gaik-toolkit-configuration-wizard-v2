@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -33,11 +34,13 @@ import time
 import uuid
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from wizard_api import config
 from wizard_api.own_key import key_digest
 from wizard_api.services import agent_tool_guard, run_context
+from wizard_api.services.org_settings import Provider
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +217,24 @@ OWN_KEY_HELPER = f"printenv {OWN_KEY_ENV}"
 _OWN_KEY_MAX_RETRIES = "4"
 
 
-def _agent_env(own_key: str | None = None) -> dict[str, str]:
+@dataclass(frozen=True)
+class AgentChoice:
+    """What an agent runs on: its session's model and reasoning level, and the
+    model account an admin chose (None: the environment's own)."""
+
+    model: str
+    effort: str | None = None
+    provider: Provider | None = None
+
+    @property
+    def digest(self) -> str:
+        """What a live agent keeps of it, to tell a message on another choice."""
+        account = self.provider
+        parts = (self.model, self.effort, account and (account.kind, account.resource, account.key))
+        return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
+def _agent_env(own_key: str | None = None, provider: Provider | None = None) -> dict[str, str]:
     """Subprocess env for the wizard CLI.
 
     Uses Azure Foundry when it is fully configured (production); otherwise falls
@@ -232,6 +252,10 @@ def _agent_env(own_key: str | None = None) -> dict[str, str]:
     is in ``OWN_KEY_ENV``, which the CLI reads through ``OWN_KEY_HELPER``
     (``_build_options``); see ``OWN_KEY_ENV`` for why not ANTHROPIC_API_KEY.
 
+    ``provider`` is the model account an admin chose in the interface
+    (services/org_settings.py): it replaces the environment's the same way, and
+    a user's own key goes before it.
+
     What is deliberately *not* here: the API's own secrets (``WIZARD_API_TOKEN``,
     ``WIZARD_DATABASE_URL``). ``wizard_api.config`` takes them out of
     ``os.environ`` at import, and that is the only place it can be done — the
@@ -246,12 +270,20 @@ def _agent_env(own_key: str | None = None) -> dict[str, str]:
     state_dir = agent_state_dir()
     if state_dir is not None:
         env.setdefault("CLAUDE_CONFIG_DIR", str(state_dir))
-    if own_key:
+    if own_key or provider:
         inherited = {name for name in env if name.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))}
         for name in inherited.union(_OWN_KEY_BLANKED) - {"ANTHROPIC_MODEL"}:
             env[name] = ""
+    if own_key:
         env[OWN_KEY_ENV] = own_key
         env["CLAUDE_CODE_MAX_RETRIES"] = _OWN_KEY_MAX_RETRIES
+    elif provider and provider.kind == "foundry":
+        env["CLAUDE_CODE_USE_FOUNDRY"] = "1"
+        env["ANTHROPIC_FOUNDRY_RESOURCE"] = provider.resource
+        env["ANTHROPIC_FOUNDRY_API_KEY"] = provider.key
+    elif provider:
+        # Anthropic's API on the organisation's key: the same way in as a user's own.
+        env[OWN_KEY_ENV] = provider.key
     return env
 
 
@@ -283,8 +315,10 @@ def agent_state_dir() -> Path | None:
 
 
 def agent_model() -> str:
-    """The model this deployment's agent uses."""
-    return _model()
+    """The model an agent runs on when its session chose none."""
+    from wizard_api.services import org_settings
+
+    return org_settings.default_model()
 
 
 def _model(own_key: bool = False) -> str:
@@ -1194,13 +1228,17 @@ def _build_options(
     guard: agent_tool_guard.ToolGuard,
     budget_usd: float | None = None,
     own_key: str | None = None,
+    choice: AgentChoice | None = None,
 ):
     """The agent's options. ``guard`` is the session's tool guard, which knows its
     owner and counts the metered calls of each turn. It has no default, so no
     agent can be built with a guard that skips its owner's hourly limit.
     ``budget_usd`` is what the usage caps have left (services/usage_caps.py); the
     agent gets the smaller of it and WIZARD_AGENT_MAX_BUDGET_USD. ``own_key`` is
-    the user's own Anthropic API key, which the agent then runs on (``_agent_env``)."""
+    the user's own Anthropic API key, which the agent then runs on (``_agent_env``).
+    ``choice`` is the session's model, reasoning level and model account; without
+    one they are the environment's."""
+    provider = choice.provider if choice and not own_key else None
     tools = ["Read", "Grep", "Glob", "Write", "Edit", "Bash"]
     extra = {}
     if session_id and create_sdk_mcp_server is not None:
@@ -1213,23 +1251,26 @@ def _build_options(
     if budget is not None:
         # Counted by the CLI for this agent process from its start or resume.
         extra["max_budget_usd"] = budget
-    model = _model(bool(own_key))
+    if choice is None or (own_key and choice.model == _model()):
+        model = _model(bool(own_key))
+    else:
+        model = choice.model
     # The fallback may name a deployment on this deployment's provider, which a
     # user's own key cannot call.
     fallback = None if own_key else config.agent_fallback_model()
     if fallback and fallback != model:
         extra["fallback_model"] = fallback
-    if own_key:
+    if own_key or (provider and provider.kind == "anthropic"):
         # The command, not the key, goes on the CLI's command line.
         extra["settings"] = json.dumps({"apiKeyHelper": OWN_KEY_HELPER})
-    effort = config.agent_effort()
+    effort = choice.effort if choice else config.agent_effort()
     if effort:
         # Unset, the option is left out and the model reasons at its own default.
         extra["effort"] = effort
     return ClaudeAgentOptions(
         cwd=str(wizard_dir),
         add_dirs=[str(output_dir)],
-        env=_agent_env(own_key),
+        env=_agent_env(own_key, provider),
         model=model,
         allowed_tools=tools,
         **extra,
@@ -1562,6 +1603,7 @@ async def get_or_create_session(
     user_id: str | None = None,
     budget_usd: float | None = None,
     own_key: str | None = None,
+    choice: AgentChoice | None = None,
 ) -> dict:
     """Return the live agent session for ``session_id``, spawning + bootstrapping
     a ClaudeSDKClient on first use. ``locale`` (fi/en) pins the agent's reply
@@ -1572,10 +1614,10 @@ async def get_or_create_session(
     agent runs on another key and is in use, AgentUserLimitError when
     ``user_id`` already holds as many busy agents as it may, and
     AgentCapacityError when the whole process is full."""
-    await _end_if_other_key(session_id, own_key)
+    await _end_if_other_key(session_id, own_key, choice)
     existing = AGENT_SESSIONS.get(session_id)
     if existing is not None:
-        _require_key(existing, own_key)
+        _require_key(existing, own_key, choice)
         existing["last_active"] = time.time()  # keeps _make_room from ending it
         existing["handed_at"] = existing["last_active"]  # and fit_budget
         # The session is already live, so the locale cannot be pinned by
@@ -1598,7 +1640,7 @@ async def get_or_create_session(
         existing = AGENT_SESSIONS.get(session_id)
         if existing is not None:
             # Started while this request waited, by another request that uses it.
-            _require_key(existing, own_key)
+            _require_key(existing, own_key, choice)
             existing["last_active"] = existing["handed_at"] = time.time()
             return existing
         if user_id:
@@ -1616,28 +1658,40 @@ async def get_or_create_session(
                 user_id,
                 budget_usd,
                 own_key,
+                choice,
             )
         finally:
             _STARTING.pop(session_id, None)
 
 
-async def _end_if_other_key(session_id: str, own_key: str | None) -> None:
-    """End the idle live agent of ``session_id`` when it runs on another key.
+def _runs_on(agent: dict, own_key: str | None, choice: AgentChoice | None) -> bool:
+    """Whether ``agent`` runs on this key and this choice; None leaves the choice open."""
+    if agent.get("key_digest") != key_digest(own_key):
+        return False
+    return choice is None or agent.get("choice_digest") == choice.digest
 
-    The user added, changed or removed their own key since the agent started:
+
+async def _end_if_other_key(
+    session_id: str, own_key: str | None, choice: AgentChoice | None = None
+) -> None:
+    """End the idle live agent of ``session_id`` when it runs on another key, or on
+    another model, reasoning level or model account than the message's ``choice``.
+
+    The user added, changed or removed their own key since the agent started, or
+    an admin changed what their tier gives:
     the message is answered on the key it carries, by a new agent that resumes
     this one's conversation. A busy agent is left alone, and ``_require_key``
     refuses the message that meets it.
     """
     live = AGENT_SESSIONS.get(session_id)
-    if live is None or live.get("key_digest") == key_digest(own_key) or is_busy(session_id):
+    if live is None or _runs_on(live, own_key, choice) or is_busy(session_id):
         return
     await end_session(session_id)
 
 
-def _require_key(agent: dict, own_key: str | None) -> None:
-    """Raise AgentKeyBusyError when ``agent`` runs on another key than ``own_key``."""
-    if agent.get("key_digest") != key_digest(own_key):
+def _require_key(agent: dict, own_key: str | None, choice: AgentChoice | None = None) -> None:
+    """Raise AgentKeyBusyError when ``agent`` runs on another key or choice than these."""
+    if not _runs_on(agent, own_key, choice):
         raise AgentKeyBusyError("The wizard is still responding.")
 
 
@@ -1650,6 +1704,7 @@ async def _start_session(
     user_id: str | None,
     budget_usd: float | None = None,
     own_key: str | None = None,
+    choice: AgentChoice | None = None,
 ) -> dict:
     """Spawn, connect and bootstrap the agent once room has been made for it.
 
@@ -1698,6 +1753,7 @@ async def _start_session(
                     guard=guard,
                     budget_usd=budget_usd,
                     own_key=own_key,
+                    choice=choice,
                 )
             )
             await client.connect()
@@ -1722,6 +1778,7 @@ async def _start_session(
                 guard=guard,
                 budget_usd=budget_usd,
                 own_key=own_key,
+                choice=choice,
             )
         )
         try:
@@ -1770,6 +1827,8 @@ async def _start_session(
         "budget_usd": _agent_budget(budget_usd),
         # The user's own key it runs on, as a digest; None is the deployment's.
         "key_digest": key_digest(own_key),
+        # Its model, reasoning level and model account, as a digest.
+        "choice_digest": choice.digest if choice else None,
         # What its conversation had cost when it was resumed, which is in every
         # total_cost_usd it reports (telemetry.query_cost).
         "resumed_cost_usd": resumed_cost,
@@ -1787,6 +1846,12 @@ def reply_language(session_id: str) -> str:
     also what gate_label falls back to.
     """
     return (AGENT_SESSIONS.get(session_id) or {}).get("locale") or "en"
+
+
+def live_agents_of(user_id: str) -> int:
+    """How many agents the user holds now, with those still starting."""
+    live = sum(1 for s in AGENT_SESSIONS.values() if s.get("user_id") == user_id)
+    return live + sum(1 for uid in _STARTING.values() if uid == user_id)
 
 
 def is_live(session_id: str) -> bool:

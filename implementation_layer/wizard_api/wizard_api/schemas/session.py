@@ -28,6 +28,10 @@ class SessionCreate(BaseModel):
     #: The version of the recording notice that answer was given to
     #: (``session_state.NOTICE_*``); it counts only with an answer.
     aiops_notice_version: int = Field(default=NOTICE_WITHOUT_TEXT, ge=1, le=NOTICE_LATEST)
+    #: The model and the reasoning level the session runs on, among those its
+    #: maker's tier allows (services/user_tiers.py). Left out: the default ones.
+    agent_model: str | None = Field(default=None, max_length=120)
+    agent_effort: str | None = Field(default=None, max_length=16)
 
     @field_validator("user_id")
     @classmethod
