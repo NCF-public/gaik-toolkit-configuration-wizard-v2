@@ -3,7 +3,15 @@
 import { useId, useState, type ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import type { Dict } from "@/lib/i18n";
-import { ENV_NAME_RE, type EnvLayout, type EnvSection, type EnvVariable, type ExtraVariable } from "@/lib/env-file";
+import {
+  ENV_NAME_RE,
+  isPlainSetting,
+  keyPages,
+  type EnvLayout,
+  type EnvSection,
+  type EnvVariable,
+  type ExtraVariable,
+} from "@/lib/env-file";
 
 /**
  * The values for the package's `.env`, asked where the deployable package is
@@ -18,7 +26,9 @@ import { ENV_NAME_RE, type EnvLayout, type EnvSection, type EnvVariable, type Ex
  * Nothing typed here leaves the page: the parent keeps the values in React
  * state, writes them into the downloaded zip in the browser (lib/zip-env) and
  * drops them when the PoC tab is left. No input has a name, so no form post
- * or password manager picks them up, and autocomplete is off.
+ * or password manager picks them up, and autocomplete is off. A value is masked
+ * until shown unless its name is a plain setting (a model name, an endpoint):
+ * a name a blueprint or the user gives can hold a secret under any wording.
  */
 export function PocEnvForm({
   layout,
@@ -45,11 +55,18 @@ export function PocEnvForm({
   const [shown, setShown] = useState<Record<string, boolean>>({});
   const toggle = (key: string) => setShown((now) => ({ ...now, [key]: !now[key] }));
 
-  const secret = (key: string, value: string, label: string, placeholder: string, set: (v: string) => void) => (
+  const field = (
+    key: string,
+    value: string,
+    label: string,
+    placeholder: string,
+    set: (v: string) => void,
+    masked: boolean,
+  ) => (
     <span className="relative block">
       <input
         id={`${id}-${key}`}
-        type={shown[key] ? "text" : "password"}
+        type={masked && !shown[key] ? "password" : "text"}
         value={value}
         onChange={(e) => set(e.target.value)}
         placeholder={placeholder}
@@ -60,10 +77,11 @@ export function PocEnvForm({
         spellCheck={false}
         data-1p-ignore
         data-lpignore="true"
-        className="input-field pr-10 font-mono text-xs"
+        className={`input-field font-mono text-xs ${masked ? "pr-10" : ""}`}
         data-testid="poc-env-value"
         data-name={key}
       />
+      {masked && (
       <button
         type="button"
         onClick={() => toggle(key)}
@@ -75,6 +93,7 @@ export function PocEnvForm({
       >
         <Icon name={shown[key] ? "eyeOff" : "eye"} size={16} />
       </button>
+      )}
     </span>
   );
 
@@ -104,24 +123,58 @@ export function PocEnvForm({
                   </span>
                 )}
               </label>
-              {secret(variable.name, values[variable.name] ?? "", variable.name, variable.example, (v) =>
-                onValue(variable.name, v),
+              {field(
+                variable.name,
+                values[variable.name] ?? "",
+                variable.name,
+                variable.example,
+                (v) => onValue(variable.name, v),
+                !isPlainSetting(variable.name),
               )}
             </li>
           );
         })}
       </ul>
     );
-  const sectionOf = (section: EnvSection, mark: (variable: EnvVariable) => string) => (
-    <section
-      key={`${section.title ?? ""}:${section.variables[0]?.line}`}
-      className="flex flex-col gap-2"
-      data-testid="poc-env-section"
-    >
-      {section.title && <h4 className="text-xs font-semibold text-text">{section.title}</h4>}
-      {rows(section.variables, mark)}
-    </section>
-  );
+  const sectionOf = (section: EnvSection, mark: (variable: EnvVariable) => string) => {
+    const pages = keyPages(section);
+    const link = (page: { provider: string; url: string }, text: string) => (
+      <a
+        key={page.url}
+        href={page.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={t.pocEnvGetKeyFrom.replace("{provider}", page.provider)}
+        className="inline-flex items-center gap-1 text-xs font-medium text-text-secondary underline-offset-2 transition-colors hover:text-text hover:underline"
+        data-testid="poc-env-key-page"
+      >
+        {text}
+        <Icon name="externalLink" size={12} />
+      </a>
+    );
+    return (
+      <section
+        key={`${section.title ?? ""}:${section.variables[0]?.line}`}
+        className="flex flex-col gap-2"
+        data-testid="poc-env-section"
+      >
+        {section.title && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            <h4 className="text-xs font-semibold text-text">{section.title}</h4>
+            {/* One provider: "Get a key". A section of two (Anthropic and
+                Foundry) names each, since their keys are made in different places. */}
+            {pages.length === 1 && link(pages[0], t.pocEnvGetKey)}
+            {pages.length > 1 && (
+              <span className="flex flex-wrap items-baseline gap-x-2.5 text-xs text-text-muted">
+                {t.pocEnvGetKey}:{pages.map((page) => link(page, page.provider))}
+              </span>
+            )}
+          </div>
+        )}
+        {rows(section.variables, mark)}
+      </section>
+    );
+  };
 
   return (
     <div className="flex flex-col gap-3" data-testid="poc-env-form">
@@ -171,7 +224,7 @@ export function PocEnvForm({
                 </span>
                 <span className="flex min-w-0 items-start gap-1">
                   <span className="min-w-0 flex-1">
-                    {secret(`extra-${index}`, item.value, t.pocEnvValue, "", (v) => set({ value: v }))}
+                    {field(`extra-${index}`, item.value, t.pocEnvValue, "", (v) => set({ value: v }), true)}
                   </span>
                   <button
                     type="button"

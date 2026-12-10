@@ -35,7 +35,9 @@ cd shared/collection/sink && uv run --python 3.12 --extra dev pytest -q
 The stack tests send events through the collector and check pseudonymisation, address masking, the
 append-only guarantees, role permissions, purging, and the metrics derived from spans and logs in
 Prometheus, and that a span reaches MLflow pseudonymised, address-masked and without prompt or response
-content, except the wizard API's span inputs and outputs, which pass (`tests/test_mlflow_stack.py`).
+content, except the wizard API's span inputs and outputs, which pass, and that a run of the GAIK
+toolkit, which has a way in of its own, is stored as the toolkit's under any name
+(`tests/test_mlflow_stack.py`).
 They are skipped when the stack is not running.
 
 Three kinds of `wizard-v2-api` spans are not stored in MLflow, where they would bury the sessions: its
@@ -55,7 +57,7 @@ The conditions are part of the MLflow image, whose script the collector's init c
 change to them reaches Rahti with a build (`oc start-build aiops-mlflow`), not with `oc apply`.
 
 MLflow runs at `http://127.0.0.1:5000`. Each application listed in `MLFLOW_EXPERIMENTS` (service names,
-default `wizard-v2-api,wizard-v2-web,gaik-poc,example-producer`) gets its own experiment, named after
+default `wizard-v2-api,wizard-v2-web,gaik-poc,gaik-toolkit,example-producer`) gets its own experiment, named after
 its `service.name`: the one-shot `mlflow-setup` service creates the experiments and writes the
 collector's routes to them (`deploy/compose/mlflow/setup_experiments.py`), because MLflow assigns
 experiment ids itself. Traces from any other service go to experiment `0` (Default). All environments

@@ -17,16 +17,21 @@ except ImportError:
     from api.utils.model_settings import provider_error_detail
 
 try:
-    from utils.upload_check import upload_problem
+    from utils.upload_check import upload_problem, without_image_metadata
 except ImportError:
-    from api.utils.upload_check import upload_problem
+    from api.utils.upload_check import upload_problem, without_image_metadata
 
 try:
-    from utils.errors import error_detail
+    from utils.errors import ProviderTextError, error_detail, error_status
 except ImportError:
-    from api.utils.errors import error_detail
+    from api.utils.errors import ProviderTextError, error_detail, error_status
 
 router = APIRouter()
+
+# How gaik's DocumentClassifier begins the reasoning of a model call that failed. It
+# keeps only the start of the error's text ("Classification error: 429
+# RESOURCE_EXHAUSTED. ...").
+_FAILED_CALL = "Classification error:"
 
 
 @router.post("")
@@ -57,6 +62,7 @@ async def classify_document(
     content = await validate_file_size(file)
     if (problem := await upload_problem(suffix, content)) is not None:
         raise HTTPException(status_code=problem.status, detail=problem.message)
+    content = await without_image_metadata(suffix, content)
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(content)
         tmp_path = tmp.name
@@ -87,11 +93,13 @@ async def classify_document(
         filename = Path(tmp_path).name
         result = results.get(filename, {})
 
-        # The component represents a failed provider call as an unknown class.
-        # Do not return a remote error body through the regular result response.
+        # The component answers a failed model call as the class "unknown". That is
+        # no classification: it goes out as the error it was (except below: 503 for
+        # a busy provider, else 500 with an error id), never as a result, and
+        # without the provider's text.
         reasoning = result.get("reasoning", "")
-        if result.get("class") == "unknown" and reasoning.startswith("Classification error:"):
-            reasoning = provider_error_detail(RuntimeError(reasoning))
+        if result.get("class") == "unknown" and reasoning.startswith(_FAILED_CALL):
+            raise ProviderTextError(reasoning.removeprefix(_FAILED_CALL))
 
         return {
             "filename": file.filename,
@@ -105,6 +113,6 @@ async def classify_document(
             status_code=500, detail=error_detail(e, "Loading the classifier")
         ) from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=provider_error_detail(e)) from e
+        raise HTTPException(status_code=error_status(e), detail=provider_error_detail(e)) from e
     finally:
         Path(tmp_path).unlink(missing_ok=True)

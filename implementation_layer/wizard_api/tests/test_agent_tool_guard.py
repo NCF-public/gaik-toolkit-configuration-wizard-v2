@@ -36,6 +36,21 @@ def guard(tmp_path):
     return g
 
 
+def test_the_attached_files_are_read_but_never_written(guard) -> None:
+    # What the user attached, and the text read from it, stay as the user sent them:
+    # a file the agent wrote there would sit in the composer as if the user had.
+    files = guard.session / "attachments"
+    (files / ".text").mkdir(parents=True)
+    for target in (files / "spec.pdf", files / ".text" / "spec.docx.txt", files / "new.md"):
+        assert guard.check("Read", {"file_path": str(target)}) is None
+        for tool in ("Write", "Edit"):
+            refused = guard.check(tool, {"file_path": str(target)})
+            assert refused is not None and "attachments" in refused
+    command = f"python scripts/run_wizard.py --output-dir {files}"
+    assert guard.check("Bash", {"command": command}) is not None
+    assert guard.check("Write", {"file_path": str(guard.session / "attachments.md")}) is None
+
+
 def _blueprint(path, description="Asset id"):
     path.write_text(
         json.dumps(
