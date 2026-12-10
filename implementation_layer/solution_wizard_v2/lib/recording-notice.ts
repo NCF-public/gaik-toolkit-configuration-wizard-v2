@@ -5,12 +5,14 @@
 // wording that was on the page: wizard_api keeps it with the answer and stores
 // only what that wording named. Version 1 said the text of messages and replies
 // is not stored; version 2 says it is stored when the user allows storing.
+// Version 3 says the same of the text, and adds that audit records are kept
+// with either answer.
 
 /** The first wording, and what an answer that names no version was given to. */
 export const FIRST_RECORDING_NOTICE = 1;
 
 /** The wording in lib/i18n.ts (`recordingChoice`) now. Raise it with the wording. */
-export const RECORDING_NOTICE_VERSION = 2;
+export const RECORDING_NOTICE_VERSION = 3;
 
 /** Whether the wording of that version says the text of messages and replies is stored. */
 export function noticeNamesText(version: number): boolean {
@@ -18,7 +20,7 @@ export function noticeNamesText(version: number): boolean {
 }
 
 /** What each wording says of the text; a new wording is added here with what it says. */
-const NAMES_TEXT: Record<number, boolean> = { 1: false, 2: true };
+const NAMES_TEXT: Record<number, boolean> = { 1: false, 2: true, 3: true };
 
 /** The wording an answer that stands was given to, when this app does not know that wording. */
 export const UNKNOWN_NOTICE = "unknown";

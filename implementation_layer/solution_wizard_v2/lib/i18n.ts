@@ -469,8 +469,10 @@ export type Dict = {
   sessionLimit: string;
   /**
    * Asked as a session starts: may its usage data, and the text of its messages
-   * and replies, be stored for monitoring. A change to what `title` and `body`
-   * say is stored needs a new RECORDING_NOTICE_VERSION (lib/recording-notice.ts).
+   * and replies, be stored for monitoring. `body` also says what is kept with
+   * either answer: the general metrics and error logs, and the audit records.
+   * A change to what `title` and `body` say is stored needs a new
+   * RECORDING_NOTICE_VERSION (lib/recording-notice.ts).
    */
   recordingChoice: {
     title: string;
@@ -1005,6 +1007,11 @@ export type Dict = {
   saved: string;
   gateWaiting: string;
   skipToContent: string;
+  /** Closes the banner about a planned maintenance break (lib/maintenance). */
+  maintenanceBannerClose: string;
+  /** The break began while a field held unsent text: the page waits for the user's reload. */
+  maintenanceStarted: string;
+  maintenanceReload: string;
   sessionNameLabel: string;
   chatInputLabel: string;
   hideChat: string;
@@ -1518,7 +1525,7 @@ const fi: Dict = {
     "Tunnuksellasi on jo niin monta keskeneräistä sessiota kuin se sallii. Vie yksi loppuun (hyväksy sen viimeinen gate) tai poista sessio, jota et enää tarvitse.",
   recordingChoice: {
     title: "Saako tämän session tiedot ja viestit tallentaa?",
-    body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Palvelun yleiset mittarit ja virhelokit kerätään kaikista sessioista ilman sessiotunnusta. Vastausta ei voi muuttaa myöhemmin.",
+    body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
     allow: "Saa tallentaa",
     decline: "Älä tallenna",
     failed: "Vastauksen tallennus ei onnistunut. Yritä uudelleen.",
@@ -2032,6 +2039,9 @@ const fi: Dict = {
   saved: "Tallennettu",
   gateWaiting: "Gate odottaa hyväksyntää",
   skipToContent: "Siirry pääsisältöön",
+  maintenanceBannerClose: "Sulje",
+  maintenanceStarted: "Huoltokatko alkoi. Kopioi lähettämätön tekstisi talteen ennen kuin lataat sivun uudelleen.",
+  maintenanceReload: "Lataa uudelleen",
   sessionNameLabel: "Session nimi",
   chatInputLabel: "Viesti wizardille",
   hideChat: "Piilota keskustelu",
@@ -2621,7 +2631,7 @@ const en: Dict = {
     "Your account has as many sessions in progress as it allows. Finish one (approve its last gate) or remove one you no longer need.",
   recordingChoice: {
     title: "May this session's data and messages be stored?",
-    body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. The service's general metrics and error logs are collected for every session, without a session id. The answer cannot be changed later.",
+    body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, without the text of messages. The answer cannot be changed later.",
     allow: "Store it",
     decline: "Do not store",
     failed: "The answer could not be saved. Try again.",
@@ -3133,6 +3143,9 @@ const en: Dict = {
   saved: "Saved",
   gateWaiting: "Gate awaiting approval",
   skipToContent: "Skip to main content",
+  maintenanceBannerClose: "Close",
+  maintenanceStarted: "The maintenance break has begun. Copy any text you have not sent before you reload the page.",
+  maintenanceReload: "Reload",
   sessionNameLabel: "Session name",
   chatInputLabel: "Message to the wizard",
   hideChat: "Hide chat",

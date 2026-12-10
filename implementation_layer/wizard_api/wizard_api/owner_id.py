@@ -44,7 +44,9 @@ def owner_id(email: str, key: str | None) -> str:
 
 
 def is_owner_id(value: str) -> bool:
-    return bool(OWNER_ID_RE.match(value))
+    # fullmatch, not match: "$" also matches before a trailing newline, which the
+    # web app's pattern (JavaScript) refuses.
+    return bool(OWNER_ID_RE.fullmatch(value))
 
 
 def is_address(value: str) -> bool:

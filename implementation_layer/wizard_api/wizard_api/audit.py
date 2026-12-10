@@ -1,219 +1,233 @@
-"""Audit events: who did what to which session, and what it cost.
+"""Audit records for what the API decides itself: gate decisions, input files, imports.
 
-Each event is one OpenTelemetry log record of the class ``audit``
-(``gaik.event.class``), sent with the API's other records to the AIOps
-collector, which pseudonymises the owner and the session and hands the record
-to the collection sink. The sink keeps audit records apart from the logs, for
-their own retention, and they cannot be changed afterwards
-(``gaik-aiops/shared/collection``).
+The web app writes its audit trail with ``solution_wizard_v2/lib/audit.ts``:
+one record per action the user took through it (``poc.input.upload``,
+``case.input.upload`` and the rest), with the actor as the web app's ``u_``
+pseudonym. The API writes its own records for what it decides: a gate's status
+changed (``gate.approve``, ``gate.reject``, ``gate.reopen``), an input file
+passed its checks and was stored (``poc.input.stored``, ``case.input.stored``),
+and a session was imported by an operator (``session.import``). A user's upload
+therefore leaves two records, one per layer, with the same trace id: the web
+app's says the request was made and relayed, the API's that the file was
+stored, or why it was refused. The names are listed in ``lib/audit.ts`` too.
 
-Audit events are a security and accounting record, so they are sent for every
-session, whether or not its user allowed storing usage data: who started a
-session, approved a gate, ran the sandbox or spent money must be traceable when
-something goes wrong. That is also why an event carries no more than ids, fixed
-codes and numbers: never an e-mail address, a title, a file name or anything a
-user or the agent wrote. ``event`` drops any field it does not know, and any
-owner that is not an owner id (``o_…``; a session made before owner ids has its
-owner's address as its user id, which is left out).
+Each record is one line on the ``wizard_api.audit`` logger at INFO, whatever
+``WIZARD_LOG_LEVEL`` is: the message is ``audit.<event>`` and every field is a
+log attribute. With a collector configured, ``telemetry._setup_logs`` exports
+these records at INFO whatever ``WIZARD_OTEL_LOG_LEVEL`` is; the collector's
+privacy step turns ``enduser.id`` and ``gaik.session.id`` into keyed hashes.
+``gaik.trace_id`` (the web app's random ``x-trace-id``, which ties the web
+app's record of a request to the API's) is stored unhashed: it names no one.
 
-The owner and the session default to the request's: ``AuditContextMiddleware``
-reads the ``X-Wizard-User-Id`` header and the session in the path. Without an
-OTLP logs endpoint nothing is sent; the pod's own log gets one INFO line per
-event either way.
+Who: ``enduser.id`` is the requesting user's owner id (``X-Wizard-User-Id``,
+an ``o_`` id), never an e-mail address or another value. A call with the
+service token and no user names no one and says ``gaik.audit.caller:
+service``. An action the agent or the API takes in a user's session (a gate
+reopened by the agent or by a change in the chat) or an operator's import
+names no actor either: it says who acted (``agent``, ``system`` or
+``operator``), and the pseudonymised session id ties it to the session's
+owner. A record carries identifiers, statuses, counts,
+the file's kind and the refusal's code, never a file name, free text the user
+wrote or anything read from a file.
+
+Which sessions: only one whose user answered a storing question that named
+these records (notice version 3 on, ``session_state.audit_records_were_named``),
+with either answer. A session that answered an earlier notice was told that
+nothing with its id is kept unless allowed, and a session nobody has asked was
+told nothing: neither is named in a record. The operator's ``session.import``
+is the one record written regardless: it is the operator's act, names no user,
+and the copy it names did not exist before.
 """
 
 from __future__ import annotations
 
-import contextvars
 import logging
-import time
-import uuid
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
+from fastapi import HTTPException
+
+from wizard_api.errors import current_trace_id
 from wizard_api.owner_id import is_owner_id
+from wizard_api.session_state import audit_records_were_named
+
+if TYPE_CHECKING:
+    from wizard_api.models import WizardSession
 
 logger = logging.getLogger(__name__)
+# Audit records are written at INFO even where the API's other lines are not.
+logger.setLevel(logging.INFO)
 
-EVENT_CLASS = "gaik.event.class"
-AUDIT = "audit"
-EVENT_NAME = "event.name"
-OUTCOME = "gaik.audit.outcome"
-ACTOR = "enduser.id"
-SESSION = "gaik.session.id"
-REQUEST_ID = "gaik.request.id"
-
-SUCCESS = "success"
-DENIED = "denied"
-ERROR = "error"
-OUTCOMES = frozenset({SUCCESS, DENIED, ERROR})
-
-#: The fields an event may carry besides the envelope, and what each holds.
-#: Values are fixed codes, ids that lead to no person, or numbers.
-FIELDS = frozenset(
-    {
-        "gaik.audit.reason",  # a fixed code: why (delete reason, refusal code, cap scope)
-        "gaik.gate",
-        "gaik.gate.from",
-        "gaik.gate.to",
-        "gaik.gate.by",  # user, agent, change
-        "gaik.sandbox.kind",  # run, check, case
-        "gaik.cost.usd",
-        "gaik.cost.user_total_usd",
-        "gaik.cost.session_total_usd",
-        "gaik.cost.deployment_total_usd",
-        "gaik.cost.period",  # the month a deployment total is for, YYYY-MM
-        "gaik.usage.limit",  # agent, usage_cap
-        "gaik.http.method",
-        "gaik.operator.command",
-        "gaik.operator.apply",
-        "gaik.operator.count",
-    }
-)
-#: The longest string value kept; a longer one is no code or id.
-MAX_TEXT = 64
-
-_owner: contextvars.ContextVar[str | None] = contextvars.ContextVar("audit_owner", default=None)
-_session: contextvars.ContextVar[str | None] = contextvars.ContextVar("audit_session", default=None)
+GATE_APPROVE = "gate.approve"
+GATE_REJECT = "gate.reject"
+GATE_REOPEN = "gate.reopen"
+POC_INPUT_STORED = "poc.input.stored"
+CASE_INPUT_STORED = "case.input.stored"
+SESSION_IMPORT = "session.import"
 
 
-def _clean(fields: dict[str, Any]) -> dict[str, Any]:
-    kept: dict[str, Any] = {}
-    for key, value in fields.items():
-        if key not in FIELDS or value is None:
-            if value is not None:
-                logger.warning("audit field %s is not in the audit schema; left out", key)
-            continue
-        if isinstance(value, bool | int):
-            kept[key] = value
-        elif isinstance(value, float):
-            kept[key] = round(value, 6)
-        else:
-            text = str(value)
-            if len(text) > MAX_TEXT or "@" in text:
-                logger.warning("audit field %s is no code or id; left out", key)
-                continue
-            kept[key] = text
-    return kept
+@dataclass(frozen=True)
+class Caller:
+    """Who an audit record says acted.
+
+    ``kind``: "user" (a request naming its user), "service" (the service token
+    without a user), "agent", "system" (the API itself) or "operator" (an
+    operator command). ``actor`` is the acting user's owner id, set for "user" only."""
+
+    kind: str
+    actor: str | None = None
 
 
-def _canonical(session_id: Any) -> str:
-    """A session id as the API writes it: one pseudonym in the collector for every form."""
-    text = str(session_id).strip()
-    try:
-        return str(uuid.UUID(text))
-    except ValueError:
-        return text
+def owner_or_none(value: str | None) -> str | None:
+    """``value`` if it is an owner id (``o_`` + 32 hex), else None."""
+    value = (value or "").strip()
+    return value if is_owner_id(value) else None
 
 
-def attributes(
-    name: str,
-    outcome: str,
-    fields: dict[str, Any] | None = None,
+def from_request(requester: str | None) -> Caller:
+    """The caller of a request, from its ``X-Wizard-User-Id`` (None when absent)."""
+    if requester is None:
+        return Caller("service")
+    return Caller("user", actor=owner_or_none(requester))
+
+
+def refusal(exc: HTTPException) -> tuple[str, str]:
+    """The outcome and the stable code of a refused request; never its message."""
+    detail = exc.detail
+    code = detail.get("error") if isinstance(detail, dict) else None
+    if not isinstance(code, str):
+        code = f"http_{exc.status_code}"
+    return ("error" if exc.status_code >= 500 else "denied"), code
+
+
+def _gate_event(after: str) -> str:
+    return {"approved": GATE_APPROVE, "rejected": GATE_REJECT}.get(after, GATE_REOPEN)
+
+
+def write(
+    event: str,
+    session: Any,
+    caller: Caller,
     *,
-    owner: str | None = None,
-    session_id: Any = None,
-) -> dict[str, Any]:
-    """The record's attributes for ``event``: the envelope and the known fields only."""
-    if outcome not in OUTCOMES:
-        raise ValueError(f"audit outcome must be one of {sorted(OUTCOMES)}")
-    from wizard_api import errors
-
-    # An empty string, unlike None, means "none": not the request's.
-    owner = owner if owner is not None else _owner.get()
-    session = _canonical(session_id) if session_id is not None else _session.get()
-    attrs: dict[str, Any] = {
-        EVENT_CLASS: AUDIT,
-        EVENT_NAME: name,
-        OUTCOME: outcome,
-        REQUEST_ID: errors.current_trace_id(),
-    }
-    if owner and is_owner_id(owner):
-        attrs[ACTOR] = owner
-    if session:
-        attrs[SESSION] = session
-    attrs.update(_clean(fields or {}))
-    return attrs
-
-
-def event(
-    name: str,
-    outcome: str,
-    fields: dict[str, Any] | None = None,
-    *,
-    owner: str | None = None,
-    session_id: Any = None,
+    outcome: str = "success",
+    code: str | None = None,
+    whatever_was_answered: bool = False,
+    **fields: Any,
 ) -> None:
-    """Send one audit event. Never raises: a lost audit record is logged, not a failed request.
+    """Write one audit record of ``session``.
 
-    ``fields`` maps keys of ``FIELDS`` to their values; ``owner`` and
-    ``session_id`` default to the request's.
-    """
+    ``fields`` are attribute names to values; None is left out.
+
+    Nothing is written for a session whose user was not told of these records
+    (see the module's text), unless ``whatever_was_answered``: the operator's
+    import only.
+
+    An audit record that cannot be written is a warning: the action it records
+    has already happened, and the caller must not see it fail for this."""
     try:
-        attrs = attributes(name, outcome, fields, owner=owner, session_id=session_id)
-    except ValueError:
-        logger.exception("audit event %s not sent", name)
-        return
-    logger.info("audit %s %s", name, outcome)
-    from wizard_api import telemetry
+        if not whatever_was_answered and not audit_records_were_named(
+            getattr(session, "aiops_recording", None),
+            getattr(session, "aiops_notice_version", None),
+        ):
+            return
+        attributes: dict[str, Any] = {
+            # The collection sink files a record as audit, with the audit table's
+            # retention and its append-only guard, only when it carries this
+            # class and a name (gaik-aiops/shared/collection/sink).
+            "gaik.event.class": "audit",
+            "event.name": event,
+            "gaik.audit.event": event,
+            "gaik.audit.outcome": outcome,
+            "gaik.audit.caller": caller.kind,
+            "gaik.audit.code": code,
+            "gaik.trace_id": current_trace_id(),
+            "gaik.session.id": str(session.id),
+            "enduser.id": caller.actor,
+            **fields,
+        }
+        extra = {key: value for key, value in attributes.items() if value is not None}
+        logger.info("audit.%s", event, extra=extra)
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.warning("an audit record for %s could not be written", event, exc_info=True)
 
-    emitter = telemetry.audit_logger()
-    if emitter is None:
-        return
-    try:
-        from opentelemetry._logs import SeverityNumber
 
-        emitter.emit(
-            timestamp=time.time_ns(),
-            severity_number=SeverityNumber.INFO,
-            severity_text="INFO",
-            body=name,
-            event_name=name,
-            attributes=attrs,
-        )
-    except Exception:  # noqa: BLE001 - the request goes on; the pod's log has the line
-        logger.exception("audit event %s not sent", name)
-
-
-def operator(
-    command: str, outcome: str, fields: dict[str, Any] | None = None, *, session_id: Any = None
+def gate_changed(
+    session: Any, caller: Caller, gate: str, before: str, after: str, **fields: Any
 ) -> None:
-    """An operator command's event (``session_admin``), with its subcommand."""
-    event(
-        "operator.session_admin",
-        outcome,
-        {"gaik.operator.command": command, **(fields or {})},
-        session_id=session_id,
+    """``gate`` went from ``before`` to ``after``: approved, rejected or reopened."""
+    write(
+        _gate_event(after),
+        session,
+        caller,
+        **{"gaik.gate": gate, "gaik.gate.from": before, "gaik.gate.to": after, **fields},
     )
 
 
-class AuditContextMiddleware:
-    """Name the request's owner and session for the audit events it causes.
+def gate_refused(session: Any, caller: Caller, gate: str, after: str, exc: HTTPException) -> None:
+    """A request to set ``gate`` to ``after`` was refused; the record has its code."""
+    outcome, code = refusal(exc)
+    write(
+        _gate_event(after),
+        session,
+        caller,
+        outcome=outcome,
+        code=code,
+        **{"gaik.gate": gate, "gaik.gate.to": after},
+    )
 
-    The owner is the ``X-Wizard-User-Id`` header the web app's proxy sends under
-    the service token; the session is the one in the path. Plain ASGI, so the
-    values reach the route, its streaming body and the tasks it starts.
-    """
 
-    def __init__(self, app: Any) -> None:
-        self.app = app
+def input_stored(
+    event: str,
+    session: WizardSession,
+    caller: Caller,
+    *,
+    kind: str,
+    size: int,
+    case_id: str | None = None,
+    source: str = "upload",
+) -> None:
+    """An input file passed its checks and was stored, for the PoC or for a case.
 
-    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        from wizard_api import telemetry
-        from wizard_api.ownership import USER_HEADER
+    ``kind`` is what its bytes were found to be (pdf, audio, ...), ``size`` the
+    bytes stored, ``source`` "upload" or "poc" (a PoC test file chosen for a case)."""
+    write(
+        event,
+        session,
+        caller,
+        **{
+            "gaik.step": session.step,
+            "gaik.case.id": case_id,
+            "gaik.input.kind": kind,
+            "gaik.input.bytes": size,
+            "gaik.input.source": source,
+        },
+    )
 
-        header = USER_HEADER.lower().encode("latin-1")
-        owner = next(
-            (v.decode("latin-1").strip() for k, v in scope.get("headers") or [] if k == header),
-            None,
+
+@contextmanager
+def refusals(
+    event: str,
+    session: WizardSession,
+    caller: Caller,
+    *,
+    source: str = "upload",
+) -> Iterator[None]:
+    """Write ``event`` with the outcome and code when the block refuses with an HTTPException.
+
+    Without the case: a refused request's case id is the caller's text, not
+    yet known to name a case."""
+    try:
+        yield
+    except HTTPException as exc:
+        outcome, code = refusal(exc)
+        write(
+            event,
+            session,
+            caller,
+            outcome=outcome,
+            code=code,
+            **{"gaik.step": session.step, "gaik.input.source": source},
         )
-        named = telemetry.session_in_path(scope.get("path") or "")
-        owner_token = _owner.set(owner or None)
-        session_token = _session.set(named[0] if named else None)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            _owner.reset(owner_token)
-            _session.reset(session_token)
+        raise

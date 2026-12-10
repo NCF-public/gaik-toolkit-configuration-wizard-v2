@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -28,6 +29,8 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from wizard_api.services import image_metadata, pdf_content, poc_service
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # The supported types
@@ -387,8 +390,15 @@ def without_image_metadata(kind: str, data: bytes) -> tuple[bytes, tuple[str, ..
         return data, ()
     try:
         return image_metadata.strip_image_metadata(data, strict=True)
-    except image_metadata.UnreadableImageError as exc:
+    except Exception as exc:  # noqa: BLE001 - fail closed, see below
         # Not stored with text no one can see: the user gets the file back.
+        # Broad on purpose: the walk parses untrusted bytes, and an error it
+        # raises on a file it was not written for (an IndexError, a struct.error)
+        # must refuse the file as a 422, never answer 500 or store it uncleaned.
+        # Such an error is a bug in the walk, so it is logged with its traceback,
+        # which holds no file content or name: the bytes are only in memory.
+        if not isinstance(exc, image_metadata.UnreadableImageError):
+            logger.error("The image cleaner failed on a %s image", kind, exc_info=True)
         raise UnsafeContentError(
             f"the {kind.upper()} image could not be read to remove the text its file "
             "carries besides the picture. Save it again as PNG or JPEG and upload it."

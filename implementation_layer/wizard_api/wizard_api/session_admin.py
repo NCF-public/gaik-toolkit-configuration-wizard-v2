@@ -25,6 +25,9 @@ whose owners have not been back.
 and gates the exported one had, for trying a later phase without walking the
 earlier ones again (``services/session_import``). Each import is a new copy.
 Given an address, the copy goes under its owner id when the key is set.
+An import leaves a ``session.import`` audit record (``wizard_api.audit``): the
+command prints it to stderr and, with the API's OTLP endpoint in its
+environment, sends it to the collector before it exits.
 
 ``delete`` goes through the running API, because that process owns the live
 agents: it refuses a session in mid-turn and ends the agent before removing it.
@@ -59,7 +62,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from wizard_api import audit, config, owner_id, telemetry
+from wizard_api import config, owner_id, telemetry
 from wizard_api.db import SessionLocal
 from wizard_api.models import WizardSession
 from wizard_api.ownership import USER_HEADER
@@ -250,6 +253,14 @@ def import_session(path: str, user: str, title: str | None) -> None:
         print(f"{session.id}  step {session.step}  {gates}")
 
 
+def _flush_records() -> None:
+    """Send the records still queued for the collector before the command exits."""
+    try:
+        telemetry.shutdown()
+    except Exception as exc:  # noqa: BLE001 - what the command did stands
+        print(f"records could not be sent to the collector: {type(exc).__name__}", file=sys.stderr)
+
+
 def legacy_owners(db) -> list[str]:
     """The e-mail addresses sessions are still saved under."""
     users = db.scalars(select(WizardSession.user_id).distinct()).all()
@@ -345,29 +356,6 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("owner-id").add_argument("email")
     commands.add_parser("move-owners").add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
-    telemetry.setup_audit()
-    fields = {"gaik.operator.apply": getattr(args, "apply", None)}
-    if args.command == "delete":
-        fields["gaik.audit.reason"] = args.reason
-    if args.command == "protect":
-        fields["gaik.audit.reason"] = "off" if args.off else "on"
-    target = getattr(args, "session_id", None)
-    try:
-        _run(parser, args)
-    except BaseException as exc:
-        # sys.exit(0) is a finished command; any other exit or error is not.
-        done = isinstance(exc, SystemExit) and exc.code in (None, 0)
-        audit.operator(
-            args.command, audit.SUCCESS if done else audit.ERROR, fields, session_id=target
-        )
-        raise
-    else:
-        audit.operator(args.command, audit.SUCCESS, fields, session_id=target)
-    finally:
-        telemetry.shutdown()
-
-
-def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "owner-id":
         print(owner_id.owner_id(args.email, _key_or_exit()))
         return
@@ -381,7 +369,12 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     elif args.command == "export":
         export(args.user_id, args.out)
     elif args.command == "import":
-        import_session(args.zip, args.user, args.title)
+        # The import writes an audit record; this process has to print and send it itself.
+        telemetry.setup_for_command()
+        try:
+            import_session(args.zip, args.user, args.title)
+        finally:
+            _flush_records()
     elif args.command == "prune-runs":
         if args.keep < 1:
             parser.error("--keep must be at least 1")

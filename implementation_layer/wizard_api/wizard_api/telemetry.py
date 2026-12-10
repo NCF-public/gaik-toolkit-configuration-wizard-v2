@@ -135,19 +135,6 @@ def _setup() -> None:
         _setup_logs(resource)
 
 
-def setup_audit() -> None:
-    """Only the log export that audit events go out through, for an operator command.
-
-    A command run in the pod (``session_admin``) is a process of its own: it
-    sends its audit events, and its warnings, to the API's collector and no
-    spans or metrics. ``shutdown()`` sends what is queued. Idempotent.
-    """
-    if os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
-        from opentelemetry.sdk.resources import Resource
-
-        _setup_logs(Resource.create(resource_attributes()))
-
-
 _SESSION_PATH = re.compile(
     r"/sessions/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
 )
@@ -495,6 +482,17 @@ def configure_logging(stream: Any = None) -> None:
     tree.addHandler(handler)
 
 
+#: The audit records' logger (``wizard_api.audit``), exported at INFO whatever the level.
+AUDIT_LOGGER = f"{API_LOGGER}.audit"
+
+
+class _NotAudit(logging.Filter):
+    """Leave the audit records to their own export handler, so each goes once."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.name != AUDIT_LOGGER
+
+
 class _NotOwnExporter(logging.Filter):
     """Keep the exporter's own complaints out of the records it exports."""
 
@@ -503,7 +501,8 @@ class _NotOwnExporter(logging.Filter):
 
 
 def _setup_logs(resource: Any) -> None:
-    """Send log records at ``WIZARD_OTEL_LOG_LEVEL`` (WARNING unless set) and above.
+    """Send log records at ``WIZARD_OTEL_LOG_LEVEL`` (WARNING unless set) and above,
+    and every audit record (``AUDIT_LOGGER``, INFO).
 
     The pod's own output is not collected in a shared project, so the API sends
     its records to the collector itself; the collector's privacy step runs on
@@ -530,18 +529,56 @@ def _setup_logs(resource: Any) -> None:
 
     handler = _ExportHandler(level=level, logger_provider=provider)
     handler.addFilter(_NotOwnExporter())
+    handler.addFilter(_NotAudit())
     logging.getLogger().addHandler(handler)
+    # The audit records (``wizard_api.audit``) are INFO and go to the collector
+    # whatever WIZARD_OTEL_LOG_LEVEL is: the pod's own output is not collected.
+    audit_handler = _ExportHandler(level=logging.INFO, logger_provider=provider)
+    audit_logger = logging.getLogger(AUDIT_LOGGER)
+    audit_logger.setLevel(logging.INFO)
+    audit_logger.addHandler(audit_handler)
     # WIZARD_OTEL_LOG_LEVEL=INFO must reach the API's INFO lines even where the
     # pod prints only warnings; the pod's handler keeps WIZARD_LOG_LEVEL.
     _let_through(level)
     _log_provider = provider
 
 
-def audit_logger() -> Any:
-    """The logger audit events go out through (``wizard_api.audit``); None without logs export."""
-    if _log_provider is None:
-        return None
-    return _log_provider.get_logger("wizard_api.audit")
+class _AuditPrinter(logging.StreamHandler):
+    """Prints the audit records where the handler of ``configure_logging`` does not."""
+
+
+def setup_for_command(stream: Any = None) -> None:
+    """Give an operator command the audit trail the API process has. Idempotent.
+
+    A command is its own process (``python -m wizard_api.session_admin``): without
+    this its audit records have no handler and are dropped. They are printed to
+    stderr (``stream`` in tests) whatever ``WIZARD_LOG_LEVEL`` is, and sent to the
+    collector when an OTLP endpoint for logs is set, as the API's are. Only the
+    log export is set up: a command serves no requests, and a second sender of
+    the API's metrics would count them twice. An export that cannot be set up is
+    a warning in the command's own output; the command goes on. Call
+    ``shutdown()`` before the command exits, so the record is sent before it does.
+    """
+    configure_logging(stream)
+    audit_logger = logging.getLogger(AUDIT_LOGGER)
+    audit_logger.setLevel(logging.INFO)
+    tree, root = logging.getLogger(API_LOGGER), logging.getLogger()
+    printed = any(
+        isinstance(h, logging.StreamHandler) and h.level <= logging.INFO
+        for h in audit_logger.handlers + tree.handlers + root.handlers
+    )
+    if not printed:
+        printer = _AuditPrinter(stream)
+        printer.setLevel(logging.INFO)
+        printer.setFormatter(logging.Formatter(_LOG_FORMAT))
+        audit_logger.addHandler(printer)
+    if os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        try:
+            from opentelemetry.sdk.resources import Resource
+
+            _setup_logs(Resource.create(resource_attributes()))
+        except Exception:  # noqa: BLE001 - the command's own work must not fail for this
+            logger.warning("the log export could not be set up", exc_info=True)
 
 
 def shutdown() -> None:
@@ -874,22 +911,6 @@ def record_gates_reopened(
         name_blueprint_version(version, span)
 
 
-def _audit_sandbox(kind: str, outcome: str, kwargs: dict, *, reason: str | None = None) -> None:
-    """A ``sandbox.start`` audit event: a run uses the deployment's model key, so it costs.
-
-    No run id: the session's metadata names its runs, so a run id in clear would
-    lead from the audit record to the session the collector pseudonymises.
-    """
-    from wizard_api import audit
-
-    audit.event(
-        "sandbox.start",
-        outcome,
-        {"gaik.sandbox.kind": kind, "gaik.audit.reason": reason},
-        session_id=kwargs.get("session_id"),
-    )
-
-
 def sandbox_start_span(kind: str):
     """Wrap a run-starting endpoint in a ``wizard.sandbox.start`` span.
 
@@ -911,16 +932,12 @@ def sandbox_start_span(kind: str):
                     started = endpoint(*args, **kwargs)
                 except HTTPException as exc:
                     record_refusal(span, "gaik.sandbox.refused", exc)
-                    _audit_sandbox(kind, "denied", kwargs, reason=refusal(exc))
                     raise
                 except Exception as exc:
                     record_failure(span, exc)
-                    _audit_sandbox(kind, "error", kwargs)
                     raise
-                run_id = started.get("run_id") if isinstance(started, dict) else None
-                if run_id:
-                    span.set_attribute("gaik.sandbox.run_id", run_id)
-                _audit_sandbox(kind, "success", kwargs)
+                if isinstance(started, dict) and started.get("run_id"):
+                    span.set_attribute("gaik.sandbox.run_id", started["run_id"])
                 return started
 
         return traced
