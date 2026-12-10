@@ -116,6 +116,8 @@ export async function openAgentChatStream(
   id: string,
   message: string,
   locale?: string,
+  /** Files attached to the message, by the names the upload gave them. */
+  attachments: string[] = [],
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   // A session's first message starts with the app's own lines (lib/chat-background.ts).
@@ -135,6 +137,7 @@ export async function openAgentChatStream(
       message,
       ...(locale ? { locale } : {}),
       ...(written && written !== message ? { written } : {}),
+      ...(attachments.length ? { attachments } : {}),
     }),
     cache: "no-store",
   });
@@ -311,7 +314,7 @@ export type ApiSessionDetail = {
     createdAt: string;
   }>;
   /** The message the wizard is answering right now; not in `messages` yet. */
-  pending_turn?: { user_message: string; started_at: string } | null;
+  pending_turn?: { user_message: string; started_at: string; attachments?: string[] } | null;
   /** Whether a wizard process is held for the session, or is starting, right now. */
   agent_live?: boolean;
   created_at: string;
@@ -610,6 +613,40 @@ export async function apiUploadPocInput(id: string, form: FormData): Promise<Res
     method: "POST",
     headers: await outgoingHeaders(),
     body: form,
+    cache: "no-store",
+  });
+}
+
+/** A file for the next chat message (wizard_api `chat_attachments`). */
+export async function apiUploadAttachment(id: string, form: FormData): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    method: "POST",
+    headers: await outgoingHeaders(),
+    body: form,
+    cache: "no-store",
+  });
+}
+
+/** The attached files no message took yet: the next message's, after a reload. */
+export async function apiListAttachments(id: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
+/**
+ * Take an attached file off before it is sent. The name goes in the body, not
+ * the path: request paths are logged, and a file's name can carry personal data.
+ */
+export async function apiDeleteAttachment(id: string, name: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    method: "DELETE",
+    headers: { ...(await outgoingHeaders()), "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
     cache: "no-store",
   });
 }

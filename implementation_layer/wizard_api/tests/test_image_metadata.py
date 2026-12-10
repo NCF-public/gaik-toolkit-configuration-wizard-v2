@@ -232,3 +232,161 @@ def test_a_poc_test_file_taken_into_a_case_is_cleaned(client, db_session):
     from wizard_api.services import case_service
 
     assert HIDDEN_TEXT not in (case_service.inputs_dir(out, case["id"]) / "old.png").read_bytes()
+
+
+# --- Damaged images: refused with 422, nothing stored ----------------------
+#
+# DAMAGED_IMAGES is refusal coverage: the cleaner already refuses each of these
+# files (22129f7d fixed the WebP that answered 500). Each starts as its type, so
+# the type check passes and the cleaner is the step that refuses it. The
+# regression guard is the tests that make the cleaner raise an unexpected error
+# (IndexError, struct.error): without_image_metadata must still refuse, so a new
+# bug in the walk answers 422, never 500. Built here; no binary fixtures. A JPEG
+# with a damaged segment is covered by the tests above.
+
+
+def _riff_chunk(kind: bytes, payload: bytes) -> bytes:
+    return kind + struct.pack("<I", len(payload)) + payload + b"\x00" * (len(payload) & 1)
+
+
+def _webp_file(body: bytes, riff_size: int | None = None) -> bytes:
+    size = len(body) + 4 if riff_size is None else riff_size
+    return b"RIFF" + struct.pack("<I", size) + b"WEBP" + body
+
+
+#: A VP8 key frame header for a 1x1 picture, without decodable data after it.
+_VP8 = b"\x00\x00\x00\x9d\x01\x2a\x01\x00\x01\x00" + bytes(8)
+
+DAMAGED_IMAGES = {
+    "truncated WebP": ("cut.webp", _webp_file(_riff_chunk(b"VP8 ", _VP8))[:24]),
+    "WebP RIFF size past the end": (
+        "long.webp",
+        _webp_file(_riff_chunk(b"VP8 ", _VP8), riff_size=0xFFFFFFF0),
+    ),
+    "WebP RIFF size below its header": ("short.webp", _webp_file(_riff_chunk(b"VP8 ", _VP8), 2)),
+    "WebP VP8X of the wrong length": (
+        "vp8x.webp",
+        _webp_file(_riff_chunk(b"VP8X", bytes(3)) + _riff_chunk(b"VP8 ", _VP8)),
+    ),
+    "WebP VP8X chunk size past the end": (
+        "vp8x-size.webp",
+        _webp_file(b"VP8X" + struct.pack("<I", 0xFFFF) + bytes(10)),
+    ),
+    "WebP animation frame shorter than its header": (
+        "anmf.webp",
+        _webp_file(_riff_chunk(b"VP8X", b"\x02" + bytes(9)) + _riff_chunk(b"ANMF", bytes(4))),
+    ),
+    "truncated PNG": ("cut.png", _png_with_text()[:40]),
+}
+
+#: A few of them through each upload route; the unit test above takes them all.
+ROUTE_CASES = ["truncated WebP", "WebP VP8X chunk size past the end", "truncated PNG"]
+
+
+def _fails(error):
+    def strip(data, *, strict=False):
+        raise error("damaged")
+
+    return strip
+
+
+def _listing(folder) -> list[str]:
+    return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+
+@pytest.mark.parametrize("name, data", DAMAGED_IMAGES.values(), ids=list(DAMAGED_IMAGES))
+def test_a_damaged_image_is_refused_by_the_cleaner(name, data):
+    from wizard_api.services.input_content import UnsafeContentError, check
+
+    kind = check(name, data)
+    with pytest.raises(UnsafeContentError, match="could not be read"):
+        without_image_metadata(kind, data)
+
+
+@pytest.mark.parametrize("error", [IndexError, struct.error, ValueError])
+def test_an_error_inside_the_cleaner_is_a_refusal_not_a_crash(monkeypatch, caplog, error):
+    from wizard_api.services import image_metadata
+    from wizard_api.services.input_content import UnsafeContentError
+
+    monkeypatch.setattr(image_metadata, "strip_image_metadata", _fails(error))
+    with pytest.raises(UnsafeContentError, match="could not be read"):
+        without_image_metadata("webp", b"RIFF\x0c\x00\x00\x00WEBPVP8 ")
+    # A bug in the walk stays visible: logged as an error with its traceback.
+    assert [r.levelname for r in caplog.records] == ["ERROR"]
+    assert caplog.records[0].exc_info is not None
+
+
+def test_a_file_the_cleaner_refuses_is_not_logged_as_an_error(caplog):
+    from wizard_api.services.input_content import UnsafeContentError
+
+    name, data = DAMAGED_IMAGES["truncated WebP"]
+    with pytest.raises(UnsafeContentError):
+        without_image_metadata("webp", data)
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+@requires_postgres
+@pytest.mark.parametrize("case", ROUTE_CASES)
+def test_a_damaged_poc_image_is_refused_with_422_and_not_stored(client, db_session, case):
+    name, data = DAMAGED_IMAGES[case]
+    url, folder = _poc_session(client, db_session, ["image"])
+    before = _listing(folder)
+
+    res = client.post(url, files={"file": (name, data, "application/octet-stream")})
+
+    assert res.status_code == 422, res.text
+    assert res.json()["detail"]["error"] == "input_unsafe"
+    assert _listing(folder) == before
+
+
+@requires_postgres
+@pytest.mark.parametrize("case", ROUTE_CASES)
+def test_a_damaged_case_image_is_refused_with_422_and_not_stored(client, db_session, case):
+    name, data = DAMAGED_IMAGES[case]
+    url, folder = _case_upload(client, db_session, ["image"])
+    before = _listing(folder)
+
+    res = client.post(url, files={"file": (name, data, "application/octet-stream")})
+
+    assert res.status_code == 422, res.text
+    assert res.json()["detail"]["error"] == "input_unsafe"
+    assert _listing(folder) == before
+
+
+@requires_postgres
+@pytest.mark.parametrize("case", ["truncated WebP", "truncated PNG"])
+def test_a_damaged_poc_test_file_is_not_taken_into_a_case(client, db_session, case):
+    from wizard_api.services import case_service
+
+    name, data = DAMAGED_IMAGES[case]
+    url, folder = _poc_session(client, db_session, ["image"])
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name), "wb") as fh:
+        fh.write(data)  # a test file the agent wrote, or one stored before the check
+    sid = url.split("/")[2]
+    case_id = client.post(f"/sessions/{sid}/cases").json()["id"]
+    out = os.path.dirname(os.path.dirname(folder.rstrip("/")))
+    inputs = case_service.inputs_dir(out, case_id)
+    before = (_listing(inputs), client.get(f"/sessions/{sid}/cases/{case_id}").json()["inputs"])
+
+    res = client.post(f"/sessions/{sid}/cases/{case_id}/inputs/from-poc", json={"filename": name})
+
+    assert res.status_code == 422, res.text
+    assert res.json()["detail"]["error"] == "input_unsafe"
+    after = (_listing(inputs), client.get(f"/sessions/{sid}/cases/{case_id}").json()["inputs"])
+    assert after == before
+
+
+@requires_postgres
+def test_an_error_inside_the_cleaner_answers_422_on_upload(client, db_session, monkeypatch):
+    from wizard_api.services import image_metadata
+
+    monkeypatch.setattr(image_metadata, "strip_image_metadata", _fails(IndexError))
+    url, folder = _case_upload(client, db_session, ["image"])
+    before = _listing(folder)
+
+    res = client.post(url, files={"file": ("photo.png", _png_with_text(), "image/png")})
+
+    assert res.status_code == 422, res.text
+    assert res.json()["detail"]["error"] == "input_unsafe"
+    assert _listing(folder) == before

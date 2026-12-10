@@ -29,7 +29,7 @@ import { decisionGateStep, specificationGathered, workspaceStep } from "@/lib/ga
 import { GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE } from "@/lib/step-redirect";
 import { parseTabParam } from "@/lib/workspace-tab-follow";
 import { chatLeads } from "@/lib/session-start";
-import { FIRST_RECORDING_NOTICE, RECORDING_NOTICE_VERSION } from "@/lib/recording-notice";
+import { FIRST_RECORDING_NOTICE, noticeNamesText } from "@/lib/recording-notice";
 
 export default async function SessionPage({
   params,
@@ -468,6 +468,7 @@ export default async function SessionPage({
           autoSend={wakeMessage}
           busyLabel={t.chatBusy}
           errorLabels={t.chatErrors}
+          attachLabels={t.chatAttach}
           activityLabels={t.chatActivity}
           chatTitle={t.chat}
           greeting={chatGreeting}
@@ -485,8 +486,8 @@ export default async function SessionPage({
               ? {
                   ...t.recordingChoice,
                   // The wording that says message text is stored only where
-                  // wizard_api stores it; elsewhere the first one (#426).
-                  ...(session.recordingNoticeOffered === RECORDING_NOTICE_VERSION
+                  // wizard_api stores it; elsewhere the one that says it is not (#426).
+                  ...(noticeNamesText(session.recordingNoticeOffered ?? FIRST_RECORDING_NOTICE)
                     ? {}
                     : {
                         title: t.recordingChoice.titleWithoutText,

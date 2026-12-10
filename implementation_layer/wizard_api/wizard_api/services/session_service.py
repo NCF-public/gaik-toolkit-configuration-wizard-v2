@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from wizard_api import telemetry
+from wizard_api import audit, telemetry
 from wizard_api.config import build_session_output_dir
 from wizard_api.models import BlueprintVersion, WizardSession
 from wizard_api.schemas.blueprint import (
@@ -466,6 +466,7 @@ def _pending_turn(session: WizardSession) -> PendingTurn | None:
     return PendingTurn(
         user_message=turn.user_message,
         started_at=datetime.fromtimestamp(turn.started_at, UTC),
+        attachments=list(turn.attachments),
     )
 
 
@@ -503,7 +504,14 @@ def session_detail(
         aiops_recording=session.aiops_recording,
         aiops_notice_version=session.aiops_notice_version,
         versions=[
-            {"version": v.version, "note": v.note, "created_at": v.created_at} for v in versions
+            {
+                "version": v.version,
+                "note": v.note,
+                "author": blueprint_service.author_of(v),
+                "author_id": v.author_id,
+                "created_at": v.created_at,
+            }
+            for v in versions
         ],
         blueprint=blueprint,
         business_context=_business_context_from_draft(draft),
@@ -624,8 +632,17 @@ def lock_fresh(db: Session, session: WizardSession) -> WizardSession:
     return session
 
 
-def update_session(db: Session, session: WizardSession, payload: SessionUpdate) -> WizardSession:
+def update_session(
+    db: Session,
+    session: WizardSession,
+    payload: SessionUpdate,
+    *,
+    caller: audit.Caller | None = None,
+) -> WizardSession:
+    """Apply ``payload``. Each gate whose status it changes gets an audit record
+    naming ``caller``; without one, the API itself acting for the owner."""
     lock_fresh(db, session)
+    before = dict(session.gate_statuses or {})
     # Gates are checked against what the session looks like *after* this patch,
     # so a request that approves a gate and advances in one go is allowed, while
     # one that only advances is not. Raises GateNotApprovedError, which the
@@ -654,6 +671,15 @@ def update_session(db: Session, session: WizardSession, payload: SessionUpdate) 
     session.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(session)
+    if payload.gate_statuses is not None:
+        # Each gate this request changed, once it is stored: an approval, a
+        # rejection, or an approval taken back here rather than by reopen_gate.
+        who = caller or audit.Caller("system")
+        for key in GATE_KEYS:
+            was, now = before.get(key, "pending"), effective_gates.get(key, "pending")
+            if was != now:
+                by = {"gaik.gate.by": "patch"} if now == "pending" else {}
+                audit.gate_changed(session, who, key, was, now, **by)
     return session
 
 
@@ -738,6 +764,7 @@ def reopen_gate(
     *,
     reason: str = "",
     by: str = "user",
+    caller: audit.Caller | None = None,
 ) -> WizardSession:
     """Take back the approval of ``gate_key`` and of every gate after it.
 
@@ -753,6 +780,8 @@ def reopen_gate(
     unless only the handover is reopened it no longer opens Gate 3 or the
     deployable package. ``by`` is "user" (the panel), "agent" (its tool) or
     "change" (a chat turn changed what was approved; see the sessions router).
+    ``caller`` is who the audit record names; without one, the agent or the
+    API acting for the session's owner.
     """
     if gate_key not in GATE_KEYS:
         raise ValueError(f"unknown gate: {gate_key!r}")
@@ -805,6 +834,16 @@ def reopen_gate(
     session.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(session)
+    # The reason is the user's own text: the session keeps it, the record does not.
+    who = caller or audit.Caller("agent" if by == "agent" else "system")
+    audit.gate_changed(
+        session,
+        who,
+        gate_key,
+        status,
+        "pending",
+        **{"gaik.gate.by": by, "gaik.gate.taken_back": list(taken_back)},
+    )
     try:
         telemetry.record_gates_reopened(session.id, taken_back, by, session.active_version)
     except Exception:  # noqa: BLE001 - the gate is reopened; a span must not undo that
@@ -820,8 +859,12 @@ def append_messages(
     *,
     stopped: dict | None = None,
     from_client: bool = False,
+    attachments: list[str] | None = None,
 ) -> WizardSession:
     """Store one exchange. ``stopped`` marks a reply the user stopped.
+
+    ``attachments`` names the files the user attached to the message
+    (``chat_attachments``), so a reload shows them under it.
 
     ``from_client``: the reply was written by a caller of the API, not by the
     agent. It is marked so (``fromClient``), and a restored transcript gives it
@@ -835,14 +878,15 @@ def append_messages(
     metadata = dict(session.session_metadata)
     messages = list(metadata.get("messages") or [])
     ts = datetime.now(UTC).isoformat()
-    messages.append(
-        {
-            "id": f"msg_{uuid.uuid4().hex[:8]}",
-            "role": "user",
-            "content": user_content,
-            "createdAt": ts,
-        }
-    )
+    asked = {
+        "id": f"msg_{uuid.uuid4().hex[:8]}",
+        "role": "user",
+        "content": user_content,
+        "createdAt": ts,
+    }
+    if attachments:
+        asked["attachments"] = list(attachments)
+    messages.append(asked)
     reply = {
         "id": f"msg_{uuid.uuid4().hex[:8]}",
         "role": "assistant",

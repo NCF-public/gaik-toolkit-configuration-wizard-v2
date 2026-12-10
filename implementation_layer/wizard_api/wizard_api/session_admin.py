@@ -25,6 +25,9 @@ whose owners have not been back.
 and gates the exported one had, for trying a later phase without walking the
 earlier ones again (``services/session_import``). Each import is a new copy.
 Given an address, the copy goes under its owner id when the key is set.
+An import leaves a ``session.import`` audit record (``wizard_api.audit``): the
+command prints it to stderr and, with the API's OTLP endpoint in its
+environment, sends it to the collector before it exits.
 
 ``delete`` goes through the running API, because that process owns the live
 agents: it refuses a session in mid-turn and ends the agent before removing it.
@@ -59,7 +62,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from wizard_api import config, owner_id
+from wizard_api import config, owner_id, telemetry
 from wizard_api.db import SessionLocal
 from wizard_api.models import WizardSession
 from wizard_api.ownership import USER_HEADER
@@ -250,6 +253,14 @@ def import_session(path: str, user: str, title: str | None) -> None:
         print(f"{session.id}  step {session.step}  {gates}")
 
 
+def _flush_records() -> None:
+    """Send the records still queued for the collector before the command exits."""
+    try:
+        telemetry.shutdown()
+    except Exception as exc:  # noqa: BLE001 - what the command did stands
+        print(f"records could not be sent to the collector: {type(exc).__name__}", file=sys.stderr)
+
+
 def legacy_owners(db) -> list[str]:
     """The e-mail addresses sessions are still saved under."""
     users = db.scalars(select(WizardSession.user_id).distinct()).all()
@@ -358,7 +369,12 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "export":
         export(args.user_id, args.out)
     elif args.command == "import":
-        import_session(args.zip, args.user, args.title)
+        # The import writes an audit record; this process has to print and send it itself.
+        telemetry.setup_for_command()
+        try:
+            import_session(args.zip, args.user, args.title)
+        finally:
+            _flush_records()
     elif args.command == "prune-runs":
         if args.keep < 1:
             parser.error("--keep must be at least 1")

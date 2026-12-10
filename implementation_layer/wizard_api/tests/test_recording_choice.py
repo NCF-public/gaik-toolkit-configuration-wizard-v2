@@ -570,7 +570,7 @@ def test_the_same_answer_to_a_later_notice_does_not_change_what_was_agreed(clien
 
 
 @requires_postgres
-@pytest.mark.parametrize("version", [0, 3, 7])
+@pytest.mark.parametrize("version", [0, 5, 7])
 def test_a_notice_version_nobody_was_shown_is_refused(client, version):
     # Below the first, or later than the newest notice there is.
     headers = {"X-Wizard-User-Id": "rec-user"}
@@ -667,8 +667,9 @@ def test_text_may_be_stored_only_for_a_stored_answer_to_a_notice_that_named_it()
 
     assert text_may_be_stored("stored", 2)
     assert not text_may_be_stored("stored", 1)
+    assert text_may_be_stored("stored", 3)
     # A later number is not by itself a yes to text: what a notice says is listed.
-    assert not text_may_be_stored("stored", 3)
+    assert not text_may_be_stored("stored", 4)
     assert not text_may_be_stored("stored", 0)
     assert not text_may_be_stored("not_stored", 2)
     assert not text_may_be_stored("not_asked", 2)
@@ -798,18 +799,29 @@ def test_query_names_only_drops_every_value():
 
 
 def test_the_notice_naming_the_text_is_offered_only_where_text_is_stored(monkeypatch):
-    from wizard_api.session_state import NOTICE_WITH_TEXT, NOTICE_WITHOUT_TEXT, notice_offered
+    from wizard_api.session_state import (
+        NOTICE_WITH_AUDIT,
+        NOTICE_WITH_AUDIT_WITHOUT_TEXT,
+        audit_records_were_named,
+        notice_offered,
+        text_may_be_stored,
+    )
 
     monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
-    assert notice_offered() == NOTICE_WITHOUT_TEXT
+    assert notice_offered() == NOTICE_WITH_AUDIT_WITHOUT_TEXT
     monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "0")
-    assert notice_offered() == NOTICE_WITHOUT_TEXT
+    assert notice_offered() == NOTICE_WITH_AUDIT_WITHOUT_TEXT
     monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
-    assert notice_offered() == NOTICE_WITH_TEXT
+    assert notice_offered() == NOTICE_WITH_AUDIT
+    # Both name the audit records; only one lets the text be stored.
+    for notice in (NOTICE_WITH_AUDIT, NOTICE_WITH_AUDIT_WITHOUT_TEXT):
+        assert audit_records_were_named("not_stored", notice)
+    assert text_may_be_stored("stored", NOTICE_WITH_AUDIT)
+    assert not text_may_be_stored("stored", NOTICE_WITH_AUDIT_WITHOUT_TEXT)
 
 
 @requires_postgres
-@pytest.mark.parametrize("switch,offered", [(None, 1), ("1", 2)])
+@pytest.mark.parametrize("switch,offered", [(None, 4), ("1", 3)])
 def test_the_session_says_which_notice_to_ask_with(client, monkeypatch, switch, offered):
     if switch is None:
         monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)

@@ -5,6 +5,7 @@
 // NOTE: not persistent storage. Data lives in dev-server memory and resets on
 // restart. Real persistence is wired to the same model later.
 
+import { RECORDING_NOTICE_VERSION } from "./recording-notice";
 import {
   buildGateStatus,
   transition,
@@ -105,6 +106,8 @@ export type ChatMessage = {
   stopped?: boolean;
   /** The note the stored text of a stopped reply ends with ("(Pysäytetty)"). */
   stoppedNote?: string;
+  /** Files the user attached to the message (lib/chat-attachments), by name. */
+  attachments?: string[];
 };
 
 export type SessionRecordingState = "stored" | "not_stored" | "not_asked";
@@ -180,7 +183,8 @@ export type WizardSession = {
   reachedStep?: number | null;
 };
 
-export type PendingTurn = { userMessage: string; startedAt: string };
+/** A message the wizard is answering; `attachments` are the files it carries. */
+export type PendingTurn = { userMessage: string; startedAt: string; attachments?: string[] };
 
 /** A gate whose approval was taken back for a change; set until it is approved again. */
 export type GateReopened = {
@@ -966,7 +970,7 @@ export function createSession(
     // Started from a first message, as the live wizard's sessions are: its
     // chat asks the recording question before the first reply.
     // The mock stands for a deployment that stores message text.
-    ...(chatLed ? { recording: "not_asked" as const, recordingNoticeOffered: 2 } : {}),
+    ...(chatLed ? { recording: "not_asked" as const, recordingNoticeOffered: RECORDING_NOTICE_VERSION } : {}),
     // A new session starts in gathering: the backend opens with the first
     // question as a persisted assistant message.
     messages: chatLed
