@@ -151,12 +151,13 @@ def _code_values_problems(blueprint: Blueprint) -> list[str]:
                 f"the {container!r} rows have rows of their own; only one level of nested "
                 "rows is supported"
             )
-    if spec.get(NESTED_KEY) and not problems:
-        # Anything else the rows' model would refuse, before a file is written.
+    if spec.get("fields") and not problems:
+        # Anything else the schema module would refuse (a name gaik stores under
+        # another key, rows inside rows), before a file is written.
         try:
             check_schema_names(spec, schema_name or "OutputSchema")
         except ValueError as exc:
-            problems.append(f"target_output_spec.nested: {exc}")
+            problems.append(f"target_output_spec{'.nested' if spec.get(NESTED_KEY) else ''}: {exc}")
     return problems
 
 
@@ -387,6 +388,7 @@ _NUMERIC_LABEL_RE = re.compile(r"\d+|0x[0-9a-f]*")
 #: ``*`` matches any host ending in the rest of the pattern.
 CLOUD_MODEL_API_HOSTS = (
     "api.openai.com",
+    "eu.api.openai.com",
     "*.openai.azure.com",
     "*.cognitiveservices.azure.com",
     "*.services.ai.azure.com",

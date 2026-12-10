@@ -25,16 +25,16 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 try:
     from utils import get_api_config, sse_event
-    from utils.model_allow_list import chat_models, check_model, transcription_models
+    from utils.model_allow_list import chat_models, check_model, check_transcription_model
     from utils.report_runs import require_report_run_grant
 except ImportError:
     from api.utils import get_api_config, sse_event
-    from api.utils.model_allow_list import chat_models, check_model, transcription_models
+    from api.utils.model_allow_list import chat_models, check_model, check_transcription_model
     from api.utils.report_runs import require_report_run_grant
 try:
-    from utils.upload_check import upload_problem
+    from utils.upload_check import upload_problem, without_image_metadata
 except ImportError:
-    from api.utils.upload_check import upload_problem
+    from api.utils.upload_check import upload_problem, without_image_metadata
 
 try:
     from utils.errors import component_error
@@ -122,11 +122,7 @@ async def run(manifest: str = Form(...), files: list[UploadFile] = File(...)):
         )
 
     options = parsed.options
-    check_model(
-        options.transcription_model,
-        transcription_models(),
-        "transcription model",
-    )
+    check_transcription_model(options.transcription_model)
     check_model(options.vision_model, chat_models(), "vision model")
 
     config = get_api_config()
@@ -139,6 +135,7 @@ async def run(manifest: str = Form(...), files: list[UploadFile] = File(...)):
             problem = await upload_problem(Path(name).suffix, data, check_type=False)
             if problem is not None:
                 raise HTTPException(problem.status, f"{name}: {problem.message}")
+            data = await without_image_metadata(Path(name).suffix, data)
             try:
                 # "x" refuses to overwrite: names that differ only in case collide on a
                 # case-insensitive dev machine.

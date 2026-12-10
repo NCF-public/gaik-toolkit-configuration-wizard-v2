@@ -57,7 +57,7 @@ export function ReportResults({
         key={hasEvidence ? "evidence" : "files"}
         defaultValue={hasEvidence ? "evidence" : "files"}
       >
-        <TabsList>
+        <TabsList className="max-w-full flex-wrap justify-start group-data-[orientation=horizontal]/tabs:h-auto">
           <TabsTrigger value="evidence">Evidence by section</TabsTrigger>
           <TabsTrigger value="files">Workspace files</TabsTrigger>
           {Object.keys(rw.usage).length > 0 && (
@@ -72,6 +72,7 @@ export function ReportResults({
             disabled={rw.busy}
             onSave={rw.saveArtifact}
             outOfDate={reportOutOfDate(rw.stale, rw.artifacts, rw.running)}
+            apiNamesSides={rw.apiNamesSides}
             onDropRequirement={(sectionId, item) =>
               rw.setSections(
                 rw.sections.map((section) =>

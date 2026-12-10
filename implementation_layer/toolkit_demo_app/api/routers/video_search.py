@@ -9,6 +9,7 @@ proxy (``proxy.ts``) forwards them for a signed-in user only and then sets
 ``x-gaik-signed-in``; a request without it gets no link.
 """
 
+import asyncio
 import logging
 import os
 
@@ -33,6 +34,9 @@ _store = None
 _embedder = None
 
 EMBEDDING_MODEL = "text-embedding-3-small"
+# The weakest similarity that counts as a result. On 2026-11-30 queries the index answers
+# scored 0.40-0.63 with this model, nonsense and unrelated ones mostly 0.06-0.19.
+MIN_SIMILARITY = 0.2
 EMBEDDING_DIM = 1536
 TABLE_NAME = "video_segments"
 FTS_LANGUAGE = "simple"
@@ -91,6 +95,27 @@ def _get_embedder():
     return _embedder
 
 
+def _read_rows(store, sql: str) -> list[dict]:
+    """Run a read-only query on the store's connection the way its own methods do.
+
+    The store's methods hold its lock for their whole transaction, so a query here
+    must too, or it would run inside another call's transaction. psycopg opens a
+    transaction on the first statement, so the read is committed (or rolled back on
+    failure) to leave the connection idle rather than idle in a transaction. Getting
+    the connection is inside the ``try``: it can roll back a failed transaction itself,
+    and a rollback that fails there leaves a connection to drop.
+    """
+    with store._lock:
+        try:
+            conn = store._get_conn()
+            rows = conn.execute(sql).fetchall()
+            conn.commit()
+        except BaseException:
+            store._rollback_quietly()
+            raise
+        return rows
+
+
 # ---------- Models ----------
 
 
@@ -141,11 +166,10 @@ async def video_search_status():
     try:
         total = store.count()
         # Count distinct video_ids via raw query
-        conn = store._get_conn()
-        row = conn.execute(
-            f"SELECT COUNT(DISTINCT metadata->>'video_id') AS cnt FROM {TABLE_NAME}"
-        ).fetchone()
-        video_count = row["cnt"] if row else 0
+        rows = _read_rows(
+            store, f"SELECT COUNT(DISTINCT metadata->>'video_id') AS cnt FROM {TABLE_NAME}"
+        )
+        video_count = rows[0]["cnt"] if rows else 0
 
         return StatusResponse(
             database_connected=True,
@@ -171,8 +195,9 @@ async def list_videos():
         raise HTTPException(status_code=503, detail="Database not configured")
 
     try:
-        conn = store._get_conn()
-        rows = conn.execute(f"""
+        rows = _read_rows(
+            store,
+            f"""
             SELECT
                 metadata->>'video_id' AS video_id,
                 metadata->>'video_title' AS video_title,
@@ -181,7 +206,8 @@ async def list_videos():
             WHERE metadata->>'video_id' IS NOT NULL
             GROUP BY metadata->>'video_id', metadata->>'video_title'
             ORDER BY video_title
-        """).fetchall()
+        """,
+        )
 
         return [
             VideoInfo(
@@ -248,13 +274,13 @@ async def search_videos(
         if search_type == "keyword":
             results = store.search_keyword(query, top_k=top_k, filters=filters)
         elif search_type == "semantic":
-            query_embedding = embedder.embed_query(query)
+            query_embedding = await asyncio.to_thread(embedder.embed_query, query)
             results = store.search_semantic(
-                query_embedding, top_k=top_k, threshold=0.0, filters=filters
+                query_embedding, top_k=top_k, threshold=MIN_SIMILARITY, filters=filters
             )
         else:
             # Hybrid with adaptive weights
-            query_embedding = embedder.embed_query(query)
+            query_embedding = await asyncio.to_thread(embedder.embed_query, query)
             word_count = len(query.split())
             if word_count <= 2:
                 sem_w, kw_w = 0.3, 0.7
@@ -263,13 +289,22 @@ async def search_videos(
             else:
                 sem_w, kw_w = 0.7, 0.3
 
-            results = store.search_hybrid(
-                query_embedding,
-                query,
-                top_k=top_k,
-                semantic_weight=sem_w,
-                keyword_weight=kw_w,
-                filters=filters,
+            # The fused score ranks the results but does not tell whether any of them
+            # answers the query, so nothing is returned when neither search has a hit.
+            relevant = store.search_semantic(
+                query_embedding, top_k=1, threshold=MIN_SIMILARITY, filters=filters
+            ) or store.search_keyword(query, top_k=1, filters=filters)
+            results = (
+                store.search_hybrid(
+                    query_embedding,
+                    query,
+                    top_k=top_k,
+                    semantic_weight=sem_w,
+                    keyword_weight=kw_w,
+                    filters=filters,
+                )
+                if relevant
+                else []
             )
 
         formatted = format_search_results(results)
