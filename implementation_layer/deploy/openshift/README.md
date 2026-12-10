@@ -351,6 +351,10 @@ the current key and logs which key is in use.
 PROJECT=gaik INSTANCE=s4 ./deploy.sh data-key new|rotate|retire|status
 ```
 
+`new`, `rotate` and `retire` also point an installed retention job
+(`<name>-session-retention`) at the Secret: the job reads the same rows in a pod
+of its own, and one installed before the key has no reference to it.
+
 `data-key` is the only thing that writes the Secret: it is not in
 `secrets.yaml.example`, and `./deploy.sh secrets` refuses a `secrets.yaml` that
 names it. The Secret is the only copy of the keys in the cluster, and without

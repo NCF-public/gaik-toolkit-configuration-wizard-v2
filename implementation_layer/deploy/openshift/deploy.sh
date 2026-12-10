@@ -718,6 +718,19 @@ data_key_wait() {  # the api re-encrypts at start, then serves
     data_key_status
 }
 
+data_key_to_retention() {
+    # The retention job reads the same rows as the api, in a pod of its own. One
+    # installed before the instance had a key has no reference to the Secret, and
+    # nothing else gives it one: without this its purge stops at the first
+    # encrypted row and removes nothing. A job installed later has the reference
+    # in its manifest. The job reads the Secret at each run, so a later change of
+    # the keys needs nothing here.
+    local job="cronjob/$NAME-session-retention"
+    oc get "$job" -n "$PROJECT" >/dev/null 2>&1 || return 0
+    oc set env "$job" -n "$PROJECT" --from="secret/$DATA_KEY_SECRET" >/dev/null
+    echo -e "${GREEN}$NAME-session-retention reads the key too, from its next run.${NC}"
+}
+
 data_key() {  # new | rotate | retire | status
     local current entry
     current="$(data_key_value)"
@@ -733,6 +746,7 @@ data_key() {  # new | rotate | retire | status
             # change itself restarts the api.
             oc set env "deployment/$API_DEPLOYMENT" -n "$PROJECT" --containers="$API_DEPLOYMENT" \
                 --from="secret/$DATA_KEY_SECRET" >/dev/null
+            data_key_to_retention
             echo -e "${GREEN}Key ${entry%%:*} made; the api encrypts with it from this start.${NC}"
             echo -e "${YELLOW}The Secret is the only copy of the key: store a copy outside the cluster now (README, Encryption at rest).${NC}"
             data_key_wait ;;
@@ -740,6 +754,7 @@ data_key() {  # new | rotate | retire | status
             [ -n "$current" ] || { echo -e "${RED}No keys yet: data-key new${NC}"; exit 1; }
             entry="$(data_key_new_entry "$current")"
             data_key_write "$entry,$current"
+            data_key_to_retention
             echo -e "${GREEN}Key ${entry%%:*} put first; keys now: $(data_key_value | data_key_ids).${NC}"
             echo -e "${YELLOW}The Secret is the only copy of the key: store a copy outside the cluster now (README, Encryption at rest).${NC}"
             oc rollout restart "deployment/$API_DEPLOYMENT" -n "$PROJECT" >/dev/null
@@ -757,6 +772,7 @@ data_key() {  # new | rotate | retire | status
                 exit 1
             fi
             data_key_write "${current%%,*}"
+            data_key_to_retention
             echo -e "${GREEN}Only $(data_key_value | data_key_ids) is kept.${NC}"
             oc rollout restart "deployment/$API_DEPLOYMENT" -n "$PROJECT" >/dev/null
             data_key_wait ;;

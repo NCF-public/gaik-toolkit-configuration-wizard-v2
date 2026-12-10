@@ -539,6 +539,12 @@ case "$1" in
     whoami) echo tester ;;
     apply) cat > "$FAKE_OC_LOG.applied" ;;
     get)
+        case "$*" in
+            *cronjob/*)
+                [ -n "${FAKE_OC_RETENTION:-}" ] && exit 0
+                echo 'Error from server (NotFound): cronjobs.batch not found' >&2
+                exit 1 ;;
+        esac
         if [ ! -f "$FAKE_OC_LOG.secret" ]; then
             echo 'Error from server (NotFound): secrets not found' >&2
             exit 1
@@ -646,6 +652,28 @@ def test_a_second_new_data_key_is_refused(tmp_path: Path) -> None:
 
     assert result.returncode != 0 and "use rotate" in result.stdout
     assert "create" not in log.read_text()
+
+
+@pytest.mark.parametrize("command", ["new", "rotate", "retire"])
+def test_an_installed_retention_job_gets_the_key_when_the_api_does(tmp_path: Path, command) -> None:
+    """A job installed before the key has no reference to the Secret in its manifest."""
+    if command != "new":
+        (tmp_path / "oc.log.secret").write_text("k1:" + "A" * 43 + "=")
+    result, log, _ = deploy_copy(tmp_path, "data-key", command, FAKE_OC_RETENTION="1")
+    job = f"cronjob/wizard-v2-{SECOND}-session-retention"
+    secret = f"secret/wizard-v2-{SECOND}-data-key"
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"set env {job} -n {PROJECT} --from={secret}" in log.read_text()
+    assert "session-retention reads the key too" in result.stdout
+
+
+def test_an_instance_without_the_retention_job_gets_none_from_a_new_key(tmp_path: Path) -> None:
+    result, log, _ = deploy_copy(tmp_path, "data-key", "new")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "set env cronjob/" not in log.read_text()
+    assert "session-retention" not in result.stdout
 
 
 @pytest.mark.parametrize("instance", [STAGING, SECOND])
