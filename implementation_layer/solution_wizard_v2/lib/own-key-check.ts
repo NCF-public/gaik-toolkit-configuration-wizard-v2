@@ -40,6 +40,8 @@ export function keyCheckRequest(account: OwnAccount): { url: string; headers: Re
       return { url: "https://api.x.ai/v1/models", headers: bearer };
     case "deepseek":
       return { url: "https://api.deepseek.com/models", headers: bearer };
+    case "aitta":
+      return { url: "https://aitta-api.csc.fi/openai/v1/models", headers: bearer };
   }
 }
 

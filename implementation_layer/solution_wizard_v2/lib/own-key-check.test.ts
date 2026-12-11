@@ -82,6 +82,7 @@ describe("keyCheckRequest", () => {
     groq: "gsk_" + "f".repeat(40),
     xai: "xai-" + "g".repeat(40),
     deepseek: "sk-" + "h".repeat(30),
+    aitta: "eyJ" + "i".repeat(60) + "." + "j".repeat(1100) + "." + "k".repeat(500),
   };
 
   it.each(PROVIDER_IDS)("asks %s over https on its own host, with the key in a header only", (provider) => {

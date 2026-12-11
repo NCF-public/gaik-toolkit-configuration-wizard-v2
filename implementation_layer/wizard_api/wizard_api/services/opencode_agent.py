@@ -162,6 +162,9 @@ PROVIDER_ENDPOINTS: dict[str, tuple[str, str]] = {
     "groq": ("@ai-sdk/groq", "https://api.groq.com/openai/v1"),
     "xai": ("@ai-sdk/xai", "https://api.x.ai/v1"),
     "deepseek": ("@ai-sdk/openai-compatible", "https://api.deepseek.com"),
+    # Not in the catalog: a provider of the wizard's own, as CSC's own OpenCode
+    # configuration for Aitta has it. Its models have no price.
+    "aitta": ("@ai-sdk/openai-compatible", "https://aitta-api.csc.fi/openai/v1"),
 }
 
 
@@ -195,6 +198,10 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
+    elif account.provider == "aitta":
+        # A provider outside the catalog: OpenCode knows nothing of its models
+        # but what is said here, and runs the agent only on one that calls tools.
+        entry = {"tool_call": True}
     provider: dict[str, Any] = {
         "npm": package,
         "options": options,
