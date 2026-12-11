@@ -254,7 +254,7 @@ pod accept only its own stack's callers:
 
 | Pod | Accepts | Port |
 |---|---|---|
-| api | the web app, the sandbox runs | 8100 |
+| api | the web app, the sandbox runs, the session removal job | 8100 |
 | database | the api, the session removal and backup jobs | 5432 |
 | web | the OpenShift router, the sign-in proxy | 3000 |
 | sign-in proxy | the OpenShift router | 4180 |
