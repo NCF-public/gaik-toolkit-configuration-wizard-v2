@@ -89,10 +89,13 @@ export async function getApiVersion(): Promise<string | null> {
 }
 
 /**
- * The agent harnesses wizard_api can run (`/health`, agent_harnesses): Claude Code
- * always, OpenCode when the api's image has it. OpenCode is what runs a key of a
- * provider other than Anthropic. Without a wizard_api (the in-memory mock store)
- * no agent runs, and every choice can be tried. Read at most once a minute.
+ * The agent harnesses wizard_api can run a user's own key on (`/health`,
+ * agent_harnesses): Claude Code, and OpenCode when the api's image has it. OpenCode
+ * is what runs a key of a provider other than Anthropic. Only what the api lists
+ * counts: an api that lists none, such as one from before own keys, ignores the
+ * account and answers on the deployment's own, and one that does not answer is
+ * taken as listing none. Without a wizard_api (the in-memory mock store) no agent
+ * runs, and every choice can be tried. Read at most once a minute.
  */
 export async function getAgentHarnesses({ fresh = false }: { fresh?: boolean } = {}): Promise<string[]> {
   const base = getWizardApiUrl();
@@ -105,12 +108,12 @@ export async function getAgentHarnesses({ fresh = false }: { fresh?: boolean } =
       ...(fresh ? { cache: "no-store" as const } : { next: { revalidate: 60 } }),
       signal: AbortSignal.timeout(2000),
     });
-    if (!res.ok) return ["claude-code"];
+    if (!res.ok) return [];
     const data = (await res.json()) as { agent_harnesses?: unknown };
     const listed = Array.isArray(data.agent_harnesses) ? data.agent_harnesses : [];
-    return ["claude-code", ...(listed.includes("opencode") ? ["opencode"] : [])];
+    return ["claude-code", "opencode"].filter((harness) => listed.includes(harness));
   } catch {
-    return ["claude-code"];
+    return [];
   }
 }
 

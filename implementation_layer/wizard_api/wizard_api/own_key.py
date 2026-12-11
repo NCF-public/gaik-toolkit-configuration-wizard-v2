@@ -4,8 +4,8 @@ The web app keeps the provider, key and model of a user who added one (sealed
 in a cookie only its server can open) and sends them with each of their chat
 messages. The session's agent then runs on the user's own account: the key goes
 into the agent's environment and nowhere else, not the database, the log or a
-trace, and the usage caps, which bound what this deployment pays, do not count
-the turn.
+trace, and the user's and the session's usage caps do not count the turn. The
+deployment's cap still refuses it, as the wizard's own scripts bill the deployment.
 
 Two harnesses run the agent. Claude Code (the Claude Agent SDK) runs on an
 Anthropic key; OpenCode (``services/opencode_agent.py``) runs on a key of any

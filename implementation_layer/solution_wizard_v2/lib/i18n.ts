@@ -2313,7 +2313,7 @@ const fi: Dict = {
     usageUser:
       "Tunnuksesi käyttöraja on täynnä. Jatka omalla API-avaimella (tilivalikko) tai pyydä uusi tunnus ylläpitäjältä.",
     usageDeployment:
-      "Wizardin tämän kuun käyttöraja on täynnä. Jatka omalla API-avaimella (tilivalikko) tai ota yhteys ylläpitäjään.",
+      "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
     ownKeyRefused:
       "Palveluntarjoaja ei hyväksynyt API-avaintasi tai mallia: avain voi olla poistettu, saldo loppu tai mallin nimi väärin. Vaihda tai poista avain tilivalikosta.",
     ownKeyUnavailable:
@@ -3485,7 +3485,7 @@ const en: Dict = {
     usageUser:
       "Your account has reached its usage limit. Continue with your own API key (account menu) or ask the administrator for a new account.",
     usageDeployment:
-      "The wizard has reached its usage limit for this month. Continue with your own API key (account menu) or contact the administrator.",
+      "The wizard has reached its usage limit for this month. Contact the administrator.",
     ownKeyRefused:
       "The provider did not accept your API key or model: the key may be revoked or out of credit, or the model name wrong. Change or remove it in the account menu.",
     ownKeyUnavailable:

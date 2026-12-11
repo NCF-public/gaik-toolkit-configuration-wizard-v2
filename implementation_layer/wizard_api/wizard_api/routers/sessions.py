@@ -1762,8 +1762,9 @@ async def chat(
     session's ``metadata["messages"]`` so a reload shows the full transcript.
 
     A message with the user's own provider and key (``wizard_api.own_key``) is
-    answered on that key, on Claude Code or OpenCode, and the usage caps neither
-    refuse it nor count its cost: they bound what this deployment pays.
+    answered on that key, on Claude Code or OpenCode. The user's and the session's
+    usage caps neither refuse it nor count its cost; the deployment's cap still
+    refuses it, as the wizard's own scripts bill the deployment.
 
     The turn runs as its own task (``agent_service.Turn``), not inside this
     response: a page that reloads or closes mid-reply does not stop it, and
@@ -2131,7 +2132,9 @@ async def chat(
             answered = telemetry.reply_attributes(assistant_text)
             turn_attributes.update(answered)
             telemetry.record_on_request(answered)
-        if assistant_text:
+        if assistant_text and not refused:
+            # A refused key's turn never reached the agent: nothing of it is kept,
+            # not even the restart notice, and what the agent was to be told stays.
             stored.append(True)
             # Persist off the event loop (sync SQLAlchemy commit).
             await asyncio.to_thread(

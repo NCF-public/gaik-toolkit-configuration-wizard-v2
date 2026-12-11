@@ -235,7 +235,8 @@ def _agent_env(own_key: str | None = None) -> dict[str, str]:
     CLI surfaces a clear error on the first turn instead.
 
     With ``own_key`` (the user's own Anthropic API key, ``wizard_api.own_key``)
-    the agent calls Anthropic's API with it, on ``_model(own_key=True)``. Every other
+    the agent calls Anthropic's API with it, on the model the caller passes (the
+    account's ``model_id``), else ``_model(own_key=True)``. Every other
     Anthropic setting and provider switch is given an empty value, which the CLI
     reads as unset: the SDK and the agent bridge merge this dict over the
     environment the agent inherits, so a name can be emptied but not removed.
@@ -305,7 +306,7 @@ def turn_model(account: OwnAccount | str | None = None) -> str:
         return _model()
     if account.on_opencode:
         return opencode_agent.model_ref(account)
-    return account.model or _model(own_key=True)
+    return account.model_id
 
 
 def _model(own_key: bool = False) -> str:
@@ -1743,7 +1744,10 @@ async def _start_session(
             session_id, wizard_dir, out, locale, transcript, user_id, budget_usd, own_key, guard
         )
     key = own_key.key if own_key is not None else None
-    model = own_key.model if own_key is not None else None
+    # The model the user chose, else Anthropic's default in own_key.PROVIDERS, as
+    # on OpenCode: never the deployment's ANTHROPIC_MODEL, which may name a Foundry
+    # deployment, and not another model than the dialog showed.
+    model = own_key.model_id if own_key is not None else None
     if resume_id and transcript_exists(resume_id) is False:
         logger.info("agent session %s has no transcript to resume for %s", resume_id, session_id)
         resume_id = None

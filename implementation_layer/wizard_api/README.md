@@ -416,11 +416,12 @@ with `400 own_key_invalid`, without the value. On such a message:
   `apiKeyHelper` does not. As the CLI retries a refused helper key with its
   whole retry budget, the agent gets `CLAUDE_CODE_MAX_RETRIES=4`, so a refused
   key is said so in the chat in about twenty seconds, not four minutes. The
-  model is `ANTHROPIC_MODEL`,
-  else the default; `ANTHROPIC_DEFAULT_SONNET_MODEL` and the fallback model are
-  not used, as they may name Foundry deployments.
-- The usage caps neither refuse nor charge the message, and the agent gets no
-  cap budget (`WIZARD_AGENT_MAX_BUDGET_USD` still applies). The agent, rate and
+  model is the one the user chose, else Anthropic's default in `own_key.PROVIDERS`
+  (as on OpenCode); `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and the
+  fallback model are not used, as they may name Foundry deployments.
+- The user's and the session's usage caps neither refuse nor charge the message,
+  and the agent gets no cap budget (`WIZARD_AGENT_MAX_BUDGET_USD` still applies).
+  The deployment's cap still refuses it, as the scripts below bill the deployment. The agent, rate and
   metered-call limits apply as before, and the PoC test runs and
   `generate_schema.py` still call the deployment's own provider.
 - An idle agent started on another key, or on none, is ended and resumed from

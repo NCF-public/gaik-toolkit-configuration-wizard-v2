@@ -259,15 +259,20 @@ describe("openAgentChatStream", () => {
     expect(fetchMock.mock.calls[0][1]?.redirect).toBe("error");
   });
 
-  it("reads which harnesses the api runs, and offers OpenCode only when it is listed", async () => {
+  it("reads which harnesses the api runs, and counts only the ones it lists", async () => {
     vi.stubEnv("WIZARD_API_URL", "http://api.test");
-    const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(answer({ agent_harnesses: ["claude-code", "opencode"] })));
     expect(await getAgentHarnesses()).toEqual(["claude-code", "opencode"]);
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(answer({ agent_harnesses: ["claude-code", "other"] })));
+    expect(await getAgentHarnesses()).toEqual(["claude-code"]);
+    // An api from before own keys lists none: it would answer on the deployment's account.
     vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(answer({ status: "ok" })));
-    expect(await getAgentHarnesses()).toEqual(["claude-code"]);
+    expect(await getAgentHarnesses()).toEqual([]);
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(answer({}, 503)));
+    expect(await getAgentHarnesses()).toEqual([]);
     vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockRejectedValue(new TypeError("fetch failed")));
-    expect(await getAgentHarnesses()).toEqual(["claude-code"]);
+    expect(await getAgentHarnesses()).toEqual([]);
   });
 
   it("asks the api afresh when the answer lets a turn or an account through", async () => {

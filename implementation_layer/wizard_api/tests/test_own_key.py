@@ -1,7 +1,8 @@
 """A chat message on the user's own Anthropic API key (X-Wizard-Anthropic-Key).
 
 The web app sends the key of a user who added one with each of their messages.
-The agent then calls Anthropic with it, on ANTHROPIC_MODEL, and nothing of the
+The agent then calls Anthropic with it, on the model the user chose or Anthropic's
+default in own_key.PROVIDERS, and nothing of the
 deployment's own routing (Foundry), endpoint or credentials is left for it to
 use, also in the agent container, whose own variables the bridge overrides. The
 usage caps neither refuse nor count such a turn. An idle live agent on another
@@ -171,6 +172,58 @@ def test_on_an_own_key_the_deployments_model_names_are_not_used(
     assert own.fallback_model is None
     assert deployment.model == "deployment-name"
     assert deployment.fallback_model == "fallback-deployment"
+
+
+@needs_sdk
+def test_an_anthropic_key_without_a_model_runs_on_anthropics_default_model(
+    deployment_on_foundry, monkeypatch, tmp_path
+) -> None:
+    # An account from before models could be chosen names none: it runs on the
+    # model the dialog shows for it, as on OpenCode, not on the deployment's.
+    from claude_agent_sdk import ResultMessage
+
+    monkeypatch.setenv("ANTHROPIC_MODEL", "deployment-model")
+    built: dict = {}
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def connect(self):
+            pass
+
+        async def query(self, text):
+            pass
+
+        async def receive_response(self):
+            yield ResultMessage(
+                subtype="success",
+                duration_ms=1,
+                duration_api_ms=1,
+                is_error=False,
+                num_turns=1,
+                session_id="s",
+                total_cost_usd=0.0,
+                result="ok",
+            )
+
+    (tmp_path / "SKILL.md").write_text("skill")
+    monkeypatch.setattr(agent_service, "resolve_wizard_dir", lambda: tmp_path)
+    monkeypatch.setattr(agent_service, "_build_options", lambda *a, **k: built.update(k))
+    monkeypatch.setattr(agent_service, "ClaudeSDKClient", _Client)
+    monkeypatch.setattr(agent_service, "AGENT_SESSIONS", {})
+    account = OwnAccount("anthropic", KEY)
+
+    agent = asyncio.run(
+        agent_service._start_session(
+            "s-1", str(tmp_path / "out"), "fi", None, None, "ann", None, account
+        )
+    )
+
+    assert built["model"] == agent["model"] == "claude-haiku-5-5"
+    assert agent_service.turn_model(account) == "claude-haiku-5-5"
+    chosen = OwnAccount("anthropic", KEY, "claude-opus-5-5")
+    assert agent_service.turn_model(chosen) == "claude-opus-5-5"
 
 
 # --- a live agent on another key -----------------------------------------------------
@@ -606,6 +659,34 @@ def test_a_refused_turn_does_not_replace_the_remembered_conversation(
 
     metadata = turn_client.get(f"/sessions/{sid}").json()["metadata"]
     assert metadata.get("agent_sdk_session_id") != "refused-setup"
+
+
+@requires_postgres
+def test_a_refused_turn_after_a_restart_keeps_neither_the_notice_nor_the_message(
+    turn_client, monkeypatch
+) -> None:
+    """The restart notice is said in the chat, but the agent never saw the message:
+    the transcript does not take the notice for its reply."""
+    agent = {"lock": asyncio.Lock(), "sdk_session_id": None, "notice_pending": True}
+
+    async def fake_agent(session_id, output_dir, locale=None, **kwargs):
+        return agent
+
+    async def stream(_agent, message, parts):
+        yield sse(agent_service.OWN_KEY_REFUSED_FRAME)
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", fake_agent)
+    monkeypatch.setattr(agent_service, "stream_turn_for", stream)
+    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
+
+    res = turn_client.post(
+        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
+    )
+    assert res.status_code == 200
+    _wait_for(lambda: not agent_service.is_busy(sid))
+
+    metadata = turn_client.get(f"/sessions/{sid}").json()["metadata"]
+    assert not metadata.get("messages")
 
 
 OPENAI_HEADERS = {
