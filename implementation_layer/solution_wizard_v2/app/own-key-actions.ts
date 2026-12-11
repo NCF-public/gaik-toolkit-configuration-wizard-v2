@@ -66,9 +66,11 @@ export async function saveOwnKey(_previous: OwnKeyState, formData: FormData): Pr
   if (!account) return { error: "format" };
   const problem = accountProblem(account);
   if (problem) return { error: problem };
-  // A key off Anthropic, or the choice of OpenCode, needs an api that runs it.
-  if (account.harness === "opencode" && !(await getAgentHarnesses({ fresh: true })).includes("opencode")) {
-    return { error: "harness" };
+  // The api must name the account's harness: an older api takes no own key at
+  // all, and one without OpenCode takes none for it.
+  const harnesses = await getAgentHarnesses({ fresh: true });
+  if (!harnesses.includes(account.harness)) {
+    return { error: account.harness === "opencode" && harnesses.length ? "harness" : "unavailable" };
   }
 
   const refusals = ownKeyRefusals();

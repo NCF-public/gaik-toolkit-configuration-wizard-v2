@@ -90,9 +90,10 @@ export const POST = withLogging("chat.post", async (
     const json = { "Content-Type": "application/json" };
     try {
       const ownKey = await readOwnKey(owned.user.email);
-      if (ownKey?.harness === "opencode" && !(await getAgentHarnesses({ fresh: true })).includes("opencode")) {
-        // An api without OpenCode, such as an older one, would ignore the
-        // account and answer on the deployment's own: the turn is not sent.
+      if (ownKey && !(await getAgentHarnesses({ fresh: true })).includes(ownKey.harness)) {
+        // An api that does not name the account's harness, such as an older one
+        // or one without OpenCode, would ignore the account and answer on the
+        // deployment's own: the turn is not sent.
         return Response.json({ error: "own_key_unavailable" }, { status: 422 });
       }
       const upstream = await openAgentChatStream(

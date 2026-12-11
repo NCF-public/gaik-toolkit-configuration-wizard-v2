@@ -340,6 +340,18 @@ describe("POST /sessions/[id]/chat — the user's own model account", () => {
     expect(getAgentHarnesses).toHaveBeenLastCalledWith({ fresh: true });
   });
 
+  it("does not send a Claude Code account's turn to an api that takes no own key", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(readOwnKey).mockResolvedValueOnce({ ...ACCOUNT, harness: "claude-code" });
+    vi.mocked(getAgentHarnesses).mockResolvedValueOnce([]);
+
+    const res = await post("hei");
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "own_key_unavailable" });
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+
   it("does not look for a key when the session is not the caller's", async () => {
     vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
     vi.mocked(requireOwnedSession).mockResolvedValueOnce(null as never);

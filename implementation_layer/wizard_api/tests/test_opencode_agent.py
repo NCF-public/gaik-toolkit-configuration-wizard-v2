@@ -289,13 +289,47 @@ def test_a_patch_is_checked_for_every_file_it_writes() -> None:
 
 
 def test_a_patch_header_is_found_however_it_is_written() -> None:
-    """Indented, in another case, with a byte-order mark or after a lone \\r: a
+    """Indented, in another case, with a byte-order mark or a Windows line end: a
     header the guard misses would let the patch write a file unchecked."""
     patch = (
-        "*** Begin Patch\r  *** add file : /o/a.txt\r\n+x\n"
+        "*** Begin Patch\r\n  *** add file : /o/a.txt\r\n+x\n"
         "\ufeff***Delete File: /o/b.txt\n*** End Patch"
     )
     assert opencode_agent.patch_paths(patch) == (["/o/a.txt"], ["/o/b.txt"])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "a\r/../../../../tmp/x",  # OpenCode reads the line to its \n, the whole path
+        "a\u2028/../../tmp/x",
+        "\ufeff/tmp/x",  # JavaScript trims the mark away, Python keeps it
+        "a\x1c/../../tmp/x",
+    ],
+)
+def test_a_patch_path_that_another_parser_could_read_otherwise_is_refused(tmp_path, path) -> None:
+    patch = f"*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch"
+    reason = opencode_agent.guard_calls("apply_patch", {"patchText": patch}, tmp_path)
+    assert isinstance(reason, str) and "control or line-separator" in reason
+
+
+def test_a_patch_in_windows_line_ends_is_still_checked(tmp_path) -> None:
+    patch = "*** Begin Patch\r\n*** Add File: notes.md\r\n+x\r\n*** End Patch\r\n"
+    assert opencode_agent.guard_calls("apply_patch", {"patchText": patch}, tmp_path) == [
+        ("Write", {"file_path": "notes.md"})
+    ]
+
+
+def test_an_agent_killed_at_its_limit_counts_as_ended(tmp_path) -> None:
+    client, _ = _client(tmp_path)
+    assert not client.process_ended
+    client._abandon()
+    assert client.process_ended
+
+
+def test_the_config_turns_off_automatic_compaction() -> None:
+    """Compacting calls the model outside the guard's limits."""
+    assert opencode_agent.opencode_config(ACCOUNT, 40)["compaction"] == {"auto": False}
 
 
 def test_a_tool_call_while_no_message_is_answered_is_refused(tmp_path) -> None:

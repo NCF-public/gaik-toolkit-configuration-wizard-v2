@@ -474,7 +474,10 @@ app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode of
   that no model call follows it; an agent that has not ended the prompt within 10
   seconds is killed. A tool call while no prompt is being answered is refused.
   Twice as many tool calls as the turn limit end a prompt as well. OpenCode's
-  title agent is off, so it makes no model call of its own. The cost is the catalog's price, so a model without one, such
+  title agent and its automatic compaction are off, so it makes no model call
+  outside the guard: a turn that fills the model's context fails instead of being
+  summarised. An agent killed at a limit is ended after the turn, so the next
+  message starts a new one. The cost is the catalog's price, so a model without one, such
   as an Azure deployment named by its owner, counts as free: the turn limit and
   the message rate limit still hold, but the spending limit does not.
 - The chosen model is listed in OpenCode's configuration, so a model OpenCode does

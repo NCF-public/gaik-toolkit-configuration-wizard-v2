@@ -2243,8 +2243,13 @@ async def stream_turn_for(
             raise
         finally:
             # An agent at its cost limit would stop again at once: the next
-            # message resumes it, and the CLI counts its budget from there.
-            if session.get("broken") or session.get("budget_spent"):
+            # message resumes it, and the CLI counts its budget from there. An
+            # OpenCode agent killed at its limit reports the limit, yet is gone.
+            if (
+                session.get("broken")
+                or session.get("budget_spent")
+                or getattr(session.get("client"), "process_ended", False)
+            ):
                 await _discard_session(session)
 
 

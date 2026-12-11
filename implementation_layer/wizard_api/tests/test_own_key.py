@@ -544,6 +544,27 @@ def test_on_an_own_key_a_reached_cap_neither_refuses_nor_counts_the_turn(
 
 
 @requires_postgres
+def test_on_an_own_key_the_deployments_reached_cap_still_refuses_the_turn(
+    turn_client, monkeypatch
+) -> None:
+    """The agent runs on the user's account, the wizard's scripts on the deployment's."""
+
+    async def no_agent(*args, **kwargs):
+        raise AssertionError("no agent may be started")
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", no_agent)
+    monkeypatch.setenv("WIZARD_DEPLOYMENT_MAX_COST_USD", "0.001")
+    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
+
+    res = turn_client.post(
+        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
+    )
+
+    assert res.status_code == 402
+    assert KEY not in res.text
+
+
+@requires_postgres
 def test_a_message_that_meets_an_agent_in_use_on_another_key_is_refused_as_busy(
     turn_client, monkeypatch
 ) -> None:

@@ -174,6 +174,14 @@ describe("saveOwnKey, another provider", () => {
   });
 });
 
+describe("saveOwnKey on an older api", () => {
+  it("keeps no key at all when the api names no harness", async () => {
+    state.harnesses = [];
+    expect(await saveOwnKey({ error: null }, form(KEY))).toEqual({ error: "unavailable" });
+    expect(state.check).not.toHaveBeenCalled();
+  });
+});
+
 describe("removeOwnKey", () => {
   it("forgets the key", async () => {
     expect(await removeOwnKey()).toEqual({ error: null, saved: true });

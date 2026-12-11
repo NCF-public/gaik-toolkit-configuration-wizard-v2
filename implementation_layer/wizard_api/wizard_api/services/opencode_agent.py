@@ -38,6 +38,7 @@ import shutil
 import signal
 import tempfile
 import time
+import unicodedata
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -182,6 +183,9 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
         # The title agent would name the session with one more model call, on
         # the user's key and outside the limits the guard keeps.
         "agent": {"build": {"steps": max_steps}, "title": {"disable": True}},
+        # Compacting a full context calls the model with no tool call, so outside
+        # the guard's step and spending limits: a turn that fills it fails instead.
+        "compaction": {"auto": False},
         "autoupdate": False,
         "share": "disabled",
         "snapshot": False,
@@ -388,12 +392,13 @@ def patch_paths(patch_text: str) -> tuple[list[str], list[str]]:
     """The files a patch adds or updates, and the ones it would delete or move.
 
     Every line that starts like one of OpenCode's patch headers counts, wherever
-    it is, so nothing the patch tool would act on is missed.
+    it is, so nothing the patch tool would act on is missed. Lines end at \n
+    alone, as in OpenCode's parser: a path that holds another line end is read
+    whole, and guard_calls refuses it.
     """
     written: list[str] = []
     other: list[str] = []
-    # splitlines breaks at every line end any parser might use, \r alone included.
-    for line in patch_text.splitlines():
+    for line in patch_text.split("\n"):
         match = _PATCH_FILE.match(line)
         if not match:
             continue
@@ -401,6 +406,16 @@ def patch_paths(patch_text: str) -> tuple[list[str], list[str]]:
         kind = match.group(1).lower()
         (written if kind in ("add file", "update file") else other).append(path)
     return written, other
+
+
+def _odd_path(path: str) -> bool:
+    """Whether a path holds a control, format or line-separator character.
+
+    OpenCode trims a patch path's ends by JavaScript's rules, which differ from
+    Python's (a byte-order mark, for one), so such a path could name another
+    file to OpenCode than to the guard.
+    """
+    return any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in path)
 
 
 def _text(args: dict[str, Any], name: str) -> str | None:
@@ -429,6 +444,8 @@ def guard_calls(tool: str, args: dict[str, Any], cwd: Path) -> list[tuple[str, d
         ]
     if tool in ("apply_patch", "patch"):
         written, other = patch_paths(str(args.get("patchText") or ""))
+        if any(_odd_path(path) for path in written + other):
+            return "A patch's file paths may not hold control or line-separator characters."
         if other:
             return "A patch may add and update files only: it may not delete or move one."
         if not written:
@@ -541,6 +558,7 @@ class OpenCodeClient:
         self.cost_usd = 0.0
         self._queue: asyncio.Queue | None = None
         self._prompt_id: int | None = None
+        self._killed = False
         self._state: dict[str, Any] = {}
         self._dead: BaseException | None = None
 
@@ -885,8 +903,16 @@ class OpenCodeClient:
 
         self._tasks.append(asyncio.get_running_loop().create_task(cancel()))
 
+    @property
+    def process_ended(self) -> bool:
+        """Whether its OpenCode process was killed or has exited: an agent that
+        answers no more, which agent_service ends after the turn."""
+        proc = self._proc
+        return self._killed or (proc is not None and proc.returncode is not None)
+
     def _abandon(self) -> None:
         """Kill the agent and end the prompt being answered with its limit."""
+        self._killed = True
         if self._proc is not None:
             self._signal(self._proc, signal.SIGKILL)
         if self._prompt_id is not None and self._queue is not None:
@@ -897,6 +923,7 @@ class OpenCodeClient:
         """A tool call ran that the guard never allowed: its plugin did not run.
         The agent is ended at once; nothing it does is trusted any more."""
         logger.error("an OpenCode agent ran a tool call its guard never allowed; ended")
+        self._killed = True
         if self._proc is not None:
             self._signal(self._proc, signal.SIGKILL)
         self._fail(OpenCodeError("a tool call ran without the wizard's check"))
@@ -985,7 +1012,7 @@ class OpenCodeClient:
             if (
                 status == "completed"
                 and self._grant is not None
-                and call_id not in self._grant.allowed
+                and call_id[:200] not in self._grant.allowed
             ):
                 self._unguarded(call_id)
 

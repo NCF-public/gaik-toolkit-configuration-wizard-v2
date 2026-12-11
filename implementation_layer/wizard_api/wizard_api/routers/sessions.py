@@ -1788,8 +1788,10 @@ async def chat(
         # A reached usage cap refuses the message before an agent is woken,
         # and an agent started for it gets what the caps have left as its budget,
         # held against the user's cap until the reply is charged. On the user's
-        # own key nothing is held: WIZARD_AGENT_MAX_BUDGET_USD alone bounds the agent.
+        # own key nothing is held: WIZARD_AGENT_MAX_BUDGET_USD alone bounds the agent,
+        # and only the deployment's cap is checked, as its scripts still bill it.
         if user_key:
+            await asyncio.to_thread(usage_caps.check_deployment_cap, db, session)
             reservation = usage_caps.Reservation(owner, 0.0, None)
         else:
             caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
