@@ -354,19 +354,91 @@ test.describe("PoC file editor", () => {
     await expect(editor.locator(".cm-content")).toHaveAttribute("contenteditable", "false");
   });
 
-  test("the AI marker is shown read-only, and what lies beside poc/ is not opened", async ({ page }) => {
+  test("the package's AI marker is shown read-only", async ({ page }) => {
     await fakePackage(page);
     await openPoc(page);
-    const tree = await openTree(page);
-    // The blueprint and the root marker are listed, not buttons.
-    await expect(tree.locator('li[data-path="use_case.blueprint.json"] button')).toHaveCount(0);
-    await expect(tree.locator('li[data-path="AI-GENERATED.json"] button')).toHaveCount(0);
 
     const editor = await openFile(page, "AI-GENERATED.json");
     await expect(editor.getByTestId("poc-file-note")).toHaveText("Vain luku: tätä tiedostoa ei muokata käsin.");
     await expect(editor.locator(".cm-content")).toContainText('"ai_generated": true');
     await expect(editor.locator(".cm-content")).toHaveAttribute("contenteditable", "false");
     await expect(editor.getByTestId("poc-file-save")).toHaveCount(0);
+  });
+
+  test("the files beside poc/, the blueprint and the diagrams included, open read-only", async ({ page }) => {
+    await fakePackage(page);
+    // The listing with a document beside poc/, as wizard_api gives it after the documentation phase.
+    await page.route(`${API}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: FILES,
+          package_files: [...PACKAGE_FILES, "workflow.bpmn", "workflow.mmd", "docs/user_guide.md"],
+          version: "v1",
+        },
+      }),
+    );
+    const asked: string[] = [];
+    await page.route(
+      (url) => url.pathname === `/api/sessions/${SESSION}/solution/file`,
+      (route) => {
+        const path = new URL(route.request().url()).searchParams.get("path") ?? "";
+        asked.push(path);
+        const content: Record<string, string> = {
+          "docs/user_guide.md": "# User guide\n\nUpload one invoice per file.\n",
+          "use_case.blueprint.json": '{\n  "use_case": {"id": "invoices"}\n}\n',
+          "workflow.bpmn": '<?xml version="1.0"?>\n<bpmn:definitions id="d1"/>\n',
+          "workflow.mmd": "flowchart LR\n  upload --> extract\n",
+        };
+        return route.fulfill({
+          json: {
+            path,
+            content: content[path] ?? "",
+            digest: "d1",
+            bytes: 44,
+            editable: false,
+            read_only_reason: "file_read_only",
+            affects_package: false,
+          },
+        });
+      },
+    );
+    await openPoc(page);
+    const tree = await openTree(page);
+
+    await tree.locator('li[data-path="docs/user_guide.md"] button').click();
+    const viewer = page.getByTestId("poc-file-editor");
+    await expect(viewer).toBeVisible();
+    // Named by its place in the package, not under poc/.
+    await expect(viewer.locator("#poc-file-title")).toHaveText("docs/user_guide.md");
+    await expect(viewer.getByTestId("poc-file-note")).toHaveText("Vain luku: tätä tiedostoa ei muokata käsin.");
+    await expect(viewer.getByRole("heading", { name: "User guide" })).toBeVisible();
+    await expect(viewer.getByTestId("poc-file-save")).toHaveCount(0);
+    // Only the document was asked for (twice in development, where React runs the load twice).
+    expect(new Set(asked)).toEqual(new Set(["docs/user_guide.md"]));
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+
+    // The blueprint and the diagrams open the same way, as the package carries them.
+    for (const [path, text] of [
+      ["use_case.blueprint.json", '"use_case"'],
+      ["workflow.bpmn", "bpmn:definitions"],
+      ["workflow.mmd", "flowchart LR"],
+    ] as const) {
+      await tree.locator(`li[data-path="${path}"] button`).click();
+      const opened = page.getByTestId("poc-file-editor");
+      await expect(opened.locator("#poc-file-title")).toHaveText(path);
+      await expect(opened.getByTestId("poc-file-note")).toHaveText("Vain luku: tätä tiedostoa ei muokata käsin.");
+      await expect(opened.locator(".cm-content")).toContainText(text);
+      await expect(opened.getByTestId("poc-file-save")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(opened).toHaveCount(0);
+    }
+    expect(new Set(asked)).toEqual(
+      new Set(["docs/user_guide.md", "use_case.blueprint.json", "workflow.bpmn", "workflow.mmd"]),
+    );
   });
 
   test("an environment file with keys is neither read nor saved, and a path out of the package is refused", async ({
@@ -410,7 +482,7 @@ test.describe("The .env form beside the deployable package", () => {
     await openPoc(page);
 
     const form = page.getByTestId("poc-env-form");
-    await expect(page.getByTestId("poc-env").locator("summary")).toHaveText("Ympäristömuuttujat (.env)");
+    await expect(page.getByTestId("poc-env").locator("summary")).toHaveText("Avaimet ja asetukset (.env)");
     await expect(form.getByTestId("poc-env-note")).toContainText("Avaimet pysyvät omalla koneellasi");
     // From the package's .env.example, with the comment above each as its help.
     await expect(form.locator("label")).toHaveText([
@@ -422,6 +494,10 @@ test.describe("The .env form beside the deployable package", () => {
     await expect(key).toHaveAttribute("type", "password");
     await expect(key).toHaveAttribute("autocomplete", "off");
     await expect(key).not.toHaveAttribute("name");
+    // An endpoint is no credential: it is typed in the clear, with no eye.
+    const endpoint = form.locator('[data-testid="poc-env-value"][data-name="AZURE_ENDPOINT"]');
+    await expect(endpoint).toHaveAttribute("type", "text");
+    await expect(form.getByTestId("poc-env-toggle")).toHaveCount(2);
 
     await key.fill(TYPED);
     await form.getByTestId("poc-env-toggle").first().click();
@@ -500,6 +576,13 @@ test.describe("The .env form beside the deployable package", () => {
       /^AZURE_API_VERSION$/,
     ]);
     await expect(shown.last().locator("label")).toHaveText([/^TAVILY_API_KEY\s*tarvitaan · Web search/]);
+    // The provider's section says where its key is made; a service outside GAIK has no such page.
+    const keyPage = shown.first().getByTestId("poc-env-key-page");
+    await expect(keyPage).toHaveText("Hae avain");
+    await expect(keyPage).toHaveAttribute("href", "https://portal.azure.com");
+    await expect(keyPage).toHaveAttribute("rel", "noopener noreferrer");
+    await expect(keyPage).toHaveAccessibleName("Hae avain: Azure (avautuu uuteen välilehteen)");
+    await expect(shown.last().getByTestId("poc-env-key-page")).toHaveCount(0);
     // No heading of the file is anyone's help, and nothing here is "optional".
     await expect(form).not.toContainText("---");
     await expect(form.getByText("valinnainen")).toHaveCount(0);
@@ -511,6 +594,9 @@ test.describe("The .env form beside the deployable package", () => {
     await rest.locator("summary").click();
     await expect(rest.locator("h4")).toHaveText(["OpenAI", "Native Google Gemini Developer API"]);
     await expect(rest.locator("label")).toHaveCount(5);
+    expect(
+      await rest.getByTestId("poc-env-key-page").evaluateAll((links) => links.map((a) => a.getAttribute("href"))),
+    ).toEqual(["https://platform.openai.com/api-keys", "https://aistudio.google.com/apikey"]);
 
     // A value typed behind the disclosure is written like any other.
     await form.locator('[data-testid="poc-env-value"][data-name="AZURE_API_KEY"]').fill(TYPED);

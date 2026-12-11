@@ -35,10 +35,10 @@ import {
   wizardAgentChatEnabled,
 } from "@/lib/wizard-api-client";
 
-function post(message = "hi") {
+function post(message = "hi", extra: Record<string, unknown> = {}) {
   const req = new NextRequest("http://localhost/api/sessions/s1/chat", {
     method: "POST",
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, ...extra }),
   });
   return POST(req, { params: Promise.resolve({ id: "s1" }) });
 }
@@ -78,6 +78,62 @@ beforeEach(() => {
 afterEach(() => vi.clearAllMocks());
 
 describe("POST /sessions/[id]/chat", () => {
+  describe("the message that opens the session", () => {
+    it("is refused with 409 conversation_begun when the session already has messages, and nothing is sent", async () => {
+      vi.mocked(requireOwnedSession).mockResolvedValue({
+        user: { email: "dev@gaik.local" },
+        session: { id: "s1", step: 1, messages: [{ role: "user", content: "Toisen välilehden viesti." }] },
+      } as never);
+      vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+
+      const res = await post("Luokittele reklamaatiot.", { opening: true });
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: "conversation_begun" });
+      expect(openAgentChatStream).not.toHaveBeenCalled();
+      expect(postMessage).not.toHaveBeenCalled();
+    });
+
+    it("is refused with 409 conversation_begun while a reply to another tab's message is on its way", async () => {
+      vi.mocked(requireOwnedSession).mockResolvedValue({
+        user: { email: "dev@gaik.local" },
+        session: { id: "s1", step: 1, messages: [], pendingTurn: { userMessage: "Toinen." } },
+      } as never);
+
+      const res = await post("Luokittele reklamaatiot.", { opening: true });
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: "conversation_begun" });
+      expect(resolveChatReply).not.toHaveBeenCalled();
+    });
+
+    it("goes to the wizard when the conversation is still empty", async () => {
+      vi.mocked(requireOwnedSession).mockResolvedValue({
+        user: { email: "dev@gaik.local" },
+        session: { id: "s1", step: 1, messages: [], pendingTurn: null },
+      } as never);
+      vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+      vi.mocked(openAgentChatStream).mockResolvedValue(upstreamSse('{"done":true}'));
+
+      const res = await post("Luokittele reklamaatiot.", { opening: true });
+
+      expect(res.status).toBe(200);
+      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi", []);
+    });
+
+    it("does not hold back a later message of a conversation that has begun", async () => {
+      vi.mocked(requireOwnedSession).mockResolvedValue({
+        user: { email: "dev@gaik.local" },
+        session: { id: "s1", step: 1, messages: [{ role: "user", content: "Aiempi." }] },
+      } as never);
+
+      const res = await post("Jatketaan.");
+
+      expect(res.status).toBe(200);
+      expect(await readAll(res)).toContain('"done":true');
+    });
+  });
+
   it("returns 400 on an empty message", async () => {
     const res = await post("   ");
     expect(res.status).toBe(400);
@@ -225,6 +281,43 @@ describe("POST /sessions/[id]/chat — reply language", () => {
 
     await post("hei");
 
-    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi");
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi", []);
+  });
+});
+
+describe("POST /sessions/[id]/chat — attached files", () => {
+  it("passes the names of the attached files to the agent", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(upstreamSse('{"done":true}'));
+
+    await post("Katso liitteet.", { attachments: ["raportti.docx", "kuva.png"] });
+
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Katso liitteet.", "fi", ["raportti.docx", "kuva.png"]);
+  });
+
+  it.each([
+    ["not a list", "raportti.docx"],
+    ["more than five", ["a", "b", "c", "d", "e", "f"]],
+    ["an empty name", [""]],
+    ["a name that is not text", [7]],
+    ["a name over 255 characters", ["a".repeat(256)]],
+  ])("refuses %s with 400 and sends nothing", async (_case, attachments) => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    const res = await post("hei", { attachments });
+    expect(res.status).toBe(400);
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+
+  it("says a file the session no longer holds is missing", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(
+      Response.json(
+        { detail: { error: "attachment_not_found", message: "No such attached file." } },
+        { status: 422 },
+      ),
+    );
+    const res = await post("hei", { attachments: ["poistettu.pdf"] });
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "attachment_missing" });
   });
 });

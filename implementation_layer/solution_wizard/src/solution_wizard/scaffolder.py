@@ -28,6 +28,7 @@ from typing import Any
 
 from .blueprint import Blueprint, external_services
 from .docs_generator import external_services_block, md_text
+from .page_plan import PagePlan, page_plan
 from .registry import get_registry
 from .schema_designer import (
     NESTED_KEY,
@@ -150,12 +151,13 @@ def _code_values_problems(blueprint: Blueprint) -> list[str]:
                 f"the {container!r} rows have rows of their own; only one level of nested "
                 "rows is supported"
             )
-    if spec.get(NESTED_KEY) and not problems:
-        # Anything else the rows' model would refuse, before a file is written.
+    if spec.get("fields") and not problems:
+        # Anything else the schema module would refuse (a name gaik stores under
+        # another key, rows inside rows), before a file is written.
         try:
             check_schema_names(spec, schema_name or "OutputSchema")
         except ValueError as exc:
-            problems.append(f"target_output_spec.nested: {exc}")
+            problems.append(f"target_output_spec{'.nested' if spec.get(NESTED_KEY) else ''}: {exc}")
     return problems
 
 
@@ -386,6 +388,7 @@ _NUMERIC_LABEL_RE = re.compile(r"\d+|0x[0-9a-f]*")
 #: ``*`` matches any host ending in the rest of the pattern.
 CLOUD_MODEL_API_HOSTS = (
     "api.openai.com",
+    "eu.api.openai.com",
     "*.openai.azure.com",
     "*.cognitiveservices.azure.com",
     "*.services.ai.azure.com",
@@ -1488,6 +1491,126 @@ def _external_services_readme(blueprint: Blueprint) -> str:
     )
 
 
+#: Where a provider's key is made or found: its name, the `.env` names, and the page.
+#: Checked 7 Dec 2026 (Anthropic's console moved to platform.claude.com).
+_KEY_SOURCES: dict[str, tuple[str, str, str]] = {
+    "azure": (
+        "Azure OpenAI",
+        "`AZURE_API_KEY`, `AZURE_ENDPOINT`",
+        "[Azure portal](https://portal.azure.com): your Azure OpenAI resource, *Keys and Endpoint*",
+    ),
+    "openai": (
+        "OpenAI",
+        "`OPENAI_API_KEY`",
+        "[platform.openai.com/api-keys](https://platform.openai.com/api-keys)",
+    ),
+    "google": (
+        "Google Gemini",
+        "`GOOGLE_API_KEY`",
+        "[aistudio.google.com/apikey](https://aistudio.google.com/apikey)",
+    ),
+    "vertex": (
+        "Google Vertex AI",
+        "`GOOGLE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS`",
+        "[Vertex AI authentication](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth)",
+    ),
+    "anthropic": (
+        "Anthropic",
+        "`ANTHROPIC_API_KEY`",
+        "[platform.claude.com/settings/keys](https://platform.claude.com/settings/keys)",
+    ),
+    "anthropic_foundry": (
+        "Anthropic in Microsoft Foundry",
+        "`ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_RESOURCE`",
+        "[Azure portal](https://portal.azure.com): your Foundry resource, *Keys and Endpoint*",
+    ),
+    "aitta": (
+        "CSC Aitta",
+        "`AITTA_API_KEY`",
+        "[aitta-auth.csc.fi/myToken](https://aitta-auth.csc.fi/myToken) with your CSC "
+        "project; a token lasts 90 days",
+    ),
+    "openai_compatible": (
+        "OpenAI-compatible server",
+        "`OPENAI_API_KEY`, `OPENAI_BASE_URL`",
+        "the server's administrator",
+    ),
+    "litellm": (
+        "LiteLLM",
+        "`LITELLM_API_KEY` or the backend's own variables",
+        "the backend provider's own key page",
+    ),
+}
+
+
+def _used_providers(variables: dict[str, Any], needed: set[str]) -> list[str]:
+    """The providers of the stages the PoC runs, the top-level one first, each once.
+
+    config.yaml names a provider for every stage, and without models.provider a
+    stage the PoC never runs gets the default one: its keys are not asked for.
+    """
+    stages = variables.get("stage_settings") or {}
+    named = [stages[s].get("provider") for s in _STAGES if s in needed and s in stages]
+    if variables.get("provider") in named:
+        named.insert(0, variables["provider"])
+    found: list[str] = []
+    for provider in named:
+        if provider in _KEY_SOURCES and provider not in found:
+            found.append(provider)
+    return found
+
+
+def _start_here(variables: dict[str, Any], with_page: bool, needed: set[str]) -> str:
+    """The README's first steps for someone who does not program.
+
+    The same message the wizard's download step offers to copy: a coding
+    assistant opened on the unzipped package finds this README, sets the package
+    up and asks for the keys it lacks. The keys table names only the providers of
+    the ``needed`` stages (``_needed_stages``).
+    """
+    if with_page:
+        finish = (
+            "start the test page with `python app.py` and tell me the address to "
+            "open in my browser."
+        )
+    else:
+        finish = (
+            "put my input files in a folder named sample_input next to run_poc.py "
+            "(ask me for them), run `python run_poc.py` and tell me where the results are."
+        )
+    rows = [
+        f"| {name} | {names} | {source} |"
+        for name, names, source in (_KEY_SOURCES[p] for p in _used_providers(variables, needed))
+    ]
+    keys = (
+        "\n\nThis package uses:\n\n| Provider | In `.env` | Where to get it |\n"
+        "|---|---|---|\n" + "\n".join(rows)
+        if rows
+        else ""
+    )
+    return (
+        "## Start here\n\n"
+        "**With a coding assistant** (no programming needed): unzip the package, open its "
+        "folder in a coding assistant such as Claude Code, Codex, GitHub Copilot in VS Code "
+        "or Cursor, and give it this message:\n\n"
+        "> Find the folder that holds README.md and config.yaml (`poc/` in the downloaded "
+        "package) and start the proof of concept in it. Read README.md, create a Python "
+        "virtual environment, install requirements.txt and check which of the keys "
+        "config.yaml needs are missing from .env: look at the names only, never read or "
+        "show a value, and do not overwrite .env. Tell me which are missing and where to "
+        f"get each; I will add them to .env myself. Then {finish}\n\n"
+        "**By hand:** install [Python 3.11 or newer](https://www.python.org/downloads/), "
+        'then follow "Setup" and "Running the PoC" below.\n\n'
+        "**Keys** go in `.env` beside this README. The wizard's download adds the ones you "
+        "typed there; for an organisation's account, ask its IT for the key." + keys + "\n\n"
+        "**Suomeksi:** helpoin tapa on koodiavustaja (Claude Code, Codex, GitHub Copilot "
+        "VS Codessa tai Cursor): pura paketti, avaa kansio avustajassa ja anna sille yllä "
+        "oleva viesti. Itse käynnistäessäsi asenna Python 3.11 tai uudempi ja seuraa kohtia "
+        '"Setup" ja "Running the PoC". Avaimet tulevat `.env`-tiedostoon; taulukko kertoo, '
+        "mistä kunkin saa.\n\n---\n\n"
+    )
+
+
 # ---------------------------------------------------------------------------
 # File generators
 # ---------------------------------------------------------------------------
@@ -1646,11 +1769,17 @@ def _write_eval_script(variables: dict[str, Any], poc_dir: Path) -> None:
     (evals_dir / "ground_truth" / ".gitkeep").touch()
 
 
-def _write_readme(variables: dict[str, Any], poc_dir: Path) -> None:
+def _write_readme(
+    variables: dict[str, Any], poc_dir: Path, needed: set[str], with_page: bool = True
+) -> None:
     tmpl = _read_template("_common", "README.md.tmpl") or ""
     # Markdown: the use case's own words are shown as text, not read as markup.
     shown = {**variables, **{k: md_text(variables[k]) for k in _CODE_TEXT_KEYS if k in variables}}
     shown.update({f"{k}_text": md_text(v) for k, v in variables["blueprint"].items()})
+    # The browser section only when the package has the page (the user said yes).
+    page_section = (_read_template("_common", "README_page.md.tmpl") or "") if with_page else ""
+    shown["page_section"] = _fill(page_section, shown)
+    shown["start_here"] = _start_here(variables, with_page, needed)
     (poc_dir / "README.md").write_text(_fill(tmpl, shown), encoding="utf-8")
 
 
@@ -1685,6 +1814,7 @@ _INPUT_LABELS = {
         "document": "A document",
         "documents": "The documents to search",
         "text": "A text file, or text typed below",
+        "text_file": "A text file",
         "table": "A table file",
         "data": "A data file",
         "file": "The solution's input files",
@@ -1694,6 +1824,7 @@ _INPUT_LABELS = {
         "document": "Asiakirja",
         "documents": "Asiakirjat, joista haetaan",
         "text": "Tekstitiedosto tai alle kirjoitettu teksti",
+        "text_file": "Tekstitiedosto",
         "table": "Taulukkotiedosto",
         "data": "Datatiedosto",
         "file": "Ratkaisun syötetiedostot",
@@ -1729,7 +1860,7 @@ def _spec_list(spec: Any, key: str) -> list:
 
 
 def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[dict[str, Any]]:
-    """What the test page lets the user add, following what the entrypoint reads."""
+    """The primary inputs and any declared tabular/JSON lookup files for the run."""
     labels = _INPUT_LABELS[ui_language]
 
     def entry(kind: str, suffixes: list[str], multiple: bool, label: str | None = None) -> dict:
@@ -1740,20 +1871,38 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
             "multiple": multiple,
         }
 
-    if pattern == "audio_to_structured":
-        return [entry("audio", _AUDIO_SUFFIXES, False)]
-    if pattern == "document_to_structured":
-        return [entry("document", _DOCUMENT_SUFFIXES, False)]
-    if pattern == "rag":
-        return [entry("document", [".pdf"], True, "documents")]
     found: dict[str, dict] = {}
-    for input_type in _spec_list(blueprint.technical_spec, "input_types"):
+    if pattern == "audio_to_structured":
+        found["audio"] = entry("audio", _AUDIO_SUFFIXES, False)
+    elif pattern == "document_to_structured":
+        found["document"] = entry("document", _DOCUMENT_SUFFIXES, False)
+    elif pattern == "rag":
+        found["document"] = entry("document", [".pdf"], True, "documents")
+    has_primary = bool(found)
+    reference_kinds = {"table", "data"}
+    input_types = list(_spec_list(blueprint.technical_spec, "input_types"))
+    # A lookup may be declared as an upload artifact rather than an input type.
+    # Generated outputs and packaged/static resources do not invite an upload.
+    uploads = [a.type for a in blueprint.artifacts.values() if a.source == "user_upload"]
+    lookups = [t for t in uploads if _INPUT_KINDS.get(t.lower(), ("",))[0] in reference_kinds]
+    # A generic package that declares no input type takes any file: a lookup beside its
+    # other uploads must not narrow that to lookup files.
+    if has_primary or input_types or len(lookups) == len(uploads):
+        input_types.extend(lookups)
+    for input_type in input_types:
         kind, suffixes = _INPUT_KINDS.get(str(input_type).lower(), ("file", []))
+        # Keep the wired pattern's primary types and typed-text behavior intact.
+        # In particular, an unknown type must not open it up to arbitrary files.
+        if has_primary and kind not in reference_kinds:
+            continue
         if kind in found:
             merged = found[kind]["extensions"]
             merged.extend(s for s in suffixes if s not in merged)
         else:
             found[kind] = entry(kind, suffixes, True)
+            if has_primary:
+                # A lookup beside the file the entrypoint works on, never in its place.
+                found[kind]["reference"] = True
     return list(found.values()) or [entry("file", [], True)]
 
 
@@ -1832,26 +1981,45 @@ def _page_steps(blueprint: Blueprint) -> list[dict[str, Any]]:
 
 
 def _solution_description(
-    blueprint: Blueprint, variables: dict[str, Any], pattern: str
+    blueprint: Blueprint, variables: dict[str, Any], pattern: str, plan: PagePlan | None = None
 ) -> dict[str, Any]:
     """The data the test page reads: what the solution is, takes in and gives out."""
+    plan = plan or page_plan(blueprint, pattern)
     language = str(variables.get("language") or "en")
     ui_language = "fi" if language.lower().startswith("fi") else "en"
-    # Only the RAG entrypoint reads a question from a text file beside the documents.
-    # A pipeline the agent wires takes typed text where its input_types say text.
-    asks_question = pattern == "rag"
+    # The RAG entrypoint reads a question from a text file beside the documents, and
+    # so does any solution the page shows as questions and answers (the access view):
+    # its question arrives as sample_input/question.txt. Elsewhere a pipeline the
+    # agent wires takes typed text where its input_types say text.
+    asks_question = pattern == "rag" or plan.view == "access"
+    inputs = _page_inputs(blueprint, pattern, ui_language)
+    if asks_question:
+        # The question box takes the place of a plain text field (the page shows none
+        # beside it); the text input stays as the .txt and .md files the solution reads.
+        text_file = _INPUT_LABELS[ui_language]["text_file"]
+        inputs = [{**i, "label": text_file} if i["kind"] == "text" else i for i in inputs]
+    settings = plan.settings
+    question_label = _QUESTION_LABELS[ui_language] if asks_question else ""
+    if asks_question and settings.get("question_label"):
+        question_label = _short(settings["question_label"], 200)
     return {
         "id": blueprint.use_case.id,
-        "name": _short(blueprint.use_case.name, 200),
+        "name": _short(settings.get("title") or blueprint.use_case.name, 200),
         "purpose": _short(blueprint.use_case.description, 1000),
         "language": ui_language,
         "content_language": language,
         "pattern": pattern,
-        "inputs": _page_inputs(blueprint, pattern, ui_language),
+        "inputs": inputs,
         "asks_question": asks_question,
-        "question_label": _QUESTION_LABELS[ui_language] if asks_question else "",
+        "question_label": question_label,
         "output_fields": _page_output_fields(blueprint.target_output_spec),
         "steps": _page_steps(blueprint),
+        "page": {
+            "view": plan.view,
+            "evidence": plan.evidence,
+            "out_of_scope": _short(plan.out_of_scope, 1000),
+        },
+        "settings": settings,
     }
 
 
@@ -1868,16 +2036,49 @@ def _json_for_page(data: Any) -> str:
     return text + "\n"
 
 
+def _page_files(poc_dir: Path) -> list[Path]:
+    """Every file of the page the scaffolder writes, as paths in this package."""
+    return [
+        *(poc_dir / relative for relative in TEST_PAGE_TEMPLATES),
+        poc_dir / "ui" / "solution.json",
+        *(poc_dir / "ui" / relative for relative in _PAGE_ASSETS),
+    ]
+
+
+def _remove_test_page(poc_dir: Path) -> None:
+    """Take away a page an earlier generation wrote, once the user said no.
+
+    Only the files the scaffolder writes go, and the folders they leave empty;
+    anything else the package keeps in ``ui/`` stays.
+    """
+    for path in _page_files(poc_dir):
+        if path.is_file() and not path.is_symlink():
+            path.unlink()
+    for folder in (poc_dir / "ui" / "fonts", poc_dir / "ui"):
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+
+
 def _write_test_page(
-    blueprint: Blueprint, variables: dict[str, Any], pattern: str, poc_dir: Path
+    blueprint: Blueprint,
+    variables: dict[str, Any],
+    pattern: str,
+    poc_dir: Path,
+    plan: PagePlan | None = None,
 ) -> list[Path]:
     """Write the package's own test page: app.py and ui/ (the page, its assets, solution.json).
 
+    Only when the user asked for it (``technical_spec.ui.include: true``);
+    otherwise no page, and one an earlier generation wrote is taken away.
     The server and the page (:data:`TEST_PAGE_TEMPLATES`) and the page's assets
     (its font files with their licence, the GAIK mark) are the same files in every
     package; only ``ui/solution.json`` comes from the blueprint, and as data. No
     blueprint value is written into the code or the markup.
     """
+    plan = plan or page_plan(blueprint, pattern)
+    if not plan.include:
+        _remove_test_page(poc_dir)
+        return []
     written = []
     for relative, template in TEST_PAGE_TEMPLATES.items():
         target = poc_dir / relative
@@ -1886,7 +2087,8 @@ def _write_test_page(
         written.append(target)
     data_path = poc_dir / "ui" / "solution.json"
     data_path.write_text(
-        _json_for_page(_solution_description(blueprint, variables, pattern)), encoding="utf-8"
+        _json_for_page(_solution_description(blueprint, variables, pattern, plan)),
+        encoding="utf-8",
     )
     written.append(data_path)
     source_dir = TEMPLATES_DIR / "_common" / "ui"
@@ -1923,6 +2125,8 @@ def scaffold_poc(
     poc_dir.mkdir(parents=True, exist_ok=True)
 
     pattern = _determine_pattern(blueprint)
+    # Before anything is written: a bad page setting stops generation with its name.
+    plan = page_plan(blueprint, pattern)
     variables = _build_variables(blueprint, pattern)
 
     _needs_schema_dir = pattern not in ("rag", "multi_source_report")
@@ -2036,11 +2240,12 @@ def scaffold_poc(
     files_created.append(poc_dir / "evals" / "run_basic_eval.py")
 
     # README
-    _write_readme(variables, poc_dir)
+    _write_readme(variables, poc_dir, _needed_stages(blueprint, pattern), with_page=plan.include)
     files_created.append(poc_dir / "README.md")
 
-    # The test page: a fixed server and page, and the blueprint's facts as data.
-    files_created.extend(_write_test_page(blueprint, variables, pattern, poc_dir))
+    # The test page, when the user asked for one: a fixed server and page, and the
+    # blueprint's facts as data.
+    files_created.extend(_write_test_page(blueprint, variables, pattern, poc_dir, plan))
 
     # Synthetic data for document/RAG patterns.
     # Both DocumentsToStructuredData (vision_parser) and RAGWorkflow (VisionRagParser)

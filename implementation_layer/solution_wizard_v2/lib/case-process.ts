@@ -92,6 +92,16 @@ export const isHumanTask = (n?: ProcessNode) =>
 export const isTask = (n?: ProcessNode) => !!n && /Task$|^task$/.test(n.kind);
 
 /**
+ * Whether the session has made no package yet, from the api's `package_problems`
+ * (wizard_api routers/cases.py, poc_service.package_problems): no package folder,
+ * or one with no entrypoint (test files can be added before the package is
+ * made). A package with other problems was made and has something to fix.
+ */
+export function packageNotMade(problems: string[]): boolean {
+  return problems.some((p) => p === "no PoC package" || p === "run_poc.py is missing");
+}
+
+/**
  * The parts of the process the UI needs: the steps in order (following the
  * approve branch at a gateway), the first user task (who gives the input), the
  * review task after it, and the roles.

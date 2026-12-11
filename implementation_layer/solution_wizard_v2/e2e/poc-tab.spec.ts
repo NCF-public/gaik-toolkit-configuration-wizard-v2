@@ -3,6 +3,7 @@ import { loginAsDev } from "./helpers/auth";
 import { setMockSessionStep } from "./helpers/dev-step";
 import { resetMockSessions } from "./helpers/mock";
 import { openBlueprintEditor, setChatOpen } from "./helpers/workspace";
+import { CHAT_REPLYING_EVENT } from "../lib/chat-events";
 
 /**
  * The PoC tab after Gate 2: a checked package folds to one status line with
@@ -66,8 +67,11 @@ async function fakePoc(
     inputs = true,
     solution,
     testPage = false,
+    recordRun = false,
   }: {
     record?: unknown;
+    /** A run that passed is on record, as wizard_api keeps it: the download opens. */
+    recordRun?: boolean;
     check?: Check;
     /** Test material is in the package. */ inputs?: boolean;
     /** The package has its test page (app.py and ui/), as the scaffolder writes it. */ testPage?: boolean;
@@ -85,6 +89,7 @@ async function fakePoc(
         files: testPage ? [...FILES, "app.py", "ui/index.html", "ui/solution.json"] : FILES,
         version: fake.version,
         ...(solution ? { solution_files: solution } : {}),
+        ...(recordRun && fake.runs > 0 ? { recordedRun: "run-1" } : {}),
       },
     }),
   );
@@ -515,6 +520,110 @@ test.describe("PoC tab", () => {
       "number",
     );
     await page.waitForTimeout(1_000);
+    expect(fake.runs).toBe(0);
+  });
+
+  test("the inputs follow a package the wizard rewrites, and its run waits for the input it now needs", async ({
+    page,
+  }) => {
+    const fake = await fakePoc(page, { inputs: false });
+    const pdf = { kind: "document", label: "Asiakirja", extensions: [".pdf"], required: true };
+    const mp3 = { kind: "audio", label: "Äänite", extensions: [".mp3"], required: true };
+    let expected_inputs = [pdf];
+    let accepted_inputs = [{ kind: "pdf", label: "PDF", extensions: [".pdf"] }];
+    const files = [{ name: "invoice_001.pdf", bytes: 184320, uploaded: true }];
+    await page.route(`${API}/poc/input`, async (route) => {
+      // Slower than the new package's check: the run must wait for the list.
+      if (fake.version === "v2") await new Promise((done) => setTimeout(done, 2_500));
+      await route.fulfill({ json: { files, expected_inputs, accepted_inputs } });
+    });
+    await openCheckedPoc(page);
+    await expect(page.getByTestId("poc-run-output")).toBeVisible({ timeout: 20_000 });
+    expect(fake.runs).toBe(1);
+
+    // The new package needs a recording as well.
+    expected_inputs = [mp3, pdf];
+    accepted_inputs = [{ kind: "mp3", label: "MP3", extensions: [".mp3"] }, ...accepted_inputs];
+    fake.version = "v2";
+
+    await expect(page.getByTestId("poc-expected-slot-audio-0")).toHaveAttribute("data-satisfied", "false", {
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("poc-input-file")).toHaveAttribute("accept", ".mp3,.pdf");
+    await expect(checkPassed(page)).toBeVisible();
+    // The step says what is missing, and is not ticked for the earlier package's run.
+    await expect(page.getByTestId("poc-auto-run")).toHaveText(
+      "Lisää vielä: Äänite. Testiajo käynnistyy sen jälkeen automaattisesti.",
+    );
+    await expect(page.getByTestId("poc-inputs").locator("[data-mark]").first()).toHaveAttribute("data-mark", "number");
+    const runStep = page.locator("section", { has: page.getByTestId("poc-run-phase") }).last();
+    await expect(runStep.locator("[data-mark]")).toHaveAttribute("data-mark", "number");
+    await page.waitForTimeout(1_000);
+    expect(fake.runs).toBe(1);
+  });
+
+  test("a reply that changes only the package's input slots shows the new ones", async ({ page }) => {
+    const fake = await fakePoc(page, { inputs: false });
+    const pdf = { kind: "document", label: "Asiakirja", extensions: [".pdf"], required: true };
+    const mp3 = { kind: "audio", label: "Äänite", extensions: [".mp3"], required: true };
+    let expected_inputs = [pdf];
+    const files = [{ name: "invoice_001.pdf", bytes: 184320, uploaded: true }];
+    await page.route(`${API}/poc/input`, (route) => route.fulfill({ json: { files, expected_inputs } }));
+    await openCheckedPoc(page);
+    await expect(page.getByTestId("poc-run-output")).toBeVisible({ timeout: 20_000 });
+
+    const reply = (replying: boolean) =>
+      page.evaluate(
+        ([event, now]) => window.dispatchEvent(new CustomEvent(event as string, { detail: now })),
+        [CHAT_REPLYING_EVENT, replying] as const,
+      );
+    await reply(true);
+    // ui/solution.json names the slots and is no part of the package's version.
+    expected_inputs = [mp3, pdf];
+    await reply(false);
+
+    await page.getByTestId("poc-setup-toggle").click();
+    await expect(page.getByTestId("poc-expected-slot-audio-0")).toHaveAttribute("data-satisfied", "false");
+    expect(fake.runs).toBe(1);
+  });
+
+  test("an input list that could not be read holds the automatic run, and is read again by itself", async ({
+    page,
+  }) => {
+    const fake = await fakePoc(page, { inputs: false });
+    let readable = false;
+    const agenda = { name: "agenda.pdf", bytes: 4096, uploaded: true };
+    await page.route(`${API}/poc/input`, (route) => {
+      if (route.request().method() === "POST") return route.fulfill({ status: 201, json: agenda });
+      if (!readable) return route.fulfill({ status: 502, json: { detail: "upstream" } });
+      return route.fulfill({
+        json: {
+          files: [agenda],
+          expected_inputs: [
+            { kind: "audio", label: "Äänite", extensions: [".mp3"], required: true },
+            { kind: "document", label: "Asiakirja", extensions: [".pdf"] },
+          ],
+        },
+      });
+    });
+    await openCheckedPoc(page);
+    await expect(page.getByTestId("poc-inputs-load-error")).toBeVisible();
+
+    const upload = { name: "agenda.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4") };
+    await page.getByTestId("poc-input-file").setInputFiles(upload);
+    await expect(page.getByTestId("poc-inputs")).toContainText("agenda.pdf");
+    // Nothing promises a run that cannot start, and the step is not ticked.
+    await expect(page.getByTestId("poc-auto-run")).toHaveCount(0);
+    await expect(page.getByTestId("poc-inputs").locator("[data-mark]").first()).toHaveAttribute("data-mark", "number");
+    await page.waitForTimeout(1_000);
+    expect(fake.runs).toBe(0);
+
+    // Readable again: the next look at the package reads it, with nothing pressed.
+    readable = true;
+    await expect(page.getByTestId("poc-expected-slot-audio-0")).toHaveAttribute("data-satisfied", "false", {
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("poc-inputs-load-error")).toHaveCount(0);
     expect(fake.runs).toBe(0);
   });
 
@@ -1263,9 +1372,11 @@ test.describe("PoC tab", () => {
 
   test("a run that succeeded reads as finished while the package check is still going", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await fakePoc(page, { record: RECORDS[1], check: "pending", testPage: true });
+    await fakePoc(page, { record: RECORDS[1], check: "pending", testPage: true, recordRun: true });
     await openPoc(page);
     await expect(page.locator('[data-testid="poc-check"][data-phase="running"]')).toBeVisible();
+    // The way to start the package begins with unzipping it: not before it can be downloaded.
+    await expect(page.getByTestId("poc-start-guide")).toHaveCount(0);
     await runTest(page);
 
     // One card: what was run and that it passed, then what to do with it.
@@ -1279,8 +1390,21 @@ test.describe("PoC tab", () => {
       "Lataa käyttöönottopaketti",
     ]);
     await expect(done.getByTestId("poc-run-sandbox")).toHaveAccessibleName("Aja testi uudelleen");
-    // Where the package is taken, the way to try it on one's own computer.
+    // Where the package is taken, the way to try it on one's own computer: a
+    // message for a coding assistant first, the commands behind a disclosure.
+    await expect(done.getByTestId("poc-assistant-message")).toContainText("python app.py");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await done.getByRole("button", { name: "Kopioi viesti" }).click();
+    await expect(done.getByTestId("poc-assistant-copy")).toHaveText("Kopioitu");
+    // Read out once, by the status beside the button, not by the label's swap.
+    await expect(done.getByRole("status").filter({ hasText: "Kopioitu" })).toHaveCount(1);
+    await expect(done.getByTestId("poc-assistant-copy").locator("[aria-live]")).toHaveCount(0);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("python app.py");
+    await expect(done.getByRole("button", { name: "Kopioi viesti" })).toBeVisible();
     await expect(done.getByTestId("poc-test-page-hint")).toContainText("python app.py");
+    await expect(done.getByTestId("poc-test-page-hint").getByText("pip install -r requirements.txt")).toBeHidden();
+    await done.getByText("Käynnistä itse").click();
+    await expect(done.getByTestId("poc-test-page-hint").getByText("pip install -r requirements.txt")).toBeVisible();
     await expect(page.getByTestId("poc-test-page-hint")).toHaveCount(1);
     await expect(page.getByTestId("poc-run-local-readme")).toHaveCount(0);
     await expect(page.getByTestId("poc-package-status")).toHaveCount(0);
@@ -1293,11 +1417,23 @@ test.describe("PoC tab", () => {
   });
 
   test("a package without the test page points to its README, not to commands that start nothing", async ({ page }) => {
-    await fakePoc(page);
+    await fakePoc(page, { recordRun: true });
     await openPoc(page);
     await runTest(page);
 
     const done = page.getByTestId("poc-setup-summary");
+    await expect(done.getByTestId("poc-assistant-message")).toContainText("python run_poc.py");
+    // No clipboard (an insecure origin, a refused permission): the message is
+    // selected for Ctrl+C, and the status says so.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: () => Promise.reject(new Error("denied")) },
+      });
+    });
+    await done.getByTestId("poc-assistant-copy").click();
+    await expect(done.getByTestId("poc-assistant-status").getByTestId("poc-assistant-selected")).toBeVisible();
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toContain("python run_poc.py");
     await expect(done.getByTestId("poc-run-local-readme")).toBeVisible();
     await expect(page.getByTestId("poc-test-page-hint")).toHaveCount(0);
     await expect(page.getByText("python app.py")).toHaveCount(0);

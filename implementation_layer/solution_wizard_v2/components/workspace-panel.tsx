@@ -120,6 +120,7 @@ import { FileIcon } from "@/components/file-icon";
 import { FileTree } from "@/components/file-tree";
 import { PocFileEditor } from "@/components/poc-file-editor";
 import { PocEnvForm } from "@/components/poc-env-form";
+import { PocStartGuide } from "@/components/poc-start-guide";
 import { composeEnv, envLayout, hasEnvValues, layoutVariables, type ExtraVariable } from "@/lib/env-file";
 import { ENV_EXAMPLE_NAME, pocFileFrom, pocPathOf, type PocFileSaved } from "@/lib/poc-file";
 import { BlueprintModeBar } from "@/components/blueprint-mode-bar";
@@ -732,8 +733,6 @@ function WorkflowFlowTab({
 }
 
 type Tab = WorkspaceTab;
-/** Starting the package's test page, as poc/README.md says it. */
-const TEST_PAGE_COMMANDS = "pip install -r requirements.txt\npython app.py";
 const NO_FIELDS: FieldSpec[] = [];
 /** The step of Gate 3 (PoC validation): a session past it has that gate approved. */
 const GATE_3_STEP = 11;
@@ -1090,6 +1089,11 @@ export function WorkspacePanel({
   const [sampleBusySlot, setSampleBusySlot] = useState<number | null>(null);
   // Whether the list above has been read: before that, an empty list says nothing.
   const [pocInputsRead, setPocInputsRead] = useState(false);
+  // The package the list, its slots and the accepted types were read for: its
+  // version, and how many times the wizard has begun or ended a reply. A reply
+  // can change what the version leaves out (ui/solution.json names the slots).
+  const [inputsReadFor, setInputsReadFor] = useState<string | null>(null);
+  const [replyTurns, setReplyTurns] = useState(0);
   const [inputBusy, setInputBusy] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
   // What the API removed from an image's file as it stored it (EXIF, XMP, ...).
@@ -1144,6 +1148,7 @@ export function WorkspacePanel({
   const [pocRefresh, setPocRefresh] = useState(0);
   useEffect(() => {
     const onReplying = (e: Event) => {
+      setReplyTurns((n) => n + 1);
       const replying = Boolean((e as CustomEvent<boolean>).detail);
       const wasReplying = chatActivity.current.replying;
       chatActivity.current = chatReplyingChanged(chatActivity.current, replying);
@@ -1194,6 +1199,8 @@ export function WorkspacePanel({
 
   // The package file open in the editor, by its path inside poc/; null for none.
   const [editorPath, setEditorPath] = useState<string | null>(null);
+  // A file beside poc/ open in the viewer (read only), by its name in the package.
+  const [solutionPath, setSolutionPath] = useState<string | null>(null);
   // The .env for the deployable package. The variables are read from the
   // package's .env.example; the values are typed here and stay in this
   // state: never stored, never sent, added to the downloaded zip in the
@@ -1577,6 +1584,16 @@ export function WorkspacePanel({
   // The package's sample input, listed with the files: a document PoC run from
   // here stopped at "No PDF files found in sample_input" until someone put a
   // file there out of band (#239).
+  const inputsFor = `${pocVersion ?? ""}#${replyTurns}`;
+  // The list in hand is this package's own: one of an earlier package, or none
+  // at all, cannot say that every required input is there.
+  const inputsCurrent = pocInputsRead && inputsReadFor === inputsFor;
+  // A list that could not be read is asked for again with the package's own poll.
+  const inputsFailed = useRef(inputsLoadError);
+  inputsFailed.current = inputsLoadError;
+  useEffect(() => {
+    if (inputsFailed.current) setInputsReload((n) => n + 1);
+  }, [pocRefresh]);
   useEffect(() => {
     if (!pocActive || !pocGenerated) return;
     let cancelled = false;
@@ -1592,6 +1609,7 @@ export function WorkspacePanel({
         setAcceptedInputs(normalizeAcceptedInputs(d.accepted_inputs));
         setInputsLoadError(false);
         setPocInputsRead(true);
+        setInputsReadFor(inputsFor);
       })
       .catch(() => {
         // Keep the last known list so a transient failure does not look like
@@ -1603,7 +1621,7 @@ export function WorkspacePanel({
     return () => {
       cancelled = true;
     };
-  }, [pocActive, sessionId, pocStatus, pocGenerated, inputsReload]);
+  }, [pocActive, sessionId, pocStatus, pocGenerated, inputsFor, inputsReload]);
 
   const tabLabels: Record<Tab, string> = {
     json: t.wsTabJson,
@@ -1952,6 +1970,8 @@ export function WorkspacePanel({
       }
       if (errors.length > 0) setInputError(errors.join(" "));
       if (notices.length > 0) setInputNotice(notices.join(" "));
+      // The list could not be read before: without it the required inputs are unknown.
+      if (!pocInputsRead) setInputsReload((n) => n + 1);
     } finally {
       setInputBusy(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -2058,7 +2078,7 @@ export function WorkspacePanel({
     wizardReplying: wizardReplying || packageStale,
     packageStatus: packageState,
     version: pocVersion,
-    hasInput: ownInputs.length > 0 && inputReadiness.allRequiredPresent,
+    hasInput: inputsCurrent && ownInputs.length > 0 && inputReadiness.allRequiredPresent,
     busy: runActive || pocStatus === "running" || inputBusy,
     ranVersion: ranVersionRef.current,
     hasEarlierRun,
@@ -2092,20 +2112,33 @@ export function WorkspacePanel({
   }, [autoRunRetry]);
   // Said in the run step while that is what the tab is waiting for: the run
   // that is about to start, or the one thing it still needs.
-  const firstRunAhead =
-    !hasEarlierRun &&
-    gate2Approved &&
-    pocVersion !== null &&
-    (packageState === "checking" || packageState === "ready");
-  const autoRunComing = firstRunAhead && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
+  const autoRunAhead =
+    gate2Approved && pocVersion !== null && (packageState === "checking" || packageState === "ready");
+  const firstRunAhead = !hasEarlierRun && autoRunAhead;
+  const autoRunComing =
+    firstRunAhead && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
   const autoRunNeedsInput = firstRunAhead && (ownInputs.length === 0 || !inputReadiness.allRequiredPresent);
   // The test material is there for the first run once it is the user's own
   // and covers the required inputs, as the automatic run counts it: with only
   // the wizard's example the step was ticked while the run step asked for
-  // material. After a run, any file: that run has shown what the package reads.
+  // material. After a run of this package, any file: that run has shown what it
+  // reads. A package the wizard changed since needs what it requires now.
+  const ranThisPackage =
+    hasEarlierRun && (ranVersionRef.current === null || ranVersionRef.current === pocVersion);
   const inputsDone =
+    pocInputsRead &&
     pocInputs.length > 0 &&
-    (hasEarlierRun || (ownInputs.length > 0 && inputReadiness.allRequiredPresent));
+    (ranThisPackage || (ownInputs.length > 0 && inputReadiness.allRequiredPresent));
+  // The run in view is of an earlier package, and this one's waits for an input.
+  const nextRunNeedsInput =
+    autoRunAhead &&
+    !autoRunHeld &&
+    hasEarlierRun &&
+    !ranThisPackage &&
+    !runActive &&
+    inputsCurrent &&
+    missingInputSlots &&
+    ownInputs.length > 0;
 
   // A file was added or removed after the run in view: its result is of other
   // material than the list shows. The package is the one that ran, so Gate 3
@@ -2416,11 +2449,17 @@ export function WorkspacePanel({
         paths={pocFiles}
         testId="poc-file-tree"
         open={{
-          // The package's own files; what lies beside poc/ is not opened here.
-          canOpen: (path) => pocPathOf(path) !== null,
-          onOpen: (path) => setEditorPath(pocPathOf(path)),
+          // Every file: the package's own in the editor, everything beside poc/
+          // (the blueprint, the diagrams, the documents, the markers) in the
+          // viewer, read only, as the deployment package carries it.
+          canOpen: () => true,
+          onOpen: (path) => {
+            const inPackage = pocPathOf(path);
+            if (inPackage !== null) setEditorPath(inPackage);
+            else setSolutionPath(path);
+          },
           label: t.pocFileOpen,
-          isReadOnly: isAlwaysReadOnlyPackagePath,
+          isReadOnly: (path) => pocPathOf(path) === null || isAlwaysReadOnlyPackagePath(path),
           readOnlyLabel: t.pocFileReadOnlyMark,
         }}
       />
@@ -2778,7 +2817,7 @@ export function WorkspacePanel({
     <StepCard
       n={3}
       title={t.pocStepRun}
-      done={runPhase === "succeeded" && !hasRunWarnings}
+      done={runPhase === "succeeded" && !hasRunWarnings && !nextRunNeedsInput}
       attention={runPhase === "succeeded" && hasRunWarnings}
       muted={!pocGenerated}
       status={
@@ -2820,6 +2859,7 @@ export function WorkspacePanel({
             t.pocNeedsPackage
           )
         ) : (
+          <>
           <span
             data-testid="poc-run-phase"
             className={`inline-flex items-center gap-1.5 ${
@@ -2849,6 +2889,15 @@ export function WorkspacePanel({
                 : RUN_PHASE_LABEL[runPhase]
               : RUN_PHASE_LABEL[runPhase]}
           </span>
+          {nextRunNeedsInput && (
+            <span data-testid="poc-auto-run" className="mt-0.5 block">
+              {t.pocAutoRunMissingSlots.replace(
+                "{missing}",
+                inputReadiness.missingRequired.map(inputSlotLabel).join(", "),
+              )}
+            </span>
+          )}
+          </>
         )
       }
       actions={
@@ -3384,25 +3433,13 @@ export function WorkspacePanel({
     </div>
   );
 
-  // How to try the package on one's own computer: under "try it" before the
-  // run, and in the finished run's card after it, where the package is taken.
-  // The commands are the package README's own (poc/README.md, "Test page").
-  // A package the agent built without the test page has no app.py to start.
+  // How to start the package on one's own computer, under its download: it
+  // starts with unzipping the package, so it waits for the download to open.
+  // A coding assistant first, with the message the package README's "Start
+  // here" quotes; the README's commands behind a disclosure. A package the
+  // agent built without the test page has no app.py to start.
   const hasTestPage = pocFiles.includes("poc/app.py");
-  const testPageHint =
-    pocReady &&
-    (hasTestPage ? (
-      <div className="text-xs text-text-muted" data-testid="poc-test-page-hint">
-        <p>{t.pocTestPageHint}</p>
-        <pre className="mt-1.5 overflow-x-auto rounded-md border border-border bg-surface-muted px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-text">
-          <code>{TEST_PAGE_COMMANDS}</code>
-        </pre>
-      </div>
-    ) : (
-      <p className="text-xs text-text-muted" data-testid="poc-run-local-readme">
-        {t.pocRunLocalReadme}
-      </p>
-    ));
+  const testPageHint = pocReady && deployableOpen && <PocStartGuide hasTestPage={hasTestPage} t={t} />;
   // Two ways to try the package, said apart (#338): here, a case at a time in
   // the sandbox, and on one's own computer from the download, with what goes
   // into it (the Next.js starter, the keys under it).
@@ -3444,9 +3481,10 @@ export function WorkspacePanel({
     </button>
   );
 
-  // In the finished run's card the download is one of its rows, so the part
-  // under them has no heading of its own (a heading with no download under it
-  // read as the download's missing).
+  // Taking the package home: what goes into it, its download (where the
+  // finished solution's banner does not have it) and how to start it. The last
+  // step's card gives the part a heading; the finished run's card has it under
+  // the run's own rows without one.
   const runLocal = (download: ReactNode, heading: boolean) =>
     pocReady && (
       <div className="flex flex-col gap-2.5 border-t border-border px-4 py-3" data-testid="poc-run-local">
@@ -3547,7 +3585,8 @@ export function WorkspacePanel({
           workspace, and the screen's one primary action. Once the solution is
           finished its banner has both. As in the last step's card and the
           banner, trying it on one's own cases leads only after a run that
-          left something to check. */}
+          left something to check. The download comes after what goes into
+          it (the Next.js starter, the keys), as in the last step's card. */}
       {!handoverInBanner && (
         <div className="flex flex-wrap gap-2 border-t border-border px-4 py-3">
           <a
@@ -3561,10 +3600,9 @@ export function WorkspacePanel({
             <Icon name="users" size={16} />
             {t.pocOpenCases}
           </a>
-          {deployableButton}
         </div>
       )}
-      {runLocal(null, false)}
+      {runLocal(!handoverInBanner && <div>{deployableButton}</div>, false)}
       {packageShortcuts}
       <div className="border-t border-border px-2.5 py-1.5">
         <button
@@ -3938,6 +3976,19 @@ export function WorkspacePanel({
                       t={t}
                       onClose={() => setEditorPath(null)}
                       onSaved={onFileSaved}
+                    />
+                  )}
+                  {solutionPath !== null && (
+                    <PocFileEditor
+                      key={`solution:${solutionPath}`}
+                      sessionId={sessionId}
+                      path={solutionPath}
+                      source="solution"
+                      gate3Approved={wizardStep > GATE_3_STEP}
+                      t={t}
+                      onClose={() => setSolutionPath(null)}
+                      // Read only: nothing is saved from the viewer.
+                      onSaved={() => {}}
                     />
                   )}
                 </div>

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from wizard_api import telemetry
+from wizard_api import audit, telemetry
 from wizard_api.config import build_session_output_dir
 from wizard_api.models import BlueprintVersion, WizardSession
 from wizard_api.schemas.blueprint import (
@@ -23,6 +23,7 @@ from wizard_api.session_state import (
     GATE_KEY_TO_STEP,
     GATE_KEYS,
     MAX_STEP,
+    NOTICE_WITHOUT_TEXT,
     RECORDING_NOT_ASKED,
     check_gates_for_step_change,
     default_gate_statuses,
@@ -31,6 +32,8 @@ from wizard_api.session_state import (
 from wizard_api.storage import ensure_output_dir
 
 logger = logging.getLogger(__name__)
+
+MAX_PROCESS_REFERENCE_PROBLEM_CHARS = 200
 
 # Metadata keys the server writes as a record of what happened: the chat
 # transcript, the refinement history, the run the deployable package is gated
@@ -170,6 +173,7 @@ def _to_response(session: WizardSession) -> dict:
         "output_dir": session.output_dir,
         "active_version": session.active_version,
         "aiops_recording": session.aiops_recording,
+        "aiops_notice_version": session.aiops_notice_version,
         "created_at": session.created_at,
         "updated_at": session.updated_at,
     }
@@ -284,15 +288,18 @@ def process_reference_problems(data: dict | None) -> list[tuple[str, str, str]]:
     process = data.get("business_process")
     workflow = data.get("workflow")
     steps = _dicts(workflow.get("steps")) if isinstance(workflow, dict) else []
-    if not isinstance(process, dict) or not steps:
+    if not steps:
         return []
+    if not isinstance(process, dict):
+        process = {}
     step_ids = {_ref(s.get("id")) for s in steps + _dicts(process.get("manual_steps"))}
     step_ids.discard("")
     # Steps of type "decision", and each step's dependents, for a choice written twice.
     decision_steps = {_ref(s.get("id")) for s in steps if _text(s.get("type")) == "decision"}
     dependents: dict[str, set[str]] = {}
     for s in steps:
-        for dep in s.get("depends_on") or []:
+        deps = s.get("depends_on")
+        for dep in deps if isinstance(deps, list) else []:
             if isinstance(dep, str):
                 dependents.setdefault(dep, set()).add(_ref(s.get("id")))
     seen_after: set[str] = set()
@@ -366,6 +373,63 @@ def process_reference_problems(data: dict | None) -> list[tuple[str, str, str]]:
         outcome = _ref(path_item.get("outcome"))
         if outcome.startswith("loop_to:") and outcome.split(":", 1)[1].strip() not in step_ids:
             problems.append((path, name, f'outcome names no step: "{outcome}"'))
+    try:
+        problems.extend(_integration_marker_problems(data, steps))
+    except Exception:  # the marker check never takes the decision and path problems with it
+        logger.warning("integration marker check failed", exc_info=True)
+    return problems
+
+
+def _integration_marker_problems(data: dict, steps: list[dict]) -> list[tuple[str, str, str]]:
+    """Markers that name no integration target.
+
+    A step that sends to an integration target itself says so in
+    ``parameters.integration_target``, with the target's exact name, and the
+    diagram then draws no generated "Submit to …" task beside it
+    (solution_wizard's bpmn_generator, ``integration_marker``). A marker that
+    matches no name in ``technical_spec.integration_targets`` is not read, so
+    the exact names are quoted for the agent to copy. Without solution_wizard
+    there is no diagram, and nothing to check.
+    """
+    try:
+        from solution_wizard.bpmn_generator import integration_marker
+    except ImportError:  # pragma: no cover - optional in minimal installs
+        return []
+    spec = data.get("technical_spec")
+    spec = spec if isinstance(spec, dict) else {}
+    raw_targets = spec.get("integration_targets")
+    targets = [str(t) for t in raw_targets] if isinstance(raw_targets, list) else []
+    exact = ", ".join(f'"{t}"' for t in targets)
+    problems: list[tuple[str, str, str]] = []
+    for i, step in enumerate(steps):
+        marker = integration_marker(step)
+        if marker is None or marker in targets:
+            continue
+        problem = (
+            f'names no integration target: "{marker}"; use one of the exact names '
+            f"in technical_spec.integration_targets: {exact}"
+            if targets
+            else f'names no integration target: "{marker}"; '
+            "technical_spec.integration_targets is empty"
+        )
+        if len(problem) > MAX_PROCESS_REFERENCE_PROBLEM_CHARS:
+            prefix = 'names no integration target: "'
+            suffix = (
+                '". Read technical_spec.integration_targets '
+                f"in {artifact_sync.DRAFT_BLUEPRINT_FILE} and copy an exact name."
+                if targets
+                else '"; technical_spec.integration_targets is empty'
+            )
+            room = MAX_PROCESS_REFERENCE_PROBLEM_CHARS - len(prefix) - len(suffix)
+            preview = marker if len(marker) <= room else marker[: room - 1] + "…"
+            problem = prefix + preview + suffix
+        problems.append(
+            (
+                f"workflow.steps[{i}].parameters.integration_target",
+                _text(step.get("name")) or _text(step.get("id")),
+                problem,
+            )
+        )
     return problems
 
 
@@ -401,6 +465,7 @@ def _pending_turn(session: WizardSession) -> PendingTurn | None:
     return PendingTurn(
         user_message=turn.user_message,
         started_at=datetime.fromtimestamp(turn.started_at, UTC),
+        attachments=list(turn.attachments),
     )
 
 
@@ -436,8 +501,16 @@ def session_detail(
         output_dir=session.output_dir,
         active_version=session.active_version,
         aiops_recording=session.aiops_recording,
+        aiops_notice_version=session.aiops_notice_version,
         versions=[
-            {"version": v.version, "note": v.note, "created_at": v.created_at} for v in versions
+            {
+                "version": v.version,
+                "note": v.note,
+                "author": blueprint_service.author_of(v),
+                "author_id": v.author_id,
+                "created_at": v.created_at,
+            }
+            for v in versions
         ],
         blueprint=blueprint,
         business_context=_business_context_from_draft(draft),
@@ -469,6 +542,10 @@ def create_session(db: Session, payload: SessionCreate) -> WizardSession:
         output_dir=output_dir,
         session_metadata=metadata,
         aiops_recording=payload.aiops_recording or RECORDING_NOT_ASKED,
+        # A notice version without an answer says nothing: the chat still asks.
+        aiops_notice_version=(
+            payload.aiops_notice_version if payload.aiops_recording else NOTICE_WITHOUT_TEXT
+        ),
     )
     db.add(session)
     db.flush()
@@ -478,12 +555,18 @@ def create_session(db: Session, payload: SessionCreate) -> WizardSession:
     return session
 
 
-def answer_recording(db: Session, session: WizardSession, answer: str) -> str:
+def answer_recording(
+    db: Session, session: WizardSession, answer: str, notice_version: int = NOTICE_WITHOUT_TEXT
+) -> str:
     """Give ``session`` its recording answer, once; returns the answer in force.
 
     One conditional UPDATE, so two answers given at the same moment cannot both
     be taken: only the first finds the row ``not_asked``. The other reads back
     the answer that stands, which the caller compares with its own.
+
+    ``notice_version`` is the notice that answer was given to and is set with it,
+    so the same answer given again to a later notice does not change what the
+    user agreed to.
     """
     db.execute(
         update(WizardSession)
@@ -491,7 +574,7 @@ def answer_recording(db: Session, session: WizardSession, answer: str) -> str:
             WizardSession.id == session.id,
             WizardSession.aiops_recording == RECORDING_NOT_ASKED,
         )
-        .values(aiops_recording=answer)
+        .values(aiops_recording=answer, aiops_notice_version=notice_version)
     )
     db.commit()
     db.refresh(session)
@@ -547,8 +630,17 @@ def lock_fresh(db: Session, session: WizardSession) -> WizardSession:
     return session
 
 
-def update_session(db: Session, session: WizardSession, payload: SessionUpdate) -> WizardSession:
+def update_session(
+    db: Session,
+    session: WizardSession,
+    payload: SessionUpdate,
+    *,
+    caller: audit.Caller | None = None,
+) -> WizardSession:
+    """Apply ``payload``. Each gate whose status it changes gets an audit record
+    naming ``caller``; without one, the API itself acting for the owner."""
     lock_fresh(db, session)
+    before = dict(session.gate_statuses or {})
     # Gates are checked against what the session looks like *after* this patch,
     # so a request that approves a gate and advances in one go is allowed, while
     # one that only advances is not. Raises GateNotApprovedError, which the
@@ -577,6 +669,15 @@ def update_session(db: Session, session: WizardSession, payload: SessionUpdate) 
     session.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(session)
+    if payload.gate_statuses is not None:
+        # Each gate this request changed, once it is stored: an approval, a
+        # rejection, or an approval taken back here rather than by reopen_gate.
+        who = caller or audit.Caller("system")
+        for key in GATE_KEYS:
+            was, now = before.get(key, "pending"), effective_gates.get(key, "pending")
+            if was != now:
+                by = {"gaik.gate.by": "patch"} if now == "pending" else {}
+                audit.gate_changed(session, who, key, was, now, **by)
     return session
 
 
@@ -661,6 +762,7 @@ def reopen_gate(
     *,
     reason: str = "",
     by: str = "user",
+    caller: audit.Caller | None = None,
 ) -> WizardSession:
     """Take back the approval of ``gate_key`` and of every gate after it.
 
@@ -676,6 +778,8 @@ def reopen_gate(
     unless only the handover is reopened it no longer opens Gate 3 or the
     deployable package. ``by`` is "user" (the panel), "agent" (its tool) or
     "change" (a chat turn changed what was approved; see the sessions router).
+    ``caller`` is who the audit record names; without one, the agent or the
+    API acting for the session's owner.
     """
     if gate_key not in GATE_KEYS:
         raise ValueError(f"unknown gate: {gate_key!r}")
@@ -728,6 +832,16 @@ def reopen_gate(
     session.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(session)
+    # The reason is the user's own text: the session keeps it, the record does not.
+    who = caller or audit.Caller("agent" if by == "agent" else "system")
+    audit.gate_changed(
+        session,
+        who,
+        gate_key,
+        status,
+        "pending",
+        **{"gaik.gate.by": by, "gaik.gate.taken_back": list(taken_back)},
+    )
     try:
         telemetry.record_gates_reopened(session.id, taken_back, by, session.active_version)
     except Exception:  # noqa: BLE001 - the gate is reopened; a span must not undo that
@@ -743,8 +857,12 @@ def append_messages(
     *,
     stopped: dict | None = None,
     from_client: bool = False,
+    attachments: list[str] | None = None,
 ) -> WizardSession:
     """Store one exchange. ``stopped`` marks a reply the user stopped.
+
+    ``attachments`` names the files the user attached to the message
+    (``chat_attachments``), so a reload shows them under it.
 
     ``from_client``: the reply was written by a caller of the API, not by the
     agent. It is marked so (``fromClient``), and a restored transcript gives it
@@ -758,14 +876,15 @@ def append_messages(
     metadata = dict(session.session_metadata)
     messages = list(metadata.get("messages") or [])
     ts = datetime.now(UTC).isoformat()
-    messages.append(
-        {
-            "id": f"msg_{uuid.uuid4().hex[:8]}",
-            "role": "user",
-            "content": user_content,
-            "createdAt": ts,
-        }
-    )
+    asked = {
+        "id": f"msg_{uuid.uuid4().hex[:8]}",
+        "role": "user",
+        "content": user_content,
+        "createdAt": ts,
+    }
+    if attachments:
+        asked["attachments"] = list(attachments)
+    messages.append(asked)
     reply = {
         "id": f"msg_{uuid.uuid4().hex[:8]}",
         "role": "assistant",

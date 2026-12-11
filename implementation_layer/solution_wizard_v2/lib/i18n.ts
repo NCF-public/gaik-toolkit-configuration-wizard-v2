@@ -257,6 +257,7 @@ export type Dict = {
   bpmnDecisionTarget: string;
   /** The target that ends the process as done, when nothing follows the end. */
   bpmnDecisionEnd: string;
+  bpmnDecisionStopNote: string;
   /** The same, when the end passes the PDF report and the delivery (send task) first. */
   bpmnDecisionEndReportDelivery: string;
   bpmnDecisionEndReport: string;
@@ -265,6 +266,11 @@ export type Dict = {
   bpmnDecisionEndNoteReportDelivery: string;
   bpmnDecisionEndNoteReport: string;
   bpmnDecisionEndNoteDelivery: string;
+  bpmnDecisionEndNoteSuccess: string;
+  bpmnDecisionEndReportComplete: string;
+  bpmnDecisionEndReportConditional: string;
+  bpmnDecisionEndDeliveryComplete: string;
+  bpmnDecisionEndDeliveryConditional: string;
   bpmnDecisionAddBranch: string;
   bpmnDecisionRemoveBranch: string;
   /** Every branch leads to one place: the decision decides nothing. */
@@ -461,7 +467,13 @@ export type Dict = {
   startFailed: string;
   /** The account has started as many sessions as it may (429 session_limit). */
   sessionLimit: string;
-  /** Asked as a session starts: may its usage data be stored for monitoring. */
+  /**
+   * Asked as a session starts: may its usage data, and the text of its messages
+   * and replies, be stored for monitoring. `body` also says what is kept with
+   * either answer: the general metrics and error logs, and the audit records.
+   * A change to what `title` and `body` say is stored needs a new
+   * RECORDING_NOTICE_VERSION (lib/recording-notice.ts).
+   */
   recordingChoice: {
     title: string;
     body: string;
@@ -471,6 +483,10 @@ export type Dict = {
     waiting: string;
     /** The session already had the other answer: which one stands. */
     inForceStored: string;
+    /** It stands, and was given to a wording that says message text is stored too. */
+    inForceStoredText: string;
+    /** It stands, and was given to a wording this app does not know: nothing is said of the text. */
+    inForceStoredUnknown: string;
     inForceNotStored: string;
   };
   sessionNotFound: string;
@@ -769,6 +785,22 @@ export type Dict = {
   pocTestPageHint: string;
   /** In its place for a package without the test page (app.py). */
   pocRunLocalReadme: string;
+  /** Before the message for a coding assistant, the way that needs no programming. */
+  pocAssistantLead: string;
+  /** The message a coding assistant is given, as the package README's "Start here" has it: the test page. */
+  pocAssistantMessagePage: string;
+  /** The same for a package without the test page: run_poc.py on its inputs. */
+  pocAssistantMessageRun: string;
+  pocAssistantCopy: string;
+  pocAssistantCopied: string;
+  /** No clipboard: the message is selected instead, for the user to copy. */
+  pocAssistantSelected: string;
+  /** The disclosure of the commands, for starting the package by hand. */
+  pocStartYourself: string;
+  /** Beside a provider's section in the .env form: the page where its key is made. */
+  pocEnvGetKey: string;
+  /** That link's name for a screen reader: whose page it is, and that it opens a new tab. */
+  pocEnvGetKeyFrom: string;
   /** Step 4's two ways to try the package: in the wizard, and on one's own computer. */
   pocTryHereTitle: string;
   pocRunLocalTitle: string;
@@ -823,7 +855,7 @@ export type Dict = {
   pocUploadNoPackage: string;
   pocUploadSampleNotSupported: string;
   /** An upload refused for one reason, from the api's `detail.reason`; `other` when it names none. */
-  pocUploadRejected: Record<"name" | "empty" | "storage" | "unreadable" | "other", string>;
+  pocUploadRejected: Record<"name" | "empty" | "storage" | "unreadable" | "too_many" | "other", string>;
   /** The test input the run lacks, by the kind of file: {list} is its accepted extensions. */
   pocRunInputKind: Record<"audio" | "document" | "file", string>;
   /** {kind}: what the solution needs. */
@@ -999,6 +1031,11 @@ export type Dict = {
   saved: string;
   gateWaiting: string;
   skipToContent: string;
+  /** Closes the banner about a planned maintenance break (lib/maintenance). */
+  maintenanceBannerClose: string;
+  /** The break began while a field held unsent text: the page waits for the user's reload. */
+  maintenanceStarted: string;
+  maintenanceReload: string;
   sessionNameLabel: string;
   chatInputLabel: string;
   hideChat: string;
@@ -1102,6 +1139,22 @@ export type Dict = {
     };
   };
   chatBusy: string;
+  /** Files attached to a chat message (lib/chat-attachments). */
+  chatAttach: {
+    attach: string;
+    remove: string;
+    uploading: string;
+    onlyFiles: string;
+    reminder: string;
+    perMessage: string;
+    sessionFull: string;
+    sessionBytesFull: string;
+    missing: string;
+    failed: string;
+    tooLarge: string;
+    unreadable: string;
+    removeFailed: string;
+  };
   chatErrors: {
     tooLong: string;
     capacity: string;
@@ -1324,7 +1377,8 @@ const fi: Dict = {
   bpmnDecisionBranch: "Haara {n}",
   bpmnDecisionCondition: "Ehto",
   bpmnDecisionTarget: "Johtaa vaiheeseen",
-  bpmnDecisionEnd: "Valmis",
+  bpmnDecisionEnd: "Päätä käsittely",
+  bpmnDecisionStopNote: "Päättää koko käsittelyn heti, myös rinnakkaiset haarat. Myöhempiä raportti- tai vientivaiheita ei suoriteta.",
   bpmnDecisionEndReportDelivery: "Valmis: raportti ja vienti",
   bpmnDecisionEndReport: "Valmis: raportti",
   bpmnDecisionEndDelivery: "Valmis: vienti",
@@ -1332,6 +1386,11 @@ const fi: Dict = {
     "Valmis kulkee raportin ja viennin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
   bpmnDecisionEndNoteReport: "Valmis kulkee raportin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
   bpmnDecisionEndNoteDelivery: "Valmis kulkee viennin kautta. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
+  bpmnDecisionEndNoteSuccess: "Valmis päättää käsittelyn onnistuneesti. Jos käsittely päättyy ilman tulosta, lisää hylkäyspolku.",
+  bpmnDecisionEndReportComplete: "Raportti on jo valmis tässä kohdassa.",
+  bpmnDecisionEndReportConditional: "Jos haara ohittaa raporttivaiheen, raportti voidaan lisätä loppuun.",
+  bpmnDecisionEndDeliveryComplete: "Työnkulun omat vientivaiheet on jo tehty tässä kohdassa.",
+  bpmnDecisionEndDeliveryConditional: "Jos haara ohittaa vientivaiheen, vienti voidaan lisätä loppuun.",
   bpmnDecisionAddBranch: "Lisää haara",
   bpmnDecisionRemoveBranch: "Poista haara {n}",
   bpmnDecisionSameTarget: "Kaikki haarat johtavat samaan paikkaan: valitse ainakin yhdelle toinen vaihe.",
@@ -1505,14 +1564,16 @@ const fi: Dict = {
   sessionLimit:
     "Tunnuksellasi on jo niin monta keskeneräistä sessiota kuin se sallii. Vie yksi loppuun (hyväksy sen viimeinen gate) tai poista sessio, jota et enää tarvitse.",
   recordingChoice: {
-    title: "Saako tämän session käyttötiedot tallentaa?",
-    body: "Käyttötiedoilla seurataan ja kehitetään wizardia: kestot, token-määrät, kustannukset ja vaiheiden tilat. Viestiesi tai wizardin vastausten tekstiä ei tallenneta. Palvelun yleiset mittarit ja virhelokit kerätään kaikista sessioista ilman sessiotunnusta. Vastausta ei voi muuttaa myöhemmin.",
+    title: "Saako tämän session tiedot ja viestit tallentaa?",
+    body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
     allow: "Saa tallentaa",
     decline: "Älä tallenna",
     failed: "Vastauksen tallennus ei onnistunut. Yritä uudelleen.",
     waiting: "Vastaa ensin yllä olevaan kysymykseen",
-    inForceStored: "Tähän sessioon on jo vastattu: käyttötiedot tallennetaan. Vastausta ei voi muuttaa.",
-    inForceNotStored: "Tähän sessioon on jo vastattu: käyttötietoja ei tallenneta. Vastausta ei voi muuttaa.",
+    inForceStored: "Tähän sessioon on jo vastattu: käyttötiedot tallennetaan, viestien tekstiä ei. Vastausta ei voi muuttaa.",
+    inForceStoredText: "Tähän sessioon on jo vastattu: tiedot ja viestien teksti tallennetaan. Vastausta ei voi muuttaa.",
+    inForceStoredUnknown: "Tähän sessioon on jo vastattu: tallennus on sallittu. Vastausta ei voi muuttaa.",
+    inForceNotStored: "Tähän sessioon on jo vastattu: tietoja ja viestejä ei tallenneta. Vastausta ei voi muuttaa.",
   },
   sessionNotFound: "Sessiota ei löytynyt.",
   done: "Valmis",
@@ -1566,6 +1627,7 @@ const fi: Dict = {
     "bpmn:CallActivity": "Aliprosessi",
     "bpmn:ExclusiveGateway": "Valinta",
     "bpmn:ParallelGateway": "Rinnakkaiset haarat",
+    "bpmn:InclusiveGateway": "Aktiivisten haarojen yhdistäminen",
     "bpmn:StartEvent": "Alku",
     "bpmn:EndEvent": "Loppu",
     "bpmn:IntermediateThrowEvent": "Välitapahtuma",
@@ -1784,8 +1846,20 @@ const fi: Dict = {
   pocUseReady: "Testiajo onnistui.",
   pocUseCheck: "Testiajossa jäi tarkistettavaa: katso tulos ja kokeile sitten ratkaisua omilla tapauksilla tai aja testi uudelleen.",
   pocTestPageHint:
-    "Tarvitset Python 3.11:n tai uudemman. Pura paketti, aja nämä komennot kansiossa poc ja avaa sitten selaimessa http://127.0.0.1:8000.",
-  pocRunLocalReadme: "Pura paketti: sen README kertoo, miten ratkaisu ajetaan.",
+    "Tarvitset Python 3.11:n tai uudemman. Pura paketti ja avaa sen kansio poc. Jos siinä ei ole .env-tiedostoa, kopioi .env.example nimelle .env ja kirjoita avaimet siihen. Aja sitten nämä komennot ja avaa selaimessa http://127.0.0.1:8000.",
+  pocRunLocalReadme: "Itse käynnistäessäsi seuraa paketin README-ohjetta (kansiossa poc).",
+  pocAssistantLead:
+    "Helpoin tapa: pura paketti, avaa kansio koodiavustajassa (Claude Code, Codex tai GitHub Copilot VS Codessa) ja anna sille tämä viesti.",
+  pocAssistantMessagePage:
+    "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, mitkä config.yaml:n tarvitsemat avaimet .env-tiedostosta puuttuvat: katso vain nimet, älä lue tai näytä arvoja äläkä korvaa .env-tiedostoa. Kerro puuttuvat ja mistä kunkin saa; lisään ne itse .env-tiedostoon. Käynnistä sitten testisivu komennolla python app.py ja kerro osoite, jonka avaan selaimessa.",
+  pocAssistantMessageRun:
+    "Etsi kansio, jossa ovat README.md ja config.yaml (ladatussa paketissa poc), ja käynnistä siinä oleva PoC. Lue README.md, tee Python-virtuaaliympäristö, asenna requirements.txt ja tarkista, mitkä config.yaml:n tarvitsemat avaimet .env-tiedostosta puuttuvat: katso vain nimet, älä lue tai näytä arvoja äläkä korvaa .env-tiedostoa. Kerro puuttuvat ja mistä kunkin saa; lisään ne itse .env-tiedostoon. Laita sitten syötetiedostoni run_poc.py:n viereen kansioon sample_input (kysy ne minulta), aja python run_poc.py ja kerro, mihin tulokset tallentuivat.",
+  pocAssistantCopy: "Kopioi viesti",
+  pocAssistantCopied: "Kopioitu",
+  pocAssistantSelected: "Viesti on valittuna: kopioi se näppäimillä Ctrl+C (Macissa Cmd+C).",
+  pocStartYourself: "Käynnistä itse",
+  pocEnvGetKey: "Hae avain",
+  pocEnvGetKeyFrom: "Hae avain: {provider} (avautuu uuteen välilehteen)",
   pocTryHereTitle: "Täällä wizardissa",
   pocRunLocalTitle: "Omalla koneella",
   pocDownloadHint: "Paketti esimerkkisyötteineen omalle koneelle ajettavaksi.",
@@ -1843,6 +1917,7 @@ const fi: Dict = {
     empty: "Tiedosto on tyhjä.",
     storage: "Tiedostoa ei voitu tallentaa testiaineistoon.",
     unreadable: "Tiedostoa ei voitu lukea. Tarkista, että se on ehjä ja oikeaa tyyppiä.",
+    too_many: "Testiaineistossa on jo niin monta omaa tiedostoasi kuin siihen mahtuu. Poista ensin jokin niistä.",
     other: "Tiedostoa ei voitu lisätä testiaineistoon.",
   },
   pocRunInputKind: {
@@ -1909,7 +1984,7 @@ const fi: Dict = {
   pocFileRetest: "Tallennus muuttaa pakettia: se tarkistetaan uudelleen, eikä aiempi testiajo enää päde.",
   pocFileReopens:
     "Tallennus avaa portin 3 uudelleen: paketti testataan ja hyväksytään uudestaan ennen käyttöönottoa.",
-  pocEnvTitle: "Ympäristömuuttujat (.env)",
+  pocEnvTitle: "Avaimet ja asetukset (.env)",
   pocEnvNote:
     "Avaimet pysyvät omalla koneellasi: ne lisätään ladattavaan pakettiin selaimessasi, eikä niitä lähetetä palvelimelle.",
   pocEnvOptional: "valinnainen",
@@ -2020,6 +2095,9 @@ const fi: Dict = {
   saved: "Tallennettu",
   gateWaiting: "Gate odottaa hyväksyntää",
   skipToContent: "Siirry pääsisältöön",
+  maintenanceBannerClose: "Sulje",
+  maintenanceStarted: "Huoltokatko alkoi. Kopioi lähettämätön tekstisi talteen ennen kuin lataat sivun uudelleen.",
+  maintenanceReload: "Lataa uudelleen",
   sessionNameLabel: "Session nimi",
   chatInputLabel: "Viesti wizardille",
   hideChat: "Piilota keskustelu",
@@ -2170,6 +2248,21 @@ const fi: Dict = {
   },
   chatBusy:
     "Wizard vastaa vielä edelliseen viestiin — hetki, ja lähetä uudelleen.",
+  chatAttach: {
+    attach: "Liitä tiedosto",
+    remove: "Poista liite",
+    uploading: "Lähetetään",
+    onlyFiles: "Katso liitteet.",
+    reminder: "Älä liitä henkilötietoja, ellei se ole tarpeen.",
+    perMessage: "Viestiin voi liittää enintään {n} tiedostoa.",
+    sessionFull: "Sessiossa on jo {n} liitettä, joten uusia ei voi lisätä.",
+    sessionBytesFull: "Session liitteet voivat viedä yhteensä enintään {mb} Mt, joten tätä tiedostoa ei voi lisätä.",
+    missing: "Liitettä ei enää löydy. Liitä tiedosto uudelleen.",
+    failed: "Tiedostoa ei saatu liitettyä. Yritä uudelleen.",
+    tooLarge: "Tiedosto on liian suuri. Enimmäiskoko on {mb} Mt.",
+    unreadable: "Tiedostoa ei voitu lukea. Tallenna se uudelleen ja liitä sitten.",
+    removeFailed: "Liitettä ei saatu poistettua. Yritä uudelleen.",
+  },
   chatErrors: {
     tooLong: "Viesti on liian pitkä. Lyhennä viestiä tai lataa aineisto PoC-välilehdellä.",
     capacity: "Wizard palvelee juuri nyt muita sessioita. Yritä hetken kuluttua uudelleen.",
@@ -2210,7 +2303,7 @@ const fi: Dict = {
     unavailable: "Kirjautuminen ei ole nyt käytettävissä.",
     signup: "Rekisteröinti epäonnistui.",
     pending:
-      "Tunnuksellasi ei vielä ole pääsyä wizardiin. Vahvista sähköpostiosoitteesi ja odota, että GAIK-demon ylläpito hyväksyy tunnuksen.",
+      "Tunnuksellasi ei ole nyt pääsyä wizardiin. Pääsy avautuu, kun sähköpostiosoite on vahvistettu ja GAIK-demon ylläpito on hyväksynyt tunnuksen. Aiemmat sessiosi säilyvät.",
   },
   loginMessages: {
     "signed-up":
@@ -2420,7 +2513,8 @@ const en: Dict = {
   bpmnDecisionBranch: "Branch {n}",
   bpmnDecisionCondition: "Condition",
   bpmnDecisionTarget: "Leads to",
-  bpmnDecisionEnd: "Done",
+  bpmnDecisionEnd: "End case",
+  bpmnDecisionStopNote: "Ends the whole case immediately, including parallel work. No later report or delivery steps run.",
   bpmnDecisionEndReportDelivery: "Done: report and delivery",
   bpmnDecisionEndReport: "Done: report",
   bpmnDecisionEndDelivery: "Done: delivery",
@@ -2429,6 +2523,11 @@ const en: Dict = {
   bpmnDecisionEndNoteReport: "Done goes through the report. If handling ends without a result, add a rejection path.",
   bpmnDecisionEndNoteDelivery:
     "Done goes through the delivery. If handling ends without a result, add a rejection path.",
+  bpmnDecisionEndNoteSuccess: "Done completes the process successfully. To end without a result, add a rejection path.",
+  bpmnDecisionEndReportComplete: "The report is already complete at this point.",
+  bpmnDecisionEndReportConditional: "If this branch skips the report step, a report can be added at the end.",
+  bpmnDecisionEndDeliveryComplete: "The workflow’s own delivery steps have already run at this point.",
+  bpmnDecisionEndDeliveryConditional: "If this branch skips a delivery step, a delivery can be added at the end.",
   bpmnDecisionAddBranch: "Add a branch",
   bpmnDecisionRemoveBranch: "Remove branch {n}",
   bpmnDecisionSameTarget: "Every branch leads to the same place: pick another step for at least one.",
@@ -2602,14 +2701,16 @@ const en: Dict = {
   sessionLimit:
     "Your account has as many sessions in progress as it allows. Finish one (approve its last gate) or remove one you no longer need.",
   recordingChoice: {
-    title: "May this session's usage data be stored?",
-    body: "Usage data helps monitor and improve the wizard: durations, token counts, costs and step statuses. The text of your messages and the wizard's replies is not stored. The service's general metrics and error logs are collected for every session, without a session id. The answer cannot be changed later.",
+    title: "May this session's data and messages be stored?",
+    body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, without the text of messages. The answer cannot be changed later.",
     allow: "Store it",
     decline: "Do not store",
     failed: "The answer could not be saved. Try again.",
     waiting: "Answer the question above first",
-    inForceStored: "This session was already answered: its usage data is stored. The answer cannot be changed.",
-    inForceNotStored: "This session was already answered: its usage data is not stored. The answer cannot be changed.",
+    inForceStored: "This session was already answered: its usage data is stored, the text of messages is not. The answer cannot be changed.",
+    inForceStoredText: "This session was already answered: its data and the text of messages are stored. The answer cannot be changed.",
+    inForceStoredUnknown: "This session was already answered: storing is allowed. The answer cannot be changed.",
+    inForceNotStored: "This session was already answered: its data and messages are not stored. The answer cannot be changed.",
   },
   sessionNotFound: "Session not found.",
   done: "Done",
@@ -2663,6 +2764,7 @@ const en: Dict = {
     "bpmn:CallActivity": "Subprocess",
     "bpmn:ExclusiveGateway": "Decision",
     "bpmn:ParallelGateway": "Parallel branches",
+    "bpmn:InclusiveGateway": "Merge active branches",
     "bpmn:StartEvent": "Start",
     "bpmn:EndEvent": "End",
     "bpmn:IntermediateThrowEvent": "Intermediate event",
@@ -2880,8 +2982,20 @@ const en: Dict = {
   pocUseReady: "The test run succeeded.",
   pocUseCheck: "The test run left things to check: look at the result, then try the solution on your own cases or run the test again.",
   pocTestPageHint:
-    "You need Python 3.11 or newer. Unzip the package, run these commands in its poc folder, then open http://127.0.0.1:8000 in a browser.",
-  pocRunLocalReadme: "Unzip the package: its README says how to run the solution.",
+    "You need Python 3.11 or newer. Unzip the package and open its poc folder. If it has no .env file, copy .env.example to .env and write the keys in it. Then run these commands and open http://127.0.0.1:8000 in a browser.",
+  pocRunLocalReadme: "To start it yourself, follow the package README (in the poc folder).",
+  pocAssistantLead:
+    "The easiest way: unzip the package, open the folder in a coding assistant (Claude Code, Codex or GitHub Copilot in VS Code) and give it this message.",
+  pocAssistantMessagePage:
+    "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check which of the keys config.yaml needs are missing from .env: look at the names only, never read or show a value, and do not overwrite .env. Tell me which are missing and where to get each; I will add them to .env myself. Then start the test page with python app.py and tell me the address to open in my browser.",
+  pocAssistantMessageRun:
+    "Find the folder that holds README.md and config.yaml (poc in the downloaded package) and start the proof of concept in it. Read README.md, create a Python virtual environment, install requirements.txt and check which of the keys config.yaml needs are missing from .env: look at the names only, never read or show a value, and do not overwrite .env. Tell me which are missing and where to get each; I will add them to .env myself. Then put my input files in a folder named sample_input next to run_poc.py (ask me for them), run python run_poc.py and tell me where the results are.",
+  pocAssistantCopy: "Copy message",
+  pocAssistantCopied: "Copied",
+  pocAssistantSelected: "The message is selected: copy it with Ctrl+C (Cmd+C on a Mac).",
+  pocStartYourself: "Start it yourself",
+  pocEnvGetKey: "Get a key",
+  pocEnvGetKeyFrom: "Get a key: {provider} (opens in a new tab)",
   pocTryHereTitle: "Here in the wizard",
   pocRunLocalTitle: "On your own computer",
   pocDownloadHint: "The package with its sample input, to run on your own machine.",
@@ -2939,6 +3053,7 @@ const en: Dict = {
     empty: "The file is empty.",
     storage: "The file could not be stored in the test data.",
     unreadable: "The file could not be read. Check that it is intact and of the right type.",
+    too_many: "The test data already holds as many of your files as it may. Remove one first.",
     other: "The file could not be added to the test data.",
   },
   pocRunInputKind: {
@@ -3004,7 +3119,7 @@ const en: Dict = {
   pocFileSaveFailed: "The file could not be saved. Try again.",
   pocFileRetest: "Saving changes the package: it is checked again, and an earlier test run no longer counts.",
   pocFileReopens: "Saving reopens Gate 3: the package is tested and approved again before it is taken into use.",
-  pocEnvTitle: "Environment variables (.env)",
+  pocEnvTitle: "Keys and settings (.env)",
   pocEnvNote:
     "The keys stay on your own machine: they are added to the downloaded package in your browser and are not sent to the server.",
   pocEnvOptional: "optional",
@@ -3115,6 +3230,9 @@ const en: Dict = {
   saved: "Saved",
   gateWaiting: "Gate awaiting approval",
   skipToContent: "Skip to main content",
+  maintenanceBannerClose: "Close",
+  maintenanceStarted: "The maintenance break has begun. Copy any text you have not sent before you reload the page.",
+  maintenanceReload: "Reload",
   sessionNameLabel: "Session name",
   chatInputLabel: "Message to the wizard",
   hideChat: "Hide chat",
@@ -3265,6 +3383,21 @@ const en: Dict = {
   },
   chatBusy:
     "The wizard is still finishing the previous reply — please wait a moment and resend.",
+  chatAttach: {
+    attach: "Attach a file",
+    remove: "Remove attachment",
+    uploading: "Uploading",
+    onlyFiles: "See the attached files.",
+    reminder: "Do not attach personal data unless it is needed.",
+    perMessage: "A message can carry at most {n} files.",
+    sessionFull: "The session already holds {n} attached files, so no more can be added.",
+    sessionBytesFull: "A session's attached files can take {mb} MB in all, so this file cannot be added.",
+    missing: "An attached file is no longer there. Attach it again.",
+    failed: "The file could not be attached. Try again.",
+    tooLarge: "The file is too large. The limit is {mb} MB.",
+    unreadable: "The file could not be read. Save it again, then attach it.",
+    removeFailed: "The attachment could not be removed. Try again.",
+  },
   chatErrors: {
     tooLong: "The message is too long. Shorten it or upload the material on the PoC tab.",
     capacity: "The wizard is busy with other sessions right now. Please try again in a minute.",
@@ -3305,7 +3438,7 @@ const en: Dict = {
     unavailable: "Signing in is not available right now.",
     signup: "Sign-up failed.",
     pending:
-      "Your account does not have access to the wizard yet. Confirm your email address and wait for the GAIK demo's administrators to approve the account.",
+      "Your account does not have access to the wizard now. Access opens once the email address is confirmed and the GAIK demo's administrators have approved the account. Any sessions you have are kept.",
   },
   loginMessages: {
     "signed-up":

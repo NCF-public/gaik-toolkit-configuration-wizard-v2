@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -6,6 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field
 class BlueprintVersionSummary(BaseModel):
     version: int
     note: str
+    #: Who made the version: ``user``, ``agent``, ``system`` (a new session's
+    #: seed) or ``unknown`` (stored before authors were).
+    author: Literal["user", "agent", "system", "unknown"] = "unknown"
+    #: The owner id of the user who made a ``user`` version, else None.
+    author_id: str | None = None
     created_at: datetime
 
 
@@ -81,6 +87,8 @@ class PendingTurn(BaseModel):
 
     user_message: str
     started_at: datetime
+    #: The files attached to the message (``chat_attachments``), by stored name.
+    attachments: list[str] = Field(default_factory=list)
 
 
 class SessionDetailResponse(BaseModel):
@@ -100,6 +108,9 @@ class SessionDetailResponse(BaseModel):
     #: ``stored``, ``not_stored`` or ``not_asked``: whether the session's traces
     #: leave the API for the AIOps stack. Only ``stored`` does.
     aiops_recording: str = "not_asked"
+    #: The version of the recording notice the answer was given to: 1 said message
+    #: text is not stored, 2 says it is. Text is stored only for a version that says so.
+    aiops_notice_version: int = 1
     versions: list[BlueprintVersionSummary]
     blueprint: BlueprintContent
     business_context: BusinessContext | None = None

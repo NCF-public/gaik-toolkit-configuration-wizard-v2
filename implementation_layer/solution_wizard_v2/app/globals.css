@@ -90,6 +90,12 @@
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
+/* Room for the planned-maintenance banner, which sets the variable while it
+   shows (components/maintenance-notice.tsx). */
+body {
+  padding-top: var(--maintenance-offset, 0px);
+}
+
 html,
 body {
   background: var(--color-app);
@@ -726,6 +732,12 @@ body {
 .chat-md-body pre code {
   background: none;
   padding: 0;
+}
+.chat-md-body blockquote {
+  margin: 0.5em 0;
+  padding-left: 0.75em;
+  border-left: 2px solid var(--color-border);
+  color: var(--color-text-secondary);
 }
 .chat-md-body hr {
   border: none;

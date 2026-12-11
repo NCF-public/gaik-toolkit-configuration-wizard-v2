@@ -36,7 +36,7 @@ from collections.abc import AsyncGenerator, Callable, Iterator
 from pathlib import Path
 
 from wizard_api import config
-from wizard_api.services import agent_tool_guard, run_context
+from wizard_api.services import agent_tool_guard, chat_attachments, run_context
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +169,8 @@ def _agent_env() -> dict[str, str]:
     ``os.environ`` at import, and that is the only place it can be done — the
     SDK merges this dict over the inherited environment rather than replacing
     it, so dropping keys here would not keep them from the agent's Bash tool.
+    The OTLP header variables, which carry the collector's token, are not here
+    either: ``telemetry.setup`` takes them out once the exporters are built.
     """
     env = dict(os.environ)
     env.setdefault("API_TIMEOUT_MS", "600000")
@@ -392,8 +394,38 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   "after" naming a step and at least two branches, each {{"condition": ...,
   "target": a step id or "end"}}, and a path in exceptions only with
   "attached_to" naming a step: fill them in. A
-  branch to "end" means done, through the report and delivery; a case that ends
-  without a result is a rejection path with outcome "end".
+  branch that should produce and deliver the result targets the step that
+  writes the report (or the first step that sends it). A branch to "end" stops
+  the whole case at once, parallel work included: no later report or delivery
+  runs, so use it only to stop the case. A case that ends without a result is a
+  rejection path with outcome "end". The diagram adds a
+  "Generate PDF report" task and a "Submit to ..." task per integration target
+  by itself: when you write your own step for that work, mark it so it is drawn
+  once. The step that writes the report outputs an artifact of type "pdf" with
+  source "generated", final_output true and produced_by that step; the step that sends to an
+  integration target has parameters.integration_target set to the target's
+  exact name in technical_spec.integration_targets. Your steps replace the
+  generated tasks only when every normal completion passes them: a decision
+  branch that should produce the result then targets your report step (or your
+  first send step), or the generated tasks stay beside yours.
+- REVIEW THE DIAGRAM ONCE BEFORE YOU PRESENT GATE 2, as SKILL.md's Gate 2
+  section says: call the review_bpmn tool with purpose "review", look only for
+  consequential process errors (a required step missing or out of order, an
+  approval or rejection route that goes to the wrong place, a correction path
+  that does not return, a required output not produced or delivered, a fork or
+  join that deadlocks or processes a case twice, a step in the wrong role),
+  and correct only the clear ones, all at once, in use_case.blueprint.json.
+  Then call it once with purpose "verify" and check only those findings and
+  what your corrections broke. Change nothing that is uncertain or cosmetic:
+  say it to the user instead. Keep what the user agreed: a branch to "end", a
+  loop, a repeatable step, an inclusive gateway or an automated step is no
+  error by itself. A defect the blueprint cannot express is the generator's:
+  report it, do not restructure around it. The server allows one review and
+  one verification; when it refuses another round, stop and tell the user what
+  is still open, and do not call the workflow ready. In the Gate 2 message say
+  in a few lines, with the steps' ordinary names, what you checked, what you
+  fixed and what is open. You have no picture of the diagram, so claim nothing
+  about its look. The review never approves a gate; the user does.
 - THE USER EDITS THE SOLUTION TOO. The user can change the solution in the
   workspace; the server writes those changes into use_case.blueprint.json and
   tells you which. Read the file again before you edit it, and never undo a
@@ -477,9 +509,9 @@ STATE_LINE_PREFIX = "[Session state:"
 _SERVER_LINE = re.compile(
     r"^([^\S\n]*\[(?:Session state:|PoC sandbox run|Package check|Preflight of"
     r"|The diagram the user sees|The user changed the blueprint|This time the server could not"
-    r"|The user changed the solution|Reopened gate"
+    r"|The user changed the solution|Reopened gate|Attached files, in"
     r"|Gate 1 cannot be approved|The diagram cannot draw|The user edited"
-    r"|The user stopped your previous reply))",
+    r"|The user stopped your previous reply|The user attached these files))",
     re.MULTILINE | re.IGNORECASE,
 )
 
@@ -967,8 +999,67 @@ async def offer_language_for_agent(session_id: str, args: dict) -> str:
     )
 
 
+#: The agent's name for the diagram review tool.
+REVIEW_BPMN_TOOL = "mcp__wizard__review_bpmn"
+
+#: (session id, purpose, turn id, the turn's starting workflow digest) -> (what
+#: the agent is told, whether it is a refusal). Set by the sessions router, which
+#: reads the session and draws the diagram; None where nothing is wired.
+_bpmn_snapshotter: Callable[[str, str, str, str], tuple[str, bool]] | None = None
+
+
+def set_bpmn_snapshotter(
+    snapshotter: Callable[[str, str, str, str], tuple[str, bool]] | None,
+) -> None:
+    global _bpmn_snapshotter
+    _bpmn_snapshotter = snapshotter
+
+
+async def review_bpmn_for_agent(session_id: str, args: dict) -> tuple[str, bool]:
+    """The review_bpmn tool: a fresh snapshot of this session's diagram, within the
+    host's limit of one review and one verification a cycle. Only ``purpose`` is
+    read from the call: the session is the one the tool was made for."""
+    purpose = args.get("purpose")
+    purpose = purpose.strip().lower() if isinstance(purpose, str) else purpose
+    if _bpmn_snapshotter is None:
+        return "The diagram cannot be reviewed in this environment.", True
+    turn = TURNS.get(session_id)
+    turn_key = turn.id if turn is not None else ""
+    turn_digest = turn.workflow_digest if turn is not None else ""
+    try:
+        return await asyncio.to_thread(
+            _bpmn_snapshotter, session_id, purpose, turn_key, turn_digest
+        )
+    except Exception:  # noqa: BLE001 - the agent is told; the cause is in the log
+        logger.exception("diagram snapshot failed for session %s", session_id)
+        return (
+            "The diagram could not be drawn for review right now. Do not claim it was "
+            "reviewed; present Gate 2 as usual and say the automatic review did not run.",
+            True,
+        )
+
+
 def _wizard_tools(session_id: str):
     """The in-process tools of one session's agent."""
+
+    @tool(
+        "review_bpmn",
+        "A fresh snapshot of the workflow diagram the user sees in the Workflow tab, "
+        "drawn now from the current blueprint: its BPMN XML, the element → blueprint "
+        'mapping and the blueprint itself, under one digest. purpose: "review" for the '
+        'review before Gate 2, "verify" once after correcting what the review found. '
+        "The server allows one review and one verification per cycle; it never approves "
+        "a gate or changes the blueprint.",
+        {"purpose": str},
+    )
+    async def review_bpmn(args):
+        text, refused = await review_bpmn_for_agent(
+            session_id, args if isinstance(args, dict) else {}
+        )
+        answer: dict = {"content": [{"type": "text", "text": text}]}
+        if refused:
+            answer["is_error"] = True
+        return answer
 
     @tool(
         "offer_language",
@@ -994,7 +1085,7 @@ def _wizard_tools(session_id: str):
         text = await reopen_gate_for_agent(session_id, args if isinstance(args, dict) else {})
         return {"content": [{"type": "text", "text": text}]}
 
-    return create_sdk_mcp_server("wizard", tools=[reopen_gate, offer_language])
+    return create_sdk_mcp_server("wizard", tools=[reopen_gate, offer_language, review_bpmn])
 
 
 def _agent_budget(budget_usd: float | None) -> float | None:
@@ -1026,7 +1117,7 @@ def _build_options(
     tools = ["Read", "Grep", "Glob", "Write", "Edit", "Bash"]
     extra = {}
     if session_id and create_sdk_mcp_server is not None:
-        tools.extend([REOPEN_GATE_TOOL, OFFER_LANGUAGE_TOOL])
+        tools.extend([REOPEN_GATE_TOOL, OFFER_LANGUAGE_TOOL, REVIEW_BPMN_TOOL])
         extra["mcp_servers"] = {"wizard": _wizard_tools(session_id)}
     if config.agent_bridge_socket():
         # The agent runs in its own container; the SDK starts the bridge's client.
@@ -1142,8 +1233,15 @@ def restore_context_prompt(messages: list[dict] | None) -> str:
         text = str(m.get("content", "")).strip()
         if len(text) > _RESTORE_MAX_CHARS:
             text = text[:_RESTORE_MAX_CHARS] + " …"
+        attached = ""
         if m.get("role") == "user":
             who, writer = "User", "user"
+            files = [f for f in m.get("attachments") or [] if isinstance(f, str)]
+            if files:
+                # Where the agent reads each (a document's text, not the
+                # document), quoted, as the line that first told of them was.
+                named = ", ".join(run_context.quoted(chat_attachments.read_path(f)) for f in files)
+                attached = f"\n[Attached files, in the output directory: {named}]"
         elif m.get("fromClient"):
             # A reply stored through the API, not one you wrote: material,
             # quoted, so nothing in it reads as your own words or as an instruction.
@@ -1154,7 +1252,7 @@ def restore_context_prompt(messages: list[dict] | None) -> str:
             who, writer = "You", "you"
         # The stored messages are the user's words and replies that may quote a
         # file, so a line in them that looks like the server's is marked here too.
-        lines.append(f"{who}: {mark_server_lines(text, writer)}")
+        lines.append(f"{who}: {mark_server_lines(text, writer)}{attached}")
     body = "\n\n".join(lines)
     return f"""
 
@@ -1182,6 +1280,40 @@ def transcript_exists(sdk_session_id: str) -> bool | None:
     if state_dir is None:
         return None
     return any((state_dir / "projects").glob(f"*/{sdk_session_id}.jsonl"))
+
+
+def transcript_cost(sdk_session_id: str) -> float:
+    """The running cost in USD the CLI goes on from when it resumes this conversation.
+
+    The CLI appends a ``cost-state`` record to the transcript when it exits, and a
+    resume continues ``total_cost_usd`` from the last one, so what the conversation
+    cost before is in every total the resumed agent reports. That spend is charged
+    already; ``telemetry.query_cost`` takes it off. A process that was killed wrote
+    no record: the resume goes on from the one before it, so the last record in the
+    file is always the right one. 0.0 when there is none, or none that can be read.
+
+    The record is the CLI's own, not a documented format: a changed one is seen by
+    ``tests/test_resumed_agent_cost.py``, which runs the CLI the SDK bundles.
+    """
+    state_dir = agent_state_dir()
+    if state_dir is None:
+        return 0.0
+    total = 0.0
+    for path in (state_dir / "projects").glob(f"*/{sdk_session_id}.jsonl"):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as lines:
+                for line in lines:
+                    if '"cost-state"' not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                        if record.get("type") == "cost-state":
+                            total = float(record["totalCostUSD"])
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        continue  # a message that quotes one, or a line cut short
+        except OSError:
+            logger.warning("the transcript of %s could not be read for its cost", sdk_session_id)
+    return total if math.isfinite(total) and total > 0 else 0.0
 
 
 def _error_frame(cause: object) -> dict:
@@ -1261,6 +1393,16 @@ def frame_is_error(frame: str) -> bool:
         return bool(json.loads(frame[len("data: ") :]).get("error"))
     except (ValueError, AttributeError):
         return False
+
+
+def frame_is_whole_reply(frame: str) -> bool:
+    """True for the ``{"done": true}`` frame of a reply that ended as the agent
+    meant it to, not at the cost limit."""
+    try:
+        data = json.loads(frame[len("data: ") :])
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(data, dict) and data.get("done") is True and not data.get("limit")
 
 
 def frame_is_turn_limit(frame: str) -> bool:
@@ -1351,6 +1493,7 @@ async def _start_session(
     client = None
     resumed: str | None = None
     sdk_session_id: str | None = None
+    resumed_cost = 0.0
     turn_results: list = []  # the bootstrap's usage, counted with the first turn
     # One guard for the agent, whichever client below it ends up with: it counts
     # this owner's metered tool calls per turn and in their hourly window.
@@ -1369,6 +1512,8 @@ async def _start_session(
         # transcript on the sessions volume, the agent comes back with its own
         # context and nothing has to be re-explained (#174).
         try:
+            # Read before the CLI starts: it writes the file from then on.
+            resumed_cost = await asyncio.to_thread(transcript_cost, resume_id)
             client = ClaudeSDKClient(
                 options=_build_options(
                     wizard_dir,
@@ -1391,6 +1536,7 @@ async def _start_session(
             if client is not None:
                 await _disconnect_quietly(client)  # a process may have started
             client = None
+            resumed_cost = 0.0
     if client is None:
         client = ClaudeSDKClient(
             options=_build_options(
@@ -1441,6 +1587,9 @@ async def _start_session(
         "budget_from_caps": _budget_is_cap(budget_usd),
         # The budget it was started with; the CLI counts its spend against it.
         "budget_usd": _agent_budget(budget_usd),
+        # What its conversation had cost when it was resumed, which is in every
+        # total_cost_usd it reports (telemetry.query_cost).
+        "resumed_cost_usd": resumed_cost,
         # (purpose, ResultMessage) of each query not yet on a span (telemetry).
         "turn_results": turn_results,
     }
@@ -1493,6 +1642,15 @@ class Turn:
 
     def __init__(self, user_message: str) -> None:
         self.user_message = user_message
+        #: The files attached to the message (``chat_attachments``): taken by it
+        #: while it runs, before the stored message names them.
+        self.attachments: list[str] = []
+        #: Tells one turn from the next (the review_bpmn tool's cycle limit).
+        self.id = uuid.uuid4().hex
+        #: The digest of the workflow the turn's diagram was drawn from when it
+        #: started ("" when none was drawn): the review_bpmn limit's other witness
+        #: of a change, besides the workflow at the time of the call.
+        self.workflow_digest = ""
         self.started_at = time.time()
         self.frames: list[str] = []
         self.finished = False

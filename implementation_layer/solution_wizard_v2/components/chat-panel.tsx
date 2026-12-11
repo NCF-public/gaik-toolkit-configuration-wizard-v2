@@ -37,6 +37,14 @@ import { approve } from "@/app/(app)/sessions/[id]/actions";
 import { withoutStepParams } from "@/lib/step-redirect";
 import { approvedGateIn, referenceMessage } from "@/lib/chat-reference";
 import { STARTING_AFTER_MS, startingLineDelay } from "@/lib/wizard-start";
+import {
+  CHAT_ATTACHMENT_ACCEPT,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  attachmentSizeProblem,
+  draftsToRestore,
+  parseDrafts,
+  type ChatAttachLabels,
+} from "@/lib/chat-attachments";
 import { questionsIn } from "@/lib/chat-questions";
 import { shownReply } from "@/lib/chat-stopped";
 import { GATE_STEPS } from "@/lib/wizard-state-machine";
@@ -46,10 +54,38 @@ import { ChatQuestions, type ChatQuestionLabels } from "./chat-questions";
 import { BackgroundChoice, ExampleChips, PaceChoice, startLines, useStartChips } from "./chat-start";
 import { ComposerCard } from "./composer-card";
 import { RecordingChoice, type RecordingChoiceLabels } from "./recording-choice";
-import { FileMention } from "./file-icon";
+import { standingNoticeSays } from "@/lib/recording-notice";
+import { FileIcon, FileMention } from "./file-icon";
 import { Icon } from "./icons";
 import { PendingSubmitButton } from "./pending-submit-button";
 import { ShowGateButton } from "./show-gate-button";
+
+type PendingAttachment = {
+  key: number;
+  /** The file's own name, as picked. */
+  label: string;
+  state: "uploading" | "ready" | "failed";
+  /** The name the session keeps it under. */
+  name?: string;
+  error?: string;
+};
+
+/** The files a sent message carried, under its text. */
+function AttachedFiles({ names }: { names: string[] }) {
+  return (
+    <ul className="m-0 mt-1.5 flex list-none flex-wrap gap-1.5 p-0" data-testid="chat-message-attachments">
+      {names.map((name) => (
+        <li
+          key={name}
+          className="m-0 flex max-w-full items-center gap-1 rounded-md bg-surface/70 px-1.5 py-0.5 text-xs text-text-secondary"
+        >
+          <FileIcon name={name} size={13} />
+          <span className="min-w-0 truncate">{name}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 // No avatars: they took a column of the narrow chat and said nothing the
 // layout does not. The user's messages sit right in a bubble; the wizard's
@@ -307,6 +343,9 @@ export function ChatPanel({
   gateAction,
   arrivedFrom = null,
   recordingAsk,
+  recordingAnswered = false,
+  onRecordingAnswered,
+  attachLabels,
 }: {
   id: string;
   sessionId: string;
@@ -368,6 +407,13 @@ export function ChatPanel({
   /** The session has not been asked whether its usage data may be stored: the
    *  chat asks above the field, and sends nothing before the answer. */
   recordingAsk?: RecordingChoiceLabels;
+  /** It was answered on this page. Kept by the dock: the panel is gone while
+   *  the chat is folded, and the page's own word changes only when it is read again. */
+  recordingAnswered?: boolean;
+  onRecordingAnswered?: () => void;
+  /** Files can be attached to a message: the labels for it. Without them the
+   *  chat has no attach button (no wizard_api to keep the files). */
+  attachLabels?: ChatAttachLabels;
 }) {
   const panel = activityLabels?.panel;
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -379,12 +425,15 @@ export function ChatPanel({
     lead && messages.length === 0 && queue.length === 0 && !pendingTurn && panel ? panel.start : null;
   // The recording question waits for its answer: no message goes out, typed
   // or handed over by the page, and the first one waits in view.
-  const [needsAnswer, setNeedsAnswer] = useState(!!recordingAsk);
+  // Read from the page each time: one that stops asking (another tab answered)
+  // opens the field again.
+  const needsAnswer = !!recordingAsk && !recordingAnswered;
   const [answering, setAnswering] = useState(false);
   const [answerFailed, setAnswerFailed] = useState(false);
   // The session already had the other answer (another tab gave it): the one
   // that stands, said above the field so a refusal is never taken for a yes.
   const [answerInForce, setAnswerInForce] = useState<"stored" | "not_stored" | null>(null);
+  const [inForceSays, setInForceSays] = useState<"text" | "no_text" | "unknown">("no_text");
   const [streaming, setStreamingState] = useState(false);
   // Also in a ref: an effect that fires on new page data must know whether a
   // reply is on screen now, not when the effect was created.
@@ -636,18 +685,155 @@ export function ChatPanel({
   const takenId = useRef<number | null>(null);
   // The last typed message was refused because the wizard was answering another.
   const busyRefused = useRef(false);
+  // The last message named a file the session no longer holds.
+  const attachmentsMissing = useRef(false);
+
+  // Files attached to the next message (lib/chat-attachments). Each goes to
+  // the session as it is picked, so a refused one is said at once; the message
+  // names the ones that arrived. One taken off before its upload ended is
+  // removed from the session as the upload ends. The session keeps the ones no
+  // message took, so a reload, or the chat closed and opened, shows them again.
+  const [attached, setAttached] = useState<PendingAttachment[]>([]);
+  const [attachNote, setAttachNote] = useState<string | null>(null);
+  // Files of a message on its way: out of the field, still the message's until
+  // the wizard starts on it (or back in the field if it never does).
+  const [sendingFiles, setSendingFiles] = useState(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentKey = useRef(0);
+  const droppedUploads = useRef(new Set<number>());
+  const attaching = attached.some((a) => a.state === "uploading");
+  const attachmentsHeld = attached.filter((a) => a.state !== "failed").length + sendingFiles;
+  const attachmentUrl = `/api/sessions/${encodeURIComponent(sessionId)}/attachments`;
+  const markAttachment = (key: number, patch: Partial<PendingAttachment>) =>
+    setAttached((prev) => prev.map((a) => (a.key === key ? { ...a, ...patch } : a)));
+  // The name goes in the body: a request's path is logged. True once the file
+  // is no draft of the session's: removed, already gone, or taken by a message
+  // another tab sent (409), which this field must not send again.
+  const dropAttachment = async (name: string): Promise<boolean> => {
+    try {
+      const res = await fetch(attachmentUrl, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      return res.ok || res.status === 404 || res.status === 409;
+    } catch {
+      return false;
+    }
+  };
+  // A file taken off that the session still holds would come back with the
+  // next message's drafts, so its chip comes back now, with the reason.
+  async function takeOff(item: PendingAttachment, name: string) {
+    if (await dropAttachment(name)) return;
+    setAttached((prev) => (prev.some((a) => a.key === item.key) ? prev : [...prev, { ...item, state: "ready", name }]));
+    if (attachLabels) setAttachNote(attachLabels.removeFailed);
+  }
+
+  const canAttach = Boolean(attachLabels);
+  const restoreAttachments = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { cache: "no-store" });
+      if (!res.ok) return;
+      const drafts = parseDrafts(await res.json().catch(() => null));
+      if (!drafts.length) return;
+      setAttached((prev) => {
+        const shown = new Set(prev.flatMap((a) => (a.name ? [a.name] : [])));
+        const back = draftsToRestore(drafts, shown, prev.filter((a) => a.state !== "failed").length);
+        if (!back.length) return prev;
+        return [
+          ...prev,
+          ...back.map((d) => ({ key: ++attachmentKey.current, label: d.name, state: "ready" as const, name: d.name })),
+        ];
+      });
+    } catch {
+      // The field stays as it is; the files wait in the session.
+    }
+  }, [sessionId]);
+  useEffect(() => {
+    if (canAttach) void restoreAttachments();
+  }, [canAttach, restoreAttachments]);
+
+  async function uploadAttachment(file: File, key: number, labels: ChatAttachLabels) {
+    const tooLarge = attachmentSizeProblem(file.size, labels.tooLarge);
+    if (tooLarge) {
+      markAttachment(key, { state: "failed", error: tooLarge });
+      return;
+    }
+    const form = new FormData();
+    form.append("file", file, file.name);
+    try {
+      const res = await fetch(attachmentUrl, { method: "POST", body: form });
+      const body = (await res.json().catch(() => null)) as { name?: unknown; message?: unknown } | null;
+      const name = res.ok && typeof body?.name === "string" ? body.name : null;
+      if (droppedUploads.current.delete(key)) {
+        if (name) void takeOff({ key, label: file.name, state: "ready" }, name);
+        return;
+      }
+      // A restore that landed meanwhile may show the same file already: one chip stays.
+      if (name)
+        setAttached((prev) =>
+          prev.flatMap((a) =>
+            // Named as the session keeps it ("minutes-2.docx" beside "minutes.docx"),
+            // as a reload and the wizard name it.
+            a.key === key ? [{ ...a, state: "ready" as const, name, label: name }] : a.name === name ? [] : [a],
+          ),
+        );
+      else markAttachment(key, { state: "failed", error: typeof body?.message === "string" ? body.message : labels.failed });
+    } catch {
+      droppedUploads.current.delete(key);
+      markAttachment(key, { state: "failed", error: labels.failed });
+    }
+  }
+
+  function pickFiles(files: FileList | null) {
+    if (!files?.length || !attachLabels) return;
+    const room = MAX_ATTACHMENTS_PER_MESSAGE - attachmentsHeld;
+    const picked = Array.from(files);
+    const taken = picked.slice(0, Math.max(0, room));
+    setAttachNote(
+      taken.length < picked.length ? attachLabels.perMessage.replace("{n}", String(MAX_ATTACHMENTS_PER_MESSAGE)) : null,
+    );
+    const added = taken.map((file) => ({ key: ++attachmentKey.current, label: file.name, state: "uploading" as const }));
+    setAttached((prev) => [...prev, ...added]);
+    added.forEach((a, i) => void uploadAttachment(taken[i], a.key, attachLabels));
+  }
+
+  function removeAttachment(item: PendingAttachment) {
+    setAttached((prev) => prev.filter((a) => a.key !== item.key));
+    setAttachNote(null);
+    if (item.state === "uploading") droppedUploads.current.add(item.key);
+    if (item.state === "ready" && item.name) void takeOff(item, item.name);
+    focusInput();
+  }
   useEffect(() => {
     const next = queue[0];
     if (!next || streaming || needsAnswer || takenId.current === next.id) return;
     takenId.current = next.id;
     onQueuedTaken?.(next.id);
+    // A first message that waited while the conversation began in another tab was
+    // not written for it: the user's words wait in the field instead of going out.
+    if (next.restoreOnFail && (initialMessages.length > 0 || pendingTurn)) {
+      dropFirstMessage(sessionId);
+      if (!latestInput.current.trim()) onInputChange(withoutStartLines(next.text));
+      return;
+    }
     void sendText(
       next.text,
       next.restoreOnFail
         ? // The user's own first message: refused or failed, it is back in
           // the field at once, under the warning that says why. Only their
           // words: the choices' lines are not text in the field.
-          { fromPage: true, onFailed: () => onInputChange(withoutStartLines(next.text)) }
+          {
+            fromPage: true,
+            opening: true,
+            onFailed: () => onInputChange(withoutStartLines(next.text)),
+            // Begun in another tab while this page still showed it empty (the
+            // server knows; this page's messages may be old): the words wait
+            // in the field, as above.
+            onConversationBegun: () => {
+              if (!latestInput.current.trim()) onInputChange(withoutStartLines(next.text));
+            },
+          }
         : { retryWhileBusy: true, fromPage: true },
     );
     // sendText reads only refs, props and setters.
@@ -663,21 +849,36 @@ export function ChatPanel({
     const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/recording`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ answer }),
+      // With the version of the wording on this page: the answer is to that wording.
+      body: JSON.stringify({ answer, notice: recordingAsk?.noticeVersion }),
     }).catch(() => null);
     // 409: the session already has the other answer, given elsewhere (another
     // tab). The chat goes on, and says which answer stands: this one was not taken.
     let inForce: unknown = null;
+    let inForceNotice: unknown = null;
     if (res?.status === 409) {
-      inForce = ((await res.json().catch(() => null)) as { recording?: unknown } | null)?.recording;
+      const refused = (await res.json().catch(() => null)) as { recording?: unknown; notice?: unknown } | null;
+      inForce = refused?.recording;
+      inForceNotice = refused?.notice;
     }
     setAnswering(false);
     if (res?.ok) {
-      setNeedsAnswer(false);
+      // The same answer may already have stood, given in another tab to another wording:
+      // then that wording decides what is stored, and the chat says which answer stands.
+      const taken = (await res.json().catch(() => null)) as { notice?: unknown } | null;
+      const standing = taken?.notice;
+      if (standing !== undefined && standing !== null && standing !== recordingAsk?.noticeVersion) {
+        setAnswerInForce(answer);
+        setInForceSays(standingNoticeSays(standing));
+      }
+      onRecordingAnswered?.();
       requestAnimationFrame(() => textareaRef.current?.focus());
     } else if (inForce === "stored" || inForce === "not_stored") {
       setAnswerInForce(inForce);
-      setNeedsAnswer(false);
+      // Whether the answer that stands covers the text depends on the wording it was given to;
+      // of a wording this app does not know, the line claims neither.
+      setInForceSays(standingNoticeSays(inForceNotice));
+      onRecordingAnswered?.();
       requestAnimationFrame(() => textareaRef.current?.focus());
     } else {
       setAnswerFailed(true);
@@ -686,28 +887,54 @@ export function ChatPanel({
 
   async function send(e?: React.FormEvent<HTMLFormElement>) {
     e?.preventDefault();
-    if (streaming || needsAnswer) return;
+    if (streaming || needsAnswer || attaching) return;
+    // The files that arrived go with the message and leave the field; one the
+    // message never reached the wizard with comes back, unless the session no
+    // longer holds it.
+    const files = attached.filter((a) => a.state === "ready" && a.name);
+    const attachments = files.map((a) => a.name!);
+    const takeFiles = () => {
+      if (!files.length) return;
+      setSendingFiles(files.length);
+      setAttached((prev) => prev.filter((a) => !files.includes(a)));
+      setAttachNote(null);
+    };
+    // The wizard has the files: their places in the field are free again.
+    const filesTaken = () => setSendingFiles(0);
+    const filesBack = () => {
+      setSendingFiles(0);
+      if (!files.length) return;
+      // A file the session no longer holds stays out; the session says which
+      // of the message's files it still has.
+      if (attachmentsMissing.current) void restoreAttachments();
+      else setAttached((prev) => [...files, ...prev.filter((a) => !files.includes(a))]);
+    };
+    // Files alone are a message too: it says to look at them.
+    const typed = inputValue;
+    const words = typed.trim() || !files.length || !attachLabels ? typed : attachLabels.onlyFiles;
     if (reference) {
       // The message about a chip starts with its line. A chip alone sends nothing.
-      const message = referenceMessage(reference.prefix, inputValue);
+      const message = referenceMessage(reference.prefix, words);
       if (!message) return;
       const about = reference;
-      const typed = inputValue;
       onReferenceChange?.(null);
+      takeFiles();
       // An answer that never reached the agent (the wizard was busy, the
       // message was refused) comes back with its chip, to send again. What
       // the user wrote or picked in the meantime stays as it is.
-      if (!(await sendText(message, { first: true }))) {
+      if (!(await sendText(message, { first: true, attachments, onStarted: filesTaken }))) {
         const wroteMore = latestInput.current.trim() !== "";
         if (!wroteMore && !latestReference.current) onReferenceChange?.(about);
         if (!wroteMore) onInputChange(typed);
+        filesBack();
       }
       return;
     }
-    const typed = inputValue;
-    if (!(await sendText(typed, { first: true })) && busyRefused.current && !latestInput.current.trim()) {
+    takeFiles();
+    if (!(await sendText(words, { first: true, attachments, onStarted: filesTaken }))) {
+      filesBack();
       // Refused because another reply is on its way: the words come back.
-      onInputChange(typed);
+      if (busyRefused.current && !latestInput.current.trim()) onInputChange(typed);
     }
   }
 
@@ -761,16 +988,27 @@ export function ChatPanel({
       retryWhileBusy = false,
       fromPage = false,
       first = false,
+      opening = false,
       keepInput,
       typed = true,
       onStarted,
       onFailed,
+      onConversationBegun,
+      attachments = [],
     }: {
+      /** Files attached to the message, by the names their upload gave them. */
+      attachments?: string[];
       retryWhileBusy?: boolean;
       fromPage?: boolean;
       /** Written in this chat's field: the user's first such message tells
        *  the wizard who they are and how much to ask (lib/chat-background). */
       first?: boolean;
+      /** The message that starts the session (lib/first-message): the server
+       *  takes it only into a conversation that has not begun. */
+      opening?: boolean;
+      /** An `opening` message refused because the conversation had begun
+       *  (another tab): nothing is said, the caller puts the words back. */
+      onConversationBegun?: () => void;
       /** Leave what the user is typing in the field (a page message, a gate's wake-up). */
       keepInput?: boolean;
       /** False for the wake-up turn the page sends after a gate approval. */
@@ -784,6 +1022,7 @@ export function ChatPanel({
     const said = raw.trim();
     // Whatever the caller, nothing is sent before the recording answer.
     if (!said || streaming || needsAnswer) return false;
+    attachmentsMissing.current = false;
     // What the user chose (who they are, how much to ask) goes ahead of their
     // first message, as it is sent: the field never held it, and the message
     // is shown without it.
@@ -812,7 +1051,13 @@ export function ChatPanel({
     followRef.current = true;
     setMessages((prev) => [
       ...prev,
-      { id: userId, role: "user", content: text, createdAt: ts },
+      {
+        id: userId,
+        role: "user",
+        content: text,
+        createdAt: ts,
+        ...(attachments.length ? { attachments } : {}),
+      },
       { id: asstId, role: "assistant", content: "", createdAt: ts },
     ]);
     setTurnSteps([]);
@@ -832,7 +1077,11 @@ export function ChatPanel({
         return await fetch(`/api/sessions/${sessionId}/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify({
+            message: text,
+            ...(opening ? { opening: true } : {}),
+            ...(attachments.length ? { attachments } : {}),
+          }),
         });
       } finally {
         window.clearTimeout(late);
@@ -864,6 +1113,18 @@ export function ChatPanel({
         onFailed?.(reason);
       };
       const typedHere = typed && !fromPage && !retryWhileBusy;
+      if (res.status === 409 && opening) {
+        const refused = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        if (refused?.error === "conversation_begun") {
+          // Begun in another tab: this message was not written for it. No
+          // bubble and no warning; the page is read again as the turn ends,
+          // and shows the conversation as it is.
+          setMessages((prev) => prev.filter((m) => m.id !== userId && m.id !== asstId));
+          dropFirstMessage(sessionId);
+          onConversationBegun?.();
+          return false;
+        }
+      }
       if (res.status === 409) {
         if (typedHere) {
           // The wizard is answering a message sent elsewhere (another tab, or
@@ -877,6 +1138,16 @@ export function ChatPanel({
         );
         notDelivered(busyLabel);
         return false;
+      }
+      if (res.status === 422 && typedHere && attachLabels) {
+        const refused = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        if (refused?.error === "attachment_missing") {
+          // A file the message named is gone from the session: only the ones
+          // it still holds come back.
+          attachmentsMissing.current = true;
+          refuseTyped(attachLabels.missing);
+          return false;
+        }
       }
       const refusalBody =
         res.status === 429 || res.status === 402
@@ -1055,7 +1326,7 @@ export function ChatPanel({
   // reloaded mid-reply (the reply used to be lost, and the next message was
   // refused as "still finishing"), or another tab sent it. The message and
   // the reply so far are shown, and the rest arrives as it would have.
-  async function joinTurn(userMessage: string) {
+  async function joinTurn(userMessage: string, attachments: string[] = []) {
     const ts = new Date().toISOString();
     const userId = newMessageId();
     const asstId = newMessageId();
@@ -1065,7 +1336,7 @@ export function ChatPanel({
     setLanguageOffer(null);
     setMessages((prev) => [
       ...prev,
-      { id: userId, role: "user", content: userMessage, createdAt: ts },
+      { id: userId, role: "user", content: userMessage, createdAt: ts, ...(attachments.length ? { attachments } : {}) },
       { id: asstId, role: "assistant", content: "", createdAt: ts },
     ]);
     setTurnSteps([]);
@@ -1097,7 +1368,7 @@ export function ChatPanel({
     if (!pendingTurn || joinedTurn.current === pendingTurn.startedAt) return;
     joinedTurn.current = pendingTurn.startedAt;
     if (streamingRef.current) return;
-    void joinTurn(pendingTurn.userMessage);
+    void joinTurn(pendingTurn.userMessage, pendingTurn.attachments);
     // joinTurn reads only refs, props and setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingTurn]);
@@ -1332,7 +1603,10 @@ export function ChatPanel({
                     )}
                   </>
                 ) : (
-                  shown
+                  <>
+                    {shown}
+                    {m.attachments?.length ? <AttachedFiles names={m.attachments} /> : null}
+                  </>
                 )
               ) : stoppedMark ? (
                 stoppedMark
@@ -1392,6 +1666,62 @@ export function ChatPanel({
             </button>
           </div>
         )}
+        {/* In the page while files can be attached, even with none: a live region
+            put in with its text already there is often not read out. */}
+        {attachLabels && (
+          <div className={attached.length > 0 || attachNote ? "mb-2" : undefined} data-testid="chat-attachments">
+            {attached.length > 0 && (
+              <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+                {attached.map((a) => (
+                  <li
+                    key={a.key}
+                    data-testid="chat-attachment"
+                    data-state={a.state}
+                    className={`chat-chip-in m-0 flex max-w-full items-center gap-1.5 rounded-md border py-0.5 pl-2 pr-0.5 text-xs ${
+                      a.state === "failed"
+                        ? "border-danger-border bg-danger-bg text-danger-text"
+                        : "border-border bg-surface-muted text-text"
+                    }`}
+                  >
+                    {a.state === "uploading" ? (
+                      <Icon name="loaderCircle" size={13} className="shrink-0 animate-spin motion-reduce:animate-none" />
+                    ) : (
+                      <FileIcon name={a.label} size={13} />
+                    )}
+                    <span className="min-w-0 truncate" title={a.label}>
+                      {a.label}
+                    </span>
+                    {a.state === "uploading" && <span className="sr-only">{attachLabels.uploading}</span>}
+                    <button
+                      type="button"
+                      onClick={() => removeAttachment(a)}
+                      aria-label={`${attachLabels.remove}: ${a.label}`}
+                      title={attachLabels.remove}
+                      data-testid="chat-attachment-remove"
+                      className="hit-area inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors duration-150 hover:bg-text/10 active:bg-text/20"
+                    >
+                      <Icon name="x" size={13} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {/* Why a file was refused, and what not to attach: read out as they come. */}
+            <div role="status" className="space-y-0.5 px-1 text-xs [&:not(:empty)]:mt-1">
+              {attached
+                .filter((a) => a.state === "failed" && a.error)
+                .map((a) => (
+                  <p key={a.key} className="m-0 text-danger-text" data-testid="chat-attachment-error">
+                    {a.label}: {a.error}
+                  </p>
+                ))}
+              {attachNote && <p className="m-0 text-warning-text">{attachNote}</p>}
+              {attached.some((a) => a.state !== "failed") && (
+                <p className="m-0 text-text-muted">{attachLabels.reminder}</p>
+              )}
+            </div>
+          </div>
+        )}
         {needsAnswer && recordingAsk && (
           <RecordingChoice
             labels={recordingAsk}
@@ -1402,7 +1732,13 @@ export function ChatPanel({
         )}
         {answerInForce && recordingAsk && (
           <p role="status" data-testid="recording-in-force" className="mb-2 px-1 text-xs text-warning-text">
-            {answerInForce === "stored" ? recordingAsk.inForceStored : recordingAsk.inForceNotStored}
+            {answerInForce === "not_stored"
+              ? recordingAsk.inForceNotStored
+              : inForceSays === "text"
+                ? recordingAsk.inForceStoredText
+                : inForceSays === "unknown"
+                  ? recordingAsk.inForceStoredUnknown
+                  : recordingAsk.inForceStored}
           </p>
         )}
         {busyNote && (
@@ -1454,8 +1790,42 @@ export function ChatPanel({
             ) : null
           }
           readOnly={needsAnswer}
+          leading={
+            attachLabels ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={needsAnswer || attachmentsHeld >= MAX_ATTACHMENTS_PER_MESSAGE}
+                  aria-label={attachLabels.attach}
+                  title={attachLabels.attach}
+                  data-testid="chat-attach"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-text-muted transition-[background-color,color,transform] duration-150 ease-out hover:bg-surface-muted hover:text-text active:scale-90 disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100"
+                >
+                  <Icon name="paperclip" size={17} />
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={CHAT_ATTACHMENT_ACCEPT}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-hidden
+                  data-testid="chat-attach-input"
+                  onChange={(e) => {
+                    pickFiles(e.target.files);
+                    // The same file can be picked again after it was taken off.
+                    e.target.value = "";
+                  }}
+                />
+              </>
+            ) : undefined
+          }
           sendLabel={sendLabel}
-          sendDisabled={streaming || needsAnswer}
+          sendDisabled={streaming || needsAnswer || attaching}
+          // Files alone are a message too (send): the button fills for them.
+          sendReady={attached.some((a) => a.state === "ready" && a.name)}
           // While a reply is being written, the button stops it.
           stop={
             streaming && panel

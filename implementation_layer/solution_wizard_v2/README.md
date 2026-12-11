@@ -57,11 +57,28 @@ joten taulun säännöt (RLS) ratkaisevat, mitä näkyy; puuttuva tai lukematon 
 päästä ketään sisään. Hyväksyntää odottava tunnus kirjataan ulos ja ohjataan
 kirjautumissivulle ilmoituksen kanssa, ja API-kutsu ilman pääsyä saa `401`.
 
+`WIZARD_SUPABASE_PENDING_HOURS` päästää sisään myös hyväksyntää odottavan tunnuksen
+(`status = pending`, sama osoite) rajatuksi ajaksi rekisteröitymisestä (`created_at`),
+esimerkiksi tapahtumaa varten. Silloin kuka tahansa rekisteröitynyt pääsee wizardiin.
+Ennen kuin asetat sen:
+
+- Sähköpostivahvistus on päällä, muuten osoite on pelkkä väite.
+- Testiajoilla on oma avain, jolla on oma kulukatto (`WIZARD_POC_RUNNER_SECRET`,
+  `deploy/openshift/README.md`). Kulukatot laskevat vain chatin: testiajoja rajaavat
+  samanaikaisten ajojen määrä ja tuo avain.
+- `WIZARD_DEPLOYMENT_MAX_COST_USD` on tapahtumaan sopiva. Käyttäjäkohtainen katto on
+  osoitekohtainen, joten useita tunnuksia rajaa vain kuukausikatto, ja sen täyttyessä
+  chat pysähtyy kaikilta, myös hyväksytyiltä.
+
+Aika alkaa rekisteröitymisestä, joten valitse tuntimäärä niin, että se kattaa myös ennen
+tapahtumaa rekisteröityneet. Poista muuttuja tapahtuman jälkeen.
+
 | Muuttuja | Merkitys |
 | --- | --- |
 | `WIZARD_AUTH_MODE` | `supabase` valitsee tämän tilan |
 | `WIZARD_SUPABASE_URL`, `WIZARD_SUPABASE_KEY` | projektin osoite ja julkinen (anon/publishable) avain, luetaan ajon aikana; ei koskaan secret- tai service role -avainta |
 | `WIZARD_SUPABASE_ACCESS` | `access_requests`: pääsy demon taulusta |
+| `WIZARD_SUPABASE_PENDING_HOURS` | tunnit rekisteröitymisestä, jotka myös hyväksyntää odottava tunnus pääsee sisään (yllä); kokonaisluku, enintään `720`, oletuksena pois. Hylätty tunnus ei pääse |
 | `WIZARD_SUPABASE_SIGNUP_URL` | rekisteröitymislinkki; tyhjä piilottaa sen |
 | `WIZARD_SUPABASE_ACCESS_CACHE_S` | kuinka kauan hyväksyntä pidetään luettuna, oletus `60`, `0` pois; hylkäystä ei muisteta, joten hyväksyntä näkyy heti ja peruttu hyväksyntä lakkaa viimeistään tämän ajan jälkeen |
 | `WIZARD_ALLOWED_EMAILS` | lisäksi päästettävät osoitteet, pilkuin eroteltuna |
@@ -105,6 +122,17 @@ asetusta otsake ohitetaan ja vain tilikohtainen raja on voimassa.
 Laskurit ovat muistissa: web-sovellus ajetaan yhtenä replikana. Ne nollautuvat
 uudelleenkäynnistyksessä eivätkä ole yhteisiä prosessien kesken; useampi
 replika tarvitsisi jaetun tallennuksen (esim. Redis tai Postgres).
+
+## Huoltokatko
+
+`WIZARD_MAINTENANCE=on` sulkee palvelun huollon ajaksi: jokainen sivu näyttää
+huoltosivun (suomi ensin, englanti alla) ja jokainen API-kutsu saa `503`:n ja
+`Retry-After`-otsakkeen. `planned` ei estä mitään vaan näyttää bannerin tulevasta
+katkosta. Kirjautumissivut ja `/privacy` pysyvät auki, ja
+`WIZARD_MAINTENANCE_ALLOW`-listan osoitteet pääsevät sisään tarkistamaan
+palvelun. Ehto tarkistetaan `proxy.ts`:ssä ja niissä upload-reiteissä, joita
+proxy ei näe (`lib/maintenance.ts`). Muuttujat ja Rahtin ohje:
+`../deploy/openshift/README.md`, "Maintenance break".
 
 ## Rakenne
 
@@ -163,7 +191,7 @@ hyväksyntäkriteeri jää siis PR-ajon ulkopuolelle, näkyy matriisista
 [`docs/sprint3-acceptance.md`](docs/sprint3-acceptance.md) — stack-ajo pyörii
 öisin workflow'ssa `wizard-v2-acceptance.yml`.
 
-Koko stack + CI: [`../WIZARD-DEV.md`](../WIZARD-DEV.md). Tietoturva: [`docs/SECURITY.md`](docs/SECURITY.md).
+Koko stack + CI: [`../WIZARD-DEV.md`](../WIZARD-DEV.md). Tietoturva: [`../../SECURITY.md`](../../SECURITY.md).
 
 ## Logitus
 

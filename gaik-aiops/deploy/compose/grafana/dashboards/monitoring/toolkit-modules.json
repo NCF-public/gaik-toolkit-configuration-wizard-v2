@@ -1,0 +1,285 @@
+{
+ "uid": "gaik-toolkit-modules",
+ "title": "Toolkit modules",
+ "description": "Runs of the GAIK toolkit's software modules and the model calls made in them, counted from the spans that come in by the toolkit's own way in (service gaik-toolkit). The wizard's traffic is on the other Monitoring dashboards. A run's steps, tokens and cost are in MLflow, experiment gaik-toolkit.",
+ "schemaVersion": 39,
+ "version": 1,
+ "editable": false,
+ "refresh": "1m",
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "tags": [
+  "toolkit"
+ ],
+ "templating": {
+  "list": [
+   {
+    "name": "environment",
+    "label": "Environment",
+    "type": "query",
+    "datasource": {
+     "type": "prometheus",
+     "uid": "prometheus"
+    },
+    "query": {
+     "query": "label_values(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\"}, deployment_environment_name)",
+     "refId": "env"
+    },
+    "includeAll": true,
+    "multi": true,
+    "allValue": ".*",
+    "current": {
+     "text": "All",
+     "value": "$__all"
+    },
+    "refresh": 2
+   }
+  ]
+ },
+ "panels": [
+  {
+   "id": 1,
+   "type": "bargauge",
+   "title": "Runs by module",
+   "description": "Module runs that ended in the time range of the view. Counted from the collector's counters: a restart of the collector is followed, and a run that was under way when it restarted is lost.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 8,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 0,
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "orientation": "horizontal",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "displayMode": "basic"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}[$__range]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}[$__range]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} * 0)))",
+     "legendFormat": "{{gaik_module_name}}"
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "type": "bargauge",
+   "title": "Failed runs by module",
+   "description": "Of those, the runs that ended in an error. A module with none has no bar.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 0,
+    "w": 8,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 0,
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "orientation": "horizontal",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "displayMode": "basic"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"}[$__range]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"}[$__range]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\", status_code=\"STATUS_CODE_ERROR\"} * 0)))",
+     "legendFormat": "{{gaik_module_name}}"
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "type": "bargauge",
+   "title": "Model calls by module",
+   "description": "Model calls in the time range, by the module they were made for. \"outside a module\" is a component used by itself.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 0,
+    "w": 8,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 0,
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "orientation": "horizontal",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "displayMode": "basic"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"}[$__range]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"}[$__range]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"} * 0)))",
+     "legendFormat": "{{gaik_module_name}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum(increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"}[$__range]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"}[$__range]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"} offset $__range) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"} * 0)))",
+     "legendFormat": "outside a module"
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "timeseries",
+   "title": "Runs per hour by module",
+   "description": "Module runs that ended in the hour before each point.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 8,
+    "w": 12,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}[1h]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}[1h]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} offset 1h) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"} * 0)))",
+     "legendFormat": "{{gaik_module_name}}"
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "type": "timeseries",
+   "title": "Model calls per hour by module",
+   "description": "Model calls that ended in the hour before each point.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 8,
+    "w": 12,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum by (gaik_module_name) (increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"}[1h]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"}[1h]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"} offset 1h) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name!=\"\"} * 0)))",
+     "legendFormat": "{{gaik_module_name}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "round(sum(increase(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"}[1h]) + ((min_over_time(traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"}[1h]) unless traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"} offset 1h) or traces_span_metrics_calls_total{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_CLIENT\", gaik_module_name=\"\"} * 0)))",
+     "legendFormat": "outside a module"
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "type": "timeseries",
+   "title": "Average run length by module",
+   "description": "Seconds from a run's start to its end, averaged over every run since the collector last started. A streamed answer is read after the run has ended and is not in it.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 16,
+    "w": 12,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s"
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum by (gaik_module_name) (traces_span_metrics_duration_milliseconds_sum{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}) / sum by (gaik_module_name) (traces_span_metrics_duration_milliseconds_count{service_name=\"gaik-toolkit\", deployment_environment_name=~\"$environment\", span_kind=\"SPAN_KIND_INTERNAL\", gaik_module_name!=\"\"}) / 1000",
+     "legendFormat": "{{gaik_module_name}}"
+    }
+   ]
+  }
+ ]
+}

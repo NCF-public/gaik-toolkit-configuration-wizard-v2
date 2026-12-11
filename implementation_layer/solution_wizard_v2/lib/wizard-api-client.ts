@@ -1,4 +1,5 @@
 import { TRACE_HEADER, getIncomingTraceId, getTraceId } from "@/lib/request-context";
+import { withoutStartLines } from "@/lib/chat-background";
 
 const DEFAULT_API_URL = "http://localhost:8100";
 
@@ -115,8 +116,15 @@ export async function openAgentChatStream(
   id: string,
   message: string,
   locale?: string,
+  /** Files attached to the message, by the names the upload gave them. */
+  attachments: string[] = [],
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  // A session's first message starts with the app's own lines (lib/chat-background.ts).
+  // `written` names the user's words without them: what wizard_api records as the
+  // message where the user allowed storing its text. Named here, on the server, and
+  // only when the message has such lines.
+  const written = withoutStartLines(message);
   return fetch(`${base}/sessions/${encodeURIComponent(id)}/chat`, {
     method: "POST",
     headers: {
@@ -125,7 +133,12 @@ export async function openAgentChatStream(
       ...(await outgoingHeaders()),
     },
     // `locale` pins the agent's reply language to the UI locale (fi/en).
-    body: JSON.stringify(locale ? { message, locale } : { message }),
+    body: JSON.stringify({
+      message,
+      ...(locale ? { locale } : {}),
+      ...(written && written !== message ? { written } : {}),
+      ...(attachments.length ? { attachments } : {}),
+    }),
     cache: "no-store",
   });
 }
@@ -158,15 +171,20 @@ export async function stopAgentChat(id: string): Promise<Response> {
 }
 
 /**
- * Gives the session's recording answer, which wizard_api takes once. Raw
- * Response: the caller tells "already answered" (409) from a failure.
+ * Gives the session's recording answer, which wizard_api takes once, with the
+ * version of the wording it was given to. Raw Response: the caller tells
+ * "already answered" (409) from a failure.
  */
-export async function apiAnswerRecording(id: string, answer: SessionRecording): Promise<Response> {
+export async function apiAnswerRecording(
+  id: string,
+  answer: SessionRecording,
+  notice: number,
+): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   return fetch(`${base}/sessions/${encodeURIComponent(id)}/recording`, {
     method: "POST",
     headers: { ...(await outgoingHeaders()), "Content-Type": "application/json" },
-    body: JSON.stringify({ aiops_recording: answer }),
+    body: JSON.stringify({ aiops_recording: answer, notice_version: notice }),
     cache: "no-store",
   });
 }
@@ -294,7 +312,7 @@ export type ApiSessionDetail = {
     createdAt: string;
   }>;
   /** The message the wizard is answering right now; not in `messages` yet. */
-  pending_turn?: { user_message: string; started_at: string } | null;
+  pending_turn?: { user_message: string; started_at: string; attachments?: string[] } | null;
   /** Whether a wizard process is held for the session, or is starting, right now. */
   agent_live?: boolean;
   created_at: string;
@@ -510,6 +528,19 @@ export async function apiGetPocFile(id: string, path: string): Promise<Response>
 }
 
 /**
+ * One file the deployable package carries beside poc/ (`docs/user_guide.md`,
+ * `AI-GENERATED.json`), read only, for the PoC tab's viewer. `path` is the
+ * file's name in the package. Raw Response, as for a package file.
+ */
+export async function apiGetSolutionFile(id: string, path: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/solution/file?path=${encodeURIComponent(path)}`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
+/**
  * Save the editor's text over one file of the package. `baseDigest` is the
  * digest the file was read with: the api answers 409 when the file changed
  * since (the agent rewrote it).
@@ -580,6 +611,40 @@ export async function apiUploadPocInput(id: string, form: FormData): Promise<Res
     method: "POST",
     headers: await outgoingHeaders(),
     body: form,
+    cache: "no-store",
+  });
+}
+
+/** A file for the next chat message (wizard_api `chat_attachments`). */
+export async function apiUploadAttachment(id: string, form: FormData): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    method: "POST",
+    headers: await outgoingHeaders(),
+    body: form,
+    cache: "no-store",
+  });
+}
+
+/** The attached files no message took yet: the next message's, after a reload. */
+export async function apiListAttachments(id: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
+/**
+ * Take an attached file off before it is sent. The name goes in the body, not
+ * the path: request paths are logged, and a file's name can carry personal data.
+ */
+export async function apiDeleteAttachment(id: string, name: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/attachments`, {
+    method: "DELETE",
+    headers: { ...(await outgoingHeaders()), "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
     cache: "no-store",
   });
 }

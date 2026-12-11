@@ -89,7 +89,7 @@ export type Blueprint = {
   /** Optional artifact label overrides synced from BPMN data objects. */
   data_objects?: Record<string, string>;
   /** Gateway snapshots synced from BPMN canvas (#48). */
-  gateways?: { id: string; name: string; type: "exclusive" | "parallel" }[];
+  gateways?: { id: string; name: string; type: "exclusive" | "parallel" | "inclusive" }[];
   /** Persistent systems → BPMN data stores (+ submit send task). */
   integration_targets?: string[];
 };
@@ -105,6 +105,8 @@ export type ChatMessage = {
   stopped?: boolean;
   /** The note the stored text of a stopped reply ends with ("(Pysäytetty)"). */
   stoppedNote?: string;
+  /** Files the user attached to the message (lib/chat-attachments), by name. */
+  attachments?: string[];
 };
 
 export type SessionRecordingState = "stored" | "not_stored" | "not_asked";
@@ -169,6 +171,8 @@ export type WizardSession = {
    * to ask. Missing from an API older than the question, which is not asked.
    */
   recording?: SessionRecordingState;
+  /** The version of the wording that answer was given to (lib/recording-notice.ts). */
+  recordingNotice?: number;
   /** The gate reopened for a change that still waits for its new approval. */
   gateReopened?: GateReopened | null;
   /** How far the files the wizard has written reach, as wizard_api reads them
@@ -176,7 +180,8 @@ export type WizardSession = {
   reachedStep?: number | null;
 };
 
-export type PendingTurn = { userMessage: string; startedAt: string };
+/** A message the wizard is answering; `attachments` are the files it carries. */
+export type PendingTurn = { userMessage: string; startedAt: string; attachments?: string[] };
 
 /** A gate whose approval was taken back for a change; set until it is approved again. */
 export type GateReopened = {
@@ -986,10 +991,17 @@ export function createSession(
  * Takes the session's recording answer, once, as wizard_api does: the same
  * answer again is fine, another one is refused.
  */
-export function answerRecording(id: string, answer: "stored" | "not_stored"): "ok" | "answered" | "missing" {
+export function answerRecording(
+  id: string,
+  answer: "stored" | "not_stored",
+  notice: number = 1,
+): "ok" | "answered" | "missing" {
   const s = getSession(id);
   if (!s) return "missing";
-  if (s.recording && s.recording !== "not_asked" && s.recording !== answer) return "answered";
+  const answered = !!s.recording && s.recording !== "not_asked";
+  if (answered && s.recording !== answer) return "answered";
+  // The wording is kept with the first answer, as wizard_api keeps it.
+  if (!answered) s.recordingNotice = notice;
   s.recording = answer;
   return "ok";
 }

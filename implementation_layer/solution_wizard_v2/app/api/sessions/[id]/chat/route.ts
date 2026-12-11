@@ -13,6 +13,7 @@ import {
 } from "@/lib/wizard-api-client";
 import { withLogging } from "@/lib/with-logging";
 import { chatMessageTooLong } from "@/lib/chat-limits";
+import { MAX_ATTACHMENTS_PER_MESSAGE } from "@/lib/chat-attachments";
 import { STOPPED_NOTE, withStoppedNote } from "@/lib/chat-stopped";
 import { beginMockReply, endMockReply, mockReplyPace } from "@/lib/mock-sessions";
 import { setContextUserId, getTraceId } from "@/lib/request-context";
@@ -46,12 +47,31 @@ export const POST = withLogging("chat.post", async (
   if (chatMessageTooLong(userMessage)) {
     return new Response("Message too long", { status: 413 });
   }
+  // Files attached to the message, by the names their upload gave them;
+  // wizard_api checks that the session holds each one.
+  const attachments: unknown = body?.attachments ?? [];
+  if (
+    !Array.isArray(attachments) ||
+    attachments.length > MAX_ATTACHMENTS_PER_MESSAGE ||
+    !attachments.every((name) => typeof name === "string" && name.length > 0 && name.length <= 255)
+  ) {
+    return new Response("Invalid attachments", { status: 400 });
+  }
 
   const owned = await requireOwnedSession(id);
   if (!owned) {
     return new Response("Session not found", { status: 404 });
   }
   setContextUserId(owned.user.email);
+
+  // The message that starts the session (the start view's, held for the
+  // recording answer) was written for an empty conversation. One that has
+  // begun meanwhile, in another tab, or has a reply on its way, does not get
+  // it: the chat that sent it puts the words back in its field. The session
+  // is read here, so a tab that has not read the page again cannot add it.
+  if (body?.opening === true && ((owned.session.messages?.length ?? 0) > 0 || owned.session.pendingTurn)) {
+    return Response.json({ error: "conversation_begun" }, { status: 409 });
+  }
 
   // Read the locale before the agent call, not after it: it is what pins the
   // agent's reply language. The whole chain already existed — the client sends
@@ -67,7 +87,7 @@ export const POST = withLogging("chat.post", async (
   if (wizardAgentChatEnabled()) {
     const json = { "Content-Type": "application/json" };
     try {
-      const upstream = await openAgentChatStream(id, userMessage, locale);
+      const upstream = await openAgentChatStream(id, userMessage, locale, attachments as string[]);
       if (upstream.ok && upstream.body) {
         return new Response(upstream.body, { headers: SSE_HEADERS });
       }
@@ -99,6 +119,13 @@ export const POST = withLogging("chat.post", async (
           }),
           { status: 402, headers: json },
         );
+      }
+      if (upstream.status === 422) {
+        // A file the message names is no longer in the session.
+        const upstreamBody = await upstream.json().catch(() => ({}));
+        if (upstreamBody?.detail?.error === "attachment_not_found") {
+          return new Response(JSON.stringify({ error: "attachment_missing" }), { status: 422, headers: json });
+        }
       }
       if (upstream.status === 413 || upstream.status === 503) {
         // Too long, or no free agent slot: the chat says which, and the gate

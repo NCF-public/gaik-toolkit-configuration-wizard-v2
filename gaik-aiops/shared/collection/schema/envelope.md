@@ -34,6 +34,17 @@ retention period. The periods are configuration, and their values are a customer
 Producers must not put secrets, tokens, cookies, message content or document bodies in any attribute.
 Collector processing is a backstop, not the primary control.
 
+The one exception is the wizard API (`wizard-v2-api`): on a chat turn's spans it sends the text of the
+user's message and of the reply as `mlflow.spanInputs` and `mlflow.spanOutputs`, and only for a session
+whose user allowed storing that text. The collector passes those two attributes on those two spans
+when they come in by the wizard API's own token-checked way in (port 4321), and deletes them
+everywhere else: the service name alone, which any producer can write, does not keep them.
+
+A request without such text may carry `gaik.request.name`, a short fixed name of what it did (`Test file
+uploaded`). The collector shows it in MLflow where the request's text would be. It is a name chosen
+in code, not content: nothing a person wrote, uploaded or named goes in it. Like the text, it is kept
+only from the wizard API's own way in, and deleted everywhere else.
+
 ## Storage guarantees
 
 - Audit events are append-only: updates and truncation are refused, and a row can be deleted only after
