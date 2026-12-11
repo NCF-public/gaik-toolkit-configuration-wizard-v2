@@ -437,11 +437,11 @@ with `400 own_key_invalid`, without the value. On such a message:
 
 **Own key for another provider (OpenCode).** The account menu also takes a key
 for OpenAI, Google Gemini, Azure OpenAI (with its resource name), OpenRouter,
-Mistral, Groq, xAI, DeepSeek or CSC Aitta (a token from aitta.csc.fi, for users
-with a LUMI project). The dialog chooses the harness first: Claude Code
+Mistral, Groq, xAI, DeepSeek or CSC Aitta (a token from aitta-auth.csc.fi, for
+users with a LUMI project). The dialog chooses the harness first: Claude Code
 runs Anthropic's models only, so choosing another provider chooses OpenCode. A
-model is picked from the provider's list of current models with tool use and a
-price in OpenCode's catalog, the provider's default preselected; an Azure OpenAI
+model is picked from the provider's list of current models with tool use and,
+except on CSC Aitta, a price in OpenCode's catalog, the provider's default preselected; an Azure OpenAI
 deployment is typed (`solution_wizard_v2/lib/providers.ts`, `own_key.py`). The web
 app checks the key with the provider's models endpoint and sends the account in
 `X-Wizard-Agent-Provider`, `-Key`, `-Model`, `-Harness` and `-Resource`;

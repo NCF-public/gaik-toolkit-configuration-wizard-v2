@@ -173,7 +173,7 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
       { id: "openai/gpt-oss-120b", label: "GPT OSS 120B" },
       { id: "google/gemma-4-31b-it", label: "Gemma 4 31B" },
     ],
-    keysUrl: "https://aitta.csc.fi/",
+    keysUrl: "https://aitta-auth.csc.fi/myToken",
   },
 };
 
