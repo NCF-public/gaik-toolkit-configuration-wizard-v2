@@ -127,7 +127,9 @@ test.describe("another provider's key", () => {
     await expect(dialog(page).getByTestId("own-key-harness-opencode")).toBeChecked();
 
     // A model is picked from the provider's list, not typed.
-    await dialog(page).getByTestId("own-key-model").selectOption({ label: "GPT-6.1 Terra" });
+    await dialog(page).getByTestId("own-key-model-menu").click();
+    await dialog(page).getByRole("menuitemradio", { name: "GPT-6.1 Terra" }).click();
+    await expect(dialog(page).getByTestId("own-key-model-options")).toHaveCount(0);
     await saveKey(page, OPENAI);
     await expect(dialog(page)).toBeHidden(AFTER_ACTION);
     await expect(page.locator('[data-testid="account-menu"]:visible')).toHaveAccessibleName(
@@ -159,14 +161,16 @@ test.describe("another provider's key", () => {
     await loginAsDev(page);
     await hydrated(page);
     await openDialog(page);
-    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("claude-sonnet-5-5");
+    // Haiku 5.5, the model the wizard is made on, is where an Anthropic key starts.
+    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("claude-haiku-5-5");
+    await expect(dialog(page).getByTestId("own-key-model-menu")).toContainText("Suositeltu");
     await dialog(page).getByText("Google", { exact: true }).click();
     await expect(dialog(page).getByTestId("own-key-harness-opencode")).toBeChecked();
     await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("gemini-4-hydrogen");
 
     await dialog(page).getByText("Claude Code", { exact: true }).click();
     await expect(dialog(page).getByTestId("own-key-provider-anthropic")).toBeChecked();
-    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("claude-sonnet-5-5");
+    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("claude-haiku-5-5");
     // The others stay choosable, dimmed: they run on OpenCode.
     await expect(dialog(page).locator('label[data-dimmed="true"]')).toHaveCount(8);
   });

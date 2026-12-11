@@ -30,6 +30,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -160,9 +161,16 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
     # from its catalog would otherwise give way to the provider's default without
     # a word, and an Azure deployment is named by its owner. A catalog model
     # listed here keeps its prices and limits.
-    provider: dict[str, Any] = {"options": options, "models": {account.model_id: {}}}
+    entry: dict[str, Any] = {}
     if account.provider == "azure":
         options["resourceName"] = account.resource
+        # A deployment is named by its owner, so OpenCode cannot look up what it
+        # reads; without this it would send none of the wizard's attachments.
+        entry = {
+            "attachment": True,
+            "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
+        }
+    provider: dict[str, Any] = {"options": options, "models": {account.model_id: entry}}
     model = model_ref(account)
     return {
         "$schema": "https://opencode.ai/config.json",
@@ -171,7 +179,9 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
         "enabled_providers": [account.provider],
         "provider": {account.provider: provider},
         "permission": {"*": "allow", **{name: "deny" for name in DENIED_TOOLS}},
-        "agent": {"build": {"steps": max_steps}},
+        # The title agent would name the session with one more model call, on
+        # the user's key and outside the limits the guard keeps.
+        "agent": {"build": {"steps": max_steps}, "title": {"disable": True}},
         "autoupdate": False,
         "share": "disabled",
         "snapshot": False,
@@ -299,7 +309,7 @@ class AgentGrant:
     #: Set by the agent's client: given what the session has cost so far and the
     #: model calls the prompt has made, the reason to refuse the next tool call
     #: because the prompt spent a limit.
-    limit: Callable[[Any, Any], Awaitable[str | None]] | None = None
+    limit: Callable[[Any, Any, Any], Awaitable[str | None]] | None = None
     #: The guard plugin has loaded in the agent and reported so: before then the
     #: agent gets no prompt.
     ready: bool = False
@@ -366,7 +376,12 @@ _CLAUDE_NAMES = {
     **WIZARD_TOOLS,
 }
 
-_PATCH_FILE = re.compile(r"^\*\*\* (Add File|Update File|Delete File|Move to):(.*)$")
+#: A header of OpenCode's patch format. Leading whitespace, a byte-order mark,
+#: spaces around the colon and another case are allowed: a line taken for a
+#: header that OpenCode would not take for one is only checked, never missed.
+_PATCH_FILE = re.compile(
+    r"^[\s\ufeff]*\*\*\*\s*(add file|update file|delete file|move to)\s*:(.*)$", re.IGNORECASE
+)
 
 
 def patch_paths(patch_text: str) -> tuple[list[str], list[str]]:
@@ -377,12 +392,14 @@ def patch_paths(patch_text: str) -> tuple[list[str], list[str]]:
     """
     written: list[str] = []
     other: list[str] = []
-    for line in patch_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    # splitlines breaks at every line end any parser might use, \r alone included.
+    for line in patch_text.splitlines():
         match = _PATCH_FILE.match(line)
         if not match:
             continue
         path = match.group(2).strip()
-        (written if match.group(1) in ("Add File", "Update File") else other).append(path)
+        kind = match.group(1).lower()
+        (written if kind in ("add file", "update file") else other).append(path)
     return written, other
 
 
@@ -454,6 +471,32 @@ class _Failed:
 
 
 _STATUS = re.compile(r"\b(40[0-9]|429|5[0-9]{2})\b")
+
+
+def _status_of(data: Any, text: str) -> int | None:
+    """The provider's HTTP status in a failed prompt: the one the error's data
+    names, else a status-like number in its text."""
+    for found in (data, data.get("data") if isinstance(data, dict) else None):
+        if isinstance(found, dict):
+            for key in ("statusCode", "status"):
+                value = _count(found.get(key))
+                if value is not None and 400 <= value < 600:
+                    return value
+    match = _STATUS.search(text)
+    return int(match.group(1)) if match else None
+
+
+def _count(value: Any) -> int | None:
+    """A count the guard plugin sent, or None for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _amount(value: Any) -> float | None:
+    """An amount of US dollars OpenCode or its plugin sent, or None for anything else."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 class OpenCodeClient:
@@ -562,26 +605,32 @@ class OpenCodeClient:
 
     async def disconnect(self) -> None:
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(Exception):
-                if proc.stdin is not None:
-                    proc.stdin.close()
-            self._signal(proc, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=_EXIT_GRACE_SECONDS)
-            except TimeoutError:
-                self._signal(proc, signal.SIGKILL)
+        try:
+            if proc is not None and proc.returncode is None:
                 with contextlib.suppress(Exception):
+                    if proc.stdin is not None:
+                        proc.stdin.close()
+                self._signal(proc, signal.SIGTERM)
+                try:
                     await asyncio.wait_for(proc.wait(), timeout=_EXIT_GRACE_SECONDS)
-        for task in self._tasks:
-            task.cancel()
-        self._fail(OpenCodeError("the agent was ended"))
-        on_close, self._on_close = self._on_close, None
-        if on_close is not None:
-            try:
-                await on_close()
-            except Exception:  # noqa: BLE001 - ending the agent never fails on its cleanup
-                logger.warning("an OpenCode agent's cleanup failed", exc_info=True)
+                except TimeoutError:
+                    self._signal(proc, signal.SIGKILL)
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(proc.wait(), timeout=_EXIT_GRACE_SECONDS)
+        finally:
+            # Also when the wait is cancelled: the agent is killed and its token
+            # and folder go, so nothing it holds outlives it.
+            if proc is not None and proc.returncode is None:
+                self._signal(proc, signal.SIGKILL)
+            for task in self._tasks:
+                task.cancel()
+            self._fail(OpenCodeError("the agent was ended"))
+            on_close, self._on_close = self._on_close, None
+            if on_close is not None:
+                try:
+                    await on_close()
+                except Exception:  # noqa: BLE001 - ending the agent never fails on its cleanup
+                    logger.warning("an OpenCode agent's cleanup failed", exc_info=True)
 
     @staticmethod
     def _signal(proc: asyncio.subprocess.Process, sig: int) -> None:
@@ -777,34 +826,48 @@ class OpenCodeClient:
 
     # -- limits the model does not keep ----------------------------------------
 
-    async def _limit(self, cost: Any, steps: Any = None) -> str | None:
+    async def _limit(self, cost: Any, steps: Any = None, calls: Any = None) -> str | None:
         """Asked by the guard before every tool call: the reason to refuse it when
-        the prompt being answered has spent a limit, else None.
+        no prompt is being answered or the one that is has spent a limit, else None.
 
-        ``cost`` is what the session has cost so far and ``steps`` the model calls
-        the prompt has made, as the guard plugin counts them; OpenCode reports the
-        cost only when the prompt has ended, and its own step limit only asks the
-        model to stop. A tool call of the last allowed model call is refused, as
-        its result would go to one more.
+        ``cost`` is what the session has cost so far, ``steps`` the model calls the
+        prompt has made and ``calls`` the session's, as the guard plugin counts them;
+        OpenCode reports the cost only when the prompt has ended, and its own step
+        limit only asks the model to stop. A tool call of the last allowed model
+        call is refused, as its result would go to one more.
         """
-        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
-            self.cost_usd = max(self.cost_usd, float(cost))
+        prompt = self._prompt_id
+        if prompt is None:
+            # OpenCode runs a tool only while it answers a prompt.
+            return "No message is being answered, so the wizard did not run this tool call."
+        amount = _amount(cost)
+        if amount is not None:
+            self.cost_usd = max(self.cost_usd, amount)
+        state = self._state
+        steps, calls = _count(steps), _count(calls)
+        if steps is not None and calls is not None:
+            # The plugin counts the prompt's model calls from its user message, which
+            # OpenCode adds anew when it compacts the conversation; the session's
+            # count goes on, from where it stood when this prompt began.
+            if state.get("calls_base") is None:
+                state["calls_base"] = calls - steps
+            steps = max(steps, calls - state["calls_base"])
         if self._budget is not None and self.cost_usd > self._budget:
             self._stop("budget")
-        if (
-            self._max_steps
-            and isinstance(steps, int)
-            and not isinstance(steps, bool)
-            and steps >= self._max_steps
-        ):
+        if self._max_steps and steps is not None and steps >= self._max_steps:
             self._stop("max_turns")
-        over = self._state.get("over") if self._prompt_id is not None else None
+        over = state.get("over")
         if over is None:
             return None
         # The refusal waits for the prompt to end, so that no model call follows it.
         deadline = time.monotonic() + _STOP_WAIT_SECONDS
-        while self._prompt_id is not None and time.monotonic() < deadline:
+        while self._prompt_id == prompt and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
+        if self._prompt_id == prompt:
+            # OpenCode did not end the prompt when asked: the agent is ended
+            # instead, so that the refusal cannot go to another model call.
+            logger.error("an OpenCode agent did not stop at its limit; ended")
+            self._abandon()
         if over == "budget":
             return "This message has used its spending limit, so the wizard stopped it."
         return "This message has used the steps it may take, so the wizard stopped it."
@@ -821,6 +884,14 @@ class OpenCodeClient:
                 await self.interrupt()
 
         self._tasks.append(asyncio.get_running_loop().create_task(cancel()))
+
+    def _abandon(self) -> None:
+        """Kill the agent and end the prompt being answered with its limit."""
+        if self._proc is not None:
+            self._signal(self._proc, signal.SIGKILL)
+        if self._prompt_id is not None and self._queue is not None:
+            self._prompt_id = None
+            self._finish({})
 
     def _unguarded(self, call_id: str) -> None:
         """A tool call ran that the guard never allowed: its plugin did not run.
@@ -852,9 +923,10 @@ class OpenCodeClient:
         if kind == "usage_update":
             # The session's running cost, whenever it comes.
             cost = update.get("cost")
-            amount = cost.get("amount") if isinstance(cost, dict) else None
-            if isinstance(amount, (int, float)) and amount >= 0:
-                self.cost_usd = float(amount)
+            amount = _amount(cost.get("amount")) if isinstance(cost, dict) else None
+            if amount is not None:
+                # It only grows: a lower figure does not undo what was spent.
+                self.cost_usd = max(self.cost_usd, amount)
             return
         if self._queue is None or self._prompt_id is None:
             return  # nothing is being answered (a replay, a late note)
@@ -940,14 +1012,15 @@ class OpenCodeClient:
             text = self._scrub(str(error.get("message") or "the agent failed"))
             data = error.get("data")
             if data is not None:
-                text = f"{text} {self._scrub(json.dumps(data)[:1000])}"
-            status = _STATUS.search(text)
+                # Scrubbed before it is cut, so no part of the key is kept.
+                text = f"{text} {self._scrub(json.dumps(data))[:1000]}"
+            status = _status_of(data, text)
             self._emit(
                 ResultMessage(
                     subtype="error_during_execution",
                     is_error=True,
                     result=text,
-                    api_error_status=int(status.group(1)) if status else None,
+                    api_error_status=status,
                     **common,
                 )
             )

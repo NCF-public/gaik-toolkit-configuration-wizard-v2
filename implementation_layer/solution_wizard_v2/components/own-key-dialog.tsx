@@ -1,8 +1,8 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useActionState, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { removeOwnKey, saveOwnKey, type OwnKeyState } from "@/app/own-key-actions";
-import { Icon, ProviderMark } from "@/components/icons";
+import { HarnessMark, Icon, ProviderMark } from "@/components/icons";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import type { Dict } from "@/lib/i18n";
 import {
@@ -10,12 +10,15 @@ import {
   PROVIDERS,
   defaultHarness,
   modelLabel,
+  modelMaker,
   type Harness,
   type OwnKeySummary,
   type ProviderId,
 } from "@/lib/providers";
 
 export type OwnKeyLabels = Dict["ownKey"];
+
+type ModelOption = (typeof PROVIDERS)[ProviderId]["models"][number];
 
 const INITIAL: OwnKeyState = { error: null };
 const HARNESSES: { id: Harness; label: string }[] = [
@@ -52,25 +55,34 @@ export function OwnKeyDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   // A saved account this wizard cannot run now (it has no OpenCode) is not chosen
-  // again: its choice stands disabled, and a disabled choice is not sent.
+  // again; its model still is, where its provider is.
   const usable = current && (openCode || current.harness !== "opencode") ? current : null;
-  const [provider, setProvider] = useState<ProviderId>(usable?.provider ?? "anthropic");
-  const [harness, setHarness] = useState<Harness>(usable?.harness ?? defaultHarness(provider));
+  const [chosenProvider, setProvider] = useState<ProviderId>(usable?.provider ?? "anthropic");
+  const [chosenHarness, setHarness] = useState<Harness>(usable?.harness ?? defaultHarness(chosenProvider));
+  // Without OpenCode (an api that lost it while the dialog was open) only Claude
+  // Code and Anthropic can be chosen, and the form says so instead of sending a
+  // choice whose radio is disabled.
+  const provider = openCode ? chosenProvider : "anthropic";
+  const harness = openCode ? chosenHarness : "claude-code";
   // Held here, so a refused key stays in the field to be corrected: a form
   // action empties an uncontrolled field.
   const [key, setKey] = useState("");
-  const [model, setModel] = useState(() => modelFor(provider, usable));
+  const [model, setModel] = useState(() => modelFor(provider, current));
   const [resource, setResource] = useState("");
   const [saved, save] = useActionState(saveOwnKey, INITIAL);
   const [removed, remove] = useActionState(removeOwnKey, INITIAL);
+  // An answer about the provider that was sent is not shown under another one.
+  const [answered, setAnswered] = useState<OwnKeyState | null>(null);
   const chosen = PROVIDERS[provider];
   const azure = provider === "azure";
-  const error = saved.error ? labels.errors[saved.error].replaceAll("{provider}", chosen.label) : null;
-  // A model saved before it left the list is still offered, not silently changed.
-  const models =
-    azure || chosen.models.some((m) => m.id === model)
-      ? chosen.models
-      : [...chosen.models, { id: model, label: modelLabel(provider, model) }];
+  const problem = saved !== answered ? saved.error : null;
+  const error = problem ? labels.errors[problem].replaceAll("{provider}", chosen.label) : null;
+  // A saved model that has since left the list is still offered, not silently changed.
+  const retired = current?.provider === provider && current.model ? current.model : null;
+  const models: ModelOption[] =
+    retired && !chosen.models.some((m) => m.id === retired)
+      ? [...chosen.models, { id: retired, label: modelLabel(provider, retired) }]
+      : chosen.models;
 
   useEffect(() => {
     const el = dialog.current;
@@ -85,6 +97,7 @@ export function OwnKeyDialog({
   }, [saved, removed]);
 
   const choose = (next: ProviderId) => {
+    setAnswered(saved);
     setProvider(next);
     // Claude Code runs Anthropic's models only.
     if (next !== "anthropic") setHarness("opencode");
@@ -92,12 +105,15 @@ export function OwnKeyDialog({
     setModel(modelFor(next, current));
   };
   const chooseHarness = (next: Harness) => {
+    setAnswered(saved);
     setHarness(next);
     if (next === "claude-code" && provider !== "anthropic") {
       setProvider("anthropic");
       setModel(modelFor("anthropic", current));
     }
   };
+  const describedBy = (field: NonNullable<OwnKeyState["error"]>[]) =>
+    problem && field.includes(problem) ? "own-key-error" : undefined;
 
   return (
     <dialog
@@ -136,11 +152,16 @@ export function OwnKeyDialog({
       )}
 
       <form action={save} className="mt-4 space-y-4">
-        <fieldset>
+        <fieldset aria-describedby={openCode ? undefined : "own-key-needs-opencode"}>
           <legend className="field-label">{labels.harness}</legend>
+          {!openCode && (
+            <span id="own-key-needs-opencode" className="sr-only">
+              {labels.needsOpenCode}
+            </span>
+          )}
           {/* The chosen harness's background glides to the other one. */}
           <div
-            className="relative grid w-full max-w-72 grid-cols-2 rounded-lg border border-border bg-surface-muted p-0.5"
+            className="relative grid w-full max-w-80 grid-cols-2 rounded-lg border border-border bg-surface-muted p-0.5"
             data-testid="own-key-harness"
           >
             <span
@@ -155,7 +176,7 @@ export function OwnKeyDialog({
                 <label
                   key={id}
                   title={off ? labels.needsOpenCode : undefined}
-                  className={`relative inline-flex items-center justify-center rounded-md px-3 py-1.5 text-[13px] font-medium transition-[color,transform] duration-150 ${FOCUS_RING} ${
+                  className={`relative inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-[13px] font-medium transition-[color,opacity,transform] duration-150 ${FOCUS_RING} ${
                     off
                       ? "cursor-not-allowed text-text-muted opacity-60"
                       : harness === id
@@ -173,6 +194,11 @@ export function OwnKeyDialog({
                     onChange={() => chooseHarness(id)}
                     data-testid={`own-key-harness-${id}`}
                   />
+                  <HarnessMark
+                    harness={id}
+                    size={15}
+                    className={`transition-opacity duration-150 ${harness === id ? "" : "opacity-60"}`}
+                  />
                   {label}
                 </label>
               );
@@ -180,8 +206,15 @@ export function OwnKeyDialog({
           </div>
         </fieldset>
 
-        <fieldset>
+        <fieldset
+          aria-describedby={openCode && harness === "claude-code" ? "own-key-on-opencode" : undefined}
+        >
           <legend className="field-label">{labels.provider}</legend>
+          {openCode && harness === "claude-code" && (
+            <span id="own-key-on-opencode" className="sr-only">
+              {labels.onOpenCode}
+            </span>
+          )}
           <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3" data-testid="own-key-providers">
             {PROVIDER_IDS.map((id) => {
               const off = id !== "anthropic" && !openCode;
@@ -192,7 +225,7 @@ export function OwnKeyDialog({
                   key={id}
                   title={off ? labels.needsOpenCode : elsewhere ? labels.onOpenCode : undefined}
                   data-dimmed={elsewhere || undefined}
-                  className={`flex min-w-0 items-center gap-2 rounded-md border px-2.5 py-2 text-[13px] transition-[background-color,border-color,color,opacity,filter,transform] duration-200 ease-out motion-reduce:transition-none ${FOCUS_RING} ${
+                  className={`relative flex min-w-0 items-center gap-2 rounded-md border px-2.5 py-2 text-[13px] transition-[background-color,border-color,color,opacity,filter,transform] duration-200 ease-out motion-reduce:transition-none ${FOCUS_RING} ${
                     provider === id
                       ? "border-brand bg-brand-soft font-medium text-text-strong"
                       : off
@@ -236,8 +269,8 @@ export function OwnKeyDialog({
             autoComplete="off"
             spellCheck={false}
             required
-            aria-invalid={saved.error === "format" || saved.error === "refused" ? true : undefined}
-            aria-describedby={error ? "own-key-error" : undefined}
+            aria-invalid={problem === "format" || problem === "refused" ? true : undefined}
+            aria-describedby={describedBy(["format", "refused", "unreachable", "throttled", "unavailable", "harness"])}
             className="input-field font-mono"
           />
           <a
@@ -267,7 +300,8 @@ export function OwnKeyDialog({
                 autoComplete="off"
                 spellCheck={false}
                 required
-                aria-invalid={saved.error === "resource" ? true : undefined}
+                aria-invalid={problem === "resource" ? true : undefined}
+                aria-describedby={describedBy(["resource"])}
                 className="input-field font-mono"
               />
             </div>
@@ -284,38 +318,28 @@ export function OwnKeyDialog({
                 placeholder={chosen.defaultModel}
                 autoComplete="off"
                 spellCheck={false}
-                aria-invalid={saved.error === "model" ? true : undefined}
+                aria-invalid={problem === "model" ? true : undefined}
+                aria-describedby={describedBy(["model"])}
                 className="input-field font-mono"
               />
             </div>
           </div>
         ) : (
           <div key="model">
-            <label htmlFor="own-key-model" className="field-label">
+            <span id="own-key-model-label" className="field-label">
               {labels.model}
-            </label>
-            <div className="relative">
-              <select
-                id="own-key-model"
-                name="model"
-                data-testid="own-key-model"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                aria-invalid={saved.error === "model" ? true : undefined}
-                className="input-field cursor-pointer appearance-none pr-9"
-              >
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-              <Icon
-                name="chevronDown"
-                size={16}
-                className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-text-muted"
-              />
-            </div>
+            </span>
+            <input type="hidden" name="model" value={model} data-testid="own-key-model" />
+            <ModelMenu
+              provider={provider}
+              models={models}
+              value={model}
+              onChange={setModel}
+              name={labels.model}
+              recommended={labels.recommended}
+              invalid={problem === "model"}
+              describedBy={describedBy(["model"])}
+            />
           </div>
         )}
 
@@ -344,6 +368,158 @@ export function OwnKeyDialog({
         </div>
       </form>
     </dialog>
+  );
+}
+
+/**
+ * The provider's models as a menu under a field-sized button: each with its
+ * maker's mark, the recommended one marked, the chosen one checked. It opens
+ * upwards, over the fields above it, so that it stays inside the dialog.
+ */
+function ModelMenu({
+  provider,
+  models,
+  value,
+  onChange,
+  name,
+  recommended,
+  invalid,
+  describedBy,
+}: {
+  provider: ProviderId;
+  models: ModelOption[];
+  value: string;
+  onChange: (model: string) => void;
+  name: string;
+  recommended: string;
+  invalid: boolean;
+  describedBy: string | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const current = models.find((m) => m.id === value) ?? { id: value, label: modelLabel(provider, value) };
+  const items = () => Array.from(box.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? []);
+
+  // A press anywhere else puts the menu away.
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target instanceof Node && !box.current?.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [open]);
+  // The menu opens with the cursor on what is chosen.
+  useEffect(() => {
+    if (!open) return;
+    const all = items();
+    (all.find((el) => el.getAttribute("aria-checked") === "true") ?? all[0])?.focus();
+  }, [open]);
+
+  return (
+    <div ref={box} className="relative">
+      <button
+        ref={trigger}
+        id="own-key-model"
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-labelledby="own-key-model-label own-key-model-value"
+        aria-describedby={describedBy}
+        data-invalid={invalid || undefined}
+        data-testid="own-key-model-menu"
+        onClick={() => setOpen((was) => !was)}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          setOpen(true);
+        }}
+        className="input-field flex cursor-pointer items-center gap-2.5 text-left transition-[border-color,box-shadow] duration-150"
+      >
+        <ProviderMark provider={modelMaker(provider, current.id)} size={16} />
+        <span id="own-key-model-value" className="min-w-0 flex-1 truncate">
+          {current.label}
+        </span>
+        {current.recommended && <RecommendedTag label={recommended} />}
+        <Icon
+          name="chevronDown"
+          size={16}
+          className={`shrink-0 text-text-muted transition-transform duration-150 ease-out motion-reduce:transition-none ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+      {open && (
+        <div
+          id={menuId}
+          role="menu"
+          aria-label={name}
+          style={{ "--pop-from": "4px" } as CSSProperties}
+          className="pop-in absolute bottom-full left-0 z-40 mb-1.5 max-h-72 w-full overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-lg"
+          data-testid="own-key-model-options"
+          onKeyDown={(e) => {
+            const all = items();
+            const at = all.indexOf(document.activeElement as HTMLElement);
+            if (e.key === "Escape") {
+              // This Esc is the menu's: the dialog it stands in stays open.
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+              trigger.current?.focus();
+            } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const step = e.key === "ArrowDown" ? 1 : -1;
+              all[(Math.max(at, 0) + step + all.length) % all.length]?.focus();
+            } else if (e.key === "Home" || e.key === "End") {
+              e.preventDefault();
+              all[e.key === "Home" ? 0 : all.length - 1]?.focus();
+            } else if (e.key === "Tab") {
+              setOpen(false);
+            }
+          }}
+        >
+          {models.map((m) => {
+            const on = m.id === value;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={on}
+                onClick={() => {
+                  onChange(m.id);
+                  setOpen(false);
+                  trigger.current?.focus();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-surface-muted focus:bg-surface-muted focus:outline-none"
+              >
+                <ProviderMark provider={modelMaker(provider, m.id)} size={16} />
+                <span className={`min-w-0 flex-1 truncate ${on ? "font-medium text-brand-text" : "text-text"}`}>
+                  {m.label}
+                </span>
+                {m.recommended && <RecommendedTag label={recommended} />}
+                <Icon
+                  name="check"
+                  size={16}
+                  className={`shrink-0 text-brand-text ${on ? "" : "invisible"}`}
+                />
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RecommendedTag({ label }: { label: string }) {
+  return (
+    <span className="shrink-0 rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-text">
+      {label}
+    </span>
   );
 }
 

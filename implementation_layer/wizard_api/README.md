@@ -466,12 +466,15 @@ app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode of
   not installed, as in CI's pytest job; `scripts/docker-test.sh` runs it): run it
   after changing `OPENCODE_VERSION`.
 - The limits hold outside the model too. OpenCode's own step limit only asks the
-  model to stop, so the plugin counts the prompt's model calls and the session's
-  cost and sends both with every guard call: a tool call of the last allowed
-  model call (`WIZARD_AGENT_MAX_TURNS`), or one past the spending limit, is
-  refused, and the refusal waits until the api has cancelled the prompt, so that
-  no model call follows it. Twice as many tool calls as the turn limit end a
-  prompt as well. The cost is the catalog's price, so a model without one, such
+  model to stop, so the plugin counts the model calls, the prompt's and the
+  session's (a compacted conversation starts the prompt's count anew), and the
+  session's cost, and sends them with every guard call: a tool call of the last
+  allowed model call (`WIZARD_AGENT_MAX_TURNS`), or one past the spending limit,
+  is refused, and the refusal waits until the api has cancelled the prompt, so
+  that no model call follows it; an agent that has not ended the prompt within 10
+  seconds is killed. A tool call while no prompt is being answered is refused.
+  Twice as many tool calls as the turn limit end a prompt as well. OpenCode's
+  title agent is off, so it makes no model call of its own. The cost is the catalog's price, so a model without one, such
   as an Azure deployment named by its owner, counts as free: the turn limit and
   the message rate limit still hold, but the spending limit does not.
 - The chosen model is listed in OpenCode's configuration, so a model OpenCode does
@@ -479,9 +482,12 @@ app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode of
   and the api checks the model the new session reports.
 - `opencode acp` also serves its HTTP API on a loopback port, which every process
   in the pod reaches: each agent gets a random `OPENCODE_SERVER_PASSWORD`.
-- OpenCode gets the user's key alone: the deployment's Foundry and Anthropic
-  settings, provider base URLs, proxies and tracing settings are removed from its
-  environment (through the bridge, over the agent container's own). Its state, a
+- OpenCode's configuration enables the user's provider alone, with the user's
+  key; the deployment's Foundry and Anthropic settings, provider base URLs,
+  proxies and tracing settings are removed from its environment (through the
+  bridge, over the agent container's own). The wizard's own scripts still get the
+  deployment's Azure OpenAI settings they call, as on an Anthropic own key. An
+  Azure deployment is configured to read images and PDFs. Its state, a
   database of the conversation, is a folder per agent under the session root,
   removed when the agent ends and when the api starts.
 - A refused key ends the turn with `own_key_refused` naming the provider, as

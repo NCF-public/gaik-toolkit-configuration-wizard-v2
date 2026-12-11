@@ -7,16 +7,36 @@ as JSON lines to the file in FAKE_ACP_LOG.
 Where its environment names the wizard's guard (WIZARD_AGENT_GUARD_URL and
 WIZARD_AGENT_TOKEN), it asks the guard before a tool call runs, as the plugin
 in wizard_api/opencode/ does, with the session's cost so far (FAKE_ACP_COST).
+While the guard is asked it still reads its input, as OpenCode does: a cancel
+then ends the prompt at once.
 """
 
 import json
 import os
 import re
+import select
+import signal
 import sys
+import threading
 import urllib.request
 
 LOG = os.environ.get("FAKE_ACP_LOG")
 FAIL_FIRST = os.environ.get("FAKE_ACP_FAIL_FIRST") == "1"
+#: The prompt being answered, and whether it has been answered.
+PROMPT: dict = {"id": None, "ended": False}
+#: Lines read while the guard was asked, for the main loop.
+PENDING: list[str] = []
+#: The guard calls in flight: ended, the agent still logs their verdicts.
+ASKING: list[threading.Thread] = []
+
+
+def _on_term(*_args) -> None:
+    for thread in ASKING:
+        thread.join(timeout=5)
+    os._exit(0)
+
+
+signal.signal(signal.SIGTERM, _on_term)
 
 
 def log(record: dict) -> None:
@@ -63,15 +83,43 @@ def guard(call_id: str, tool: str, args: dict) -> dict | None:
         "cost": float(os.environ.get("FAKE_ACP_COST", "0")),
         "steps": int(os.environ.get("FAKE_ACP_STEPS", "1")),
     }
+    if os.environ.get("FAKE_ACP_CALLS"):
+        body["calls"] = int(os.environ["FAKE_ACP_CALLS"])
     request = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
         headers={"content-type": "application/json", "authorization": f"Bearer {token}"},
     )
-    with urllib.request.urlopen(request, timeout=30) as res:
-        verdict = json.loads(res.read())
-    log({"guarded": {"callID": call_id, "tool": tool, "verdict": verdict}})
-    return verdict
+    got: dict = {}
+
+    def ask() -> None:
+        try:
+            with urllib.request.urlopen(request, timeout=30) as res:
+                got["verdict"] = json.loads(res.read())
+            log({"guarded": {"callID": call_id, "tool": tool, "verdict": got["verdict"]}})
+        except Exception as exc:  # noqa: BLE001 - raised below, in the main thread
+            got["error"] = exc
+
+    asking = threading.Thread(target=ask)
+    ASKING.append(asking)
+    asking.start()
+    while asking.is_alive():
+        if not select.select([sys.stdin], [], [], 0.02)[0]:
+            continue
+        line = sys.stdin.readline()
+        if not line:
+            break
+        message = json.loads(line)
+        if message.get("method") == "session/cancel" and PROMPT["id"] is not None:
+            log({"received": message})
+            end(PROMPT["id"], "cancelled")
+        else:
+            PENDING.append(line)
+    asking.join()
+    ASKING.remove(asking)
+    if "error" in got:
+        raise got["error"]
+    return got["verdict"]
 
 
 def tool_call(
@@ -122,6 +170,10 @@ def tool_call(
 
 
 def end(request_id, reason: str = "end_turn") -> None:
+    if request_id == PROMPT["id"]:
+        if PROMPT["ended"]:
+            return  # answered already, as cancelled
+        PROMPT["ended"] = True
     send(
         {
             "jsonrpc": "2.0",
@@ -159,7 +211,10 @@ def main() -> None:
     session_id = "ses_fake"
     prompts = 0
     waiting = None  # (prompt id, what it waits for)
-    for line in sys.stdin:
+    while True:
+        line = PENDING.pop(0) if PENDING else sys.stdin.readline()
+        if not line:
+            break
         message = json.loads(line)
         log({"received": message})
         method = message.get("method")
@@ -208,6 +263,7 @@ def main() -> None:
         elif method == "session/prompt":
             prompts += 1
             request_id = message["id"]
+            PROMPT.update(id=request_id, ended=False)
             text = message["params"]["prompt"][0]["text"]
             found = re.search(r"scenario:(\w+)", text)
             scenario = found.group(1) if found else "text"
@@ -240,18 +296,22 @@ def main() -> None:
                 end(request_id)
             elif scenario == "many_tools":
                 for n in range(6):
+                    if PROMPT["ended"]:
+                        break
                     tool_call(
                         session_id,
                         f"r{n}",
                         "read",
                         {"filePath": os.path.join(os.getcwd(), "SKILL.md")},
                     )
-                waiting = (request_id, "cancel")
+                if not PROMPT["ended"]:
+                    waiting = (request_id, "cancel")
             elif scenario == "spend":
                 tool_call(
                     session_id, "t5", "read", {"filePath": os.path.join(os.getcwd(), "SKILL.md")}
                 )
-                waiting = (request_id, "cancel")
+                if not PROMPT["ended"]:
+                    waiting = (request_id, "cancel")
             elif scenario == "long":
                 chunk(session_id, "A reply cut", "m1")
                 end(request_id, "max_tokens")

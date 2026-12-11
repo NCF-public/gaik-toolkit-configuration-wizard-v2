@@ -94,12 +94,15 @@ export async function getApiVersion(): Promise<string | null> {
  * provider other than Anthropic. Without a wizard_api (the in-memory mock store)
  * no agent runs, and every choice can be tried. Read at most once a minute.
  */
-export async function getAgentHarnesses(): Promise<string[]> {
+export async function getAgentHarnesses({ fresh = false }: { fresh?: boolean } = {}): Promise<string[]> {
   const base = getWizardApiUrl();
   if (!base) return ["claude-code", "opencode"];
   try {
+    // `fresh` is for a check that lets a turn or an account through: a cached
+    // answer would outlive a rollback to an api that ignores the account and
+    // bills the deployment. The menu's offer can be a minute old.
     const res = await fetch(`${base}/health`, {
-      next: { revalidate: 60 },
+      ...(fresh ? { cache: "no-store" as const } : { next: { revalidate: 60 } }),
       signal: AbortSignal.timeout(2000),
     });
     if (!res.ok) return ["claude-code"];

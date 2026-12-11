@@ -20,6 +20,7 @@ import pytest
 from helpers import requires_postgres
 from sqlalchemy.orm import sessionmaker
 from wizard_api import agent_bridge
+from wizard_api import own_key as own_key_module
 from wizard_api.db import get_db
 from wizard_api.main import app
 from wizard_api.models import WizardSession
@@ -381,6 +382,8 @@ REFUSED = "Invalid API key · Fix external API key"
         ("API Error: 404 model not found", 404),
         (REFUSED, None),
         ("Credit balance is too low", None),
+        ("Payment required", 402),
+        ("Insufficient Balance", None),
         ("There's an issue with the selected model", None),
     ],
 )
@@ -423,6 +426,14 @@ def test_another_failure_on_an_own_key_is_a_plain_error(monkeypatch, said, statu
 
     assert payloads[-1].get("code") != "own_key_refused"
     assert "sid" in live
+
+
+def test_an_account_without_its_provider_is_refused() -> None:
+    """Not served on the deployment's own account, as a message without one is."""
+    with pytest.raises(Exception) as refused:
+        own_key_module.own_key(None, None, "sk-" + "a1" * 16, None, None, None)
+    assert getattr(refused.value, "status_code", None) == 400
+    assert own_key_module.own_key(None, None, None, None, None, None) is None
 
 
 def test_the_refusal_frame_is_told_from_other_errors() -> None:

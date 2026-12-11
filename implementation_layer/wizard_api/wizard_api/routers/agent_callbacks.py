@@ -77,7 +77,7 @@ async def guard(request: Request) -> JSONResponse:
     if data.get("_too_large"):
         return JSONResponse({"allow": False, "reason": "The tool call is too large to run."})
     if grant.limit is not None:
-        spent = await grant.limit(data.get("cost"), data.get("steps"))
+        spent = await grant.limit(data.get("cost"), data.get("steps"), data.get("calls"))
         if spent:
             return JSONResponse({"allow": False, "reason": spent})
     tool = data.get("tool")

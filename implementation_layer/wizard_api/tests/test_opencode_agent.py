@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -137,7 +138,10 @@ def test_an_azure_deployment_is_named_with_its_resource() -> None:
     account = OwnAccount("azure", "a" * 32, "my-deployment", OPENCODE, "my-resource")
     config = opencode_agent.opencode_config(account, 10)
     assert config["provider"]["azure"]["options"]["resourceName"] == "my-resource"
-    assert config["provider"]["azure"]["models"] == {"my-deployment": {}}
+    # Named by its owner, so OpenCode cannot look up what it reads: images and PDFs.
+    model = config["provider"]["azure"]["models"]["my-deployment"]
+    assert model["attachment"] is True
+    assert model["modalities"]["input"] == ["text", "image", "pdf"]
     assert config["model"] == "azure/my-deployment"
 
 
@@ -284,6 +288,60 @@ def test_a_patch_is_checked_for_every_file_it_writes() -> None:
     ]
 
 
+def test_a_patch_header_is_found_however_it_is_written() -> None:
+    """Indented, in another case, with a byte-order mark or after a lone \\r: a
+    header the guard misses would let the patch write a file unchecked."""
+    patch = (
+        "*** Begin Patch\r  *** add file : /o/a.txt\r\n+x\n"
+        "\ufeff***Delete File: /o/b.txt\n*** End Patch"
+    )
+    assert opencode_agent.patch_paths(patch) == (["/o/a.txt"], ["/o/b.txt"])
+
+
+def test_a_tool_call_while_no_message_is_answered_is_refused(tmp_path) -> None:
+    client, _ = _client(tmp_path)
+    reason = asyncio.run(client._limit(0, 1, 1))
+    assert reason and "No message" in reason
+
+
+def test_the_steps_count_on_when_opencode_compacts_the_conversation(tmp_path, monkeypatch) -> None:
+    """Compacting adds a user message, which starts the plugin's count of the
+    prompt's model calls anew; the session's count of them goes on."""
+    client, _ = _client(tmp_path, max_steps=3)
+    monkeypatch.setattr(opencode_agent, "_STOP_WAIT_SECONDS", 0.1)
+
+    async def go():
+        client._prompt_id, client._state = 7, {"over": None}
+        first = await client._limit(0, 2, 12)  # the prompt's 2nd call, the session's 12th
+        again = await client._limit(0, 1, 13)  # compacted: the prompt's count began anew
+        return first, again, client._state["over"]
+
+    first, again, over = asyncio.run(go())
+    assert first is None
+    assert over == "max_turns" and "steps" in again
+
+
+@needs_sdk
+def test_a_failed_prompts_error_keeps_no_part_of_the_key(tmp_path) -> None:
+    """The provider's error is cut to length after the key is taken out of it: cut
+    first, a key across the cut would be kept in part."""
+    key = "sk-" + "b2" * 16
+    client = opencode_agent.OpenCodeClient(
+        ["opencode"], {}, str(tmp_path), model="deepseek/x", secret=key
+    )
+
+    async def go():
+        client._queue = asyncio.Queue()
+        client._state = {"started": time.monotonic(), "open": False, "steps": 1, "over": None}
+        data = {"responseBody": "x" * 972 + key, "statusCode": 402}
+        client._finish({"error": {"message": "Payment required", "data": data}})
+        return client._queue.get_nowait()
+
+    result = asyncio.run(go())
+    assert "sk-b2b2" not in result.result and "b2b2b2" not in result.result
+    assert result.api_error_status == 402
+
+
 MOVE_OUT = "*** Begin Patch\n*** Update File: /o/a\n*** Move to: /etc/x\n*** End Patch"
 
 
@@ -367,7 +425,7 @@ def test_every_call_is_refused_once_the_prompt_has_spent_a_limit(api_client, gra
     token, _, out = grant
     seen = []
 
-    async def limit(cost, steps=None):
+    async def limit(cost, steps=None, calls=None):
         seen.append(cost)
         return "This message has used its spending limit." if cost > 1 else None
 
@@ -529,8 +587,9 @@ def _run_guarded(
                 await client.disconnect()
             return messages, log
 
-    # The stand-in reads its cancel only once the guard has answered: the hold a
-    # refusal waits out for OpenCode is kept short here.
+    # The stand-in ends a cancelled prompt at once, as OpenCode does; the hold a
+    # refusal waits out for that is kept short, so that a test that misses it
+    # fails fast.
     wait, opencode_agent._STOP_WAIT_SECONDS = opencode_agent._STOP_WAIT_SECONDS, 0.2
     try:
         return asyncio.run(asyncio.wait_for(go(), timeout=60))
@@ -1063,9 +1122,9 @@ def _real_opencode(tmp_path, *, max_steps):
             )
             limit = grant.limit
 
-            async def counted(cost, steps=None):
+            async def counted(cost, steps=None, calls=None):
                 asked.append((cost, steps))
-                return await limit(cost, steps)
+                return await limit(cost, steps, calls)
 
             grant.limit = counted
             await client.connect()
@@ -1120,4 +1179,5 @@ def test_the_real_opencode_makes_no_model_call_past_the_limit(tmp_path) -> None:
 
     assert messages[-1].subtype == "error_max_turns"
     assert grant.allowed == set() and [steps for _, steps in asked] == [1]
-    assert len([m for m in provider.seen if m.get("tools")]) == 1
+    # One model call in all: no title, no summary, nothing after the refusal.
+    assert len(provider.seen) == 1

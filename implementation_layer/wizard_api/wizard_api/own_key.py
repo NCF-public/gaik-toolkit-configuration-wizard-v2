@@ -59,7 +59,7 @@ class Provider:
 #: with a base URL of the user's choosing is left out on purpose: the agent
 #: container would then send the key, and the conversation, anywhere.
 PROVIDERS: dict[str, Provider] = {
-    "anthropic": Provider("Anthropic", OWN_KEY_FORMAT, "claude-sonnet-5-5"),
+    "anthropic": Provider("Anthropic", OWN_KEY_FORMAT, "claude-haiku-5-5"),
     "openai": Provider("OpenAI", re.compile(r"sk-[A-Za-z0-9_-]{20,250}"), "gpt-6.2-sol"),
     "google": Provider("Google", re.compile(r"[A-Za-z0-9_-]{30,250}"), "gemini-4-hydrogen"),
     "azure": Provider("Azure OpenAI", re.compile(r"[A-Za-z0-9]{32,128}"), "gpt-6.2-sol"),
@@ -133,6 +133,11 @@ def own_key(
     """Route dependency: the user's own account, or None when the message has none."""
     provider = _clean(x_wizard_agent_provider).lower()
     if not provider:
+        others = (x_wizard_agent_key, x_wizard_agent_model, x_wizard_agent_harness)
+        if any(_clean(value) for value in (*others, x_wizard_agent_resource)):
+            # An account without its provider is a client's mistake, not a message
+            # for the deployment's own account to answer.
+            raise api_error(400, "own_key_invalid", "The model provider is missing.")
         key = _clean(x_wizard_anthropic_key)
         if not key:
             return None

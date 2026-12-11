@@ -270,6 +270,20 @@ describe("openAgentChatStream", () => {
     expect(await getAgentHarnesses()).toEqual(["claude-code"]);
   });
 
+  it("asks the api afresh when the answer lets a turn or an account through", async () => {
+    vi.stubEnv("WIZARD_API_URL", "http://api.test");
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response(JSON.stringify({ agent_harnesses: ["opencode"] })));
+    vi.stubGlobal("fetch", fetchMock);
+    await getAgentHarnesses({ fresh: true });
+    await getAgentHarnesses();
+    // A cached answer could outlive a rollback to an api that bills the deployment.
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: "no-store" });
+    expect(fetchMock.mock.calls[0][1]).not.toHaveProperty("next");
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ next: { revalidate: 60 } });
+  });
+
   it("omits locale from the body when not given", async () => {
     vi.stubEnv("WIZARD_API_URL", "http://api.test");
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 200 }));

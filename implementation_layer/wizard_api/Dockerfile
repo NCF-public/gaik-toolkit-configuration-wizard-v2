@@ -6,11 +6,18 @@ ARG OPENCODE_VERSION=1.19.6
 
 FROM node:22-slim AS opencode
 ARG OPENCODE_VERSION
+# Set by BuildKit and Buildah; a builder that leaves it empty builds for amd64.
+ARG TARGETARCH
 WORKDIR /tmp/opencode
 RUN mkdir -p /out \
     && if [ -n "$OPENCODE_VERSION" ]; then \
-        npm pack "opencode-linux-x64@${OPENCODE_VERSION}" --silent \
-        && tar -xzf "opencode-linux-x64-${OPENCODE_VERSION}.tgz" \
+        case "${TARGETARCH:-amd64}" in \
+            amd64) arch=x64 ;; \
+            arm64) arch=arm64 ;; \
+            *) echo "OpenCode has no Linux build for ${TARGETARCH}" >&2; exit 1 ;; \
+        esac \
+        && npm pack "opencode-linux-${arch}@${OPENCODE_VERSION}" --silent \
+        && tar -xzf "opencode-linux-${arch}-${OPENCODE_VERSION}.tgz" \
         && cp package/bin/opencode /out/opencode; \
     fi
 

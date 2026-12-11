@@ -1457,16 +1457,17 @@ def _error_frame(cause: object) -> dict:
     }
 
 
-#: The statuses of Anthropic's API that refuse a key: not valid (401), not
-#: allowed (403) or without access to the model (404). The CLI reports them in
-#: its result (``api_error_status``).
-_OWN_KEY_REFUSED_STATUSES = frozenset({401, 403, 404})
+#: The statuses of a provider's API that refuse a key: not valid (401), out of
+#: credit (402: OpenRouter, DeepSeek), not allowed (403) or without access to the
+#: model (404). The CLI reports them in its result (``api_error_status``).
+_OWN_KEY_REFUSED_STATUSES = frozenset({401, 402, 403, 404})
 
 #: The words of a provider refusing a user's own key, for a failure that comes
 #: without a status. Claude Code's: "Invalid API key", "Credit balance is too
 #: low", "There's an issue with the selected model", or Anthropic's error types.
 #: OpenCode passes on the provider's own: OpenAI's "Incorrect API key" and
-#: "insufficient_quota", Google's "API key not valid", an Azure deployment that
+#: "insufficient_quota", OpenRouter's "Insufficient credits", DeepSeek's
+#: "Insufficient Balance", Google's "API key not valid", an Azure deployment that
 #: does not exist, or a model the provider does not have (OpenAI, Groq and xAI:
 #: "The model ... does not exist"; DeepSeek: "The supported API model names are";
 #: Mistral: "Invalid model"; OpenRouter: "is not a valid model ID"; Google: "is not
@@ -1475,6 +1476,7 @@ _OWN_KEY_REFUSED_STATUSES = frozenset({401, 403, 404})
 _OWN_KEY_REFUSED = re.compile(
     r"invalid api key|incorrect api key|invalid x-api-key|invalid_api_key|api key not valid"
     r"|api_key_invalid|credit balance|insufficient_quota|exceeded your current quota"
+    r"|insufficient balance|insufficient_balance|insufficient credits"
     r"|authentication_error|permission_error|permission_denied|unauthorized"
     r"|selected model|model_not_found|deploymentnotfound|the model \S+ does not exist"
     r"|supported api model names|model not exist|invalid model:|invalid_model|is not a valid model"

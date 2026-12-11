@@ -1186,6 +1186,8 @@ export type Dict = {
     needsOpenCode: string;
     /** On a provider tile while Claude Code is chosen: choosing it chooses OpenCode. */
     onOpenCode: string;
+    /** Beside the model the wizard is made and tested on. */
+    recommended: string;
     /** Under a provider other than Anthropic: the wizard was made on Claude. */
     otherModels: string;
     save: string;
@@ -2334,6 +2336,7 @@ const fi: Dict = {
     harness: "Harness",
     needsOpenCode: "Ei käytettävissä tässä palvelussa: vaatii OpenCoden.",
     onOpenCode: "Toimii OpenCodella. Claude Code käyttää vain Anthropicin malleja.",
+    recommended: "Suositeltu",
     otherModels: "Wizard on rakennettu ja testattu Clauden malleilla. Muilla malleilla vastaukset ja paketit voivat olla heikompia.",
     save: "Tallenna",
     checking: "Tarkistetaan…",
@@ -3505,6 +3508,7 @@ const en: Dict = {
     harness: "Harness",
     needsOpenCode: "Not available on this service: needs OpenCode.",
     onOpenCode: "Runs on OpenCode. Claude Code uses Anthropic models only.",
+    recommended: "Recommended",
     otherModels: "The wizard was built and tested on Claude models. On other models its answers and packages may be weaker.",
     save: "Save",
     checking: "Checking…",

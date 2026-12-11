@@ -73,6 +73,8 @@ OPENCODE_BLANKED = (
     "HTTPS_PROXY",
     "http_proxy",
     "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
     "NODE_EXTRA_CA_CERTS",
 )
 #: What OpenCode is given besides those: its settings and folders, the guard's

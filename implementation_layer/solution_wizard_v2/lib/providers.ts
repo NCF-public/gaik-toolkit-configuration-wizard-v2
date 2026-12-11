@@ -35,7 +35,7 @@ export type Provider = {
    * spending limit counts them. Empty for Azure OpenAI, whose deployments are
    * named by their owner.
    */
-  models: { id: string; label: string }[];
+  models: { id: string; label: string; recommended?: true }[];
   /** Where the provider's console makes a key. */
   keysUrl: string;
 };
@@ -46,12 +46,13 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     label: "Anthropic",
     keyFormat: /^sk-ant-[A-Za-z0-9_-]{20,250}$/,
     placeholder: "sk-ant-…",
-    defaultModel: "claude-sonnet-5-5",
+    // The model the wizard runs on in production, and the one it is tested on.
+    defaultModel: "claude-haiku-5-5",
     models: [
       { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
       { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
       { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", recommended: true },
     ],
     keysUrl: "https://platform.claude.com/settings/keys",
   },
@@ -165,6 +166,23 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
 export const MODEL_FORMAT = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 /** An Azure OpenAI resource name: the first label of <name>.openai.azure.com. */
 export const RESOURCE_FORMAT = /^[a-z0-9][a-z0-9-]{1,62}$/;
+
+/**
+ * Whose model it is, for its mark: a router's or a host's model names its maker
+ * before the slash (openai/gpt-oss-120b on Groq is OpenAI's), else the provider's own.
+ */
+export function modelMaker(provider: ProviderId, model: string): ProviderId {
+  const maker = model.includes("/") ? model.split("/")[0] : "";
+  const known: Record<string, ProviderId> = {
+    anthropic: "anthropic",
+    openai: "openai",
+    google: "google",
+    "x-ai": "xai",
+    deepseek: "deepseek",
+    mistralai: "mistral",
+  };
+  return known[maker] ?? provider;
+}
 
 /** How the dialog and the account menu name a model: its label, or the id itself. */
 export function modelLabel(provider: ProviderId, model: string): string {

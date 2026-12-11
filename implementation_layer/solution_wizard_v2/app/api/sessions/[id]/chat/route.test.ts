@@ -336,6 +336,8 @@ describe("POST /sessions/[id]/chat — the user's own model account", () => {
     expect(res.status).toBe(422);
     expect(await res.json()).toEqual({ error: "own_key_unavailable" });
     expect(openAgentChatStream).not.toHaveBeenCalled();
+    // Asked afresh: a cached answer could outlive a rollback.
+    expect(getAgentHarnesses).toHaveBeenLastCalledWith({ fresh: true });
   });
 
   it("does not look for a key when the session is not the caller's", async () => {
