@@ -1,6 +1,6 @@
 # Dedicated Postgres for wizard_api (sessions + blueprint versions).
 #
-# Image: pgvector/pgvector:pg17-trixie — same known-good image the demo app runs
+# Image: pgvector/pgvector:pg17-trixie — the same image family the demo app runs
 # on Rahti. wizard_api uses only plain Postgres features; the vector extension
 # simply goes unused. Picking the proven image avoids the random-UID / PGDATA
 # permission problems the stock `postgres` image hits on OpenShift.
@@ -8,9 +8,12 @@
 # The tag names the Debian release on purpose. The plain `pg17` tag moved from
 # Debian 12 to 13 on 8 Dec 2026, and a pod recreated after that came up with a
 # newer glibc than the one its database was created with (collation 2.36 ->
-# 2.41), so text indexes could sort differently. If this tag ever changes
-# Debian release, rebuild the indexes on text columns and run
-# `ALTER DATABASE ... REFRESH COLLATION VERSION` in every database afterwards.
+# 2.41), so text indexes could sort differently. The existing databases were
+# reindexed and refreshed on 11 Dec 2026. A database whose data was created on
+# Debian 12 (the image before 8 Dec) needs the same treatment when it first
+# starts on this tag, and so does every database if this tag ever changes
+# Debian release: rebuild the indexes on text columns, then run
+# `ALTER DATABASE ... REFRESH COLLATION VERSION` in every database.
 #
 # The `NAME_PLACEHOLDER-db` Secret (credentials + database-url) is NOT defined
 # here — it lives only in the untracked secrets.yaml (see secrets.yaml.example)

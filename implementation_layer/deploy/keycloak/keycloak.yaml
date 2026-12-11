@@ -45,7 +45,9 @@ items:
           containers:
             - name: postgresql
               # The same image as the wizard stacks' databases (postgres.yaml):
-              # it runs under OpenShift's random UID.
+              # it runs under OpenShift's random UID. The tag names the Debian
+              # release so glibc, and with it text sort order, does not change
+              # under the data; postgres.yaml says what to do if it ever must.
               image: docker.io/pgvector/pgvector:pg17-trixie
               imagePullPolicy: IfNotPresent
               ports:
