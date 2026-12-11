@@ -235,15 +235,36 @@ def test_a_lookup_artifact_does_not_narrow_a_generic_package_to_lookup_files(tmp
     assert [i["extensions"] for i in described["inputs"]] == [[]]
 
 
-def test_a_generic_package_takes_its_tables_alone(tmp_path):
+def test_a_generic_page_takes_a_table_without_the_other_uploads(tmp_path):
+    # The page does not check that every file the blueprint uploads is there: the
+    # run reads what it was given and says what it misses.
     poc = _scaffold(tmp_path, _generic(["pdf"]))
     described = json.loads((poc / "ui/solution.json").read_text(encoding="utf-8"))
-    assert {i["kind"] for i in described["inputs"]} == {"document", "table"}
+    assert {i["kind"] for i in described["inputs"]} == {"document", "audio", "table"}
     # A pipeline the agent wires decides itself what it needs: nothing is a mere lookup.
     served = Page(poc)
     try:
         status, answer = served.run(files=[("clients.csv", b"id,name")])
         assert status == 200, answer
+    finally:
+        served.close()
+
+
+@pytest.mark.parametrize("declared", [["text"], ["csv"], ["pdf"]])
+def test_a_generic_package_takes_every_file_it_has_the_user_upload(tmp_path, declared):
+    # The blueprint has the user upload a recording, a PDF and a table; input_types
+    # names only some of them. The page still takes its own document and recording.
+    poc = _scaffold(tmp_path, _generic(declared))
+    described = json.loads((poc / "ui/solution.json").read_text(encoding="utf-8"))
+    offered = {ext for i in described["inputs"] for ext in i["extensions"]}
+    assert {".pdf", ".wav", ".csv"} <= offered
+    served = Page(poc)
+    try:
+        for name in ("contract.pdf", "call.wav"):
+            status, answer = served.run(files=[(name, b"primary input")])
+            assert status == 200, (name, answer)
+        status, refused = served.run(files=[("payload.exe", b"refused")])
+        assert status == 400 and refused["error"]["code"] == "bad_extension", refused
     finally:
         served.close()
 
@@ -272,3 +293,105 @@ def test_typed_text_goes_with_a_lookup_file(tmp_path):
         assert status == 400 and refused["error"]["code"] == "no_primary", refused
     finally:
         served.close()
+
+
+def _served_run(poc, files):
+    served = Page(poc)
+    try:
+        return served.run(files=files)
+    finally:
+        served.close()
+
+
+@pytest.mark.parametrize("unknown", ["sensor_feed", "html", "url", "embeddings"])
+def test_an_upload_type_the_page_does_not_know_takes_no_file(tmp_path, unknown):
+    bp = _generic(["pdf"])
+    bp.artifacts["other_upload"] = Artifact(type=unknown, source="user_upload", optional=False)
+    poc = _scaffold(tmp_path, bp)
+    described = json.loads((poc / "ui/solution.json").read_text(encoding="utf-8"))
+    assert all(i["extensions"] for i in described["inputs"]), described["inputs"]
+    status, refused = _served_run(poc, [("payload.exe", b"refused")])
+    assert status == 400 and refused["error"]["code"] == "bad_extension", refused
+
+
+def test_a_structured_json_upload_is_a_json_file(tmp_path):
+    bp = _generic(["pdf"])
+    bp.artifacts["settings"] = Artifact(
+        type="structured_json", source="user_upload", optional=False
+    )
+    described = json.loads(
+        (_scaffold(tmp_path, bp) / "ui/solution.json").read_text(encoding="utf-8")
+    )
+    assert [".json"] in [i["extensions"] for i in described["inputs"]]
+
+
+def test_a_second_file_of_one_upload_is_refused(tmp_path):
+    # The generic run's loader reads the first of several files of one upload.
+    poc = _scaffold(tmp_path, _generic(["audio", "pdf"]))
+    status, refused = _served_run(
+        poc, [("a.wav", b"one"), ("b.wav", b"two"), ("contract.pdf", b"%PDF")]
+    )
+    assert status == 400 and refused["error"]["code"] == "one_file", refused
+
+
+def test_a_pdf_upload_takes_the_pdf_its_loader_reads(tmp_path):
+    poc = _scaffold(tmp_path, _generic(["audio"]))
+    status, refused = _served_run(poc, [("call.wav", b"audio"), ("contract.docx", b"PK")])
+    assert status == 400 and refused["error"]["code"] == "bad_extension", refused
+    status, answer = _served_run(poc, [("call.wav", b"audio"), ("contract.pdf", b"%PDF")])
+    assert status == 200, answer
+
+
+def test_the_generic_loader_looks_for_the_endings_the_page_takes():
+    from solution_wizard.scaffolder import _build_input_loaders
+
+    loaders = _build_input_loaders(_generic(["pdf"]))
+    assert '_find_input(sample_dir, (".csv",)' in loaders
+    assert '_find_input(sample_dir, (".pdf",)' in loaders
+
+
+def test_a_pdf_upload_reads_the_image_its_blueprint_also_declares(tmp_path):
+    # The wizard API takes invoice.jpg for a session whose input types are PDF and
+    # image, so the one document upload finds it and the page takes it.
+    from solution_wizard.scaffolder import _build_input_loaders
+
+    bp = _generic(["audio", "pdf", "image"])
+    loaders = _build_input_loaders(bp)
+    assert '_find_input(sample_dir, (".pdf", ".jpg", ".jpeg", ".png",' in loaders
+    assert '_find_input(sample_dir, (".csv",)' in loaders
+    poc = _scaffold(tmp_path, bp)
+    status, answer = _served_run(poc, [("call.wav", b"audio"), ("invoice.jpg", b"\xff\xd8")])
+    assert status == 200, answer
+    status, refused = _served_run(poc, [("call.wav", b"audio"), ("contract.docx", b"PK")])
+    assert status == 400 and refused["error"]["code"] == "bad_extension", refused
+
+
+def test_a_document_upload_reads_the_text_files_the_wizard_takes_for_it():
+    from solution_wizard.scaffolder import _build_input_loaders
+
+    bp = _generic(["document"])
+    bp.artifacts = {"notes": Artifact(type="document", source="user_upload", optional=False)}
+    loaders = _build_input_loaders(bp)
+    assert '".txt", ".md"' in loaders and '".pdf", ".docx"' in loaders
+
+
+def test_a_promoted_hybrid_page_takes_one_recording_and_one_pdf(tmp_path, monkeypatch):
+    from solution_wizard import scaffolder
+
+    pattern = "hybrid_dataextractor_pymupdfparser_transcriber_831947a5"
+    monkeypatch.setattr(scaffolder, "_derive_pattern_key", lambda blueprint: pattern)
+    poc = _scaffold(tmp_path, _generic(["audio", "pdf"]))
+    described = json.loads((poc / "ui/solution.json").read_text(encoding="utf-8"))
+    assert described["pattern"] == pattern
+    assert [(i["kind"], i["multiple"]) for i in described["inputs"]] == [
+        ("audio", False),
+        ("document", False),
+    ]
+    assert described["inputs"][1]["extensions"] == [".pdf"]
+    for files, code in (
+        ([("call.wav", b"a"), ("clients.csv", b"id\n")], "bad_extension"),
+        ([("call.wav", b"a"), ("contract.docx", b"PK")], "bad_extension"),
+        ([("a.wav", b"a"), ("b.wav", b"b")], "one_file"),
+    ):
+        status, refused = _served_run(poc, files)
+        assert status == 400 and refused["error"]["code"] == code, (files, refused)
