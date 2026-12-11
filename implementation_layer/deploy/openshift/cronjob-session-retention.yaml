@@ -56,6 +56,16 @@ spec:
                       key: WIZARD_API_TOKEN
                 - name: WIZARD_API_LOCAL_URL
                   value: http://NAME_PLACEHOLDER-api:8100
+                # The purge reads each session's row to see whether it is
+                # protected, and that row is encrypted once the instance has a
+                # data key (README "Encryption at rest"). Without the key the
+                # job stops at the first encrypted row and removes nothing.
+                - name: WIZARD_DATA_KEYS
+                  valueFrom:
+                    secretKeyRef:
+                      name: NAME_PLACEHOLDER-data-key
+                      key: WIZARD_DATA_KEYS
+                      optional: true
                 - name: WIZARD_SESSION_RETENTION_DAYS
                   value: "RETENTION_DAYS_PLACEHOLDER"
               resources:
