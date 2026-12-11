@@ -4,7 +4,7 @@ OpenShift/Rahti 2 manifests + deploy script for the V2 stack:
 
 - **wizard-v2-web** — `solution_wizard_v2` (Next.js), public HTTPS route.
 - **wizard-v2-api** — `wizard_api` (FastAPI) + live V1 agent, ClusterIP only.
-- **wizard-v2-db** — Postgres (`pgvector/pgvector:pg17`) with a PVC.
+- **wizard-v2-db** — Postgres (`pgvector/pgvector:pg17-trixie`) with a PVC.
 - PVCs for the DB and for generated session output.
 
 Modelled on `implementation_layer/toolkit_demo_app/openshift/` (same registry,
@@ -384,9 +384,9 @@ pod through a pipe, so the plain dump is written nowhere. Start the pod when no
 
 ```bash
 N=wizard-v2-s4
-oc run $N-restore-drill -n gaik --restart=Never --image=docker.io/pgvector/pgvector:pg17 \
+oc run $N-restore-drill -n gaik --restart=Never --image=docker.io/pgvector/pgvector:pg17-trixie \
   --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"'$N'-db-backup","readOnly":true}}],
-    "containers":[{"name":"drill","image":"docker.io/pgvector/pgvector:pg17",
+    "containers":[{"name":"drill","image":"docker.io/pgvector/pgvector:pg17-trixie",
     "env":[{"name":"POSTGRES_HOST_AUTH_METHOD","value":"trust"},{"name":"PGDATA","value":"/tmp/pgdata"}],
     "volumeMounts":[{"name":"b","mountPath":"/backup","readOnly":true}]}]}}'
 oc wait -n gaik pod/$N-restore-drill --for=condition=Ready

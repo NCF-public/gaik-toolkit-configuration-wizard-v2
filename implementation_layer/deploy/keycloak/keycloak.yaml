@@ -46,7 +46,7 @@ items:
             - name: postgresql
               # The same image as the wizard stacks' databases (postgres.yaml):
               # it runs under OpenShift's random UID.
-              image: docker.io/pgvector/pgvector:pg17
+              image: docker.io/pgvector/pgvector:pg17-trixie
               imagePullPolicy: IfNotPresent
               ports:
                 - containerPort: 5432

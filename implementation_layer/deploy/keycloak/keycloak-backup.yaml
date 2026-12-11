@@ -50,7 +50,7 @@ items:
               containers:
                 - name: backup
                   # The database's own image, so pg_dump matches the server.
-                  image: docker.io/pgvector/pgvector:pg17
+                  image: docker.io/pgvector/pgvector:pg17-trixie
                   imagePullPolicy: IfNotPresent
                   command:
                     - /bin/bash

@@ -181,9 +181,9 @@ meanwhile:
 
 ```bash
 oc scale -n gaik deployment/gaik-keycloak --replicas=0
-oc run kc-restore -n gaik -it --rm --restart=Never --image=docker.io/pgvector/pgvector:pg17 \
+oc run kc-restore -n gaik -it --rm --restart=Never --image=docker.io/pgvector/pgvector:pg17-trixie \
   --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"gaik-keycloak-backup"}}],
-    "containers":[{"name":"kc-restore","image":"docker.io/pgvector/pgvector:pg17","stdin":true,"tty":true,
+    "containers":[{"name":"kc-restore","image":"docker.io/pgvector/pgvector:pg17-trixie","stdin":true,"tty":true,
     "command":["bash"],"volumeMounts":[{"name":"b","mountPath":"/backup"}],
     "env":[{"name":"PGUSER","valueFrom":{"secretKeyRef":{"name":"gaik-keycloak-db","key":"database-user"}}},
            {"name":"PGPASSWORD","valueFrom":{"secretKeyRef":{"name":"gaik-keycloak-db","key":"database-password"}}}]}]}}'

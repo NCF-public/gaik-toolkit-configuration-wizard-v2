@@ -1,9 +1,16 @@
 # Dedicated Postgres for wizard_api (sessions + blueprint versions).
 #
-# Image: pgvector/pgvector:pg17 — same known-good image the demo app runs on
-# Rahti. wizard_api uses only plain Postgres features; the vector extension
+# Image: pgvector/pgvector:pg17-trixie — same known-good image the demo app runs
+# on Rahti. wizard_api uses only plain Postgres features; the vector extension
 # simply goes unused. Picking the proven image avoids the random-UID / PGDATA
 # permission problems the stock `postgres` image hits on OpenShift.
+#
+# The tag names the Debian release on purpose. The plain `pg17` tag moved from
+# Debian 12 to 13 on 8 Dec 2026, and a pod recreated after that came up with a
+# newer glibc than the one its database was created with (collation 2.36 ->
+# 2.41), so text indexes could sort differently. If this tag ever changes
+# Debian release, rebuild the indexes on text columns and run
+# `ALTER DATABASE ... REFRESH COLLATION VERSION` in every database afterwards.
 #
 # The `NAME_PLACEHOLDER-db` Secret (credentials + database-url) is NOT defined
 # here — it lives only in the untracked secrets.yaml (see secrets.yaml.example)
@@ -47,7 +54,7 @@ items:
         spec:
           containers:
             - name: postgresql
-              image: docker.io/pgvector/pgvector:pg17
+              image: docker.io/pgvector/pgvector:pg17-trixie
               imagePullPolicy: IfNotPresent
               ports:
                 - containerPort: 5432
@@ -82,13 +89,13 @@ items:
                   memory: 1Gi
               livenessProbe:
                 exec:
-                  command: ["/bin/sh", "-c", "pg_isready -U wizard"]
+                  command: ["/bin/sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
                 initialDelaySeconds: 30
                 periodSeconds: 10
                 timeoutSeconds: 5
               readinessProbe:
                 exec:
-                  command: ["/bin/sh", "-c", "pg_isready -U wizard"]
+                  command: ["/bin/sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
                 initialDelaySeconds: 5
                 periodSeconds: 10
                 timeoutSeconds: 5
