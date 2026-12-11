@@ -25,7 +25,7 @@ chat to the API's agent instead of a mock reply.
 The chat needs a model. Copy `.env.example` to `.env` and fill in the three Azure
 Foundry variables (`CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_API_KEY`,
 `ANTHROPIC_FOUNDRY_RESOURCE`, the resource's name, not a URL). The Foundry resource
-needs a deployment named `claude-sonnet-4-6`, or set `ANTHROPIC_MODEL` to the
+needs a deployment named `claude-sonnet-5-5`, or set `ANTHROPIC_MODEL` to the
 deployment's name. Compose passes these four names, and no other line of the file,
 to `wizard-api`; `docker compose up -d wizard-api` picks up a change.
 `WIZARD_AGENT_CHAT=false` in the same file brings back the UI's mock reply.

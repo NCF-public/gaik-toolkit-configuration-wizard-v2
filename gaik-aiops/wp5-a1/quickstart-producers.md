@@ -181,7 +181,7 @@ model, reasoning level and environment:
 |---|---|---|
 | `service.version` | resource attribute (the wizard's `APP_VERSION`) | ``tags.`service.version` = 'wizard-v2-0.5.2'`` |
 | `deployment.environment.name` | resource attribute | ``tags.`deployment.environment.name` = 's4'`` |
-| `gaik.agent.model` | root span attribute | ``tags.`gaik.agent.model` = 'claude-sonnet-4-5'`` |
+| `gaik.agent.model` | root span attribute | ``tags.`gaik.agent.model` = 'claude-sonnet-5-5'`` |
 | `gaik.agent.reasoning` | root span attribute (`default` when the agent was given no level) | ``tags.`gaik.agent.reasoning` = 'high'`` |
 
 The version is what the deploy script's `git describe` gives: the release tag on a release build
