@@ -5,7 +5,7 @@
 # another stack's pods, a sandbox run of another stack, anything deployed
 # beside them. With them, each pod accepts only the callers it has:
 #
-#   api      <- this stack's web app and sandbox runs, on 8100
+#   api      <- this stack's web app, sandbox runs and session removal job, on 8100
 #   database <- this stack's api, session removal and backup jobs, on 5432
 #   web      <- the OpenShift router and this stack's sign-in proxy, on 3000
 #   sign-in  <- the OpenShift router, on 4180
@@ -55,6 +55,11 @@ items:
                 matchLabels:
                   app: wizard-v2-poc-run
                   wizard-v2/instance: NAME_PLACEHOLDER
+            # The nightly session removal reads the database itself and deletes
+            # each due session through the api (cronjob-session-retention.yaml).
+            - podSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-session-retention
           ports:
             - {protocol: TCP, port: 8100}
       egress:
