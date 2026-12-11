@@ -23,6 +23,7 @@ vi.mock("@/lib/chat-driver", async () => {
 vi.mock("@/lib/wizard-api-client", () => ({
   wizardAgentChatEnabled: vi.fn(() => false),
   openAgentChatStream: vi.fn(),
+  getAgentHarnesses: vi.fn(async () => ["claude-code", "opencode"]),
 }));
 vi.mock("@/lib/own-key", () => ({ readOwnKey: vi.fn(async () => null) }));
 
@@ -33,6 +34,7 @@ import { postMessage } from "@/lib/sessions";
 import { readOwnKey } from "@/lib/own-key";
 import { resetMockSessions, setMockReplyPace, stopMockReply } from "@/lib/mock-sessions";
 import {
+  getAgentHarnesses,
   openAgentChatStream,
   wizardAgentChatEnabled,
 } from "@/lib/wizard-api-client";
@@ -322,6 +324,18 @@ describe("POST /sessions/[id]/chat — the user's own model account", () => {
       [],
       ACCOUNT,
     );
+  });
+
+  it("does not send an OpenCode account's turn to an api that does not run OpenCode", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(readOwnKey).mockResolvedValueOnce(ACCOUNT);
+    vi.mocked(getAgentHarnesses).mockResolvedValueOnce(["claude-code"]);
+
+    const res = await post("hei");
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "own_key_unavailable" });
+    expect(openAgentChatStream).not.toHaveBeenCalled();
   });
 
   it("does not look for a key when the session is not the caller's", async () => {

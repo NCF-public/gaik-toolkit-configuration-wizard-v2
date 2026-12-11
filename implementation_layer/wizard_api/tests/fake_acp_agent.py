@@ -61,6 +61,7 @@ def guard(call_id: str, tool: str, args: dict) -> dict | None:
         "args": args,
         "callID": call_id,
         "cost": float(os.environ.get("FAKE_ACP_COST", "0")),
+        "steps": int(os.environ.get("FAKE_ACP_STEPS", "1")),
     }
     request = urllib.request.Request(
         url,
@@ -171,6 +172,22 @@ def main() -> None:
                 }
             )
         elif method == "session/new":
+            # The plugin reports itself to the guard as OpenCode loads it.
+            url, token = (
+                os.environ.get("WIZARD_AGENT_GUARD_URL"),
+                os.environ.get("WIZARD_AGENT_TOKEN"),
+            )
+            if url and token and os.environ.get("FAKE_ACP_NO_HELLO") != "1":
+                hello = urllib.request.Request(
+                    url,
+                    data=b'{"hello": true}',
+                    headers={
+                        "content-type": "application/json",
+                        "authorization": f"Bearer {token}",
+                    },
+                )
+                with urllib.request.urlopen(hello, timeout=30) as res:
+                    log({"hello": json.loads(res.read())})
             # OpenCode names the session's model among its options.
             model = os.environ.get("FAKE_ACP_MODEL") or config.get("model")
             options = [
@@ -238,6 +255,9 @@ def main() -> None:
             elif scenario == "long":
                 chunk(session_id, "A reply cut", "m1")
                 end(request_id, "max_tokens")
+            elif scenario == "filtered":
+                chunk(session_id, "A reply the", "m1")
+                end(request_id, "refusal")
             elif scenario == "budget":
                 chunk(session_id, "Spent a lot.", "m1")
                 update(

@@ -1184,6 +1184,8 @@ export type Dict = {
     harness: string;
     /** On a provider tile that only OpenCode could run, when the api has none. */
     needsOpenCode: string;
+    /** On a provider tile while Claude Code is chosen: choosing it chooses OpenCode. */
+    onOpenCode: string;
     /** Under a provider other than Anthropic: the wizard was made on Claude. */
     otherModels: string;
     save: string;
@@ -2325,12 +2327,13 @@ const fi: Dict = {
     label: "API-avain",
     replaceLabel: "Uusi avain",
     getKey: "Luo avain ({provider})",
-    model: "Malli (valinnainen)",
+    model: "Malli",
     deployment: "Deployment (valinnainen)",
     resource: "Azure-resurssi",
     resourcePlaceholder: "resurssin-nimi",
-    harness: "Agentti",
+    harness: "Harness",
     needsOpenCode: "Ei käytettävissä tässä palvelussa: vaatii OpenCoden.",
+    onOpenCode: "Toimii OpenCodella. Claude Code käyttää vain Anthropicin malleja.",
     otherModels: "Wizard on rakennettu ja testattu Clauden malleilla. Muilla malleilla vastaukset ja paketit voivat olla heikompia.",
     save: "Tallenna",
     checking: "Tarkistetaan…",
@@ -3495,12 +3498,13 @@ const en: Dict = {
     label: "API key",
     replaceLabel: "New key",
     getKey: "Create a key ({provider})",
-    model: "Model (optional)",
+    model: "Model",
     deployment: "Deployment (optional)",
     resource: "Azure resource",
     resourcePlaceholder: "resource-name",
-    harness: "Agent",
+    harness: "Harness",
     needsOpenCode: "Not available on this service: needs OpenCode.",
+    onOpenCode: "Runs on OpenCode. Claude Code uses Anthropic models only.",
     otherModels: "The wizard was built and tested on Claude models. On other models its answers and packages may be weaker.",
     save: "Save",
     checking: "Checking…",

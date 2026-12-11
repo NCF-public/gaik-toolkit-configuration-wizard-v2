@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { PROVIDER_IDS, PROVIDERS, accountHeaders, accountProblem, type OwnAccount } from "@/lib/providers";
+import { PROVIDER_IDS, PROVIDERS, accountHeaders, accountProblem, modelLabel, type OwnAccount } from "@/lib/providers";
 
 // wizard_api has the same table (wizard_api/own_key.py, PROVIDERS): a key this app
 // keeps must be one the api takes, on the model the page says.
@@ -24,6 +24,24 @@ describe("the providers", () => {
     expect(PROVIDERS[id].label).toBe(py?.label);
     expect(PROVIDERS[id].keyFormat.source).toBe(`^${py?.keyFormat}$`);
     expect(PROVIDERS[id].defaultModel).toBe(py?.defaultModel);
+  });
+
+  it.each(PROVIDER_IDS.filter((id) => id !== "azure"))(
+    "%s offers its default model, each model once, under a name wizard_api takes",
+    (id) => {
+      const ids = PROVIDERS[id].models.map((m) => m.id);
+      expect(ids).toContain(PROVIDERS[id].defaultModel);
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const model of ids) {
+        expect(accountProblem({ provider: id, key: "x", harness: "opencode", model }), model).not.toBe("model");
+      }
+    },
+  );
+
+  it("names an Azure OpenAI model by its deployment, which is typed", () => {
+    expect(PROVIDERS.azure.models).toEqual([]);
+    expect(modelLabel("azure", "my-gpt")).toBe("my-gpt");
+    expect(modelLabel("anthropic", "claude-opus-5-5")).toBe("Claude Opus 5.5");
   });
 
   it("send a key that holds no quote or backslash, which OpenCode's configuration could not hold", () => {

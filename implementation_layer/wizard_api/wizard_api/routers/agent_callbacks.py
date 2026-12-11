@@ -63,15 +63,21 @@ async def guard(request: Request) -> JSONResponse:
 
     The plugin also sends OpenCode's id of the call, which an allowed call is
     recorded under (a call that ran without it was never checked), and what the
-    session has cost so far, against the prompt's limits.
+    session has cost and the model calls the prompt has made, against the
+    prompt's limits. Once loaded it sends ``{"hello": true}``: the agent gets no
+    prompt before that.
     """
     grant, data = await _caller(request)
     if grant is None:
         return _unknown()
+    if data.get("hello") is True:
+        # The plugin has loaded in the agent: its client waits for this.
+        grant.ready = True
+        return JSONResponse({"ready": True})
     if data.get("_too_large"):
         return JSONResponse({"allow": False, "reason": "The tool call is too large to run."})
     if grant.limit is not None:
-        spent = grant.limit(data.get("cost"))
+        spent = await grant.limit(data.get("cost"), data.get("steps"))
         if spent:
             return JSONResponse({"allow": False, "reason": spent})
     tool = data.get("tool")

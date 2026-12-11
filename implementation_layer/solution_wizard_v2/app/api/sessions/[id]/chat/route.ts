@@ -8,6 +8,7 @@ import { requireOwnedSession } from "@/lib/session-access";
 import { postMessage } from "@/lib/sessions";
 import { resolveChatReply, toStreamTokens } from "@/lib/chat-driver";
 import {
+  getAgentHarnesses,
   openAgentChatStream,
   wizardAgentChatEnabled,
 } from "@/lib/wizard-api-client";
@@ -89,6 +90,11 @@ export const POST = withLogging("chat.post", async (
     const json = { "Content-Type": "application/json" };
     try {
       const ownKey = await readOwnKey(owned.user.email);
+      if (ownKey?.harness === "opencode" && !(await getAgentHarnesses()).includes("opencode")) {
+        // An api without OpenCode, such as an older one, would ignore the
+        // account and answer on the deployment's own: the turn is not sent.
+        return Response.json({ error: "own_key_unavailable" }, { status: 422 });
+      }
       const upstream = await openAgentChatStream(
         id,
         userMessage,

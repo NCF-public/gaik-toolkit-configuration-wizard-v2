@@ -29,6 +29,13 @@ export type Provider = {
   placeholder: string;
   /** The model the agent runs on when the user names none (models.dev ids). */
   defaultModel: string;
+  /**
+   * The models the dialog offers, most capable first: current ones with tool use,
+   * as OpenCode's catalog (models.dev) lists them with their prices, so that the
+   * spending limit counts them. Empty for Azure OpenAI, whose deployments are
+   * named by their owner.
+   */
+  models: { id: string; label: string }[];
   /** Where the provider's console makes a key. */
   keysUrl: string;
 };
@@ -40,6 +47,12 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^sk-ant-[A-Za-z0-9_-]{20,250}$/,
     placeholder: "sk-ant-…",
     defaultModel: "claude-sonnet-5-5",
+    models: [
+      { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+    ],
     keysUrl: "https://platform.claude.com/settings/keys",
   },
   openai: {
@@ -48,6 +61,12 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^sk-[A-Za-z0-9_-]{20,250}$/,
     placeholder: "sk-…",
     defaultModel: "gpt-6.2-sol",
+    models: [
+      { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+      { id: "gpt-6-luna", label: "GPT-6 Luna" },
+    ],
     keysUrl: "https://platform.openai.com/api-keys",
   },
   google: {
@@ -56,6 +75,12 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^[A-Za-z0-9_-]{30,250}$/,
     placeholder: "AIza…",
     defaultModel: "gemini-4-hydrogen",
+    models: [
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+      { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+    ],
     keysUrl: "https://aistudio.google.com/apikey",
   },
   azure: {
@@ -64,6 +89,7 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^[A-Za-z0-9]{32,128}$/,
     placeholder: "",
     defaultModel: "gpt-6.2-sol",
+    models: [],
     keysUrl: "https://ai.azure.com/",
   },
   openrouter: {
@@ -72,6 +98,16 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^sk-or-[A-Za-z0-9_-]{20,250}$/,
     placeholder: "sk-or-…",
     defaultModel: "anthropic/claude-sonnet-5.5",
+    models: [
+      { id: "anthropic/claude-opus-5.5", label: "Claude Opus 5.5" },
+      { id: "anthropic/claude-sonnet-5.5", label: "Claude Sonnet 5.5" },
+      { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol" },
+      { id: "google/gemini-4-neon", label: "Gemini 4 Neon" },
+      { id: "x-ai/grok-4.7", label: "Grok 4.7" },
+      { id: "moonshotai/kimi-k3.1-pro", label: "Kimi K3.1 Pro" },
+      { id: "z-ai/glm-5.4", label: "GLM-5.4" },
+      { id: "deepseek/deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+    ],
     keysUrl: "https://openrouter.ai/settings/keys",
   },
   mistral: {
@@ -80,6 +116,10 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^[A-Za-z0-9]{24,128}$/,
     placeholder: "",
     defaultModel: "mistral-large-4",
+    models: [
+      { id: "mistral-large-4", label: "Mistral Large 4" },
+      { id: "mistral-small-2603", label: "Mistral Small 4" },
+    ],
     keysUrl: "https://console.mistral.ai/api-keys",
   },
   groq: {
@@ -88,6 +128,10 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^gsk_[A-Za-z0-9]{20,250}$/,
     placeholder: "gsk_…",
     defaultModel: "openai/gpt-oss-120b",
+    models: [
+      { id: "openai/gpt-oss-120b", label: "GPT OSS 120B" },
+      { id: "openai/gpt-oss-20b", label: "GPT OSS 20B" },
+    ],
     keysUrl: "https://console.groq.com/keys",
   },
   xai: {
@@ -96,6 +140,11 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^xai-[A-Za-z0-9_-]{20,250}$/,
     placeholder: "xai-…",
     defaultModel: "grok-4.7",
+    models: [
+      { id: "grok-4.7", label: "Grok 4.7" },
+      { id: "grok-4.6", label: "Grok 4.6" },
+      { id: "grok-4.3", label: "Grok 4.3" },
+    ],
     keysUrl: "https://console.x.ai/",
   },
   deepseek: {
@@ -104,6 +153,10 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     keyFormat: /^sk-[A-Za-z0-9_-]{20,250}$/,
     placeholder: "sk-…",
     defaultModel: "deepseek-v4-pro",
+    models: [
+      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+      { id: "deepseek-flash", label: "DeepSeek V4.1 Flash" },
+    ],
     keysUrl: "https://platform.deepseek.com/api_keys",
   },
 };
@@ -112,6 +165,11 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
 export const MODEL_FORMAT = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 /** An Azure OpenAI resource name: the first label of <name>.openai.azure.com. */
 export const RESOURCE_FORMAT = /^[a-z0-9][a-z0-9-]{1,62}$/;
+
+/** How the dialog and the account menu name a model: its label, or the id itself. */
+export function modelLabel(provider: ProviderId, model: string): string {
+  return PROVIDERS[provider].models.find((m) => m.id === model)?.label ?? model;
+}
 
 export function isProviderId(value: unknown): value is ProviderId {
   return typeof value === "string" && (PROVIDER_IDS as readonly string[]).includes(value);

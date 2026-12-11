@@ -367,7 +367,7 @@ def test_every_call_is_refused_once_the_prompt_has_spent_a_limit(api_client, gra
     token, _, out = grant
     seen = []
 
-    def limit(cost):
+    async def limit(cost, steps=None):
         seen.append(cost)
         return "This message has used its spending limit." if cost > 1 else None
 
@@ -407,6 +407,28 @@ def test_the_wizards_tools_run_for_the_tokens_session(api_client, grant, monkeyp
         "/agent/tools/rm", json={}, headers={"Authorization": f"Bearer {token}"}
     )
     assert other.json()["error"] is True
+
+
+def test_opencode_is_offered_only_with_the_wizards_guard_installed(tmp_path, monkeypatch) -> None:
+    cli = tmp_path / "opencode"
+    cli.write_text("")
+    monkeypatch.setenv("WIZARD_OPENCODE_CLI", str(cli))
+    monkeypatch.setenv("WIZARD_OPENCODE_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("WIZARD_OPENCODE_ENABLED", raising=False)
+    assert not opencode_agent.available()
+    plugin = tmp_path / "config" / "opencode" / "plugin" / "wizard-guard.ts"
+    plugin.parent.mkdir(parents=True)
+    plugin.write_text("")
+    assert opencode_agent.available()
+
+
+def test_the_plugins_report_marks_its_agent_ready(api_client, grant) -> None:
+    token, _, _ = grant
+    assert not opencode_agent.grant_for_token(token).ready
+    res = api_client.post(
+        "/agent/guard", json={"hello": True}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert res.json() == {"ready": True} and opencode_agent.grant_for_token(token).ready
 
 
 def test_health_lists_the_harnesses(api_client, monkeypatch) -> None:
@@ -478,7 +500,9 @@ async def _callbacks():
         await task
 
 
-def _run_guarded(tmp_path, prompt, *, budget=None, max_steps=None, cost=0.0):
+def _run_guarded(
+    tmp_path, prompt, *, budget=None, max_steps=None, cost=0.0, steps=1, extra_env=None
+):
     """One prompt to a stand-in agent whose tool calls the real guard route decides."""
     (tmp_path / "SKILL.md").write_text("# wizard")
     guard = ToolGuard(tmp_path, tmp_path / "out", user_id="ann")
@@ -491,6 +515,8 @@ def _run_guarded(tmp_path, prompt, *, budget=None, max_steps=None, cost=0.0):
                 "WIZARD_AGENT_GUARD_URL": f"{url}/agent/guard",
                 "WIZARD_AGENT_TOKEN": token,
                 "FAKE_ACP_COST": str(cost),
+                "FAKE_ACP_STEPS": str(steps),
+                **(extra_env or {}),
             }
             client, log = _client(
                 tmp_path, budget=budget, grant=grant, max_steps=max_steps, env=env
@@ -503,9 +529,13 @@ def _run_guarded(tmp_path, prompt, *, budget=None, max_steps=None, cost=0.0):
                 await client.disconnect()
             return messages, log
 
+    # The stand-in reads its cancel only once the guard has answered: the hold a
+    # refusal waits out for OpenCode is kept short here.
+    wait, opencode_agent._STOP_WAIT_SECONDS = opencode_agent._STOP_WAIT_SECONDS, 0.2
     try:
         return asyncio.run(asyncio.wait_for(go(), timeout=60))
     finally:
+        opencode_agent._STOP_WAIT_SECONDS = wait
         opencode_agent.revoke_token(token)
 
 
@@ -653,11 +683,39 @@ def test_a_tool_call_the_guard_never_allowed_ends_the_agent(tmp_path) -> None:
     guard = ToolGuard(tmp_path, tmp_path / "out", user_id="ann")
     token = opencode_agent.issue_token("s-1", guard, tmp_path)
     try:
-        client, _ = _client(tmp_path, grant=opencode_agent.grant_for_token(token))
+        grant = opencode_agent.grant_for_token(token)
+        grant.ready = True  # the plugin reported itself, and then a call went past it
+        client, _ = _client(tmp_path, grant=grant)
         with pytest.raises(opencode_agent.OpenCodeError, match="without the wizard's check"):
             _run(client, "scenario:unguarded")
     finally:
         opencode_agent.revoke_token(token)
+
+
+@needs_sdk
+def test_an_agent_whose_guard_never_reported_gets_no_prompt(tmp_path, monkeypatch) -> None:
+    """The plugin reports itself as OpenCode loads it; an agent without it would
+    run its tool calls unchecked, so it is not used."""
+    monkeypatch.setattr(opencode_agent, "_GUARD_READY_SECONDS", 0.5)
+    with pytest.raises(opencode_agent.OpenCodeError, match="guard did not start"):
+        _run_guarded(tmp_path, "hello", extra_env={"FAKE_ACP_NO_HELLO": "1"})
+
+
+@needs_sdk
+def test_a_tool_call_of_the_last_allowed_model_call_ends_the_prompt(tmp_path) -> None:
+    """Its result would go to one model call more than WIZARD_AGENT_MAX_TURNS."""
+    messages, log = _run_guarded(tmp_path, "scenario:spend", max_steps=3, steps=3)
+    assert messages[-1].subtype == "error_max_turns" and messages[-1].is_error
+    guarded = [json.loads(line).get("guarded") for line in log.read_text().splitlines()]
+    (verdict,) = [g["verdict"] for g in guarded if g]
+    assert verdict["allow"] is False and "steps" in verdict["reason"]
+
+
+@needs_sdk
+def test_a_reply_the_providers_filter_blocked_is_not_an_answer(tmp_path) -> None:
+    client, _ = _client(tmp_path)
+    (messages,) = _run(client, "scenario:filtered")
+    assert messages[-1].is_error and "content filter" in messages[-1].result
 
 
 @needs_sdk
@@ -849,15 +907,16 @@ def test_an_agent_on_another_model_is_replaced(opencode_session) -> None:
     tmp_path, _ = opencode_session
 
     async def go():
-        first = await agent_service.get_or_create_session(
-            "s-oc", str(tmp_path / "out"), "en", user_id="ann", own_key=ACCOUNT
-        )
-        other = OwnAccount("openai", OPENAI_KEY, "gpt-6.1-terra", OPENCODE)
-        second = await agent_service.get_or_create_session(
-            "s-oc", str(tmp_path / "out"), "en", user_id="ann", own_key=other
-        )
-        await agent_service.end_session("s-oc")
-        return first, second
+        async with _callbacks():
+            first = await agent_service.get_or_create_session(
+                "s-oc", str(tmp_path / "out"), "en", user_id="ann", own_key=ACCOUNT
+            )
+            other = OwnAccount("openai", OPENAI_KEY, "gpt-6.1-terra", OPENCODE)
+            second = await agent_service.get_or_create_session(
+                "s-oc", str(tmp_path / "out"), "en", user_id="ann", own_key=other
+            )
+            await agent_service.end_session("s-oc")
+            return first, second
 
     first, second = asyncio.run(go())
     assert first is not second
@@ -972,14 +1031,8 @@ class _Provider:
         self.server.shutdown()
 
 
-@needs_sdk
-@needs_opencode
-def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> None:
-    """What the stand-in agent assumes, checked against the OpenCode this image
-    runs: its plugin asks the guard with the call's id and the session's cost, a
-    refused call does not run and its reason reaches the model, and an allowed one
-    is known to the grant, so the agent is not ended for it. A new OPENCODE_VERSION
-    that loads the plugin differently fails here, not in production."""
+def _real_opencode(tmp_path, *, max_steps):
+    """One prompt to the image's OpenCode against ``_Provider``, with the real guard."""
     wizard, out = tmp_path / "wizard", tmp_path / "out"
     wizard.mkdir()
     out.mkdir()
@@ -989,12 +1042,12 @@ def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> No
     token = opencode_agent.issue_token("s-real", guard, wizard)
     grant = opencode_agent.grant_for_token(token)
     state_dir = opencode_agent.new_state_dir("s-real")
-    costs: list = []
+    asked: list = []
 
     async def go(provider):
         async with _callbacks():
             env = opencode_agent.opencode_env(
-                account, token=token, state_dir=state_dir, max_steps=10
+                account, token=token, state_dir=state_dir, max_steps=max_steps
             )
             config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
             config["provider"]["deepseek"]["options"]["baseURL"] = provider.url
@@ -1006,30 +1059,45 @@ def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> No
                 model=opencode_agent.model_ref(account),
                 secret=account.key,
                 grant=grant,
-                max_steps=10,
+                max_steps=max_steps,
             )
             limit = grant.limit
 
-            def counted(cost):
-                costs.append(cost)
-                return limit(cost)
+            async def counted(cost, steps=None):
+                asked.append((cost, steps))
+                return await limit(cost, steps)
 
             grant.limit = counted
             await client.connect()
+            ready = grant.ready
             try:
                 await client.query("Read SKILL.md, then make a file.")
-                return [m async for m in client.receive_response()]
+                return [m async for m in client.receive_response()], ready
             finally:
                 await client.disconnect()
 
     try:
         with _Provider(wizard / "SKILL.md") as provider:
-            messages = asyncio.run(asyncio.wait_for(go(provider), timeout=180))
+            messages, ready = asyncio.run(asyncio.wait_for(go(provider), timeout=180))
     finally:
         opencode_agent.revoke_token(token)
         opencode_agent.remove_state_dir(state_dir)
+    return messages, ready, grant, asked, provider, wizard
+
+
+@needs_sdk
+@needs_opencode
+def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> None:
+    """What the stand-in agent assumes, checked against the OpenCode this image
+    runs: its plugin reports itself before the first prompt, asks the guard with
+    the call's id, the session's cost and the prompt's model calls, a refused call
+    does not run and its reason reaches the model, and an allowed one is known to
+    the grant, so the agent is not ended for it. A new OPENCODE_VERSION that loads
+    the plugin differently fails here, not in production."""
+    messages, ready, grant, asked, provider, wizard = _real_opencode(tmp_path, max_steps=10)
 
     result = messages[-1]
+    assert ready
     assert result.subtype == "success", result.result
     assert not (wizard / "pwned.txt").exists()
     assert grant.allowed == {"call_read"}
@@ -1038,5 +1106,18 @@ def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> No
     tool_results = [m for m in last["messages"] if m.get("role") == "tool"]
     assert len(tool_results) == 2 and "pwned" not in json.dumps(tool_results[0])
     assert "wizard" in json.dumps(tool_results[1]).lower()
-    # The plugin counts the session's cost between calls: the read's step had cost.
-    assert len(costs) == 2 and costs[0] == 0 and costs[1] > 0
+    # The plugin counts the session's cost and the prompt's model calls.
+    assert [steps for _, steps in asked] == [1, 2]
+    assert asked[0][0] == 0 and asked[1][0] > 0
+
+
+@needs_sdk
+@needs_opencode
+def test_the_real_opencode_makes_no_model_call_past_the_limit(tmp_path) -> None:
+    """With one model call allowed, the tool call it asks for is refused and the
+    prompt ends: no second call reaches the provider."""
+    messages, _, grant, asked, provider, _ = _real_opencode(tmp_path, max_steps=1)
+
+    assert messages[-1].subtype == "error_max_turns"
+    assert grant.allowed == set() and [steps for _, steps in asked] == [1]
+    assert len([m for m in provider.seen if m.get("tools")]) == 1

@@ -436,8 +436,11 @@ with `400 own_key_invalid`, without the value. On such a message:
 
 **Own key for another provider (OpenCode).** The account menu also takes a key
 for OpenAI, Google Gemini, Azure OpenAI (with its resource name), OpenRouter,
-Mistral, Groq, xAI or DeepSeek, with a model of the user's choice or the
-provider's default (`solution_wizard_v2/lib/providers.ts`, `own_key.py`). The web
+Mistral, Groq, xAI or DeepSeek. The dialog chooses the harness first: Claude Code
+runs Anthropic's models only, so choosing another provider chooses OpenCode. A
+model is picked from the provider's list of current models with tool use and a
+price in OpenCode's catalog, the provider's default preselected; an Azure OpenAI
+deployment is typed (`solution_wizard_v2/lib/providers.ts`, `own_key.py`). The web
 app checks the key with the provider's models endpoint and sends the account in
 `X-Wizard-Agent-Provider`, `-Key`, `-Model`, `-Harness` and `-Resource`;
 `X-Wizard-Anthropic-Key` alone still means an Anthropic key on Claude Code. Such
@@ -450,7 +453,10 @@ app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode of
   asks `POST /agent/guard` before every tool call, and the wizard's own tools
   (`opencode/tools/`) call `POST /agent/tools/{name}`, each with a token that
   lives as long as its agent (`routers/agent_callbacks.py`). The configuration
-  folder with the plugin is installed when the image is built and is read-only.
+  folder with the plugin is installed when the image is built and is read-only,
+  and OpenCode is offered only where the plugin is there. The plugin reports
+  itself when OpenCode loads it, and an agent whose plugin has not reported within
+  30 seconds is ended before its first prompt.
   Web fetch and search, subagents, skills, questions, permission prompts, the
   formatter and the language servers are off.
 - The api does not trust the plugin to have run: the guard records each call it
@@ -460,10 +466,14 @@ app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode of
   not installed, as in CI's pytest job; `scripts/docker-test.sh` runs it): run it
   after changing `OPENCODE_VERSION`.
 - The limits hold outside the model too. OpenCode's own step limit only asks the
-  model to stop, so a prompt is ended past twice as many tool calls as
-  `WIZARD_AGENT_MAX_TURNS`; and OpenCode reports the cost only when a prompt ends,
-  so the plugin sends the session's cost with every guard call and the spending
-  limit stops the prompt at the next tool call.
+  model to stop, so the plugin counts the prompt's model calls and the session's
+  cost and sends both with every guard call: a tool call of the last allowed
+  model call (`WIZARD_AGENT_MAX_TURNS`), or one past the spending limit, is
+  refused, and the refusal waits until the api has cancelled the prompt, so that
+  no model call follows it. Twice as many tool calls as the turn limit end a
+  prompt as well. The cost is the catalog's price, so a model without one, such
+  as an Azure deployment named by its owner, counts as free: the turn limit and
+  the message rate limit still hold, but the spending limit does not.
 - The chosen model is listed in OpenCode's configuration, so a model OpenCode does
   not know fails at the provider instead of giving way to the provider's default,
   and the api checks the model the new session reports.
@@ -475,8 +485,11 @@ app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode of
   database of the conversation, is a folder per agent under the session root,
   removed when the agent ends and when the api starts.
 - A refused key ends the turn with `own_key_refused` naming the provider, as
-  above, and a key that needs OpenCode where the api has none gets
-  `own_key_unavailable`; caps, limits and the idle-agent rules are those of an
+  above, and so does a model the provider does not serve; a reply the provider's
+  content filter blocked, or one cut at its output limit, ends the turn as an
+  error. A key that needs OpenCode where the api has none gets
+  `own_key_unavailable`, and the web app does not send such a turn to an api whose
+  `/health` lacks OpenCode. Caps, limits and the idle-agent rules are those of an
   Anthropic own key.
 - The wizard was built and tested on Claude: other models may answer and build
   packages less well, and the dialog says so.

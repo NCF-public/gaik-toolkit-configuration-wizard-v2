@@ -39,7 +39,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -88,12 +88,18 @@ BLANKED = agent_bridge.OPENCODE_BLANKED
 _LINE_LIMIT = 64 * 1024 * 1024
 _INIT_TIMEOUT_SECONDS = 60
 _SESSION_TIMEOUT_SECONDS = 120
+#: How long a new agent's guard plugin may take to report that it is loaded; an
+#: agent without it is not used (``OpenCodeClient.connect``).
+_GUARD_READY_SECONDS = 30
+#: How long the guard holds its refusal of a call past a limit while OpenCode ends
+#: the prompt: answered at once, OpenCode would send the refusal to one more model call.
+_STOP_WAIT_SECONDS = 10
 _EXIT_GRACE_SECONDS = 5
 
 #: Tool calls one prompt may make for each model call ``agent.steps`` allows.
-#: OpenCode's own limit only asks the model to stop; at this many calls the
-#: prompt is ended. Every model call but the last makes at least one tool call,
-#: and a model may make several at once.
+#: A backstop to the plugin's count of model calls (``OpenCodeClient._limit``):
+#: at this many tool calls per allowed model call the prompt is ended. Every
+#: model call but the last makes at least one tool call, and may make several.
 _TOOL_CALLS_PER_STEP = 2
 
 
@@ -111,14 +117,16 @@ def opencode_cli() -> str | None:
 
 
 def available() -> bool:
-    """Whether this deployment can run the agent on OpenCode.
+    """Whether this deployment can run the agent on OpenCode: the binary and the
+    wizard's guard plugin are both installed.
 
-    The agent container runs the api's image, so the binary found here is the
-    one the bridge starts there. ``WIZARD_OPENCODE_ENABLED=0`` turns it off.
+    The agent container runs the api's image, so what is found here is what the
+    bridge starts there. ``WIZARD_OPENCODE_ENABLED=0`` turns it off.
     """
     if os.getenv("WIZARD_OPENCODE_ENABLED", "").strip() == "0":
         return False
-    return opencode_cli() is not None
+    plugin = Path(config_home()) / "opencode" / "plugin" / "wizard-guard.ts"
+    return opencode_cli() is not None and plugin.is_file()
 
 
 def config_home() -> str:
@@ -288,9 +296,13 @@ class AgentGrant:
     #: OpenCode's ids of the tool calls the guard allowed during the prompt being
     #: answered. A call that ran without one was never checked (``OpenCodeClient``).
     allowed: set[str] = field(default_factory=set)
-    #: Set by the agent's client: given what the session has cost so far, the
-    #: reason to refuse the next tool call because the prompt spent a limit.
-    limit: Callable[[Any], str | None] | None = None
+    #: Set by the agent's client: given what the session has cost so far and the
+    #: model calls the prompt has made, the reason to refuse the next tool call
+    #: because the prompt spent a limit.
+    limit: Callable[[Any, Any], Awaitable[str | None]] | None = None
+    #: The guard plugin has loaded in the agent and reported so: before then the
+    #: agent gets no prompt.
+    ready: bool = False
 
 
 #: sha256 of a live agent's token -> what it may reach. Registered before the
@@ -466,6 +478,7 @@ class OpenCodeClient:
         self._grant = grant
         if grant is not None:
             grant.limit = self._limit
+        self._max_steps = max_steps
         self._max_tool_calls = max_steps * _TOOL_CALLS_PER_STEP if max_steps else None
         #: Called once when the agent is ended (its token and folder go then).
         self._on_close = on_close
@@ -536,6 +549,15 @@ class OpenCodeClient:
         if chosen is not None and chosen != self.model:
             await self.disconnect()
             raise OpenCodeError(f"OpenCode chose the model {chosen}, not {self.model}")
+        if self._grant is not None:
+            # The plugin reports itself when OpenCode loads it: an agent whose
+            # tool calls would not reach the guard gets no prompt.
+            deadline = time.monotonic() + _GUARD_READY_SECONDS
+            while not self._grant.ready and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+            if not self._grant.ready:
+                await self.disconnect()
+                raise OpenCodeError("the wizard's tool guard did not start in OpenCode")
         self.session_id = session_id
 
     async def disconnect(self) -> None:
@@ -755,23 +777,37 @@ class OpenCodeClient:
 
     # -- limits the model does not keep ----------------------------------------
 
-    def _limit(self, cost: Any) -> str | None:
+    async def _limit(self, cost: Any, steps: Any = None) -> str | None:
         """Asked by the guard before every tool call: the reason to refuse it when
         the prompt being answered has spent a limit, else None.
 
-        ``cost`` is what the session has cost so far, as the guard plugin counts
-        it; OpenCode itself reports it only when the prompt has ended.
+        ``cost`` is what the session has cost so far and ``steps`` the model calls
+        the prompt has made, as the guard plugin counts them; OpenCode reports the
+        cost only when the prompt has ended, and its own step limit only asks the
+        model to stop. A tool call of the last allowed model call is refused, as
+        its result would go to one more.
         """
         if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
             self.cost_usd = max(self.cost_usd, float(cost))
         if self._budget is not None and self.cost_usd > self._budget:
             self._stop("budget")
+        if (
+            self._max_steps
+            and isinstance(steps, int)
+            and not isinstance(steps, bool)
+            and steps >= self._max_steps
+        ):
+            self._stop("max_turns")
         over = self._state.get("over") if self._prompt_id is not None else None
+        if over is None:
+            return None
+        # The refusal waits for the prompt to end, so that no model call follows it.
+        deadline = time.monotonic() + _STOP_WAIT_SECONDS
+        while self._prompt_id is not None and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
         if over == "budget":
             return "This message has used its spending limit, so the wizard stopped it."
-        if over == "max_turns":
-            return "This message has used the steps it may take, so the wizard stopped it."
-        return None
+        return "This message has used the steps it may take, so the wizard stopped it."
 
     def _stop(self, kind: str) -> None:
         """End the prompt being answered: a limit outside the model is spent."""
@@ -949,9 +985,14 @@ class OpenCodeClient:
             )
         elif reason == "max_turn_requests":
             self._emit(ResultMessage(subtype="error_max_turns", is_error=True, **common, **extra))
-        elif reason == "max_tokens":
-            # The model's reply was cut at its output limit: not an answer.
-            extra["result"] = "the model's reply reached its output limit"
+        elif reason in ("max_tokens", "refusal"):
+            # The model's reply was cut at its output limit, or the provider's
+            # content filter blocked it: not an answer.
+            extra["result"] = (
+                "the model's reply reached its output limit"
+                if reason == "max_tokens"
+                else "the provider's content filter blocked the reply"
+            )
             self._emit(
                 ResultMessage(subtype="error_during_execution", is_error=True, **common, **extra)
             )

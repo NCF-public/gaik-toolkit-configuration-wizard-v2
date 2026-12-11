@@ -121,11 +121,13 @@ test.describe("another provider's key", () => {
     await expect(dialog(page).getByRole("radio", { name: "OpenAI", exact: true })).toBeChecked();
     // Its own key form, its default model, and what other models mean for the wizard.
     await expect(dialog(page).getByTestId("own-key-input")).toHaveAttribute("placeholder", "sk-…");
-    await expect(dialog(page).getByTestId("own-key-model")).toHaveAttribute("placeholder", "gpt-6.2-sol");
+    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("gpt-6.2-sol");
     await expect(dialog(page).getByTestId("own-key-other-models")).toBeVisible();
-    await expect(dialog(page).getByTestId("own-key-harness")).toHaveCount(0);
+    // Claude Code runs Anthropic's models only, so OpenAI's run on OpenCode.
+    await expect(dialog(page).getByTestId("own-key-harness-opencode")).toBeChecked();
 
-    await dialog(page).getByTestId("own-key-model").fill("gpt-6.1-terra");
+    // A model is picked from the provider's list, not typed.
+    await dialog(page).getByTestId("own-key-model").selectOption({ label: "GPT-6.1 Terra" });
     await saveKey(page, OPENAI);
     await expect(dialog(page)).toBeHidden(AFTER_ACTION);
     await expect(page.locator('[data-testid="account-menu"]:visible')).toHaveAccessibleName(
@@ -151,6 +153,22 @@ test.describe("another provider's key", () => {
     await dialog(page).getByTestId("own-key-resource").fill("my-resource");
     await saveKey(page, "a".repeat(32));
     await expect(dialog(page)).toBeHidden(AFTER_ACTION);
+  });
+
+  test("Claude Code takes the choice back to Anthropic", async ({ page }) => {
+    await loginAsDev(page);
+    await hydrated(page);
+    await openDialog(page);
+    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("claude-sonnet-5-5");
+    await dialog(page).getByText("Google", { exact: true }).click();
+    await expect(dialog(page).getByTestId("own-key-harness-opencode")).toBeChecked();
+    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("gemini-4-hydrogen");
+
+    await dialog(page).getByText("Claude Code", { exact: true }).click();
+    await expect(dialog(page).getByTestId("own-key-provider-anthropic")).toBeChecked();
+    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("claude-sonnet-5-5");
+    // The others stay choosable, dimmed: they run on OpenCode.
+    await expect(dialog(page).locator('label[data-dimmed="true"]')).toHaveCount(8);
   });
 
   test("an Anthropic key can run on OpenCode", async ({ page }) => {
