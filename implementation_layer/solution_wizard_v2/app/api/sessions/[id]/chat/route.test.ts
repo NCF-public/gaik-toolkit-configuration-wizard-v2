@@ -259,6 +259,18 @@ describe("POST /sessions/[id]/chat", () => {
     expect(await res.json()).toEqual({ error: "usage_cap", scope: "session" });
   });
 
+  it("passes a key that needs OpenCode where the api has none on as a 422, not as a full house", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(
+      new Response(JSON.stringify({ detail: { error: "own_key_unavailable", message: "x" } }), { status: 503 }),
+    );
+    const res = await post();
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "own_key_unavailable" });
+    vi.mocked(openAgentChatStream).mockResolvedValue(new Response("busy", { status: 503 }));
+    expect(await (await post()).json()).toEqual({ error: "capacity" });
+  });
+
   it("answers 409 while the agent is still responding", async () => {
     vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
     vi.mocked(openAgentChatStream).mockResolvedValue(
@@ -287,10 +299,16 @@ describe("POST /sessions/[id]/chat — reply language", () => {
   });
 });
 
-describe("POST /sessions/[id]/chat — the user's own Anthropic key", () => {
-  it("passes on the key this browser keeps for the signed-in user", async () => {
+describe("POST /sessions/[id]/chat — the user's own model account", () => {
+  const ACCOUNT = {
+    provider: "openai" as const,
+    key: "sk-proj-own-key-for-the-test-0000000",
+    harness: "opencode" as const,
+  };
+
+  it("passes on the account this browser keeps for the signed-in user", async () => {
     vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
-    vi.mocked(readOwnKey).mockResolvedValueOnce("sk-ant-api03-own-key-for-the-test-000");
+    vi.mocked(readOwnKey).mockResolvedValueOnce(ACCOUNT);
     vi.mocked(openAgentChatStream).mockResolvedValue(upstreamSse('{"done":true}'));
 
     await post("hei");
@@ -302,7 +320,7 @@ describe("POST /sessions/[id]/chat — the user's own Anthropic key", () => {
       "hei",
       "fi",
       [],
-      "sk-ant-api03-own-key-for-the-test-000",
+      ACCOUNT,
     );
   });
 

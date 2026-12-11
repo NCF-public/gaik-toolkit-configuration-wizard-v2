@@ -1062,7 +1062,8 @@ def record_turn_usage(
     attributes = {
         "gaik.event.class": "llm_call",
         "gen_ai.operation.name": "chat",
-        "gen_ai.system": "anthropic",
+        # An agent on OpenCode names its model "<provider>/<model>".
+        "gen_ai.system": model.split("/", 1)[0] if "/" in model else "anthropic",
         "gen_ai.request.model": model,
         "gen_ai.response.model": _response_model(result),
         "gen_ai.usage.input_tokens": sum(parts) if parts else None,

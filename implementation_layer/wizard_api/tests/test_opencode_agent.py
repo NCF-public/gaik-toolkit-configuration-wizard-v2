@@ -1,0 +1,1042 @@
+"""The agent on OpenCode, for a user's own key of any provider (services/opencode_agent.py).
+
+OpenCode runs as an ACP agent; ``OpenCodeClient`` turns what it says into the
+Claude Agent SDK's messages, so the turn loop is the same for both harnesses.
+Here a stand-in agent (fake_acp_agent.py) speaks the protocol. The guard decides
+every tool call OpenCode makes, through ``POST /agent/guard`` with the agent's
+own token; the key goes into the agent's environment and nowhere else.
+"""
+
+import asyncio
+import contextlib
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from wizard_api import agent_bridge
+from wizard_api.own_key import CLAUDE_CODE, OPENCODE, OwnAccount, key_digest, own_key
+from wizard_api.services import agent_service, opencode_agent
+from wizard_api.services.agent_tool_guard import ToolGuard
+
+FAKE_AGENT = Path(__file__).with_name("fake_acp_agent.py")
+OPENAI_KEY = "sk-proj-" + "Ab3_dE5-" * 6
+ANTHROPIC_KEY = "sk-ant-api03-" + "a1B2_c3D-" * 6
+ACCOUNT = OwnAccount("openai", OPENAI_KEY, None, OPENCODE)
+
+needs_sdk = pytest.mark.skipif(
+    not agent_service._SDK_AVAILABLE, reason="claude-agent-sdk not installed"
+)
+
+
+# --- the headers a message carries ------------------------------------------------------
+
+
+def _headers(**given):
+    names = ("anthropic", "provider", "key", "model", "harness", "resource")
+    return own_key(
+        **{
+            f"x_wizard_{'anthropic_key' if n == 'anthropic' else 'agent_' + n}": given.get(n)
+            for n in names
+        }
+    )
+
+
+def test_a_message_without_a_key_runs_on_the_deployment() -> None:
+    assert _headers() is None
+
+
+def test_the_anthropic_key_header_alone_still_means_claude_code() -> None:
+    account = _headers(anthropic=ANTHROPIC_KEY)
+    assert account == OwnAccount("anthropic", ANTHROPIC_KEY)
+    assert account.harness == CLAUDE_CODE
+
+
+def test_another_provider_runs_on_opencode_with_its_default_model() -> None:
+    account = _headers(provider="openai", key=OPENAI_KEY)
+    assert account.harness == OPENCODE
+    assert account.model_id == "gpt-6.2-sol"
+    assert opencode_agent.model_ref(account) == "openai/gpt-6.2-sol"
+
+
+def test_an_anthropic_key_may_run_on_opencode() -> None:
+    account = _headers(
+        provider="anthropic", key=ANTHROPIC_KEY, harness="opencode", model="claude-haiku-5-5"
+    )
+    assert account.on_opencode and account.model == "claude-haiku-5-5"
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"provider": "acme", "key": OPENAI_KEY},
+        {"provider": "openai", "key": "not-a-key"},
+        {"provider": "openai", "key": OPENAI_KEY, "harness": "claude-code"},
+        {"provider": "openai", "key": OPENAI_KEY, "harness": "codex"},
+        {"provider": "openai", "key": OPENAI_KEY, "model": "gpt 6; rm -rf"},
+        {"provider": "openai", "key": OPENAI_KEY + '"'},
+        {"provider": "azure", "key": "a" * 32},
+        {"provider": "azure", "key": "a" * 32, "resource": "evil.example.com/x"},
+        {"anthropic": "not-a-key"},
+    ],
+    ids=[
+        "unknown provider",
+        "malformed key",
+        "claude code off anthropic",
+        "unknown harness",
+        "malformed model",
+        "quote in key",
+        "azure without resource",
+        "azure host as resource",
+        "malformed anthropic key",
+    ],
+)
+def test_a_malformed_account_is_refused(given) -> None:
+    with pytest.raises(HTTPException) as refused:
+        _headers(**given)
+    assert refused.value.status_code == 400
+
+
+def test_an_account_never_prints_its_key() -> None:
+    assert OPENAI_KEY not in repr(ACCOUNT) and OPENAI_KEY not in str(ACCOUNT)
+
+
+def test_the_digest_of_an_anthropic_key_is_what_it_was() -> None:
+    assert key_digest(OwnAccount("anthropic", ANTHROPIC_KEY)) == key_digest(ANTHROPIC_KEY)
+    assert key_digest(ACCOUNT) != key_digest(
+        OwnAccount("openai", OPENAI_KEY, "gpt-6.1-terra", OPENCODE)
+    )
+    assert key_digest(OwnAccount("anthropic", ANTHROPIC_KEY, harness=OPENCODE)) != key_digest(
+        ANTHROPIC_KEY
+    )
+
+
+# --- configuration and environment ----------------------------------------------------
+
+
+def test_the_configuration_names_the_key_only_by_reference() -> None:
+    config = opencode_agent.opencode_config(ACCOUNT, 40)
+    text = json.dumps(config)
+    assert OPENAI_KEY not in text
+    assert config["provider"]["openai"]["options"]["apiKey"] == "{env:OPENCODE_WIZARD_KEY}"
+    assert config["enabled_providers"] == ["openai"]
+    assert config["model"] == config["small_model"] == "openai/gpt-6.2-sol"
+    assert config["agent"]["build"]["steps"] == 40
+    assert config["permission"]["*"] == "allow"
+    for tool in ("webfetch", "websearch", "task", "skill", "question", "execute"):
+        assert config["permission"][tool] == "deny"
+    # The chosen model is listed, so OpenCode cannot fall back to another one.
+    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {}}
+    # Nothing starts beside the agent outside the guard.
+    assert config["formatter"] is False and config["lsp"] is False
+
+
+def test_an_azure_deployment_is_named_with_its_resource() -> None:
+    account = OwnAccount("azure", "a" * 32, "my-deployment", OPENCODE, "my-resource")
+    config = opencode_agent.opencode_config(account, 10)
+    assert config["provider"]["azure"]["options"]["resourceName"] == "my-resource"
+    assert config["provider"]["azure"]["models"] == {"my-deployment": {}}
+    assert config["model"] == "azure/my-deployment"
+
+
+def test_the_environment_carries_the_key_and_empties_other_endpoints(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example")
+    env = opencode_agent.opencode_env(ACCOUNT, token="t0k", state_dir=tmp_path, max_steps=5)
+
+    assert env[opencode_agent.KEY_ENV] == OPENAI_KEY
+    assert OPENAI_KEY not in env["OPENCODE_CONFIG_CONTENT"]
+    for name in opencode_agent.BLANKED:
+        assert env[name] == "", name
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == ""
+    assert env["HOME"] == str(tmp_path)
+    assert env["XDG_DATA_HOME"] == str(tmp_path / "data")
+    assert env["WIZARD_AGENT_TOKEN"] == "t0k"
+    assert env["WIZARD_AGENT_GUARD_URL"].endswith("/agent/guard")
+
+
+def test_opencodes_own_server_takes_a_password_of_its_agent_alone(tmp_path) -> None:
+    """`opencode acp` serves its HTTP API on a loopback port every process in the
+    pod reaches; a password of its own, which the bridge passes, closes it."""
+    first = opencode_agent.opencode_env(ACCOUNT, token="a", state_dir=tmp_path, max_steps=5)
+    second = opencode_agent.opencode_env(ACCOUNT, token="b", state_dir=tmp_path, max_steps=5)
+    assert len(first["OPENCODE_SERVER_PASSWORD"]) >= 40
+    assert first["OPENCODE_SERVER_PASSWORD"] != second["OPENCODE_SERVER_PASSWORD"]
+    passed = agent_bridge.passed_env(first, agent_bridge.OPENCODE)
+    assert passed["OPENCODE_SERVER_PASSWORD"] == first["OPENCODE_SERVER_PASSWORD"]
+
+
+def test_the_deployments_own_account_never_reaches_opencode(monkeypatch, tmp_path) -> None:
+    """Through the bridge the api's empty values pass over the agent container's
+    own provider, endpoint and credentials, as for Claude Code on an own key."""
+    for name in agent_service._OWN_KEY_BLANKED:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "api-deployment-secret")
+    env = opencode_agent.opencode_env(ACCOUNT, token="t", state_dir=tmp_path, max_steps=5)
+    passed = agent_bridge.passed_env(env, agent_bridge.OPENCODE)
+    container = {
+        "CLAUDE_CODE_USE_FOUNDRY": "1",
+        "ANTHROPIC_FOUNDRY_API_KEY": "deployment-secret",
+        "ANTHROPIC_FOUNDRY_RESOURCE": "gaik-resource",
+        "ANTHROPIC_API_KEY": "deployment-api-key",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "deployment-name",
+        "OPENAI_BASE_URL": "https://proxy.example",
+    }
+    for name, value in container.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(agent_bridge.ROOTS_ENV, str(tmp_path))
+
+    _, _, _, cli_env = agent_bridge._check_request(
+        {"cli": "opencode", "argv": ["acp"], "cwd": str(tmp_path), "env": passed}
+    )
+
+    # Removed, not emptied: OpenCode's providers read "" as a base URL or a key.
+    for name in container:
+        assert name not in cli_env, name
+    assert "" not in cli_env.values()
+    assert cli_env[opencode_agent.KEY_ENV] == OPENAI_KEY
+
+
+def test_the_bridge_passes_opencodes_settings_to_opencode_only() -> None:
+    env = {
+        "OPENCODE_CONFIG_CONTENT": "{}",
+        "OPENCODE_WIZARD_KEY": "k",
+        "XDG_CONFIG_HOME": "/opt/opencode/config",
+        "HOME": "/data/x",
+        "WIZARD_AGENT_TOKEN": "t",
+        "OPENAI_BASE_URL": "",
+        "WIZARD_DATABASE_URL": "postgresql://x",
+        "WIZARD_AGENT_BRIDGE_SOCKET": "/run/x",
+        "ANTHROPIC_MODEL": "m",
+    }
+    to_opencode = agent_bridge.passed_env(env, agent_bridge.OPENCODE)
+    assert set(to_opencode) == set(env) - {"WIZARD_DATABASE_URL", "WIZARD_AGENT_BRIDGE_SOCKET"}
+    assert agent_bridge.passed_env(env) == {"ANTHROPIC_MODEL": "m"}
+
+
+def test_the_bridge_starts_only_a_cli_it_knows(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv(agent_bridge.ROOTS_ENV, str(tmp_path))
+    monkeypatch.setenv(agent_bridge.OPENCODE_CLI_ENV, "/usr/local/bin/opencode")
+    kind, argv, _, env = agent_bridge._check_request(
+        {"cli": "opencode", "argv": ["acp"], "cwd": str(tmp_path), "env": {"HOME": str(tmp_path)}}
+    )
+    assert (kind, argv, env["HOME"]) == ("opencode", ["acp"], str(tmp_path))
+    assert agent_bridge.cli_path(kind) == "/usr/local/bin/opencode"
+    with pytest.raises(ValueError):
+        agent_bridge._check_request({"cli": "bash", "argv": [], "cwd": str(tmp_path)})
+
+
+# --- tool calls, as the guard knows them -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "expected"),
+    [
+        (
+            "bash",
+            {"command": "python scripts/x.py"},
+            [("Bash", {"command": "python scripts/x.py"})],
+        ),
+        (
+            "read",
+            {"filePath": "/w/SKILL.md", "offset": 3},
+            [("Read", {"file_path": "/w/SKILL.md"})],
+        ),
+        (
+            "write",
+            {"filePath": "/o/a.json", "content": "{}"},
+            [("Write", {"file_path": "/o/a.json"})],
+        ),
+        (
+            "edit",
+            {"filePath": "/o/a.json", "oldString": "a", "newString": "b"},
+            [("Edit", {"file_path": "/o/a.json"})],
+        ),
+        (
+            "glob",
+            {"pattern": "**/*.md", "path": "/w"},
+            [("Glob", {"path": "/w", "pattern": "**/*.md"})],
+        ),
+        ("grep", {"pattern": "gate", "include": "*.md"}, [("Grep", {})]),
+        ("todowrite", {"todos": []}, [("TodoWrite", {})]),
+        (
+            "reopen_gate",
+            {"gate": 2, "reason": "r"},
+            [("mcp__wizard__reopen_gate", {"gate": 2, "reason": "r"})],
+        ),
+        ("invalid", {}, []),
+    ],
+)
+def test_each_tool_call_reaches_the_guard_with_its_paths(tool, args, expected) -> None:
+    assert opencode_agent.guard_calls(tool, args, Path("/w")) == expected
+
+
+def test_a_patch_is_checked_for_every_file_it_writes() -> None:
+    patch = (
+        "*** Begin Patch\n*** Add File: /o/a.txt\n+x\n"
+        "*** Update File: b.txt\n@@\n-a\n+b\n*** End Patch"
+    )
+    assert opencode_agent.guard_calls("apply_patch", {"patchText": patch}, Path("/w")) == [
+        ("Write", {"file_path": "/o/a.txt"}),
+        ("Write", {"file_path": "b.txt"}),
+    ]
+
+
+MOVE_OUT = "*** Begin Patch\n*** Update File: /o/a\n*** Move to: /etc/x\n*** End Patch"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("apply_patch", {"patchText": "*** Begin Patch\n*** Delete File: /o/a.txt\n*** End Patch"}),
+        (
+            "apply_patch",
+            {"patchText": MOVE_OUT},
+        ),
+        ("apply_patch", {"patchText": "nothing here"}),
+        ("bash", {"command": "python scripts/x.py", "workdir": "/tmp"}),
+        ("grep", {"pattern": "x", "include": "../../etc/*"}),
+        ("webfetch", {"url": "https://example.com"}),
+        ("task", {"prompt": "x"}),
+        ("execute", {"code": "x"}),
+    ],
+)
+def test_a_call_the_guard_could_not_judge_is_refused(tool, args) -> None:
+    assert isinstance(opencode_agent.guard_calls(tool, args, Path("/w")), str)
+
+
+def test_bash_in_the_wizards_own_directory_is_judged_by_its_command() -> None:
+    assert opencode_agent.guard_calls("bash", {"command": "ls", "workdir": "/w"}, Path("/w")) == [
+        ("Bash", {"command": "ls"})
+    ]
+
+
+# --- the guard and tool routes ---------------------------------------------------------
+
+
+@pytest.fixture
+def grant(tmp_path):
+    wizard, out = tmp_path / "wizard", tmp_path / "out"
+    wizard.mkdir()
+    out.mkdir()
+    guard = ToolGuard(wizard, out, user_id="ann")
+    token = opencode_agent.issue_token("s-1", guard, wizard)
+    yield token, wizard, out
+    opencode_agent.revoke_token(token)
+
+
+def _guard(api_client, token, tool, args, **extra):
+    return api_client.post(
+        "/agent/guard",
+        json={"tool": tool, "args": args, **extra},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+def test_the_guard_route_decides_with_the_sessions_rules(api_client, grant, monkeypatch) -> None:
+    monkeypatch.setenv("WIZARD_API_TOKEN", "service-token")  # not needed by the agent
+    token, wizard, out = grant
+    assert _guard(api_client, token, "write", {"filePath": str(out / "a.json")}).json() == {
+        "allow": True
+    }
+    refused = _guard(api_client, token, "write", {"filePath": "/etc/passwd"}).json()
+    assert refused["allow"] is False and "session directory" in refused["reason"]
+    assert (
+        _guard(api_client, token, "bash", {"command": "curl https://example.com"}).json()["allow"]
+        is False
+    )
+    assert (
+        _guard(api_client, token, "webfetch", {"url": "https://example.com"}).json()["allow"]
+        is False
+    )
+
+
+def test_an_allowed_call_is_recorded_under_its_id_and_a_refused_one_is_not(
+    api_client, grant
+) -> None:
+    token, _, out = grant
+    allowed = _guard(api_client, token, "write", {"filePath": str(out / "a.json")}, callID="call_1")
+    refused = _guard(api_client, token, "write", {"filePath": "/etc/passwd"}, callID="call_2")
+    assert allowed.json()["allow"] is True and refused.json()["allow"] is False
+    assert opencode_agent.grant_for_token(token).allowed == {"call_1"}
+
+
+def test_every_call_is_refused_once_the_prompt_has_spent_a_limit(api_client, grant) -> None:
+    token, _, out = grant
+    seen = []
+
+    def limit(cost):
+        seen.append(cost)
+        return "This message has used its spending limit." if cost > 1 else None
+
+    opencode_agent.grant_for_token(token).limit = limit
+    path = {"filePath": str(out / "a.json")}
+    assert _guard(api_client, token, "write", path, cost=0.5).json() == {"allow": True}
+    refused = _guard(api_client, token, "write", path, cost=1.5).json()
+    assert refused == {"allow": False, "reason": "This message has used its spending limit."}
+    assert seen == [0.5, 1.5]
+
+
+@pytest.mark.parametrize("auth", [None, "Bearer nope", "Basic x"])
+def test_the_guard_route_answers_only_a_live_agents_token(api_client, grant, auth) -> None:
+    headers = {"Authorization": auth} if auth else {}
+    res = api_client.post("/agent/guard", json={"tool": "read", "args": {}}, headers=headers)
+    assert res.status_code == 401
+
+
+def test_a_revoked_token_reaches_nothing(api_client, grant) -> None:
+    token, _, out = grant
+    opencode_agent.revoke_token(token)
+    assert _guard(api_client, token, "read", {"filePath": str(out / "a")}).status_code == 401
+
+
+def test_the_wizards_tools_run_for_the_tokens_session(api_client, grant, monkeypatch) -> None:
+    token, _, _ = grant
+    monkeypatch.setattr(
+        agent_service, "_gate_reopener", lambda sid, gate, reason: f"{sid}:{gate}:{reason}"
+    )
+    res = api_client.post(
+        "/agent/tools/reopen_gate",
+        json={"gate": 2, "reason": "fields"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.json() == {"text": "s-1:2:fields", "error": False}
+    other = api_client.post(
+        "/agent/tools/rm", json={}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert other.json()["error"] is True
+
+
+def test_health_lists_the_harnesses(api_client, monkeypatch) -> None:
+    monkeypatch.setattr(opencode_agent, "available", lambda: True)
+    assert api_client.get("/health").json()["agent_harnesses"] == ["claude-code", "opencode"]
+    monkeypatch.setattr(opencode_agent, "available", lambda: False)
+    assert api_client.get("/health").json()["agent_harnesses"] == ["claude-code"]
+
+
+# --- the ACP client against a stand-in agent -------------------------------------------
+
+
+def _client(
+    tmp_path, *, budget=None, fail_first=False, on_close=None, grant=None, max_steps=None, env=None
+):
+    log = tmp_path / "acp.jsonl"
+    full = {
+        "PATH": "/usr/bin:/bin",
+        "FAKE_ACP_LOG": str(log),
+        "OPENCODE_WIZARD_KEY": OPENAI_KEY,
+        "OPENCODE_CONFIG_CONTENT": json.dumps({"model": "openai/gpt-6.2-sol"}),
+        **(env or {}),
+    }
+    if fail_first:
+        full["FAKE_ACP_FAIL_FIRST"] = "1"
+    client = opencode_agent.OpenCodeClient(
+        [sys.executable, str(FAKE_AGENT)],
+        full,
+        str(tmp_path),
+        model="openai/gpt-6.2-sol",
+        budget_usd=budget,
+        secret=OPENAI_KEY,
+        on_close=on_close,
+        grant=grant,
+        max_steps=max_steps,
+    )
+    return client, log
+
+
+@contextlib.asynccontextmanager
+async def _callbacks():
+    """The agent's callback routes, served on this loop as the api serves them, at
+    WIZARD_AGENT_CALLBACK_URL: the stand-in agent asks its guard there."""
+    import uvicorn
+    from fastapi import FastAPI
+    from wizard_api.routers import agent_callbacks
+
+    app = FastAPI()
+    app.include_router(agent_callbacks.router)
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, lifespan="off", log_level="warning")
+    )
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        if task.done():
+            task.result()
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    before = os.environ.get("WIZARD_AGENT_CALLBACK_URL")
+    os.environ["WIZARD_AGENT_CALLBACK_URL"] = f"http://127.0.0.1:{port}"
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        if before is None:
+            os.environ.pop("WIZARD_AGENT_CALLBACK_URL", None)
+        else:
+            os.environ["WIZARD_AGENT_CALLBACK_URL"] = before
+        server.should_exit = True
+        await task
+
+
+def _run_guarded(tmp_path, prompt, *, budget=None, max_steps=None, cost=0.0):
+    """One prompt to a stand-in agent whose tool calls the real guard route decides."""
+    (tmp_path / "SKILL.md").write_text("# wizard")
+    guard = ToolGuard(tmp_path, tmp_path / "out", user_id="ann")
+    token = opencode_agent.issue_token("s-1", guard, tmp_path)
+    grant = opencode_agent.grant_for_token(token)
+
+    async def go():
+        async with _callbacks() as url:
+            env = {
+                "WIZARD_AGENT_GUARD_URL": f"{url}/agent/guard",
+                "WIZARD_AGENT_TOKEN": token,
+                "FAKE_ACP_COST": str(cost),
+            }
+            client, log = _client(
+                tmp_path, budget=budget, grant=grant, max_steps=max_steps, env=env
+            )
+            await client.connect()
+            try:
+                await client.query(prompt)
+                messages = [m async for m in client.receive_response()]
+            finally:
+                await client.disconnect()
+            return messages, log
+
+    try:
+        return asyncio.run(asyncio.wait_for(go(), timeout=60))
+    finally:
+        opencode_agent.revoke_token(token)
+
+
+def _run(client, *prompts, interrupt_after=None):
+    async def go():
+        await client.connect()
+        answers = []
+        try:
+            for prompt in prompts:
+                await client.query(prompt)
+                got = []
+                async for message in client.receive_response():
+                    got.append(message)
+                    if interrupt_after and len(got) == interrupt_after:
+                        await client.interrupt()
+                answers.append(got)
+        finally:
+            await client.disconnect()
+        return answers
+
+    return asyncio.run(go())
+
+
+def _texts(messages):
+    from claude_agent_sdk import AssistantMessage, TextBlock
+
+    return [
+        block.text
+        for m in messages
+        if isinstance(m, AssistantMessage)
+        for block in m.content
+        if isinstance(block, TextBlock)
+    ]
+
+
+@needs_sdk
+def test_text_streams_as_deltas_and_ends_with_a_result(tmp_path) -> None:
+    from claude_agent_sdk import ResultMessage
+
+    client, _ = _client(tmp_path)
+    (messages,) = _run(client, "hello")
+
+    events = [m.event for m in messages if isinstance(m, agent_service.StreamEvent)]
+    assert events[0] == {"type": "message_start"}
+    assert (
+        "".join(
+            agent_service._extract_stream_text(m)
+            for m in messages
+            if isinstance(m, agent_service.StreamEvent)
+        )
+        == "Hello world."
+    )
+    assert _texts(messages) == ["Hello world."]
+    result = messages[-1]
+    assert isinstance(result, ResultMessage) and not result.is_error
+    assert result.total_cost_usd == 0.25
+    assert result.usage == {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 2}
+    assert result.session_id is None  # nothing a Claude Code agent could resume
+
+
+@needs_sdk
+def test_a_tool_call_closes_the_text_before_it(tmp_path) -> None:
+    from claude_agent_sdk import ToolUseBlock
+
+    client, _ = _client(tmp_path)
+    (messages,) = _run(client, "scenario:tool")
+
+    assert _texts(messages) == ["Let me read.", "Here it is."]
+    tools = [b for m in messages for b in getattr(m, "content", []) if isinstance(b, ToolUseBlock)]
+    assert [(t.name, t.input) for t in tools] == [
+        ("Read", {"file_path": str(tmp_path / "SKILL.md")})
+    ]
+    assert agent_service.activity_frame(tools[0]) == {
+        "activity": {"kind": "read", "file": "SKILL.md"}
+    }
+
+
+@needs_sdk
+def test_a_permission_request_is_refused_and_a_file_note_answered(tmp_path) -> None:
+    client, log = _client(tmp_path)
+    _run(client, "scenario:permission", "scenario:fs_write")
+
+    answers = {
+        r["received"]["id"]: r["received"]
+        for r in map(json.loads, log.read_text().splitlines())
+        if "received" in r and r["received"].get("id") in (900, 901)
+    }
+    assert answers[900]["result"] == {"outcome": {"outcome": "selected", "optionId": "reject"}}
+    assert answers[901]["result"] is None
+
+
+@needs_sdk
+def test_a_stopped_prompt_ends_as_aborted(tmp_path) -> None:
+    client, _ = _client(tmp_path)
+    (messages,) = _run(client, "scenario:cancel", interrupt_after=3)
+    assert messages[-1].terminal_reason == "aborted_tools"
+    assert not messages[-1].is_error
+
+
+@needs_sdk
+@pytest.mark.parametrize(
+    ("scenario", "budget", "subtype"),
+    [
+        ("max_turns", None, "error_max_turns"),
+        ("budget", 1.0, "error_max_budget_usd"),
+        ("budget", None, "success"),
+    ],
+)
+def test_the_limits_end_as_the_sdk_says_them(tmp_path, scenario, budget, subtype) -> None:
+    client, _ = _client(tmp_path, budget=budget)
+    (messages,) = _run(client, f"scenario:{scenario}")
+    assert messages[-1].subtype == subtype
+
+
+@needs_sdk
+def test_a_reply_cut_at_the_models_output_limit_is_not_an_answer(tmp_path) -> None:
+    client, _ = _client(tmp_path)
+    (messages,) = _run(client, "scenario:long")
+    assert messages[-1].is_error and messages[-1].subtype == "error_during_execution"
+    assert "output limit" in messages[-1].result
+
+
+@needs_sdk
+def test_a_model_other_than_the_chosen_one_is_refused(tmp_path) -> None:
+    """OpenCode gives way to the provider's default for a model it does not know;
+    the agent must run the model the user chose, or not at all."""
+    client, _ = _client(tmp_path, env={"FAKE_ACP_MODEL": "openai/gpt-4o-mini"})
+    with pytest.raises(opencode_agent.OpenCodeError, match="gpt-4o-mini"):
+        _run(client, "hello")
+
+
+@needs_sdk
+def test_an_answer_with_tool_calls_reports_no_partial_token_counts(tmp_path) -> None:
+    """OpenCode's answer counts its last model call only: wrong for a prompt that
+    made several, so those report the cost alone."""
+    client, _ = _client(tmp_path)
+    plain, with_tools = _run(client, "hello", "scenario:tool")
+    assert plain[-1].usage["input_tokens"] == 10
+    assert with_tools[-1].usage == {} and with_tools[-1].num_turns == 2
+
+
+@needs_sdk
+def test_a_tool_call_the_guard_never_allowed_ends_the_agent(tmp_path) -> None:
+    """A call that ran without the guard means its plugin did not run: fail closed."""
+    guard = ToolGuard(tmp_path, tmp_path / "out", user_id="ann")
+    token = opencode_agent.issue_token("s-1", guard, tmp_path)
+    try:
+        client, _ = _client(tmp_path, grant=opencode_agent.grant_for_token(token))
+        with pytest.raises(opencode_agent.OpenCodeError, match="without the wizard's check"):
+            _run(client, "scenario:unguarded")
+    finally:
+        opencode_agent.revoke_token(token)
+
+
+@needs_sdk
+def test_a_guarded_call_runs_and_is_known_to_the_grant(tmp_path) -> None:
+    messages, log = _run_guarded(tmp_path, "scenario:tool")
+    assert messages[-1].subtype == "success"
+    guarded = [json.loads(line).get("guarded") for line in log.read_text().splitlines()]
+    assert [g["verdict"] for g in guarded if g] == [{"allow": True}]
+
+
+@needs_sdk
+def test_tool_calls_past_the_limit_end_the_prompt(tmp_path) -> None:
+    """OpenCode's step limit only asks the model to stop; past twice as many tool
+    calls the prompt is ended here."""
+    messages, log = _run_guarded(tmp_path, "scenario:many_tools", max_steps=2)
+    assert messages[-1].subtype == "error_max_turns" and messages[-1].is_error
+    received = [json.loads(line).get("received", {}) for line in log.read_text().splitlines()]
+    assert any(r.get("method") == "session/cancel" for r in received)
+
+
+@needs_sdk
+def test_the_spending_limit_holds_between_tool_calls(tmp_path) -> None:
+    """OpenCode reports the cost only when a prompt ends; the guard plugin's count
+    stops the prompt at the next tool call."""
+    messages, log = _run_guarded(tmp_path, "scenario:spend", budget=1.0, cost=5.0)
+    assert messages[-1].subtype == "error_max_budget_usd"
+    guarded = [json.loads(line).get("guarded") for line in log.read_text().splitlines()]
+    (verdict,) = [g["verdict"] for g in guarded if g]
+    assert verdict["allow"] is False and "spending limit" in verdict["reason"]
+
+
+@needs_sdk
+def test_a_provider_error_names_its_status_and_never_the_key(tmp_path) -> None:
+    client, _ = _client(tmp_path)
+    (messages,) = _run(client, "scenario:error")
+    result = messages[-1]
+    assert result.is_error and result.api_error_status == 401
+    assert OPENAI_KEY not in result.result and "Incorrect API key" in result.result
+
+
+@needs_sdk
+def test_a_dead_agent_fails_the_reader_and_is_cleaned_up_once(tmp_path) -> None:
+    closed = []
+
+    async def on_close():
+        closed.append(True)
+
+    client, _ = _client(tmp_path, on_close=on_close)
+    with pytest.raises(opencode_agent.OpenCodeError):
+        _run(client, "scenario:die")
+    assert closed == [True]
+
+
+# --- the agent of a session --------------------------------------------------------------
+
+
+@pytest.fixture
+def opencode_session(tmp_path, monkeypatch):
+    wizard = tmp_path / "wizard"
+    wizard.mkdir()
+    (wizard / "SKILL.md").write_text("# wizard")
+    log = tmp_path / "acp.jsonl"
+    monkeypatch.setenv("WIZARD_DIR", str(wizard))
+    monkeypatch.setenv("WIZARD_SESSION_OUTPUT_ROOT", str(tmp_path / "sessions"))
+    monkeypatch.setenv("FAKE_ACP_LOG", str(log))
+    monkeypatch.delenv(agent_bridge.SOCKET_ENV, raising=False)
+    monkeypatch.setattr(opencode_agent, "available", lambda: True)
+    monkeypatch.setattr(opencode_agent, "agent_argv", lambda _: [sys.executable, str(FAKE_AGENT)])
+    monkeypatch.setattr(agent_service, "AGENT_SESSIONS", {})
+    monkeypatch.setattr(agent_service, "_STARTING", {})
+    monkeypatch.setattr(agent_service, "_START_LOCKS", {})
+    monkeypatch.setattr(agent_service, "TURNS", {})
+    return tmp_path, log
+
+
+def _session_turns(out_dir, *messages, account=ACCOUNT):
+    async def go():
+        async with _callbacks():
+            agent = await agent_service.get_or_create_session(
+                "s-oc", str(out_dir), "en", user_id="ann", own_key=account
+            )
+            token = agent["client"]._env["WIZARD_AGENT_TOKEN"]
+            state_dir = Path(agent["client"]._env["HOME"])
+            turns = []
+            for text in messages:
+                parts: list[str] = []
+                frames = [f async for f in agent_service.stream_turn_for(agent, text, parts)]
+                turns.append(([json.loads(f.removeprefix("data: ")) for f in frames], parts))
+            live = "s-oc" in agent_service.AGENT_SESSIONS
+            await agent_service.end_session("s-oc")
+            return agent, token, state_dir, turns, live
+
+    return asyncio.run(go())
+
+
+@needs_sdk
+def test_a_session_on_opencode_answers_and_leaves_nothing_behind(
+    opencode_session, monkeypatch
+) -> None:
+    tmp_path, log = opencode_session
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example")
+    agent, token, state_dir, turns, live = _session_turns(tmp_path / "out", "scenario:tool")
+
+    frames, parts = turns[0]
+    assert frames[0] == {"delta": "Let me read."}
+    assert {"activity": {"kind": "read", "file": "SKILL.md"}} in frames
+    assert {"narration_end": True} in frames
+    assert frames[-1] == {"done": True}
+    assert parts == ["Here it is."]
+    assert agent["harness"] == "opencode" and agent["key_digest"] == key_digest(ACCOUNT)
+    assert live
+
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    startup = records[0]["startup"]
+    assert startup["model"] == "openai/gpt-6.2-sol" and startup["key_set"] and startup["token_set"]
+    assert startup["password_set"]
+    # The read went through the guard, which allowed it.
+    assert [r["guarded"]["verdict"] for r in records if "guarded" in r] == [{"allow": True}]
+    # Started without the bridge, OpenCode gets the api's redirect removed, not emptied.
+    assert startup["emptied"] == [] and not startup["base_url_set"]
+    bootstrap = next(
+        r["received"]["params"]["prompt"][0]["text"]
+        for r in records
+        if r.get("received", {}).get("method") == "session/prompt"
+    )
+    assert not bootstrap.startswith("/") and "./SKILL.md" in bootstrap
+    # Ended: its token reaches nothing, and its folder (OpenCode's database) is gone.
+    assert opencode_agent.grant_for_token(token) is None
+    assert not state_dir.exists()
+
+
+@needs_sdk
+def test_a_refused_key_is_named_for_its_provider(opencode_session) -> None:
+    tmp_path, _ = opencode_session
+    _, _, _, turns, live = _session_turns(tmp_path / "out", "scenario:error")
+    frames, _ = turns[0]
+    assert frames[-1]["code"] == "own_key_refused"
+    assert frames[-1]["message"].startswith("OpenAI did not accept")
+    assert not live
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Internal error: The supported API model names are deepseek-flash, deepseek-v4-pro, "
+        "but you passed deepseek-nonexistent-9.",
+        "The model `gpt-9` does not exist or you do not have access to it.",
+        '{"object":"error","message":"Invalid model: mistral-huge","type":"invalid_model"}',
+        "nope/nothing is not a valid model ID",
+        "models/gemini-0 is not found for API version v1beta",
+    ],
+)
+def test_a_model_the_provider_lacks_is_told_as_a_refused_account(said) -> None:
+    """OpenCode runs the very model the user named: a wrong name is the user's to
+    fix in the account menu, not a failure to try again."""
+    session = {"key_digest": "d", "provider_label": "DeepSeek"}
+    frame = agent_service._turn_error_frame(session, said)
+    assert frame["code"] == "own_key_refused" and session["broken"]
+
+
+def test_other_failures_on_an_own_account_stay_plain_errors() -> None:
+    session = {"key_digest": "d", "provider_label": "DeepSeek"}
+    frame = agent_service._turn_error_frame(session, "Invalid model output: the reply was empty")
+    assert frame.get("code") != "own_key_refused"
+
+
+@needs_sdk
+def test_a_failed_setup_ends_the_first_turn_with_its_reason(opencode_session, monkeypatch) -> None:
+    tmp_path, _ = opencode_session
+    monkeypatch.setenv("FAKE_ACP_FAIL_FIRST", "1")
+    _, _, _, turns, live = _session_turns(tmp_path / "out", "hello")
+    frames, parts = turns[0]
+    assert frames == [agent_service.own_key_refused_frame("OpenAI")]
+    assert not live and not parts
+
+
+@needs_sdk
+def test_a_key_this_deployment_cannot_run_is_named_for_its_provider(
+    opencode_session, monkeypatch
+) -> None:
+    tmp_path, _ = opencode_session
+    monkeypatch.setattr(opencode_agent, "available", lambda: False)
+    with pytest.raises(agent_service.OwnKeyHarnessError, match="your OpenAI key"):
+        _session_turns(tmp_path / "out", "hello")
+
+
+@needs_sdk
+def test_an_agent_on_another_model_is_replaced(opencode_session) -> None:
+    tmp_path, _ = opencode_session
+
+    async def go():
+        first = await agent_service.get_or_create_session(
+            "s-oc", str(tmp_path / "out"), "en", user_id="ann", own_key=ACCOUNT
+        )
+        other = OwnAccount("openai", OPENAI_KEY, "gpt-6.1-terra", OPENCODE)
+        second = await agent_service.get_or_create_session(
+            "s-oc", str(tmp_path / "out"), "en", user_id="ann", own_key=other
+        )
+        await agent_service.end_session("s-oc")
+        return first, second
+
+    first, second = asyncio.run(go())
+    assert first is not second
+    assert second["model"] == "openai/gpt-6.1-terra"
+
+
+# --- the real OpenCode, where this image has it ----------------------------------------
+
+needs_opencode = pytest.mark.skipif(
+    opencode_agent.opencode_cli() is None
+    or not (Path(opencode_agent.config_home()) / "opencode" / "plugin").is_dir(),
+    reason="OpenCode and the wizard's plugin are installed in the api's image only",
+)
+
+
+class _Provider:
+    """A stand-in for DeepSeek's chat completions, which OpenCode reaches at the
+    provider's ``baseURL``: the agent asks to read SKILL.md, then to run a command
+    the guard refuses, then answers."""
+
+    def __init__(self, skill: Path) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        seen: list[dict] = []
+        self.seen = seen
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                seen.append(body)
+                done = [m for m in body.get("messages", []) if m.get("role") == "tool"]
+                if body.get("tools") and len(done) < 2:
+                    call = (
+                        ("call_read", "read", {"filePath": str(skill)})
+                        if not done
+                        else (
+                            "call_bash",
+                            "bash",
+                            {"command": "touch pwned.txt", "description": "x"},
+                        )
+                    )
+                    delta = {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": call[0],
+                                "type": "function",
+                                "function": {"name": call[1], "arguments": json.dumps(call[2])},
+                            }
+                        ],
+                    }
+                    finish = "tool_calls"
+                else:
+                    delta, finish = {"role": "assistant", "content": "Done."}, "stop"
+                usage = {"prompt_tokens": 20000, "completion_tokens": 50, "total_tokens": 20050}
+                base = {"id": "c1", "created": 0, "model": body.get("model")}
+                if not body.get("stream"):
+                    message = {k: v for k, v in delta.items() if k != "role"}
+                    answer = {
+                        **base,
+                        "object": "chat.completion",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", **message},
+                                "finish_reason": finish,
+                            }
+                        ],
+                        "usage": usage,
+                    }
+                    data = json.dumps(answer).encode()
+                    self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                    self.send_header("content-length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                chunks = [
+                    {
+                        **base,
+                        "object": "chat.completion.chunk",
+                        "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+                    },
+                    {
+                        **base,
+                        "object": "chat.completion.chunk",
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                        "usage": usage,
+                    },
+                ]
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.end_headers()
+                for chunk in chunks:
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def __enter__(self) -> "_Provider":
+        import threading
+
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.server.shutdown()
+
+
+@needs_sdk
+@needs_opencode
+def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> None:
+    """What the stand-in agent assumes, checked against the OpenCode this image
+    runs: its plugin asks the guard with the call's id and the session's cost, a
+    refused call does not run and its reason reaches the model, and an allowed one
+    is known to the grant, so the agent is not ended for it. A new OPENCODE_VERSION
+    that loads the plugin differently fails here, not in production."""
+    wizard, out = tmp_path / "wizard", tmp_path / "out"
+    wizard.mkdir()
+    out.mkdir()
+    (wizard / "SKILL.md").write_text("# wizard")
+    account = OwnAccount("deepseek", "sk-" + "a1" * 16, "deepseek-v4-pro", OPENCODE)
+    guard = ToolGuard(wizard, out, user_id="ann")
+    token = opencode_agent.issue_token("s-real", guard, wizard)
+    grant = opencode_agent.grant_for_token(token)
+    state_dir = opencode_agent.new_state_dir("s-real")
+    costs: list = []
+
+    async def go(provider):
+        async with _callbacks():
+            env = opencode_agent.opencode_env(
+                account, token=token, state_dir=state_dir, max_steps=10
+            )
+            config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+            config["provider"]["deepseek"]["options"]["baseURL"] = provider.url
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+            client = opencode_agent.OpenCodeClient(
+                opencode_agent.agent_argv(wizard),
+                agent_bridge.without_emptied(env),
+                str(wizard),
+                model=opencode_agent.model_ref(account),
+                secret=account.key,
+                grant=grant,
+                max_steps=10,
+            )
+            limit = grant.limit
+
+            def counted(cost):
+                costs.append(cost)
+                return limit(cost)
+
+            grant.limit = counted
+            await client.connect()
+            try:
+                await client.query("Read SKILL.md, then make a file.")
+                return [m async for m in client.receive_response()]
+            finally:
+                await client.disconnect()
+
+    try:
+        with _Provider(wizard / "SKILL.md") as provider:
+            messages = asyncio.run(asyncio.wait_for(go(provider), timeout=180))
+    finally:
+        opencode_agent.revoke_token(token)
+        opencode_agent.remove_state_dir(state_dir)
+
+    result = messages[-1]
+    assert result.subtype == "success", result.result
+    assert not (wizard / "pwned.txt").exists()
+    assert grant.allowed == {"call_read"}
+    # The model was told why: the refusal is the tool's error.
+    last = [m for m in provider.seen if m.get("tools")][-1]
+    tool_results = [m for m in last["messages"] if m.get("role") == "tool"]
+    assert len(tool_results) == 2 and "pwned" not in json.dumps(tool_results[0])
+    assert "wizard" in json.dumps(tool_results[1]).lower()
+    # The plugin counts the session's cost between calls: the read's step had cost.
+    assert len(costs) == 2 and costs[0] == 0 and costs[1] > 0

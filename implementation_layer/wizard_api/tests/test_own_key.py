@@ -23,7 +23,7 @@ from wizard_api import agent_bridge
 from wizard_api.db import get_db
 from wizard_api.main import app
 from wizard_api.models import WizardSession
-from wizard_api.own_key import OWN_KEY_HEADER, key_digest
+from wizard_api.own_key import OPENCODE, OWN_KEY_HEADER, OwnAccount, as_account, key_digest
 from wizard_api.services import agent_service, usage_caps
 from wizard_api.services.agent_service import sse
 from wizard_api.services.agent_tool_guard import ToolGuard
@@ -114,7 +114,7 @@ def test_the_bridge_overrides_the_settings_only_the_agent_container_has(
     monkeypatch.setenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
     monkeypatch.setenv(agent_bridge.ROOTS_ENV, str(tmp_path))
 
-    _, _, cli_env = agent_bridge._check_request(
+    _, _, _, cli_env = agent_bridge._check_request(
         {"argv": ["claude"], "cwd": str(tmp_path), "env": passed}
     )
 
@@ -244,8 +244,24 @@ def test_an_idle_agent_on_another_key_is_replaced(agents, before, after) -> None
     agent = _get("s1", after)
 
     assert old["client"].disconnected
-    assert started == [after]
+    # The header's key reaches the agent as an Anthropic account on Claude Code.
+    assert started == [as_account(after)]
     assert agent["key_digest"] == key_digest(after)
+
+
+@pytest.mark.parametrize("to_opencode", [True, False], ids=["to OpenCode", "to Claude Code"])
+def test_the_same_key_on_another_harness_gets_a_new_agent(agents, to_opencode) -> None:
+    sessions, started = agents
+    on_claude_code, on_opencode = as_account(KEY), OwnAccount("anthropic", KEY, harness=OPENCODE)
+    before, after = (on_claude_code, on_opencode) if to_opencode else (on_opencode, on_claude_code)
+    old = _live(before)
+    sessions["s1"] = old
+
+    agent = _get("s1", after)
+
+    assert old["client"].disconnected
+    assert started == [after]
+    assert agent["key_digest"] == key_digest(after) != key_digest(before)
 
 
 def test_an_agent_on_the_same_key_is_kept(agents) -> None:
@@ -509,7 +525,7 @@ def test_on_an_own_key_a_reached_cap_neither_refuses_nor_counts_the_turn(
     assert res.status_code == 200
     _wait_for(lambda: not agent_service.is_busy(sid))
 
-    assert given[-1]["own_key"] == KEY
+    assert given[-1]["own_key"] == as_account(KEY)
     assert given[-1]["budget_usd"] is None
     detail = turn_client.get(f"/sessions/{sid}").json()
     assert detail["metadata"][usage_caps.SESSION_COST_KEY] == pytest.approx(5.0)
@@ -560,6 +576,65 @@ def test_a_refused_turn_does_not_replace_the_remembered_conversation(
     assert metadata.get("agent_sdk_session_id") != "refused-setup"
 
 
+OPENAI_HEADERS = {
+    "X-Wizard-Agent-Provider": "openai",
+    "X-Wizard-Agent-Key": "sk-proj-" + "Ab3_dE5-" * 6,
+}
+
+
+@requires_postgres
+def test_a_turn_on_opencode_forgets_the_stored_claude_code_conversation(
+    turn_client, monkeypatch
+) -> None:
+    """Claude Code resumed later would not know what was said on OpenCode: the next
+    agent on Claude Code starts from the stored transcript instead."""
+    agents = [
+        {"lock": asyncio.Lock(), "sdk_session_id": "cc-1"},
+        {"lock": asyncio.Lock(), "sdk_session_id": None, "harness": "opencode"},
+    ]
+
+    async def fake_agent(session_id, output_dir, locale=None, **kwargs):
+        return agents.pop(0)
+
+    async def stream(_agent, message, parts):
+        parts.append("Valmis.")
+        yield sse({"delta": "Valmis."})
+        yield sse({"done": True})
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", fake_agent)
+    monkeypatch.setattr(agent_service, "stream_turn_for", stream)
+    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
+
+    for headers in ({OWN_KEY_HEADER: KEY}, OPENAI_HEADERS):
+        res = turn_client.post(f"/sessions/{sid}/chat", json={"message": "Hei"}, headers=headers)
+        assert res.status_code == 200
+        _wait_for(lambda: not agent_service.is_busy(sid))
+        if headers is not OPENAI_HEADERS:
+            stored = turn_client.get(f"/sessions/{sid}").json()["metadata"]
+            assert stored["agent_sdk_session_id"] == "cc-1"
+
+    metadata = turn_client.get(f"/sessions/{sid}").json()["metadata"]
+    assert metadata.get("agent_sdk_session_id") is None
+    # Still known as the session's own, so removing the session removes it.
+    assert "cc-1" in metadata["agent_sdk_session_ids"]
+
+
+@requires_postgres
+def test_a_key_that_needs_opencode_where_there_is_none_says_so(turn_client, monkeypatch) -> None:
+    async def no_opencode(session_id, output_dir, locale=None, **kwargs):
+        raise agent_service.OwnKeyHarnessError("OpenAI")
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", no_opencode)
+    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
+
+    res = turn_client.post(f"/sessions/{sid}/chat", json={"message": "Hei"}, headers=OPENAI_HEADERS)
+
+    assert res.status_code == 503
+    detail = res.json()["detail"]
+    assert detail["error"] == "own_key_unavailable"
+    assert "OpenAI key" in detail["message"] and "account menu" in detail["message"]
+
+
 @requires_postgres
 def test_a_stale_resume_is_retried_on_the_messages_own_key(turn_client, monkeypatch) -> None:
     given: list[dict] = []
@@ -589,4 +664,4 @@ def test_a_stale_resume_is_retried_on_the_messages_own_key(turn_client, monkeypa
     _wait_for(lambda: not agent_service.is_busy(sid))
 
     assert len(streams) == 2
-    assert [call["own_key"] for call in given] == [KEY, KEY]
+    assert [call["own_key"] for call in given] == [as_account(KEY)] * 2

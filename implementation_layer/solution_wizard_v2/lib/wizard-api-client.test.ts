@@ -21,6 +21,7 @@ import {
   apiPostVersion,
   apiSyncSessionBpmn,
   getWizardApiUrl,
+  getAgentHarnesses,
   openAgentChatStream,
   wizardAgentChatEnabled,
   wizardApiEnabled,
@@ -232,21 +233,41 @@ describe("openAgentChatStream", () => {
     expect(JSON.parse(init.body as string)).toEqual({ message: "hello", locale: "en" });
   });
 
-  it("sends the user's own Anthropic key in its header, and only when there is one", async () => {
+  it("sends the user's own account in its headers, and only when there is one", async () => {
     vi.stubEnv("WIZARD_API_URL", "http://api.test");
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
+    const key = "sk-ant-api03-own-key-for-the-test-000";
 
-    await openAgentChatStream("s1", "hello", "en", [], "sk-ant-api03-own-key-for-the-test-000");
+    await openAgentChatStream("s1", "hello", "en", [], { provider: "anthropic", key, harness: "claude-code" });
     await openAgentChatStream("s1", "hello", "en", [], null);
+    await openAgentChatStream("s1", "hello", "en", [], { provider: "openai", key: "sk-proj-own-key-for-the-test-0000", harness: "opencode" });
 
     const headersOf = (call: number) =>
       (fetchMock.mock.calls[call][1] as RequestInit & { headers: Record<string, string> }).headers;
-    expect(headersOf(0)["X-Wizard-Anthropic-Key"]).toBe("sk-ant-api03-own-key-for-the-test-000");
-    expect(headersOf(1)).not.toHaveProperty("X-Wizard-Anthropic-Key");
+    expect(headersOf(0)["X-Wizard-Agent-Provider"]).toBe("anthropic");
+    expect(headersOf(0)["X-Wizard-Agent-Key"]).toBe(key);
+    expect(headersOf(0)["X-Wizard-Agent-Harness"]).toBe("claude-code");
+    expect(Object.keys(headersOf(1)).some((name) => name.startsWith("X-Wizard-Agent-"))).toBe(false);
+    // An api from before the other providers reads only the Anthropic header: an
+    // Anthropic key on Claude Code carries it too, and no other account does.
+    expect(headersOf(0)["X-Wizard-Anthropic-Key"]).toBe(key);
+    expect(headersOf(2)["X-Wizard-Agent-Provider"]).toBe("openai");
+    expect(headersOf(2)["X-Wizard-Anthropic-Key"]).toBeUndefined();
     // The key travels in the header alone, never in the body, and follows no redirect.
     expect(fetchMock.mock.calls[0][1]?.body).not.toContain("sk-ant-");
     expect(fetchMock.mock.calls[0][1]?.redirect).toBe("error");
+  });
+
+  it("reads which harnesses the api runs, and offers OpenCode only when it is listed", async () => {
+    vi.stubEnv("WIZARD_API_URL", "http://api.test");
+    const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(answer({ agent_harnesses: ["claude-code", "opencode"] })));
+    expect(await getAgentHarnesses()).toEqual(["claude-code", "opencode"]);
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(answer({ status: "ok" })));
+    expect(await getAgentHarnesses()).toEqual(["claude-code"]);
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockRejectedValue(new TypeError("fetch failed")));
+    expect(await getAgentHarnesses()).toEqual(["claude-code"]);
   });
 
   it("omits locale from the body when not given", async () => {

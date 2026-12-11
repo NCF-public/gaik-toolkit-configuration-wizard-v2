@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { AnthropicMark, Icon } from "@/components/icons";
+import { Icon, ProviderMark } from "@/components/icons";
 import { ACCOUNT_MENU_ITEM } from "@/components/menu-item";
 import { MENU_ITEMS, nextMenuIndex } from "@/lib/menu-keys";
+import { PROVIDERS, type OwnKeySummary } from "@/lib/providers";
 
 export type AccountMenuLabels = {
   /** The user area's name, and the start of the button's: "Käyttäjä: a@b.fi". */
@@ -12,7 +13,8 @@ export type AccountMenuLabels = {
   privacy: string;
   help: string;
   demos: string;
-  /** The own Anthropic API key's menu item, and what the row says while one is in use. */
+  /** The own API key's menu item, and what the row says while one is in use
+   *  ("{provider}": the provider's name). */
   ownKey: string;
   ownKeyInUse: string;
 };
@@ -39,7 +41,7 @@ export function AccountMenu({
   variant,
   labels,
   demoUrl,
-  ownKeyTail,
+  ownKey,
   onOwnKey,
   localeSwitcher,
   signOut,
@@ -50,8 +52,8 @@ export function AccountMenu({
   labels: AccountMenuLabels;
   /** The GAIK demos; null leaves the link out. */
   demoUrl: string | null;
-  /** The last characters of the user's own Anthropic key in use; null when none is. */
-  ownKeyTail: string | null;
+  /** The user's own model account in use, without its key; null when none is. */
+  ownKey: OwnKeySummary | null;
   /** Opens the own key's dialog, which the sidebar renders outside the menu. */
   onOwnKey: () => void;
   localeSwitcher: ReactNode;
@@ -114,7 +116,8 @@ export function AccountMenu({
   };
 
   const initial = email.trim().charAt(0).toUpperCase() || "?";
-  const name = `${labels.account}: ${email}${ownKeyTail ? ` (${labels.ownKeyInUse})` : ""}`;
+  const inUse = ownKey ? labels.ownKeyInUse.replace("{provider}", PROVIDERS[ownKey.provider].label) : null;
+  const name = `${labels.account}: ${email}${inUse ? ` (${inUse})` : ""}`;
   const openOwnKey = () => {
     menu.current?.hidePopover();
     onOwnKey();
@@ -142,10 +145,10 @@ export function AccountMenu({
           <span data-testid="user-email" className="min-w-0 flex-1 truncate text-[13px] text-text">
             {email}
           </span>
-          {/* The messages run on the user's own Anthropic account. */}
-          {ownKeyTail && (
-            <span data-testid="own-key-in-use" title={labels.ownKeyInUse} className="text-text-muted">
-              <AnthropicMark size={12} />
+          {/* The messages run on the user's own account with a model provider. */}
+          {ownKey && (
+            <span data-testid="own-key-in-use" title={inUse ?? undefined} className="text-text-muted">
+              <ProviderMark provider={ownKey.provider} size={12} />
             </span>
           )}
           {/* The menu opens upward. */}
@@ -163,12 +166,12 @@ export function AccountMenu({
           className="relative flex h-7 w-7 items-center justify-center rounded-full bg-brand-soft text-[11px] font-semibold text-brand-text transition-transform duration-150 active:scale-95"
         >
           {initial}
-          {ownKeyTail && (
+          {ownKey && (
             <span
               data-testid="own-key-in-use"
               className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-surface text-text-strong ring-1 ring-border"
             >
-              <AnthropicMark size={8} />
+              <ProviderMark provider={ownKey.provider} size={8} />
             </span>
           )}
         </button>
@@ -196,10 +199,10 @@ export function AccountMenu({
           onClick={openOwnKey}
           className={ACCOUNT_MENU_ITEM}
         >
-          <AnthropicMark size={14} />
+          {ownKey ? <ProviderMark provider={ownKey.provider} size={14} /> : <Icon name="keyRound" size={14} />}
           <span className="flex-1">{labels.ownKey}</span>
-          {ownKeyTail && (
-            <span className="text-xs tabular-nums text-text-muted">••••{ownKeyTail}</span>
+          {ownKey && (
+            <span className="text-xs tabular-nums text-text-muted">••••{ownKey.tail}</span>
           )}
         </button>
         <Link href="/help" data-testid="help-link" className={ACCOUNT_MENU_ITEM}>

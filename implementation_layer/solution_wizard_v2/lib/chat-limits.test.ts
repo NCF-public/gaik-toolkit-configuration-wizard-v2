@@ -22,6 +22,7 @@ describe("chat refusal message", () => {
     usageUser: "user cap",
     usageDeployment: "deployment cap",
     ownKeyRefused: "own key refused",
+    ownKeyUnavailable: "own key unavailable",
   };
 
   it("says the user's own agents are busy for a 429 agent_busy", () => {
@@ -41,6 +42,11 @@ describe("chat refusal message", () => {
     expect(chatRefusalLabel(503, undefined, labels)).toBe("capacity");
     expect(chatRefusalLabel(200, undefined, labels)).toBeUndefined();
     expect(chatRefusalLabel(429, "agent_busy", undefined)).toBeUndefined();
+  });
+
+  it("says a key this wizard cannot run is to be changed, and no other 422", () => {
+    expect(chatRefusalLabel(422, "own_key_unavailable", labels)).toBe("own key unavailable");
+    expect(chatRefusalLabel(422, "attachment_missing", labels)).toBeUndefined();
   });
 
   it("names whose usage cap a 402 reached, the session's when the scope is unknown", () => {

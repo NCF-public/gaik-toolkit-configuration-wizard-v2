@@ -434,6 +434,53 @@ with `400 own_key_invalid`, without the value. On such a message:
   of refusal, never the key, and the `wizard.turn` span marks the turn with
   `gaik.own_key`.
 
+**Own key for another provider (OpenCode).** The account menu also takes a key
+for OpenAI, Google Gemini, Azure OpenAI (with its resource name), OpenRouter,
+Mistral, Groq, xAI or DeepSeek, with a model of the user's choice or the
+provider's default (`solution_wizard_v2/lib/providers.ts`, `own_key.py`). The web
+app checks the key with the provider's models endpoint and sends the account in
+`X-Wizard-Agent-Provider`, `-Key`, `-Model`, `-Harness` and `-Resource`;
+`X-Wizard-Anthropic-Key` alone still means an Anthropic key on Claude Code. Such
+an account runs the agent on OpenCode (`opencode acp`, the version pinned by
+`OPENCODE_VERSION` in the Dockerfile; `services/opencode_agent.py`), and an
+Anthropic key may choose it too. `/health` lists `agent_harnesses`, and the web
+app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode off.
+
+- The guard is the same: OpenCode's plugin (`opencode/plugin/wizard-guard.ts`)
+  asks `POST /agent/guard` before every tool call, and the wizard's own tools
+  (`opencode/tools/`) call `POST /agent/tools/{name}`, each with a token that
+  lives as long as its agent (`routers/agent_callbacks.py`). The configuration
+  folder with the plugin is installed when the image is built and is read-only.
+  Web fetch and search, subagents, skills, questions, permission prompts, the
+  formatter and the language servers are off.
+- The api does not trust the plugin to have run: the guard records each call it
+  allowed under OpenCode's call id, and an agent whose call completes without one
+  is ended at once. `test_the_real_opencode_asks_the_guard_before_every_tool_call`
+  runs the image's OpenCode against a stand-in provider (it skips where OpenCode is
+  not installed, as in CI's pytest job; `scripts/docker-test.sh` runs it): run it
+  after changing `OPENCODE_VERSION`.
+- The limits hold outside the model too. OpenCode's own step limit only asks the
+  model to stop, so a prompt is ended past twice as many tool calls as
+  `WIZARD_AGENT_MAX_TURNS`; and OpenCode reports the cost only when a prompt ends,
+  so the plugin sends the session's cost with every guard call and the spending
+  limit stops the prompt at the next tool call.
+- The chosen model is listed in OpenCode's configuration, so a model OpenCode does
+  not know fails at the provider instead of giving way to the provider's default,
+  and the api checks the model the new session reports.
+- `opencode acp` also serves its HTTP API on a loopback port, which every process
+  in the pod reaches: each agent gets a random `OPENCODE_SERVER_PASSWORD`.
+- OpenCode gets the user's key alone: the deployment's Foundry and Anthropic
+  settings, provider base URLs, proxies and tracing settings are removed from its
+  environment (through the bridge, over the agent container's own). Its state, a
+  database of the conversation, is a folder per agent under the session root,
+  removed when the agent ends and when the api starts.
+- A refused key ends the turn with `own_key_refused` naming the provider, as
+  above, and a key that needs OpenCode where the api has none gets
+  `own_key_unavailable`; caps, limits and the idle-agent rules are those of an
+  Anthropic own key.
+- The wizard was built and tested on Claude: other models may answer and build
+  packages less well, and the dialog says so.
+
 **Fallback model.** With `WIZARD_AGENT_FALLBACK_MODEL` set to a model other than
 the agent's own (see Model below), the SDK's `fallback_model` lets the CLI
 switch to it when the agent's model is not found, not permitted, overloaded or

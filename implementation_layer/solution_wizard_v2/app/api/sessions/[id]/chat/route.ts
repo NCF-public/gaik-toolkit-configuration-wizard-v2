@@ -135,6 +135,14 @@ export const POST = withLogging("chat.post", async (
           return new Response(JSON.stringify({ error: "attachment_missing" }), { status: 422, headers: json });
         }
       }
+      if (upstream.status === 503) {
+        // The user's own key needs OpenCode, which this wizard_api does not run:
+        // to be changed, not waited for as a full house is.
+        const upstreamBody = await upstream.clone().json().catch(() => ({}));
+        if (upstreamBody?.detail?.error === "own_key_unavailable") {
+          return new Response(JSON.stringify({ error: "own_key_unavailable" }), { status: 422, headers: json });
+        }
+      }
       if (upstream.status === 413 || upstream.status === 503) {
         // Too long, or no free agent slot: the chat says which, and the gate
         // wake-up waits for a slot as it does for a busy agent.

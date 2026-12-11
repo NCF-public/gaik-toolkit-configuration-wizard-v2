@@ -7,6 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { AccountMenu } from "@/components/account-menu";
 import { DeleteSessionDialog } from "@/components/delete-session-dialog";
 import { OwnKeyDialog, type OwnKeyLabels } from "@/components/own-key-dialog";
+import type { OwnKeySummary } from "@/lib/providers";
 import { Icon } from "@/components/icons";
 import {
   SidebarSessions,
@@ -48,7 +49,8 @@ export function Sidebar({
   defaultCollapsed,
   loadFailed,
   demoUrl,
-  ownKeyTail,
+  ownKey,
+  openCode,
   localeSwitcher,
   signOut,
 }: {
@@ -61,8 +63,10 @@ export function Sidebar({
   loadFailed: boolean;
   /** The GAIK demos the account menu links back to; null leaves the link out. */
   demoUrl: string | null;
-  /** The last characters of the user's own Anthropic key in use; null when none is. */
-  ownKeyTail: string | null;
+  /** The user's own model account in use, without its key; null when none is. */
+  ownKey: OwnKeySummary | null;
+  /** Whether wizard_api runs OpenCode, which a key off Anthropic needs. */
+  openCode: boolean;
   localeSwitcher: ReactNode;
   signOut: ReactNode;
 }) {
@@ -327,7 +331,7 @@ export function Sidebar({
               variant="row"
               labels={accountLabels}
               demoUrl={demoUrl}
-              ownKeyTail={ownKeyTail}
+              ownKey={ownKey}
               onOwnKey={() => setAskingKey(true)}
               localeSwitcher={localeSwitcher}
               signOut={signOut}
@@ -373,7 +377,7 @@ export function Sidebar({
               variant="rail"
               labels={accountLabels}
               demoUrl={demoUrl}
-              ownKeyTail={ownKeyTail}
+              ownKey={ownKey}
               onOwnKey={() => setAskingKey(true)}
               localeSwitcher={localeSwitcher}
               signOut={signOut}
@@ -395,7 +399,8 @@ export function Sidebar({
       )}
       {askingKey && (
         <OwnKeyDialog
-          tail={ownKeyTail}
+          current={ownKey}
+          openCode={openCode}
           labels={labels.ownKey}
           onClose={keyAnswered}
         />

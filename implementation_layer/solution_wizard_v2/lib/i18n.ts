@@ -1157,27 +1157,49 @@ export type Dict = {
     usageSession: string;
     usageUser: string;
     usageDeployment: string;
-    /** Anthropic refused the user's own API key mid-turn (error frame own_key_refused). */
+    /** The provider refused the user's own API key or model mid-turn (error frame own_key_refused). */
     ownKeyRefused: string;
+    /** The user's own key needs OpenCode, which this wizard does not run now (own_key_unavailable). */
+    ownKeyUnavailable: string;
   };
-  /** The user's own Anthropic API key, set in the account menu (components/own-key-dialog.tsx). */
+  /** The user's own model account, set in the account menu (components/own-key-dialog.tsx).
+   *  "{provider}": the provider's name (lib/providers.ts). */
   ownKey: {
     menu: string;
     /** Beside the account row while a key is in use. */
     inUse: string;
     title: string;
     body: string;
+    provider: string;
     /** "{tail}": the key's last four characters. */
     current: string;
     label: string;
     replaceLabel: string;
     getKey: string;
+    model: string;
+    /** An Azure OpenAI model is named by its deployment. */
+    deployment: string;
+    resource: string;
+    resourcePlaceholder: string;
+    harness: string;
+    /** On a provider tile that only OpenCode could run, when the api has none. */
+    needsOpenCode: string;
+    /** Under a provider other than Anthropic: the wizard was made on Claude. */
+    otherModels: string;
     save: string;
     checking: string;
     remove: string;
     cancel: string;
     errors: Record<
-      "format" | "refused" | "unreachable" | "throttled" | "unavailable" | "signedOut",
+      | "format"
+      | "model"
+      | "resource"
+      | "harness"
+      | "refused"
+      | "unreachable"
+      | "throttled"
+      | "unavailable"
+      | "signedOut",
       string
     >;
   };
@@ -2283,31 +2305,44 @@ const fi: Dict = {
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
     usageSession:
-      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai tässä omalla Anthropic API -avaimella (tilivalikko).",
+      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai tässä omalla API-avaimella (tilivalikko).",
     usageUser:
-      "Tunnuksesi käyttöraja on täynnä. Jatka omalla Anthropic API -avaimella (tilivalikko) tai pyydä uusi tunnus ylläpitäjältä.",
+      "Tunnuksesi käyttöraja on täynnä. Jatka omalla API-avaimella (tilivalikko) tai pyydä uusi tunnus ylläpitäjältä.",
     usageDeployment:
-      "Wizardin tämän kuun käyttöraja on täynnä. Jatka omalla Anthropic API -avaimella (tilivalikko) tai ota yhteys ylläpitäjään.",
+      "Wizardin tämän kuun käyttöraja on täynnä. Jatka omalla API-avaimella (tilivalikko) tai ota yhteys ylläpitäjään.",
     ownKeyRefused:
-      "Anthropic ei hyväksynyt API-avaintasi: se voi olla poistettu, saldo loppu tai mallin käyttö estetty. Vaihda tai poista avain tilivalikosta.",
+      "Palveluntarjoaja ei hyväksynyt API-avaintasi tai mallia: avain voi olla poistettu, saldo loppu tai mallin nimi väärin. Vaihda tai poista avain tilivalikosta.",
+    ownKeyUnavailable:
+      "Tämä wizard ei voi nyt käyttää valitsemasi palveluntarjoajan avainta. Vaihda tai poista avain tilivalikosta.",
   },
   ownKey: {
     menu: "Oma API-avain",
-    inUse: "Oma Anthropic API -avain käytössä",
-    title: "Oma Anthropic API -avain",
-    body: "Agentti käyttää avaintasi, ja Anthropic laskuttaa viestit tililtäsi. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
-    current: "Käytössä avain, joka päättyy {tail}",
+    inUse: "Oma API-avain käytössä ({provider})",
+    title: "Oma API-avain",
+    body: "Agentti käyttää avaintasi, ja palveluntarjoaja laskuttaa viestit tililtäsi. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
+    provider: "Palveluntarjoaja",
+    current: "Käytössä: {provider}, avain {tail}",
     label: "API-avain",
     replaceLabel: "Uusi avain",
-    getKey: "Luo avain Claude Consolessa",
+    getKey: "Luo avain ({provider})",
+    model: "Malli (valinnainen)",
+    deployment: "Deployment (valinnainen)",
+    resource: "Azure-resurssi",
+    resourcePlaceholder: "resurssin-nimi",
+    harness: "Agentti",
+    needsOpenCode: "Ei käytettävissä tässä palvelussa: vaatii OpenCoden.",
+    otherModels: "Wizard on rakennettu ja testattu Clauden malleilla. Muilla malleilla vastaukset ja paketit voivat olla heikompia.",
     save: "Tallenna",
     checking: "Tarkistetaan…",
     remove: "Poista avain",
     cancel: "Peruuta",
     errors: {
-      format: "Tämä ei ole Anthropic API -avain. Avain alkaa ”sk-ant-”.",
-      refused: "Anthropic ei hyväksynyt avainta. Tarkista, että se on voimassa.",
-      unreachable: "Anthropiciin ei saatu yhteyttä. Yritä hetken päästä uudelleen.",
+      format: "Tämä ei ole palveluntarjoajan {provider} API-avain.",
+      model: "Mallin nimessä voi olla vain kirjaimia, numeroita ja merkit . _ : / @ + -",
+      resource: "Anna Azure-resurssin nimi: pieniä kirjaimia, numeroita ja väliviivoja.",
+      harness: "Tämä palvelu ajaa nyt vain Claude Codea, joten se käyttää vain Anthropic-avaimia.",
+      refused: "{provider} ei hyväksynyt avainta. Tarkista, että se on voimassa.",
+      unreachable: "Palveluun {provider} ei saatu yhteyttä. Tarkista resurssin nimi tai yritä hetken päästä uudelleen.",
       throttled: "Liian monta hylättyä avainta. Yritä uudelleen 10 minuutin päästä.",
       unavailable: "Omaa avainta ei voi nyt tallentaa tähän palveluun.",
       signedOut: "Istunto on päättynyt. Kirjaudu uudelleen sisään.",
@@ -3440,31 +3475,44 @@ const en: Dict = {
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
     usageSession:
-      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or here with your own Anthropic API key (account menu).",
+      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or here with your own API key (account menu).",
     usageUser:
-      "Your account has reached its usage limit. Continue with your own Anthropic API key (account menu) or ask the administrator for a new account.",
+      "Your account has reached its usage limit. Continue with your own API key (account menu) or ask the administrator for a new account.",
     usageDeployment:
-      "The wizard has reached its usage limit for this month. Continue with your own Anthropic API key (account menu) or contact the administrator.",
+      "The wizard has reached its usage limit for this month. Continue with your own API key (account menu) or contact the administrator.",
     ownKeyRefused:
-      "Anthropic did not accept your API key: it may be revoked, out of credit or without access to the model. Change or remove it in the account menu.",
+      "The provider did not accept your API key or model: the key may be revoked or out of credit, or the model name wrong. Change or remove it in the account menu.",
+    ownKeyUnavailable:
+      "This wizard cannot use your chosen provider's key right now. Change or remove the key in the account menu.",
   },
   ownKey: {
     menu: "Own API key",
-    inUse: "Your own Anthropic API key is in use",
-    title: "Your own Anthropic API key",
-    body: "The agent uses your key, and Anthropic bills the messages to your account. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
-    current: "In use: the key ending in {tail}",
+    inUse: "Your own API key is in use ({provider})",
+    title: "Your own API key",
+    body: "The agent uses your key, and the provider bills the messages to your account. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
+    provider: "Provider",
+    current: "In use: {provider}, key {tail}",
     label: "API key",
     replaceLabel: "New key",
-    getKey: "Create a key in the Claude Console",
+    getKey: "Create a key ({provider})",
+    model: "Model (optional)",
+    deployment: "Deployment (optional)",
+    resource: "Azure resource",
+    resourcePlaceholder: "resource-name",
+    harness: "Agent",
+    needsOpenCode: "Not available on this service: needs OpenCode.",
+    otherModels: "The wizard was built and tested on Claude models. On other models its answers and packages may be weaker.",
     save: "Save",
     checking: "Checking…",
     remove: "Remove key",
     cancel: "Cancel",
     errors: {
-      format: "This is not an Anthropic API key. A key starts with “sk-ant-”.",
-      refused: "Anthropic did not accept the key. Check that it is still active.",
-      unreachable: "Anthropic could not be reached. Try again in a moment.",
+      format: "This is not an API key of {provider}.",
+      model: "A model name holds only letters, digits and . _ : / @ + -",
+      resource: "Give the Azure resource's name: lowercase letters, digits and hyphens.",
+      harness: "This service runs Claude Code only for now, so it takes Anthropic keys only.",
+      refused: "{provider} did not accept the key. Check that it is still active.",
+      unreachable: "{provider} could not be reached. Check the resource name or try again in a moment.",
       throttled: "Too many keys were refused. Try again in 10 minutes.",
       unavailable: "Your own key cannot be saved on this service right now.",
       signedOut: "Your session has ended. Sign in again.",

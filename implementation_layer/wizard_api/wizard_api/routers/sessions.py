@@ -38,7 +38,7 @@ from wizard_api.errors import (
     stream_error,
 )
 from wizard_api.models.wizard_session import WizardSession
-from wizard_api.own_key import own_key
+from wizard_api.own_key import OwnAccount, own_key
 from wizard_api.owner_id import is_owner_id
 from wizard_api.ownership import (
     requesting_user,
@@ -1754,15 +1754,15 @@ async def chat(
     payload: ChatRequest,
     request: Request,
     requester: str | None = Depends(requesting_user),
-    user_key: str | None = Depends(own_key),
+    user_key: OwnAccount | None = Depends(own_key),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Send a user message to the live V1 wizard agent and stream its reply as
     SSE (UI chat contract). On turn end the exchange is persisted to the
     session's ``metadata["messages"]`` so a reload shows the full transcript.
 
-    A message with the user's own Anthropic API key (``X-Wizard-Anthropic-Key``,
-    ``wizard_api.own_key``) is answered on that key, and the usage caps neither
+    A message with the user's own provider and key (``wizard_api.own_key``) is
+    answered on that key, on Claude Code or OpenCode, and the usage caps neither
     refuse it nor count its cost: they bound what this deployment pays.
 
     The turn runs as its own task (``agent_service.Turn``), not inside this
@@ -1833,6 +1833,8 @@ async def chat(
             raise _agent_busy(exc) from exc
         except agent_service.AgentCapacityError as exc:
             raise api_error(503, "agent_capacity", str(exc)) from exc
+        except agent_service.OwnKeyHarnessError as exc:
+            raise api_error(503, "own_key_unavailable", str(exc)) from exc
         except agent_service.AgentNotConfiguredError as exc:
             raise internal_error(
                 503, "agent_unavailable", "The wizard is not available right now.", exc
@@ -1939,8 +1941,9 @@ async def chat(
                 f"{key}={value}" for key, value in sorted(session.gate_statuses.items())
             ),
             telemetry.BLUEPRINT_VERSION: session.active_version,
-            # On the user's own Anthropic account: the turn's cost is not this deployment's.
+            # On the user's own account: the turn's cost is not this deployment's.
             "gaik.own_key": bool(user_key),
+            "gaik.agent.harness": agent.get("harness") or "claude-code",
         }
         # What the user wrote and the reply are recorded too, only where the
         # deployment switched it on and this session's user allowed storing under
@@ -2023,6 +2026,9 @@ async def chat(
                 except agent_service.AgentCapacityError as exc:
                     yield agent_service.sse(stream_error("agent_capacity", str(exc)))
                     return
+                except agent_service.OwnKeyHarnessError as exc:
+                    yield agent_service.sse(stream_error("own_key_unavailable", str(exc)))
+                    return
                 except agent_service.AgentNotConfiguredError as exc:
                     log_cause("agent_unavailable", exc)
                     yield agent_service.sse(
@@ -2064,7 +2070,21 @@ async def chat(
         # A turn on a refused key leaves a CLI session that may hold no more than
         # its refused setup: the next message starts from the one stored before.
         sdk_id = None if refused else agent.get("sdk_session_id")
-        if sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
+        if (
+            agent.get("harness") == "opencode"
+            and not refused
+            and metadata.get("agent_sdk_session_id")
+        ):
+            # The conversation went on outside the stored Claude Code session:
+            # resumed later, that one would not know of it. A later agent on
+            # Claude Code starts from the stored transcript instead.
+            await asyncio.to_thread(
+                session_service.update_session,
+                turn_db,
+                turn_session,
+                SessionUpdate(metadata={"agent_sdk_session_id": None}),
+            )
+        elif sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
             # Remembered so the next process can resume this CLI session. A
             # server write: update_session, not the PATCH route that refuses it.
             # Every id the session had is kept too: removing the session removes
@@ -2227,7 +2247,7 @@ async def chat(
                     frames(turn_db, turn_session),
                     turn_attributes,
                     turn_agents,
-                    agent_service._model(bool(user_key)),
+                    agent_service.turn_model(user_key),
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,

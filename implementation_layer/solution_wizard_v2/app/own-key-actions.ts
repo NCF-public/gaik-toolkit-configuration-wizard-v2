@@ -7,50 +7,89 @@ import { audit } from "@/lib/audit";
 import { getIncomingTraceId } from "@/lib/request-context";
 import { accountKey } from "@/lib/login-throttle";
 import { checkOwnKey, ownKeyRefusals } from "@/lib/own-key-check";
+import { OWN_KEY_COOKIE, OWN_KEY_MAX_AGE_S, ownKeyAvailable, sealOwnKey } from "@/lib/own-key";
 import {
-  OWN_KEY_COOKIE,
-  OWN_KEY_FORMAT,
-  OWN_KEY_MAX_AGE_S,
-  ownKeyAvailable,
-  sealOwnKey,
-} from "@/lib/own-key";
+  accountProblem,
+  defaultHarness,
+  isProviderId,
+  type OwnAccount,
+} from "@/lib/providers";
+import { getAgentHarnesses } from "@/lib/wizard-api-client";
 
 export type OwnKeyState = {
-  error: "format" | "refused" | "unreachable" | "throttled" | "unavailable" | "signedOut" | null;
+  error:
+    | "format"
+    | "model"
+    | "resource"
+    | "harness"
+    | "refused"
+    | "unreachable"
+    | "throttled"
+    | "unavailable"
+    | "signedOut"
+    | null;
   /** The key is kept (or removed); the dialog that asked closes. */
   saved?: true;
 };
 
+function field(formData: FormData, name: string): string | undefined {
+  const value = String(formData.get(name) ?? "").trim();
+  return value || undefined;
+}
+
+/** The account the form describes; its form is checked by accountProblem. */
+function accountFrom(formData: FormData): OwnAccount | null {
+  const provider = field(formData, "provider") ?? "anthropic";
+  if (!isProviderId(provider)) return null;
+  const harness = field(formData, "harness") ?? defaultHarness(provider);
+  return {
+    provider,
+    key: field(formData, "key") ?? "",
+    harness: harness as OwnAccount["harness"],
+    ...(field(formData, "model") ? { model: field(formData, "model") } : {}),
+    ...(provider === "azure" && field(formData, "resource")
+      ? { resource: field(formData, "resource")?.toLowerCase() }
+      : {}),
+  };
+}
+
 /**
- * Keeps the user's own Anthropic API key in this browser, once Anthropic has
- * accepted it. The key is never logged, echoed back or stored on the server.
+ * Keeps the user's own model account in this browser, once its provider has
+ * accepted the key. The key is never logged, echoed back or stored on the server.
  */
 export async function saveOwnKey(_previous: OwnKeyState, formData: FormData): Promise<OwnKeyState> {
   const user = await getCurrentUser();
   if (!user) return { error: "signedOut" };
   if (!ownKeyAvailable()) return { error: "unavailable" };
 
-  const key = String(formData.get("key") ?? "").trim();
-  if (!OWN_KEY_FORMAT.test(key)) return { error: "format" };
+  const account = accountFrom(formData);
+  if (!account) return { error: "format" };
+  const problem = accountProblem(account);
+  if (problem) return { error: problem };
+  // A key off Anthropic, or the choice of OpenCode, needs an api that runs it.
+  if (account.harness === "opencode" && !(await getAgentHarnesses()).includes("opencode")) {
+    return { error: "harness" };
+  }
 
   const refusals = ownKeyRefusals();
-  const account = accountKey(user.email);
+  const who = accountKey(user.email);
   const traceId = await getIncomingTraceId();
-  if (refusals.isBlocked(account)) {
+  if (refusals.isBlocked(who)) {
     audit("ownkey.save", { actor: user.email, outcome: "denied", reason: "throttled", traceId });
     return { error: "throttled" };
   }
 
-  const verdict = await checkOwnKey(key);
-  if (verdict === "refused") refusals.recordFailure(account);
+  const verdict = await checkOwnKey(account);
+  if (verdict === "refused") refusals.recordFailure(who);
   audit("ownkey.save", {
     actor: user.email,
     outcome: verdict === "ok" ? "success" : verdict === "refused" ? "denied" : "error",
+    provider: account.provider,
     traceId,
   });
   if (verdict !== "ok") return { error: verdict };
 
-  (await cookies()).set(OWN_KEY_COOKIE, sealOwnKey(key, user.email), {
+  (await cookies()).set(OWN_KEY_COOKIE, sealOwnKey(account, user.email), {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",

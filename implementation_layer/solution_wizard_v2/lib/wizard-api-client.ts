@@ -1,9 +1,8 @@
 import { TRACE_HEADER, getIncomingTraceId, getTraceId } from "@/lib/request-context";
 import { withoutStartLines } from "@/lib/chat-background";
+import { accountHeaders, type OwnAccount } from "@/lib/providers";
 
 const DEFAULT_API_URL = "http://localhost:8100";
-/** Carries the user's own Anthropic API key to the chat route (wizard_api/own_key.py). */
-const OWN_KEY_HEADER = "X-Wizard-Anthropic-Key";
 
 /**
  * traceId for the outgoing wizard_api call (S3-10): prefer the
@@ -89,6 +88,29 @@ export async function getApiVersion(): Promise<string | null> {
   }
 }
 
+/**
+ * The agent harnesses wizard_api can run (`/health`, agent_harnesses): Claude Code
+ * always, OpenCode when the api's image has it. OpenCode is what runs a key of a
+ * provider other than Anthropic. Without a wizard_api (the in-memory mock store)
+ * no agent runs, and every choice can be tried. Read at most once a minute.
+ */
+export async function getAgentHarnesses(): Promise<string[]> {
+  const base = getWizardApiUrl();
+  if (!base) return ["claude-code", "opencode"];
+  try {
+    const res = await fetch(`${base}/health`, {
+      next: { revalidate: 60 },
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!res.ok) return ["claude-code"];
+    const data = (await res.json()) as { agent_harnesses?: unknown };
+    const listed = Array.isArray(data.agent_harnesses) ? data.agent_harnesses : [];
+    return ["claude-code", ...(listed.includes("opencode") ? ["opencode"] : [])];
+  } catch {
+    return ["claude-code"];
+  }
+}
+
 // --- Agent chat (#29 frontend half) -----------------------------------------
 //
 // The live V1 agent runs in wizard_api (#29, backend — owned by wizard_api).
@@ -120,7 +142,7 @@ export async function openAgentChatStream(
   locale?: string,
   /** Files attached to the message, by the names the upload gave them. */
   attachments: string[] = [],
-  ownKey?: string | null,
+  ownKey?: OwnAccount | null,
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   // A session's first message starts with the app's own lines (lib/chat-background.ts).
@@ -134,8 +156,8 @@ export async function openAgentChatStream(
       "Content-Type": "application/json",
       Accept: "text/event-stream",
       ...(await outgoingHeaders()),
-      // The user's own Anthropic API key (lib/own-key.ts): the agent runs on it.
-      ...(ownKey ? { [OWN_KEY_HEADER]: ownKey } : {}),
+      // The user's own model account (lib/own-key.ts): the agent runs on it.
+      ...(ownKey ? accountHeaders(ownKey) : {}),
     },
     // `locale` pins the agent's reply language to the UI locale (fi/en).
     body: JSON.stringify({
