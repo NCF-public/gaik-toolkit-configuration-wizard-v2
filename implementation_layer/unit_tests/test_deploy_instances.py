@@ -585,6 +585,8 @@ def test_each_pod_accepts_its_own_stacks_callers(instance) -> None:
 
     assert admits(callers(policies[f"{name}-api"], 8100), web)
     assert admits(callers(policies[f"{name}-api"], 8100), run)
+    # The session removal job deletes through the api, not in the database.
+    assert admits(callers(policies[f"{name}-api"], 8100), retention)
     assert admits(callers(policies[f"{name}-db"], 5432), api)
     assert admits(callers(policies[f"{name}-db"], 5432), retention)
     assert admits(callers(policies[f"{name}-db"], 5432), {"app": f"{name}-db-backup"})
