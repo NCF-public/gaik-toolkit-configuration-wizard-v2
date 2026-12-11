@@ -305,7 +305,7 @@ def _session_bpmn_view(
 ) -> tuple[str, dict[str, Any]]:
     """The session's diagram, drawn now, and with ``with_mapping`` its element →
     blueprint mapping (else ``{}``)."""
-    from wizard_api.services import bpmn_service
+    from wizard_api.services import ai_marking, bpmn_service
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -316,6 +316,7 @@ def _session_bpmn_view(
         "agent_draft": artifact_sync.read_draft_blueprint(session.output_dir),
         "include_data_objects": bool(data_objects),
         "extra_lane_ids": artifact_sync.user_lanes(session.session_metadata),
+        "model": ai_marking.model(session),
     }
     try:
         if with_mapping:
@@ -328,7 +329,10 @@ def _session_bpmn_view(
             # Where the user placed the shapes of this drawing mode; the mapping
             # has element ids only, which the layout does not change.
             xml = bpmn_service.with_session_layout(
-                xml, session.session_metadata, include_data_objects=bool(data_objects)
+                xml,
+                session.session_metadata,
+                include_data_objects=bool(data_objects),
+                model=drawing["model"],
             )
             mapping = {}
     except bpmn_service.BpmnGenerationError as exc:
@@ -350,7 +354,10 @@ def get_session_bpmn(
     return Response(
         content=xml,
         media_type="application/xml; charset=utf-8",
-        headers={"Cache-Control": "no-store", **ai_marking.headers()},
+        headers={
+            "Cache-Control": "no-store",
+            **ai_marking.headers(session_service.get_session(db, session_id)),
+        },
     )
 
 
@@ -1017,7 +1024,7 @@ def download_poc(
         headers={
             "Content-Disposition": f'attachment; filename="poc-{session_id}.zip"',
             "Cache-Control": "no-store",
-            **ai_marking.headers(),
+            **ai_marking.headers(session),
         },
     )
 
@@ -1107,7 +1114,7 @@ def generate_poc(
             target_output_spec=spec,
             force=force,
         )
-        return {**result, "model": ai_marking.model()}
+        return {**result, "model": ai_marking.model(session)}
     except poc_service.PlaceholderBlueprintError as exc:
         # Written for the user: nothing has been designed yet.
         raise api_error(422, "blueprint_placeholder", str(exc)) from exc
@@ -1259,7 +1266,7 @@ def export_session(session_id: uuid.UUID, db: Session = Depends(get_db)) -> File
         target.name,
         media_type="application/zip",
         filename=f"session-{session_id}.zip",
-        headers={"Cache-Control": "no-store", **ai_marking.headers()},
+        headers={"Cache-Control": "no-store", **ai_marking.headers(session)},
         background=BackgroundTask(os.unlink, target.name),
     )
 
@@ -2145,6 +2152,7 @@ async def chat(
                 assistant_text,
                 stopped=mark,
                 attachments=[item.name for item in attached],
+                model=agent_service.turn_model(user_key),
             )
             if seen_run:
                 # Told once: the next message does not repeat the same run.
@@ -3721,6 +3729,7 @@ def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]
             session_id=str(session.id),
             agent_draft=artifact_sync.read_draft_blueprint(session.output_dir),
             extra_lane_ids=artifact_sync.user_lanes(session.session_metadata),
+            model=ai_marking.model(session),
         )
         return xml, {"made_from": "blueprint", "blueprint_version": session.active_version}
     except Exception:  # noqa: BLE001 - the package goes out with the diagram the session kept
@@ -3730,7 +3739,7 @@ def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]
         return None, {}
     path, source = stored
     with open(path, encoding="utf-8", errors="replace") as fh:
-        return ai_marking.mark_xml(fh.read()), {"made_from": source}
+        return ai_marking.mark_xml(fh.read(), ai_marking.model(session)), {"made_from": source}
 
 
 def _solution_made_from(
@@ -3925,6 +3934,6 @@ def download_deployable_poc(
             # What the zip carries beside the package, for the web app's audit line.
             **({"X-Wizard-Frontend": "included"} if frontend_added else {}),
             "Cache-Control": "no-store",
-            **ai_marking.headers(),
+            **ai_marking.headers(session),
         },
     )

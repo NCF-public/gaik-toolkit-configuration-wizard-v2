@@ -1486,6 +1486,29 @@ _OWN_KEY_REFUSED = re.compile(
 )
 
 
+#: The words of a model whose context the conversation has filled: OpenCode's own
+#: ("Input exceeds context window of this model") and the providers' it passes on
+#: (OpenAI and Azure "context_length_exceeded", Anthropic "prompt is too long",
+#: Google "input token count ... exceeds the maximum", Groq "reduce the length of
+#: the messages", xAI "maximum prompt length", DeepSeek and OpenRouter "maximum
+#: context length").
+_CONTEXT_FULL = re.compile(
+    r"exceeds (?:the )?context window|context[_ ]length[_ ]exceeded|maximum context length"
+    r"|prompt is too long|prompt too long|input is too long|input token count.*exceeds the max"
+    r"|reduce the length of the messages|maximum prompt length|context overflow",
+    re.IGNORECASE,
+)
+
+#: Sent when an OpenCode agent's context is full. The agent is ended, so the
+#: message sent again starts one from the stored conversation.
+CONTEXT_FULL_FRAME = {
+    "error": True,
+    "code": "context_full",
+    "message": "The conversation grew too long for the model. Send your message again: "
+    "the wizard goes on from the stored conversation.",
+}
+
+
 def own_key_refused_frame(provider: str = "Anthropic") -> dict:
     """Sent instead of the error frame when the provider refused the user's own key:
     the user can act on it, which a reference to the log does not let them do."""
@@ -1509,7 +1532,17 @@ def _turn_error_frame(session: dict, cause: object, status: int | None = None) -
     starts one on the key it carries. Only the status or the matched words go
     to the log, never the cause: the user's account is not this deployment's to
     diagnose.
+
+    An OpenCode agent whose context is full is marked broken too, and the chat
+    gets ``CONTEXT_FULL_FRAME``: OpenCode's compaction is off
+    (``opencode_agent.opencode_config``), so the same agent would fail on every
+    later message, while a new one starts from the stored conversation's recent
+    messages (``restore_context_prompt``).
     """
+    if session.get("harness") == "opencode" and _CONTEXT_FULL.search(str(cause)):
+        logger.warning("an OpenCode agent's context is full; it is ended")
+        session["broken"] = True
+        return dict(CONTEXT_FULL_FRAME)
     if session.get("key_digest"):
         if status in _OWN_KEY_REFUSED_STATUSES:
             refused = f"status {status}"
@@ -1851,6 +1884,8 @@ async def _start_session(
         "provider_label": "Anthropic",
         "model": model or _model(own_key is not None),
     }
+    # A deployment that names no model runs on DEFAULT_MODEL without a word else.
+    logger.info("session %s: the agent runs on Claude Code, model %s", session_id, session["model"])
     AGENT_SESSIONS[session_id] = session
     return session
 
@@ -1946,6 +1981,7 @@ async def _start_opencode_session(
         # The agent never read its instructions: the next turn ends it with the
         # reason (a refused key, said as such) instead of answering without them.
         session["bootstrap_failed"] = result
+    logger.info("session %s: the agent runs on OpenCode, model %s", session_id, model)
     AGENT_SESSIONS[session_id] = session
     return session
 

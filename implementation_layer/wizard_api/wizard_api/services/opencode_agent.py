@@ -145,6 +145,26 @@ def callback_url() -> str:
     )
 
 
+#: Each provider's AI SDK package and address, as OpenCode 1.19.6's catalog and
+#: its bundled packages have them. They are set in every agent's configuration, so
+#: the catalog OpenCode fetches from models.dev can neither send the user's key to
+#: another address nor load another package. An Azure resource's address is made
+#: from the resource's name, as the package makes it. The fetch itself stays on:
+#: the catalog OpenCode bundles lacks OpenAI's and Azure's default model
+#: (``own_key.PROVIDERS``), which would then have no price, so no spending limit.
+PROVIDER_ENDPOINTS: dict[str, tuple[str, str]] = {
+    "anthropic": ("@ai-sdk/anthropic", "https://api.anthropic.com/v1"),
+    "openai": ("@ai-sdk/openai", "https://api.openai.com/v1"),
+    "google": ("@ai-sdk/google", "https://generativelanguage.googleapis.com/v1beta"),
+    "azure": ("@ai-sdk/azure", "https://{resource}.openai.azure.com/openai"),
+    "openrouter": ("@openrouter/ai-sdk-provider", "https://openrouter.ai/api/v1"),
+    "mistral": ("@ai-sdk/mistral", "https://api.mistral.ai/v1"),
+    "groq": ("@ai-sdk/groq", "https://api.groq.com/openai/v1"),
+    "xai": ("@ai-sdk/xai", "https://api.x.ai/v1"),
+    "deepseek": ("@ai-sdk/openai-compatible", "https://api.deepseek.com"),
+}
+
+
 def model_ref(account: OwnAccount) -> str:
     """The model as OpenCode names it: ``<provider>/<model>``."""
     return f"{account.provider}/{account.model_id}"
@@ -157,7 +177,11 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
     deployment's own credentials in the environment nor offers its free
     models. The key is a reference to the environment, never the value.
     """
-    options: dict[str, Any] = {"apiKey": "{env:" + KEY_ENV + "}"}
+    package, address = PROVIDER_ENDPOINTS[account.provider]
+    options: dict[str, Any] = {
+        "apiKey": "{env:" + KEY_ENV + "}",
+        "baseURL": address.format(resource=account.resource),
+    }
     # The chosen model is listed, so OpenCode runs that very model: one missing
     # from its catalog would otherwise give way to the provider's default without
     # a word, and an Azure deployment is named by its owner. A catalog model
@@ -171,7 +195,11 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
-    provider: dict[str, Any] = {"options": options, "models": {account.model_id: entry}}
+    provider: dict[str, Any] = {
+        "npm": package,
+        "options": options,
+        "models": {account.model_id: entry},
+    }
     model = model_ref(account)
     return {
         "$schema": "https://opencode.ai/config.json",

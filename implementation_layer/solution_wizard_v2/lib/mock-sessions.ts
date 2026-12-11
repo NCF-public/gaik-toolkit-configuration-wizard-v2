@@ -357,7 +357,7 @@ function buildSeedSessions(): WizardSession[] {
           type: "ai",
           component: "Azure OpenAI",
           description: "Compose an answer from the retrieved content",
-          settings: { model: "gpt-4o", temperature: "0.2" },
+          settings: { model: "gpt-6-luna", temperature: "0.2" },
         },
         {
           id: "review",
@@ -803,7 +803,7 @@ const MOCK_POC_FILES: Record<string, string> = {
     "",
   ].join("\n"),
   "requirements.txt": "gaik[extract]\npython-dotenv\n",
-  "config.yaml": "stages:\n  extraction:\n    provider: azure\n    model: gpt-4.1\n",
+  "config.yaml": "stages:\n  extraction:\n    provider: azure\n    model: gpt-6-luna\n",
   "schemas/output_schema.py": "from pydantic import BaseModel\n\n\nclass Invoice(BaseModel):\n    supplier: str\n",
   ".env.example": [
     "# Azure OpenAI: the model the PoC calls.",

@@ -1275,12 +1275,14 @@ export function ChatPanel({
           agent_busy: errorLabels?.agentBusy,
           own_key_refused: errorLabels?.ownKeyRefused,
           own_key_unavailable: errorLabels?.ownKeyUnavailable,
+          context_full: errorLabels?.contextFull,
         }[String(evt.code)];
         if (evt.error && told) {
           // The agent had to be restarted mid-turn and the user's own agents
           // were all busy (the same message as a 429 agent_busy), the provider
-          // refused the user's own API key or model, or the key needs OpenCode,
-          // which this wizard does not run: what to do about it, not a failure.
+          // refused the user's own API key or model, the key needs OpenCode,
+          // which this wizard does not run, or an OpenCode agent's context
+          // filled up and it was ended: what to do about it, not a failure.
           const note = `⚠︎ ${told}`;
           setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: note } : m)));
           continue;

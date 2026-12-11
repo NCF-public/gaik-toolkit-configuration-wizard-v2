@@ -134,10 +134,27 @@ def test_the_configuration_names_the_key_only_by_reference() -> None:
     assert config["formatter"] is False and config["lsp"] is False
 
 
+def test_every_provider_has_its_package_and_address_pinned() -> None:
+    """A catalog OpenCode fetches cannot send the key elsewhere or swap the package."""
+    from wizard_api.own_key import PROVIDERS
+
+    assert set(opencode_agent.PROVIDER_ENDPOINTS) == set(PROVIDERS)
+    for name, (package, address) in opencode_agent.PROVIDER_ENDPOINTS.items():
+        assert package.startswith(("@ai-sdk/", "@openrouter/")), name
+        assert address.startswith("https://"), name
+    config = opencode_agent.opencode_config(ACCOUNT, 40)["provider"]["openai"]
+    assert config["npm"] == "@ai-sdk/openai"
+    assert config["options"]["baseURL"] == "https://api.openai.com/v1"
+
+
 def test_an_azure_deployment_is_named_with_its_resource() -> None:
     account = OwnAccount("azure", "a" * 32, "my-deployment", OPENCODE, "my-resource")
     config = opencode_agent.opencode_config(account, 10)
     assert config["provider"]["azure"]["options"]["resourceName"] == "my-resource"
+    assert (
+        config["provider"]["azure"]["options"]["baseURL"]
+        == "https://my-resource.openai.azure.com/openai"
+    )
     # Named by its owner, so OpenCode cannot look up what it reads: images and PDFs.
     model = config["provider"]["azure"]["models"]["my-deployment"]
     assert model["attachment"] is True
@@ -325,6 +342,25 @@ def test_an_agent_killed_at_its_limit_counts_as_ended(tmp_path) -> None:
     assert not client.process_ended
     client._abandon()
     assert client.process_ended
+
+
+def test_a_full_context_ends_an_opencode_agent_and_says_to_send_again() -> None:
+    """With compaction off the same agent would fail on every later message: it is
+    ended, and the next message starts one from the stored conversation."""
+    for words in (
+        "Input exceeds context window of this model",
+        "This model's maximum context length is 128000 tokens",
+        "prompt is too long: 210000 tokens > 200000 maximum",
+        '{"error": {"code": "context_length_exceeded"}}',
+    ):
+        session = {"harness": "opencode", "key_digest": "d", "provider_label": "OpenAI"}
+        frame = agent_service._turn_error_frame(session, words, 400)
+        assert frame["code"] == "context_full", words
+        assert session["broken"] is True
+    # Claude Code compacts its own context: its failure stays an ordinary one.
+    claude = {"harness": "claude-code"}
+    assert "code" not in agent_service._turn_error_frame(claude, "prompt is too long")
+    assert not claude.get("broken")
 
 
 def test_the_config_turns_off_automatic_compaction() -> None:

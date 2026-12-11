@@ -730,6 +730,9 @@ def test_a_turn_on_opencode_forgets_the_stored_claude_code_conversation(
     assert metadata.get("agent_sdk_session_id") is None
     # Still known as the session's own, so removing the session removes it.
     assert "cc-1" in metadata["agent_sdk_session_ids"]
+    # Each reply names the model it was written on, for the AI marker.
+    replies = [m for m in metadata["messages"] if m["role"] == "assistant"]
+    assert [m.get("model") for m in replies] == ["claude-haiku-5-5", "openai/gpt-6.2-sol"]
 
 
 @requires_postgres

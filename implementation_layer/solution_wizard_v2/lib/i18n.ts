@@ -1161,6 +1161,8 @@ export type Dict = {
     ownKeyRefused: string;
     /** The user's own key needs OpenCode, which this wizard does not run now (own_key_unavailable). */
     ownKeyUnavailable: string;
+    /** An OpenCode agent's context filled up and it was ended (error frame context_full). */
+    contextFull: string;
   };
   /** The user's own model account, set in the account menu (components/own-key-dialog.tsx).
    *  "{provider}": the provider's name (lib/providers.ts). */
@@ -1737,7 +1739,7 @@ const fi: Dict = {
   wsFormSettingAdd: "Lisää asetus",
   wsFormSettingRemove: "Poista asetus",
   wsFormSettingKeyPlaceholder: "avain (esim. model)",
-  wsFormSettingValuePlaceholder: "arvo (esim. gpt-4o)",
+  wsFormSettingValuePlaceholder: "arvo (esim. gpt-6-luna)",
   planComponentLabel: "Komponentti",
   planSettingsLabel: "Asetukset",
   planHiddenSettingsOne: "1 tekninen asetus piilotettu",
@@ -2318,12 +2320,14 @@ const fi: Dict = {
       "Palveluntarjoaja ei hyväksynyt API-avaintasi tai mallia: avain voi olla poistettu, saldo loppu tai mallin nimi väärin. Vaihda tai poista avain tilivalikosta.",
     ownKeyUnavailable:
       "Tämä wizard ei voi nyt käyttää valitsemasi palveluntarjoajan avainta. Vaihda tai poista avain tilivalikosta.",
+    contextFull:
+      "Keskustelu kasvoi mallille liian pitkäksi. Lähetä viestisi uudelleen: wizard jatkaa tallennetusta keskustelusta.",
   },
   ownKey: {
     menu: "Oma API-avain",
     inUse: "Oma API-avain käytössä ({provider})",
     title: "Oma API-avain",
-    body: "Agentti käyttää avaintasi, ja palveluntarjoaja laskuttaa viestit tililtäsi. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
+    body: "Agentti käyttää avaintasi: session viestit, myös aiemmat, menevät palveluntarjoajalle tililläsi ja sen ehdoilla, ja se laskuttaa ne sinulta. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
     provider: "Palveluntarjoaja",
     current: "Käytössä: {provider}, avain {tail}",
     label: "API-avain",
@@ -2910,7 +2914,7 @@ const en: Dict = {
   wsFormSettingAdd: "Add setting",
   wsFormSettingRemove: "Remove setting",
   wsFormSettingKeyPlaceholder: "key (e.g. model)",
-  wsFormSettingValuePlaceholder: "value (e.g. gpt-4o)",
+  wsFormSettingValuePlaceholder: "value (e.g. gpt-6-luna)",
   planComponentLabel: "Component",
   planSettingsLabel: "Settings",
   planHiddenSettingsOne: "1 technical setting hidden",
@@ -3490,12 +3494,14 @@ const en: Dict = {
       "The provider did not accept your API key or model: the key may be revoked or out of credit, or the model name wrong. Change or remove it in the account menu.",
     ownKeyUnavailable:
       "This wizard cannot use your chosen provider's key right now. Change or remove the key in the account menu.",
+    contextFull:
+      "The conversation grew too long for the model. Send your message again: the wizard goes on from the stored conversation.",
   },
   ownKey: {
     menu: "Own API key",
     inUse: "Your own API key is in use ({provider})",
     title: "Your own API key",
-    body: "The agent uses your key, and the provider bills the messages to your account. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
+    body: "The agent uses your key: the session's messages, earlier ones included, go to the provider under your account and its terms, and it bills them to you. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
     provider: "Provider",
     current: "In use: {provider}, key {tail}",
     label: "API key",

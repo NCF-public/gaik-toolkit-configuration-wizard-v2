@@ -20,6 +20,7 @@ export type ChatErrorLabels = {
   usageDeployment: string;
   ownKeyRefused: string;
   ownKeyUnavailable: string;
+  contextFull: string;
 };
 
 /**
