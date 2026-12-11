@@ -15,6 +15,7 @@ export const PROVIDER_IDS = [
   "groq",
   "xai",
   "deepseek",
+  "aitta",
 ] as const;
 
 export type ProviderId = (typeof PROVIDER_IDS)[number];
@@ -32,8 +33,8 @@ export type Provider = {
   /**
    * The models the dialog offers, most capable first: current ones with tool use,
    * as OpenCode's catalog (models.dev) lists them with their prices, so that the
-   * spending limit counts them. Empty for Azure OpenAI, whose deployments are
-   * named by their owner.
+   * spending limit counts them (CSC Aitta's have none). Empty for Azure OpenAI,
+   * whose deployments are named by their owner.
    */
   models: { id: string; label: string; recommended?: true }[];
   /** Where the provider's console makes a key. */
@@ -159,6 +160,20 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
       { id: "deepseek-flash", label: "DeepSeek V4.1 Flash" },
     ],
     keysUrl: "https://platform.deepseek.com/api_keys",
+  },
+  // CSC's OpenAI-compatible endpoint on LUMI, for users with a LUMI project. Its
+  // models have no price in OpenCode's catalog, so the spending limit does not count them.
+  aitta: {
+    id: "aitta",
+    label: "CSC Aitta",
+    keyFormat: /^eyJ[A-Za-z0-9_-]{10,200}\.[A-Za-z0-9_-]{50,1600}\.[A-Za-z0-9_-]{40,700}$/,
+    placeholder: "eyJ…",
+    defaultModel: "openai/gpt-oss-120b",
+    models: [
+      { id: "openai/gpt-oss-120b", label: "GPT OSS 120B" },
+      { id: "google/gemma-4-31b-it", label: "Gemma 4 31B" },
+    ],
+    keysUrl: "https://aitta.csc.fi/",
   },
 };
 

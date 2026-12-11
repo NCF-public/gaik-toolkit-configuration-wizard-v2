@@ -437,7 +437,8 @@ with `400 own_key_invalid`, without the value. On such a message:
 
 **Own key for another provider (OpenCode).** The account menu also takes a key
 for OpenAI, Google Gemini, Azure OpenAI (with its resource name), OpenRouter,
-Mistral, Groq, xAI or DeepSeek. The dialog chooses the harness first: Claude Code
+Mistral, Groq, xAI, DeepSeek or CSC Aitta (a token from aitta.csc.fi, for users
+with a LUMI project). The dialog chooses the harness first: Claude Code
 runs Anthropic's models only, so choosing another provider chooses OpenCode. A
 model is picked from the provider's list of current models with tool use and a
 price in OpenCode's catalog, the provider's default preselected; an Azure OpenAI
@@ -479,11 +480,16 @@ app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode of
   outside the guard: a turn that fills the model's context fails instead of being
   summarised. An agent killed at a limit is ended after the turn, so the next
   message starts a new one. The cost is the catalog's price, so a model without one, such
-  as an Azure deployment named by its owner, counts as free: the turn limit and
+  as an Azure deployment named by its owner or a CSC Aitta model, counts as free: the turn limit and
   the message rate limit still hold, but the spending limit does not.
 - The chosen model is listed in OpenCode's configuration, so a model OpenCode does
   not know fails at the provider instead of giving way to the provider's default,
   and the api checks the model the new session reports.
+- CSC Aitta is not in OpenCode's catalog: the wizard configures it as CSC's own
+  OpenCode setup does (`@ai-sdk/openai-compatible` at
+  `https://aitta-api.csc.fi/openai/v1`, an address fixed in the code, never the
+  user's), and tells OpenCode that its model calls tools. Aitta's terms forbid
+  personal and sensitive data, and the dialog says so under it.
 - `opencode acp` also serves its HTTP API on a loopback port, which every process
   in the pod reaches: each agent gets a random `OPENCODE_SERVER_PASSWORD`.
 - OpenCode's configuration enables the user's provider alone, with the user's

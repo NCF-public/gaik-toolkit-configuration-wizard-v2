@@ -1192,6 +1192,8 @@ export type Dict = {
     recommended: string;
     /** Under a provider other than Anthropic: the wizard was made on Claude. */
     otherModels: string;
+    /** Under CSC Aitta: its terms of use forbid personal and sensitive data. */
+    aittaData: string;
     save: string;
     checking: string;
     remove: string;
@@ -2342,6 +2344,7 @@ const fi: Dict = {
     onOpenCode: "Toimii OpenCodella. Claude Code käyttää vain Anthropicin malleja.",
     recommended: "Suositeltu",
     otherModels: "Wizard on rakennettu ja testattu Clauden malleilla. Muilla malleilla vastaukset ja paketit voivat olla heikompia.",
+    aittaData: "Aittan käyttöehdot kieltävät henkilötiedot ja muut arkaluonteiset tiedot: älä tuo niitä tähän sessioon.",
     save: "Tallenna",
     checking: "Tarkistetaan…",
     remove: "Poista avain",
@@ -3516,6 +3519,7 @@ const en: Dict = {
     onOpenCode: "Runs on OpenCode. Claude Code uses Anthropic models only.",
     recommended: "Recommended",
     otherModels: "The wizard was built and tested on Claude models. On other models its answers and packages may be weaker.",
+    aittaData: "Aitta's terms of use forbid personal and other sensitive data: keep them out of this session.",
     save: "Save",
     checking: "Checking…",
     remove: "Remove key",

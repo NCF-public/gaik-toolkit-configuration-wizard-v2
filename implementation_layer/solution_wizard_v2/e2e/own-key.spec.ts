@@ -157,6 +157,23 @@ test.describe("another provider's key", () => {
     await expect(dialog(page)).toBeHidden(AFTER_ACTION);
   });
 
+  test("CSC Aitta takes a token and says what data it forbids", async ({ page }) => {
+    // A made-up token of an Aitta token's shape (a JWT); never a real one.
+    const token = "eyJ" + "a".repeat(60) + "." + "b".repeat(1100) + "." + "c".repeat(500) + "wxyz";
+    await loginAsDev(page);
+    await hydrated(page);
+    await openDialog(page);
+    await expect(dialog(page).getByTestId("own-key-aitta-data")).toHaveCount(0);
+    await dialog(page).getByText("CSC Aitta", { exact: true }).click();
+    await expect(dialog(page).getByTestId("own-key-aitta-data")).toBeVisible();
+    await expect(dialog(page).getByTestId("own-key-harness-opencode")).toBeChecked();
+    await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("openai/gpt-oss-120b");
+    await saveKey(page, token);
+    await expect(dialog(page)).toBeHidden(AFTER_ACTION);
+    await openDialog(page);
+    await expect(dialog(page).getByTestId("own-key-current")).toContainText("CSC Aitta, avain ••••wxyz");
+  });
+
   test("Claude Code takes the choice back to Anthropic", async ({ page }) => {
     await loginAsDev(page);
     await hydrated(page);
@@ -172,7 +189,7 @@ test.describe("another provider's key", () => {
     await expect(dialog(page).getByTestId("own-key-provider-anthropic")).toBeChecked();
     await expect(dialog(page).getByTestId("own-key-model")).toHaveValue("claude-haiku-5-5");
     // The others stay choosable, dimmed: they run on OpenCode.
-    await expect(dialog(page).locator('label[data-dimmed="true"]')).toHaveCount(8);
+    await expect(dialog(page).locator('label[data-dimmed="true"]')).toHaveCount(9);
   });
 
   test("an Anthropic key can run on OpenCode", async ({ page }) => {

@@ -1,6 +1,7 @@
 import { createCipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  OWN_KEY_COOKIE,
   OWN_KEY_FORMAT,
   openOwnKey,
   ownKeyAvailable,
@@ -9,7 +10,7 @@ import {
   sealOwnKey,
 } from "@/lib/own-key";
 import { ownerId } from "@/lib/owner-id";
-import type { OwnAccount } from "@/lib/providers";
+import { PROVIDERS, type OwnAccount } from "@/lib/providers";
 
 // A made-up key of the right form; never a real one.
 const KEY = "sk-ant-api03-Abc_def-0123456789abcdefghijXYZ9";
@@ -46,6 +47,17 @@ describe("the sealed own key", () => {
       resource: "my-resource",
     };
     expect(openOwnKey(sealOwnKey(azure, ALICE), ALICE)).toEqual(azure);
+  });
+
+  it("keeps the longest CSC Aitta token the form allows in one cookie a browser stores", () => {
+    // A made-up JWT of the longest form lib/providers.ts takes.
+    const key = "eyJ" + "a".repeat(200) + "." + "b".repeat(1600) + "." + "c".repeat(700);
+    const aitta: OwnAccount = { provider: "aitta", key, harness: "opencode", model: "google/gemma-4-31b-it" };
+    expect(PROVIDERS.aitta.keyFormat.test(key)).toBe(true);
+    const sealed = sealOwnKey(aitta, ALICE);
+    // Browsers keep a cookie of up to 4096 bytes, name and attributes included.
+    expect(OWN_KEY_COOKIE.length + sealed.length + 200).toBeLessThan(4096);
+    expect(openOwnKey(sealed, ALICE)).toEqual(aitta);
   });
 
   it("opens a key kept before, as an Anthropic key on Claude Code", () => {

@@ -349,6 +349,11 @@ export function OwnKeyDialog({
             {labels.otherModels}
           </p>
         )}
+        {provider === "aitta" && (
+          <p data-testid="own-key-aitta-data" className="reveal-in text-[13px] leading-relaxed text-text-muted">
+            {labels.aittaData}
+          </p>
+        )}
 
         {error && (
           <p id="own-key-error" role="alert" className="text-sm text-danger-text">

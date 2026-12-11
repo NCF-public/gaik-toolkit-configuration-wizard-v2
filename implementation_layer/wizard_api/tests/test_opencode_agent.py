@@ -25,6 +25,8 @@ from wizard_api.services.agent_tool_guard import ToolGuard
 FAKE_AGENT = Path(__file__).with_name("fake_acp_agent.py")
 OPENAI_KEY = "sk-proj-" + "Ab3_dE5-" * 6
 ANTHROPIC_KEY = "sk-ant-api03-" + "a1B2_c3D-" * 6
+# A made-up token of an Aitta token's shape: a JWT, three base64url parts.
+AITTA_KEY = "eyJhbGciOiJSUzI1NiJ9." + "eyJzdWIiOiJ4In0" * 70 + "." + "s1G_n-" * 80
 ACCOUNT = OwnAccount("openai", OPENAI_KEY, None, OPENCODE)
 
 needs_sdk = pytest.mark.skipif(
@@ -81,6 +83,8 @@ def test_an_anthropic_key_may_run_on_opencode() -> None:
         {"provider": "azure", "key": "a" * 32},
         {"provider": "azure", "key": "a" * 32, "resource": "evil.example.com/x"},
         {"anthropic": "not-a-key"},
+        {"provider": "aitta", "key": "eyJ" + "a" * 60},
+        {"provider": "aitta", "key": AITTA_KEY + "/x"},
     ],
     ids=[
         "unknown provider",
@@ -92,6 +96,8 @@ def test_an_anthropic_key_may_run_on_opencode() -> None:
         "azure without resource",
         "azure host as resource",
         "malformed anthropic key",
+        "aitta token not a jwt",
+        "aitta token with a slash",
     ],
 )
 def test_a_malformed_account_is_refused(given) -> None:
@@ -160,6 +166,19 @@ def test_an_azure_deployment_is_named_with_its_resource() -> None:
     assert model["attachment"] is True
     assert model["modalities"]["input"] == ["text", "image", "pdf"]
     assert config["model"] == "azure/my-deployment"
+
+
+def test_an_aitta_token_runs_on_opencode_at_cscs_fixed_address() -> None:
+    account = _headers(provider="aitta", key=AITTA_KEY)
+    assert account.harness == OPENCODE and account.resource is None
+    config = opencode_agent.opencode_config(account, 10)
+    provider = config["provider"]["aitta"]
+    assert provider["npm"] == "@ai-sdk/openai-compatible"
+    assert provider["options"]["baseURL"] == "https://aitta-api.csc.fi/openai/v1"
+    assert AITTA_KEY not in json.dumps(config)
+    # Outside the catalog, so OpenCode is told that the model calls tools.
+    assert provider["models"] == {"openai/gpt-oss-120b": {"tool_call": True}}
+    assert config["model"] == "aitta/openai/gpt-oss-120b"
 
 
 def test_the_environment_carries_the_key_and_empties_other_endpoints(monkeypatch, tmp_path) -> None:

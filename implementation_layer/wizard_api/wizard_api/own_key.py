@@ -55,9 +55,11 @@ class Provider:
 
 
 #: The providers a user can bring a key for. Their ids are OpenCode's (and
-#: models.dev's); the web app has the same table (lib/providers.ts). A provider
-#: with a base URL of the user's choosing is left out on purpose: the agent
-#: container would then send the key, and the conversation, anywhere.
+#: models.dev's; ``aitta`` is the wizard's own, at an address fixed in
+#: ``opencode_agent.PROVIDER_ENDPOINTS``); the web app has the same table
+#: (lib/providers.ts). A provider with a base URL of the user's choosing is left
+#: out on purpose: the agent container would then send the key, and the
+#: conversation, anywhere.
 PROVIDERS: dict[str, Provider] = {
     "anthropic": Provider("Anthropic", OWN_KEY_FORMAT, "claude-haiku-5-5"),
     "openai": Provider("OpenAI", re.compile(r"sk-[A-Za-z0-9_-]{20,250}"), "gpt-6.2-sol"),
@@ -70,6 +72,13 @@ PROVIDERS: dict[str, Provider] = {
     "groq": Provider("Groq", re.compile(r"gsk_[A-Za-z0-9]{20,250}"), "openai/gpt-oss-120b"),
     "xai": Provider("xAI", re.compile(r"xai-[A-Za-z0-9_-]{20,250}"), "grok-4.7"),
     "deepseek": Provider("DeepSeek", re.compile(r"sk-[A-Za-z0-9_-]{20,250}"), "deepseek-v4-pro"),
+    # CSC's OpenAI-compatible endpoint on LUMI. Its token is a JWT (an RS256 one is
+    # about 1700 characters), short enough for the web app's sealed cookie.
+    "aitta": Provider(
+        "CSC Aitta",
+        re.compile(r"eyJ[A-Za-z0-9_-]{10,200}\.[A-Za-z0-9_-]{50,1600}\.[A-Za-z0-9_-]{40,700}"),
+        "openai/gpt-oss-120b",
+    ),
 }
 
 #: A model id as the providers write them ("gpt-6.2-sol", "openai/gpt-oss-120b",
