@@ -1157,6 +1157,57 @@ export type Dict = {
     usageSession: string;
     usageUser: string;
     usageDeployment: string;
+    /** The provider refused the user's own API key or model mid-turn (error frame own_key_refused). */
+    ownKeyRefused: string;
+    /** The user's own key needs OpenCode, which this wizard does not run now (own_key_unavailable). */
+    ownKeyUnavailable: string;
+    /** An OpenCode agent's context filled up and it was ended (error frame context_full). */
+    contextFull: string;
+  };
+  /** The user's own model account, set in the account menu (components/own-key-dialog.tsx).
+   *  "{provider}": the provider's name (lib/providers.ts). */
+  ownKey: {
+    menu: string;
+    /** Beside the account row while a key is in use. */
+    inUse: string;
+    title: string;
+    body: string;
+    provider: string;
+    /** "{tail}": the key's last four characters. */
+    current: string;
+    label: string;
+    replaceLabel: string;
+    getKey: string;
+    model: string;
+    /** An Azure OpenAI model is named by its deployment. */
+    deployment: string;
+    resource: string;
+    resourcePlaceholder: string;
+    harness: string;
+    /** On a provider tile that only OpenCode could run, when the api has none. */
+    needsOpenCode: string;
+    /** On a provider tile while Claude Code is chosen: choosing it chooses OpenCode. */
+    onOpenCode: string;
+    /** Beside the model the wizard is made and tested on. */
+    recommended: string;
+    /** Under a provider other than Anthropic: the wizard was made on Claude. */
+    otherModels: string;
+    save: string;
+    checking: string;
+    remove: string;
+    cancel: string;
+    errors: Record<
+      | "format"
+      | "model"
+      | "resource"
+      | "harness"
+      | "refused"
+      | "unreachable"
+      | "throttled"
+      | "unavailable"
+      | "signedOut",
+      string
+    >;
   };
 
   phases: string[];
@@ -1688,7 +1739,7 @@ const fi: Dict = {
   wsFormSettingAdd: "Lisää asetus",
   wsFormSettingRemove: "Poista asetus",
   wsFormSettingKeyPlaceholder: "avain (esim. model)",
-  wsFormSettingValuePlaceholder: "arvo (esim. gpt-4o)",
+  wsFormSettingValuePlaceholder: "arvo (esim. gpt-6-luna)",
   planComponentLabel: "Komponentti",
   planSettingsLabel: "Asetukset",
   planHiddenSettingsOne: "1 tekninen asetus piilotettu",
@@ -2260,9 +2311,52 @@ const fi: Dict = {
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
     usageSession:
-      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa.",
-    usageUser: "Tunnuksesi käyttöraja on täynnä. Pyydä uusi tunnus ylläpitäjältä.",
-    usageDeployment: "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
+      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai tässä omalla API-avaimella (tilivalikko).",
+    usageUser:
+      "Tunnuksesi käyttöraja on täynnä. Jatka omalla API-avaimella (tilivalikko) tai pyydä uusi tunnus ylläpitäjältä.",
+    usageDeployment:
+      "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
+    ownKeyRefused:
+      "Palveluntarjoaja ei hyväksynyt API-avaintasi tai mallia: avain voi olla poistettu, saldo loppu tai mallin nimi väärin. Vaihda tai poista avain tilivalikosta.",
+    ownKeyUnavailable:
+      "Tämä wizard ei voi nyt käyttää valitsemasi palveluntarjoajan avainta. Vaihda tai poista avain tilivalikosta.",
+    contextFull:
+      "Keskustelu kasvoi mallille liian pitkäksi. Lähetä viestisi uudelleen: wizard jatkaa tallennetusta keskustelusta.",
+  },
+  ownKey: {
+    menu: "Oma API-avain",
+    inUse: "Oma API-avain käytössä ({provider})",
+    title: "Oma API-avain",
+    body: "Agentti käyttää avaintasi: session viestit, myös aiemmat, menevät palveluntarjoajalle tililläsi ja sen ehdoilla, ja se laskuttaa ne sinulta. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
+    provider: "Palveluntarjoaja",
+    current: "Käytössä: {provider}, avain {tail}",
+    label: "API-avain",
+    replaceLabel: "Uusi avain",
+    getKey: "Luo avain ({provider})",
+    model: "Malli",
+    deployment: "Deployment (valinnainen)",
+    resource: "Azure-resurssi",
+    resourcePlaceholder: "resurssin-nimi",
+    harness: "Harness",
+    needsOpenCode: "Ei käytettävissä tässä palvelussa: vaatii OpenCoden.",
+    onOpenCode: "Toimii OpenCodella. Claude Code käyttää vain Anthropicin malleja.",
+    recommended: "Suositeltu",
+    otherModels: "Wizard on rakennettu ja testattu Clauden malleilla. Muilla malleilla vastaukset ja paketit voivat olla heikompia.",
+    save: "Tallenna",
+    checking: "Tarkistetaan…",
+    remove: "Poista avain",
+    cancel: "Peruuta",
+    errors: {
+      format: "Tämä ei ole palveluntarjoajan {provider} API-avain.",
+      model: "Mallin nimessä voi olla vain kirjaimia, numeroita ja merkit . _ : / @ + -",
+      resource: "Anna Azure-resurssin nimi: pieniä kirjaimia, numeroita ja väliviivoja.",
+      harness: "Tämä palvelu ajaa nyt vain Claude Codea, joten se käyttää vain Anthropic-avaimia.",
+      refused: "{provider} ei hyväksynyt avainta. Tarkista, että se on voimassa.",
+      unreachable: "Palveluun {provider} ei saatu yhteyttä. Tarkista resurssin nimi tai yritä hetken päästä uudelleen.",
+      throttled: "Liian monta hylättyä avainta. Yritä uudelleen 10 minuutin päästä.",
+      unavailable: "Omaa avainta ei voi nyt tallentaa tähän palveluun.",
+      signedOut: "Istunto on päättynyt. Kirjaudu uudelleen sisään.",
+    },
   },
 
   phases: [
@@ -2820,7 +2914,7 @@ const en: Dict = {
   wsFormSettingAdd: "Add setting",
   wsFormSettingRemove: "Remove setting",
   wsFormSettingKeyPlaceholder: "key (e.g. model)",
-  wsFormSettingValuePlaceholder: "value (e.g. gpt-4o)",
+  wsFormSettingValuePlaceholder: "value (e.g. gpt-6-luna)",
   planComponentLabel: "Component",
   planSettingsLabel: "Settings",
   planHiddenSettingsOne: "1 technical setting hidden",
@@ -3391,9 +3485,52 @@ const en: Dict = {
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
     usageSession:
-      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session.",
-    usageUser: "Your account has reached its usage limit. Ask the administrator for a new account.",
-    usageDeployment: "The wizard has reached its usage limit for this month. Contact the administrator.",
+      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or here with your own API key (account menu).",
+    usageUser:
+      "Your account has reached its usage limit. Continue with your own API key (account menu) or ask the administrator for a new account.",
+    usageDeployment:
+      "The wizard has reached its usage limit for this month. Contact the administrator.",
+    ownKeyRefused:
+      "The provider did not accept your API key or model: the key may be revoked or out of credit, or the model name wrong. Change or remove it in the account menu.",
+    ownKeyUnavailable:
+      "This wizard cannot use your chosen provider's key right now. Change or remove the key in the account menu.",
+    contextFull:
+      "The conversation grew too long for the model. Send your message again: the wizard goes on from the stored conversation.",
+  },
+  ownKey: {
+    menu: "Own API key",
+    inUse: "Your own API key is in use ({provider})",
+    title: "Your own API key",
+    body: "The agent uses your key: the session's messages, earlier ones included, go to the provider under your account and its terms, and it bills them to you. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
+    provider: "Provider",
+    current: "In use: {provider}, key {tail}",
+    label: "API key",
+    replaceLabel: "New key",
+    getKey: "Create a key ({provider})",
+    model: "Model",
+    deployment: "Deployment (optional)",
+    resource: "Azure resource",
+    resourcePlaceholder: "resource-name",
+    harness: "Harness",
+    needsOpenCode: "Not available on this service: needs OpenCode.",
+    onOpenCode: "Runs on OpenCode. Claude Code uses Anthropic models only.",
+    recommended: "Recommended",
+    otherModels: "The wizard was built and tested on Claude models. On other models its answers and packages may be weaker.",
+    save: "Save",
+    checking: "Checking…",
+    remove: "Remove key",
+    cancel: "Cancel",
+    errors: {
+      format: "This is not an API key of {provider}.",
+      model: "A model name holds only letters, digits and . _ : / @ + -",
+      resource: "Give the Azure resource's name: lowercase letters, digits and hyphens.",
+      harness: "This service runs Claude Code only for now, so it takes Anthropic keys only.",
+      refused: "{provider} did not accept the key. Check that it is still active.",
+      unreachable: "{provider} could not be reached. Check the resource name or try again in a moment.",
+      throttled: "Too many keys were refused. Try again in 10 minutes.",
+      unavailable: "Your own key cannot be saved on this service right now.",
+      signedOut: "Your session has ended. Sign in again.",
+    },
   },
 
   phases: [

@@ -38,6 +38,7 @@ from wizard_api.errors import (
     stream_error,
 )
 from wizard_api.models.wizard_session import WizardSession
+from wizard_api.own_key import OwnAccount, own_key
 from wizard_api.owner_id import is_owner_id
 from wizard_api.ownership import (
     requesting_user,
@@ -304,7 +305,7 @@ def _session_bpmn_view(
 ) -> tuple[str, dict[str, Any]]:
     """The session's diagram, drawn now, and with ``with_mapping`` its element →
     blueprint mapping (else ``{}``)."""
-    from wizard_api.services import bpmn_service
+    from wizard_api.services import ai_marking, bpmn_service
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -315,6 +316,7 @@ def _session_bpmn_view(
         "agent_draft": artifact_sync.read_draft_blueprint(session.output_dir),
         "include_data_objects": bool(data_objects),
         "extra_lane_ids": artifact_sync.user_lanes(session.session_metadata),
+        "model": ai_marking.model(session),
     }
     try:
         if with_mapping:
@@ -327,7 +329,10 @@ def _session_bpmn_view(
             # Where the user placed the shapes of this drawing mode; the mapping
             # has element ids only, which the layout does not change.
             xml = bpmn_service.with_session_layout(
-                xml, session.session_metadata, include_data_objects=bool(data_objects)
+                xml,
+                session.session_metadata,
+                include_data_objects=bool(data_objects),
+                model=drawing["model"],
             )
             mapping = {}
     except bpmn_service.BpmnGenerationError as exc:
@@ -349,7 +354,10 @@ def get_session_bpmn(
     return Response(
         content=xml,
         media_type="application/xml; charset=utf-8",
-        headers={"Cache-Control": "no-store", **ai_marking.headers()},
+        headers={
+            "Cache-Control": "no-store",
+            **ai_marking.headers(session_service.get_session(db, session_id)),
+        },
     )
 
 
@@ -1016,7 +1024,7 @@ def download_poc(
         headers={
             "Content-Disposition": f'attachment; filename="poc-{session_id}.zip"',
             "Cache-Control": "no-store",
-            **ai_marking.headers(),
+            **ai_marking.headers(session),
         },
     )
 
@@ -1106,7 +1114,7 @@ def generate_poc(
             target_output_spec=spec,
             force=force,
         )
-        return {**result, "model": ai_marking.model()}
+        return {**result, "model": ai_marking.model(session)}
     except poc_service.PlaceholderBlueprintError as exc:
         # Written for the user: nothing has been designed yet.
         raise api_error(422, "blueprint_placeholder", str(exc)) from exc
@@ -1258,7 +1266,7 @@ def export_session(session_id: uuid.UUID, db: Session = Depends(get_db)) -> File
         target.name,
         media_type="application/zip",
         filename=f"session-{session_id}.zip",
-        headers={"Cache-Control": "no-store", **ai_marking.headers()},
+        headers={"Cache-Control": "no-store", **ai_marking.headers(session)},
         background=BackgroundTask(os.unlink, target.name),
     )
 
@@ -1360,9 +1368,14 @@ def _turn_failed(frame: str) -> bool:
     """Whether a chat frame the user saw says the turn failed.
 
     Stopping at the turn limit carries ``error: true`` for the UI, but it is the
-    agent working as configured, not a failure.
+    agent working as configured, not a failure; so is Anthropic refusing the
+    user's own key, which is theirs to fix.
     """
-    return agent_service.frame_is_error(frame) and not agent_service.frame_is_turn_limit(frame)
+    return (
+        agent_service.frame_is_error(frame)
+        and not agent_service.frame_is_turn_limit(frame)
+        and not agent_service.frame_is_own_key_refusal(frame)
+    )
 
 
 @contextmanager
@@ -1748,11 +1761,17 @@ async def chat(
     payload: ChatRequest,
     request: Request,
     requester: str | None = Depends(requesting_user),
+    user_key: OwnAccount | None = Depends(own_key),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Send a user message to the live V1 wizard agent and stream its reply as
     SSE (UI chat contract). On turn end the exchange is persisted to the
     session's ``metadata["messages"]`` so a reload shows the full transcript.
+
+    A message with the user's own provider and key (``wizard_api.own_key``) is
+    answered on that key, on Claude Code or OpenCode. The user's and the session's
+    usage caps neither refuse it nor count its cost; the deployment's cap still
+    refuses it, as the wizard's own scripts bill the deployment.
 
     The turn runs as its own task (``agent_service.Turn``), not inside this
     response: a page that reloads or closes mid-reply does not stop it, and
@@ -1776,9 +1795,15 @@ async def chat(
     try:
         # A reached usage cap refuses the message before an agent is woken,
         # and an agent started for it gets what the caps have left as its budget,
-        # held against the user's cap until the reply is charged.
-        caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
-        reservation = usage_caps.reserve(owner, caps)
+        # held against the user's cap until the reply is charged. On the user's
+        # own key nothing is held: WIZARD_AGENT_MAX_BUDGET_USD alone bounds the agent,
+        # and only the deployment's cap is checked, as its scripts still bill it.
+        if user_key:
+            await asyncio.to_thread(usage_caps.check_deployment_cap, db, session)
+            reservation = usage_caps.Reservation(owner, 0.0, None)
+        else:
+            caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
+            reservation = usage_caps.reserve(owner, caps)
     except usage_caps.UsageCapError as exc:
         raise _usage_cap(exc) from exc
     except usage_caps.UsageReservedError as exc:
@@ -1810,11 +1835,16 @@ async def chat(
                 transcript=metadata.get("messages"),
                 user_id=owner,
                 budget_usd=budget,
+                own_key=user_key,
             )
+        except agent_service.AgentKeyBusyError as exc:
+            raise HTTPException(status_code=409, detail="The wizard is still responding.") from exc
         except agent_service.AgentUserLimitError as exc:
             raise _agent_busy(exc) from exc
         except agent_service.AgentCapacityError as exc:
             raise api_error(503, "agent_capacity", str(exc)) from exc
+        except agent_service.OwnKeyHarnessError as exc:
+            raise api_error(503, "own_key_unavailable", str(exc)) from exc
         except agent_service.AgentNotConfiguredError as exc:
             raise internal_error(
                 503, "agent_unavailable", "The wizard is not available right now.", exc
@@ -1921,6 +1951,9 @@ async def chat(
                 f"{key}={value}" for key, value in sorted(session.gate_statuses.items())
             ),
             telemetry.BLUEPRINT_VERSION: session.active_version,
+            # On the user's own account: the turn's cost is not this deployment's.
+            "gaik.own_key": bool(user_key),
+            "gaik.agent.harness": agent.get("harness") or "claude-code",
         }
         # What the user wrote and the reply are recorded too, only where the
         # deployment switched it on and this session's user allowed storing under
@@ -1970,6 +2003,8 @@ async def chat(
         stopped: dict | None = None
         # The agent's reply ended whole (not stopped, not cut at a limit).
         whole = False
+        # Anthropic refused the user's own key (agent_service.OWN_KEY_REFUSED_FRAME).
+        refused = False
         async for frame in agent_service.stream_turn_for(agent, agent_message, parts):
             if (
                 agent.get("resumed") == "sdk"
@@ -1977,6 +2012,7 @@ async def chat(
                 and not replied
                 and agent_service.frame_is_error(frame)
                 and not agent_service.frame_is_turn_limit(frame)
+                and not agent_service.frame_is_own_key_refusal(frame)
             ):
                 # The resumed CLI session was not there after all (its file is
                 # gone): drop the id, start again from the stored transcript,
@@ -1992,12 +2028,16 @@ async def chat(
                         transcript=metadata.get("messages") or [],
                         user_id=owner,
                         budget_usd=budget,
+                        own_key=user_key,
                     )
-                except agent_service.AgentUserLimitError as exc:
+                except (agent_service.AgentKeyBusyError, agent_service.AgentUserLimitError) as exc:
                     yield agent_service.sse(stream_error("agent_busy", str(exc)))
                     return
                 except agent_service.AgentCapacityError as exc:
                     yield agent_service.sse(stream_error("agent_capacity", str(exc)))
+                    return
+                except agent_service.OwnKeyHarnessError as exc:
+                    yield agent_service.sse(stream_error("own_key_unavailable", str(exc)))
                     return
                 except agent_service.AgentNotConfiguredError as exc:
                     log_cause("agent_unavailable", exc)
@@ -2014,12 +2054,14 @@ async def chat(
                     # one is interrupted as soon as it has the message.
                     agent["stop_requested"] = True
                 async for retry_frame in agent_service.stream_turn_for(agent, agent_message, parts):
+                    refused = refused or agent_service.frame_is_own_key_refusal(retry_frame)
                     stopped = stopped or agent_service.frame_stopped(retry_frame)
                     whole = whole or agent_service.frame_is_whole_reply(retry_frame)
                     yield retry_frame
                 break
             if '"delta"' in frame:
                 replied = True
+            refused = refused or agent_service.frame_is_own_key_refusal(frame)
             stopped = stopped or agent_service.frame_stopped(frame)
             whole = whole or agent_service.frame_is_whole_reply(frame)
             yield frame
@@ -2035,8 +2077,24 @@ async def chat(
             except Exception:  # noqa: BLE001 - the reply is whole; the cause is in the log
                 logger.warning("the review state of a turn could not be saved", exc_info=True)
                 await asyncio.to_thread(turn_db.rollback)
-        sdk_id = agent.get("sdk_session_id")
-        if sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
+        # A turn on a refused key leaves a CLI session that may hold no more than
+        # its refused setup: the next message starts from the one stored before.
+        sdk_id = None if refused else agent.get("sdk_session_id")
+        if (
+            agent.get("harness") == "opencode"
+            and not refused
+            and metadata.get("agent_sdk_session_id")
+        ):
+            # The conversation went on outside the stored Claude Code session:
+            # resumed later, that one would not know of it. A later agent on
+            # Claude Code starts from the stored transcript instead.
+            await asyncio.to_thread(
+                session_service.update_session,
+                turn_db,
+                turn_session,
+                SessionUpdate(metadata={"agent_sdk_session_id": None}),
+            )
+        elif sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
             # Remembered so the next process can resume this CLI session. A
             # server write: update_session, not the PATCH route that refuses it.
             # Every id the session had is kept too: removing the session removes
@@ -2081,7 +2139,9 @@ async def chat(
             answered = telemetry.reply_attributes(assistant_text)
             turn_attributes.update(answered)
             telemetry.record_on_request(answered)
-        if assistant_text:
+        if assistant_text and not refused:
+            # A refused key's turn never reached the agent: nothing of it is kept,
+            # not even the restart notice, and what the agent was to be told stays.
             stored.append(True)
             # Persist off the event loop (sync SQLAlchemy commit).
             await asyncio.to_thread(
@@ -2092,6 +2152,7 @@ async def chat(
                 assistant_text,
                 stopped=mark,
                 attachments=[item.name for item in attached],
+                model=agent_service.turn_model(user_key),
             )
             if seen_run:
                 # Told once: the next message does not repeat the same run.
@@ -2172,7 +2233,8 @@ async def chat(
         Its own, so a turn that failed half-way through a write of its database
         session still has its spend counted. Returns the caps to tell the user of.
         """
-        if not turn_cost:
+        if not turn_cost or user_key:
+            # Nothing spent, or spent on the user's own Anthropic account.
             return []
         usage = open_db()
         try:
@@ -2198,7 +2260,7 @@ async def chat(
                     frames(turn_db, turn_session),
                     turn_attributes,
                     turn_agents,
-                    agent_service._model(),
+                    agent_service.turn_model(user_key),
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,
@@ -3667,6 +3729,7 @@ def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]
             session_id=str(session.id),
             agent_draft=artifact_sync.read_draft_blueprint(session.output_dir),
             extra_lane_ids=artifact_sync.user_lanes(session.session_metadata),
+            model=ai_marking.model(session),
         )
         return xml, {"made_from": "blueprint", "blueprint_version": session.active_version}
     except Exception:  # noqa: BLE001 - the package goes out with the diagram the session kept
@@ -3676,7 +3739,7 @@ def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]
         return None, {}
     path, source = stored
     with open(path, encoding="utf-8", errors="replace") as fh:
-        return ai_marking.mark_xml(fh.read()), {"made_from": source}
+        return ai_marking.mark_xml(fh.read(), ai_marking.model(session)), {"made_from": source}
 
 
 def _solution_made_from(
@@ -3871,6 +3934,6 @@ def download_deployable_poc(
             # What the zip carries beside the package, for the web app's audit line.
             **({"X-Wizard-Frontend": "included"} if frontend_added else {}),
             "Cache-Control": "no-store",
-            **ai_marking.headers(),
+            **ai_marking.headers(session),
         },
     )

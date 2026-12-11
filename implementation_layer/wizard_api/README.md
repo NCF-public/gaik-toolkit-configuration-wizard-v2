@@ -25,7 +25,7 @@ chat to the API's agent instead of a mock reply.
 The chat needs a model. Copy `.env.example` to `.env` and fill in the three Azure
 Foundry variables (`CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_API_KEY`,
 `ANTHROPIC_FOUNDRY_RESOURCE`, the resource's name, not a URL). The Foundry resource
-needs a deployment named `claude-sonnet-4-6`, or set `ANTHROPIC_MODEL` to the
+needs a deployment named `claude-sonnet-5-5`, or set `ANTHROPIC_MODEL` to the
 deployment's name. Compose passes these four names, and no other line of the file,
 to `wizard-api`; `docker compose up -d wizard-api` picks up a change.
 `WIZARD_AGENT_CHAT=false` in the same file brings back the UI's mock reply.
@@ -395,6 +395,114 @@ not the provider's bill, which keeps its own cap as the hard limit.
   `generate_schema.py`, which the run and metered-call limits bound.
 - The values are read when a message or a session comes in, so a changed variable
   applies once the process has it (a restart, on Kubernetes and Azure).
+
+**Own Anthropic API key.** A user can run the agent on their own Anthropic
+account: the web app's account menu takes the key, checks it with Anthropic
+(`GET /v1/models`) and keeps it sealed in an HttpOnly cookie of that browser
+(`solution_wizard_v2/lib/own-key.ts`), and its chat route sends it with each
+message in `X-Wizard-Anthropic-Key` (`own_key.py`). A malformed key is refused
+with `400 own_key_invalid`, without the value. On such a message:
+
+- The agent's environment empties the deployment's provider settings (Foundry,
+  Bedrock, Vertex and their model mappings), base URL, custom headers and other
+  credentials (`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`), also those
+  only the agent container has, `ANTHROPIC_API_KEY` included: the CLI calls
+  Anthropic's API with the user's key alone, which it reads from
+  `CLAUDE_WIZARD_OWN_KEY` through its `apiKeyHelper` setting. A key in
+  `ANTHROPIC_API_KEY` would also make the CLI fetch the server-managed settings
+  and policy limits of the key's organization, apply them in the agent without
+  asking (hooks and `env` included; `setting_sources=[]` does not stop it) and
+  cache them in the state directory all sessions share; a key from
+  `apiKeyHelper` does not. As the CLI retries a refused helper key with its
+  whole retry budget, the agent gets `CLAUDE_CODE_MAX_RETRIES=4`, so a refused
+  key is said so in the chat in about twenty seconds, not four minutes. The
+  model is the one the user chose, else Anthropic's default in `own_key.PROVIDERS`
+  (as on OpenCode); `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and the
+  fallback model are not used, as they may name Foundry deployments.
+- The user's and the session's usage caps neither refuse nor charge the message,
+  and the agent gets no cap budget (`WIZARD_AGENT_MAX_BUDGET_USD` still applies).
+  The deployment's cap still refuses it, as the scripts below bill the deployment. The agent, rate and
+  metered-call limits apply as before, and the PoC test runs and
+  `generate_schema.py` still call the deployment's own provider.
+- An idle agent started on another key, or on none, is ended and resumed from
+  its transcript on this one. One in use on another key is never used for the
+  message, which is refused as busy (409).
+- When Anthropic refuses the key (status 401, 403 or 404, or the CLI's words for
+  a revoked key, no credit or no access to the model), the error frame carries
+  `"code": "own_key_refused"` and the chat says so; the turn is not retried on
+  the deployment's key, is not counted as a failed turn, the agent is ended and
+  its CLI session is not remembered. The log names only the status or the kind
+  of refusal, never the key, and the `wizard.turn` span marks the turn with
+  `gaik.own_key`.
+
+**Own key for another provider (OpenCode).** The account menu also takes a key
+for OpenAI, Google Gemini, Azure OpenAI (with its resource name), OpenRouter,
+Mistral, Groq, xAI or DeepSeek. The dialog chooses the harness first: Claude Code
+runs Anthropic's models only, so choosing another provider chooses OpenCode. A
+model is picked from the provider's list of current models with tool use and a
+price in OpenCode's catalog, the provider's default preselected; an Azure OpenAI
+deployment is typed (`solution_wizard_v2/lib/providers.ts`, `own_key.py`). The web
+app checks the key with the provider's models endpoint and sends the account in
+`X-Wizard-Agent-Provider`, `-Key`, `-Model`, `-Harness` and `-Resource`;
+`X-Wizard-Anthropic-Key` alone still means an Anthropic key on Claude Code. Such
+an account runs the agent on OpenCode (`opencode acp`, the version pinned by
+`OPENCODE_VERSION` in the Dockerfile; `services/opencode_agent.py`), and an
+Anthropic key may choose it too. `/health` lists `agent_harnesses`, and the web
+app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode off.
+
+- The guard is the same: OpenCode's plugin (`opencode/plugin/wizard-guard.ts`)
+  asks `POST /agent/guard` before every tool call, and the wizard's own tools
+  (`opencode/tools/`) call `POST /agent/tools/{name}`, each with a token that
+  lives as long as its agent (`routers/agent_callbacks.py`). The configuration
+  folder with the plugin is installed when the image is built and is read-only,
+  and OpenCode is offered only where the plugin is there. The plugin reports
+  itself when OpenCode loads it, and an agent whose plugin has not reported within
+  30 seconds is ended before its first prompt.
+  Web fetch and search, subagents, skills, questions, permission prompts, the
+  formatter and the language servers are off.
+- The api does not trust the plugin to have run: the guard records each call it
+  allowed under OpenCode's call id, and an agent whose call completes without one
+  is ended at once. `test_the_real_opencode_asks_the_guard_before_every_tool_call`
+  runs the image's OpenCode against a stand-in provider (it skips where OpenCode is
+  not installed, as in CI's pytest job; `scripts/docker-test.sh` runs it): run it
+  after changing `OPENCODE_VERSION`.
+- The limits hold outside the model too. OpenCode's own step limit only asks the
+  model to stop, so the plugin counts the model calls, the prompt's and the
+  session's (a compacted conversation starts the prompt's count anew), and the
+  session's cost, and sends them with every guard call: a tool call of the last
+  allowed model call (`WIZARD_AGENT_MAX_TURNS`), or one past the spending limit,
+  is refused, and the refusal waits until the api has cancelled the prompt, so
+  that no model call follows it; an agent that has not ended the prompt within 10
+  seconds is killed. A tool call while no prompt is being answered is refused.
+  Twice as many tool calls as the turn limit end a prompt as well. OpenCode's
+  title agent and its automatic compaction are off, so it makes no model call
+  outside the guard: a turn that fills the model's context fails instead of being
+  summarised. An agent killed at a limit is ended after the turn, so the next
+  message starts a new one. The cost is the catalog's price, so a model without one, such
+  as an Azure deployment named by its owner, counts as free: the turn limit and
+  the message rate limit still hold, but the spending limit does not.
+- The chosen model is listed in OpenCode's configuration, so a model OpenCode does
+  not know fails at the provider instead of giving way to the provider's default,
+  and the api checks the model the new session reports.
+- `opencode acp` also serves its HTTP API on a loopback port, which every process
+  in the pod reaches: each agent gets a random `OPENCODE_SERVER_PASSWORD`.
+- OpenCode's configuration enables the user's provider alone, with the user's
+  key; the deployment's Foundry and Anthropic settings, provider base URLs,
+  proxies and tracing settings are removed from its environment (through the
+  bridge, over the agent container's own). The wizard's own scripts still get the
+  deployment's Azure OpenAI settings they call, as on an Anthropic own key. An
+  Azure deployment is configured to read images and PDFs. Its state, a
+  database of the conversation, is a folder per agent under the session root,
+  removed when the agent ends and when the api starts.
+- A refused key ends the turn with `own_key_refused` naming the provider, as
+  above, and so does a model the provider does not serve; a reply the provider's
+  content filter blocked, or one cut at its output limit, ends the turn as an
+  error. A key that needs OpenCode where the api has none gets
+  `own_key_unavailable`, and the web app does not send such a turn to an api whose
+  `/health` lacks OpenCode. Caps, limits and the idle-agent rules are those of an
+  Anthropic own key.
+- The wizard was built and tested on Claude: other models may answer and build
+  packages less well, and the dialog says so.
 
 **Fallback model.** With `WIZARD_AGENT_FALLBACK_MODEL` set to a model other than
 the agent's own (see Model below), the SDK's `fallback_model` lets the CLI

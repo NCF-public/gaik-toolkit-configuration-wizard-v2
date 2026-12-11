@@ -35,8 +35,9 @@ from collections import deque
 from collections.abc import AsyncGenerator, Callable, Iterator
 from pathlib import Path
 
-from wizard_api import config
-from wizard_api.services import agent_tool_guard, chat_attachments, run_context
+from wizard_api import agent_bridge, config
+from wizard_api.own_key import OwnAccount, as_account, key_digest
+from wizard_api.services import agent_tool_guard, chat_attachments, opencode_agent, run_context
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ except ImportError:  # pragma: no cover
 
 _HERE = Path(__file__).resolve()
 
-DEFAULT_MODEL = "claude-sonnet-4-6"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 SESSION_IDLE_SECONDS = 30 * 60  # reap live clients idle longer than this
 _HEARTBEAT_INTERVAL = 20  # seconds between SSE keep-alive frames
 #: The bootstrap turn (skill load, restored context) must finish within this, or
@@ -113,8 +114,27 @@ class AgentNotConfiguredError(RuntimeError):
     """Raised when the Claude Agent SDK/CLI or the wizard assets are missing."""
 
 
+class OwnKeyHarnessError(AgentNotConfiguredError):
+    """The user's own account needs OpenCode, which this deployment lacks: the user
+    can change the key, which a plain "not available" does not tell them."""
+
+    def __init__(self, provider_label: str) -> None:
+        super().__init__(
+            f"This wizard cannot run an agent on your {provider_label} key right now. "
+            "Change or remove the key in the account menu."
+        )
+
+
 class AgentCapacityError(RuntimeError):
     """Every agent slot is busy: ``WIZARD_MAX_LIVE_AGENTS`` processes are in a turn."""
+
+
+class AgentKeyBusyError(RuntimeError):
+    """The session's live agent runs on another key than the message's and is in use.
+
+    It is not ended under the request using it, and the message is not answered
+    on a key it did not carry: it is refused as busy.
+    """
 
 
 class AgentUserLimitError(RuntimeError):
@@ -155,7 +175,57 @@ def _foundry_configured() -> bool:
     return all((os.getenv(k) or "").strip() for k in REQUIRED_FOUNDRY_VARS)
 
 
-def _agent_env() -> dict[str, str]:
+#: The deployment's own model routing and credentials, which an agent on its
+#: user's own key must not use: a provider switch or another credential would
+#: bill the deployment, and a base URL or headers would send the key elsewhere.
+#: The agent container may hold names the api's environment lacks, so these are
+#: listed, besides every ANTHROPIC_ and CLAUDE_CODE_USE_ name the api has.
+_OWN_KEY_BLANKED = (
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    # Emptied so that the key reaches the CLI only through OWN_KEY_HELPER.
+    "ANTHROPIC_API_KEY",
+)
+
+#: Where the agent's environment carries a user's own key. The CLI reads it
+#: through the apiKeyHelper setting, not as ANTHROPIC_API_KEY: on a key in
+#: ANTHROPIC_API_KEY the CLI also fetches the server-managed settings and policy
+#: limits of the organization that owns the key, applies them in an SDK session
+#: without asking (hooks and env included, whatever setting_sources says) and
+#: caches them in the state directory every session shares. A key from
+#: apiKeyHelper triggers none of that. The name passes the agent bridge
+#: (``agent_bridge.PASSED_PREFIXES``).
+OWN_KEY_ENV = "CLAUDE_WIZARD_OWN_KEY"
+OWN_KEY_HELPER = f"printenv {OWN_KEY_ENV}"
+#: The CLI's retries of a failed request on a user's own key. A key from
+#: apiKeyHelper that Anthropic refuses (401, 403) is retried with the whole
+#: budget, ten by default, which kept a refused key from being said so in the
+#: chat for about four minutes; with four it took twenty seconds (CLI 2.1.328).
+_OWN_KEY_MAX_RETRIES = "4"
+
+
+def _agent_env(own_key: str | None = None) -> dict[str, str]:
     """Subprocess env for the wizard CLI.
 
     Uses Azure Foundry when it is fully configured (production); otherwise falls
@@ -163,6 +233,16 @@ def _agent_env() -> dict[str, str]:
     (local dev — no Foundry resource needed). Foundry vars, when set, are already
     in ``os.environ`` and pass straight through. Never raises: an unauthenticated
     CLI surfaces a clear error on the first turn instead.
+
+    With ``own_key`` (the user's own Anthropic API key, ``wizard_api.own_key``)
+    the agent calls Anthropic's API with it, on the model the caller passes (the
+    account's ``model_id``), else ``_model(own_key=True)``. Every other
+    Anthropic setting and provider switch is given an empty value, which the CLI
+    reads as unset: the SDK and the agent bridge merge this dict over the
+    environment the agent inherits, so a name can be emptied but not removed.
+    Nothing then sends the key elsewhere or bills the deployment. The key itself
+    is in ``OWN_KEY_ENV``, which the CLI reads through ``OWN_KEY_HELPER``
+    (``_build_options``); see ``OWN_KEY_ENV`` for why not ANTHROPIC_API_KEY.
 
     What is deliberately *not* here: the API's own secrets (``WIZARD_API_TOKEN``,
     ``WIZARD_DATABASE_URL``). ``wizard_api.config`` takes them out of
@@ -178,6 +258,12 @@ def _agent_env() -> dict[str, str]:
     state_dir = agent_state_dir()
     if state_dir is not None:
         env.setdefault("CLAUDE_CONFIG_DIR", str(state_dir))
+    if own_key:
+        inherited = {name for name in env if name.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))}
+        for name in inherited.union(_OWN_KEY_BLANKED) - {"ANTHROPIC_MODEL"}:
+            env[name] = ""
+        env[OWN_KEY_ENV] = own_key
+        env["CLAUDE_CODE_MAX_RETRIES"] = _OWN_KEY_MAX_RETRIES
     return env
 
 
@@ -213,10 +299,25 @@ def agent_model() -> str:
     return _model()
 
 
-def _model() -> str:
-    return (
-        os.getenv("ANTHROPIC_MODEL") or os.getenv("ANTHROPIC_DEFAULT_SONNET_MODEL") or DEFAULT_MODEL
-    ).strip()
+def turn_model(account: OwnAccount | str | None = None) -> str:
+    """The model a message's agent runs on: ``<provider>/<model>`` on OpenCode."""
+    account = as_account(account)
+    if account is None:
+        return _model()
+    if account.on_opencode:
+        return opencode_agent.model_ref(account)
+    return account.model_id
+
+
+def _model(own_key: bool = False) -> str:
+    """ANTHROPIC_MODEL, else ANTHROPIC_DEFAULT_SONNET_MODEL, else DEFAULT_MODEL.
+
+    On a user's own key ANTHROPIC_DEFAULT_SONNET_MODEL is skipped: it names a
+    deployment on this deployment's provider (Azure Foundry), which need not be
+    a model id of Anthropic's API.
+    """
+    alias = None if own_key else os.getenv("ANTHROPIC_DEFAULT_SONNET_MODEL")
+    return (os.getenv("ANTHROPIC_MODEL") or alias or DEFAULT_MODEL).strip()
 
 
 def sse(data: dict) -> str:
@@ -294,12 +395,17 @@ def relanguage_prompt(previous: str | None, incoming: str | None) -> str | None:
     )
 
 
-def _bootstrap_prompt(output_dir: Path, locale: str | None = None) -> str:
-    """Internal first message: invoke the skill and pin the output directory."""
-    return f"""\
-/solution-wizard
+def _bootstrap_prompt(
+    output_dir: Path, locale: str | None = None, *, skill_command: bool = True
+) -> str:
+    """Internal first message: invoke the skill and pin the output directory.
 
-You are running an interactive GAIK Solution Configuration Wizard session in a
+    ``skill_command`` starts it with Claude Code's ``/solution-wizard``; OpenCode
+    would take that line for one of its own commands, so it is left out there.
+    """
+    command = "/solution-wizard\n\n" if skill_command else ""
+    return f"""\
+{command}You are running an interactive GAIK Solution Configuration Wizard session in a
 web chat. Load and follow the complete wizard instructions from ./SKILL.md (you
 are already in the wizard directory).
 
@@ -838,7 +944,13 @@ async def _stream_turn(
                         for frame in _budget_stop(session, shown or "".join(current), out_parts):
                             yield frame
                     else:
-                        yield sse(_error_frame(message.result or f"stopped: {message.stop_reason}"))
+                        yield sse(
+                            _turn_error_frame(
+                                session,
+                                message.result or f"stopped: {message.stop_reason}",
+                                getattr(message, "api_error_status", None),
+                            )
+                        )
                     break
                 final_text = shown or "".join(current)
                 if _is_notice(final_text):
@@ -863,7 +975,7 @@ async def _stream_turn(
                 for frame in stopped():
                     yield frame
             else:
-                yield sse(_error_frame("the agent's stream ended without a result"))
+                yield sse(_turn_error_frame(session, "the agent's stream ended without a result"))
     except Exception as exc:  # noqa: BLE001
         # The agent cannot be trusted for another turn: stream_turn_for ends it,
         # and the next message starts a new one from the stored conversation.
@@ -873,7 +985,7 @@ async def _stream_turn(
             for frame in stopped():
                 yield frame
         else:
-            yield sse(_error_frame(exc))
+            yield sse(_turn_error_frame(session, exc))
     finally:
         await messages.aclose()
         session["last_active"] = time.time()
@@ -1108,12 +1220,16 @@ def _build_options(
     session_id: str | None = None,
     guard: agent_tool_guard.ToolGuard,
     budget_usd: float | None = None,
+    own_key: str | None = None,
+    model: str | None = None,
 ):
     """The agent's options. ``guard`` is the session's tool guard, which knows its
     owner and counts the metered calls of each turn. It has no default, so no
     agent can be built with a guard that skips its owner's hourly limit.
     ``budget_usd`` is what the usage caps have left (services/usage_caps.py); the
-    agent gets the smaller of it and WIZARD_AGENT_MAX_BUDGET_USD."""
+    agent gets the smaller of it and WIZARD_AGENT_MAX_BUDGET_USD. ``own_key`` is
+    the user's own Anthropic API key, which the agent then runs on (``_agent_env``),
+    and ``model`` the model they chose for it."""
     tools = ["Read", "Grep", "Glob", "Write", "Edit", "Bash"]
     extra = {}
     if session_id and create_sdk_mcp_server is not None:
@@ -1126,10 +1242,15 @@ def _build_options(
     if budget is not None:
         # Counted by the CLI for this agent process from its start or resume.
         extra["max_budget_usd"] = budget
-    model = _model()
-    fallback = config.agent_fallback_model()
+    model = model or _model(bool(own_key))
+    # The fallback may name a deployment on this deployment's provider, which a
+    # user's own key cannot call.
+    fallback = None if own_key else config.agent_fallback_model()
     if fallback and fallback != model:
         extra["fallback_model"] = fallback
+    if own_key:
+        # The command, not the key, goes on the CLI's command line.
+        extra["settings"] = json.dumps({"apiKeyHelper": OWN_KEY_HELPER})
     effort = config.agent_effort()
     if effort:
         # Unset, the option is left out and the model reasons at its own default.
@@ -1137,7 +1258,7 @@ def _build_options(
     return ClaudeAgentOptions(
         cwd=str(wizard_dir),
         add_dirs=[str(output_dir)],
-        env=_agent_env(),
+        env=_agent_env(own_key),
         model=model,
         allowed_tools=tools,
         **extra,
@@ -1337,6 +1458,113 @@ def _error_frame(cause: object) -> dict:
     }
 
 
+#: The statuses of a provider's API that refuse a key: not valid (401), out of
+#: credit (402: OpenRouter, DeepSeek), not allowed (403) or without access to the
+#: model (404). The CLI reports them in its result (``api_error_status``).
+_OWN_KEY_REFUSED_STATUSES = frozenset({401, 402, 403, 404})
+
+#: The words of a provider refusing a user's own key, for a failure that comes
+#: without a status. Claude Code's: "Invalid API key", "Credit balance is too
+#: low", "There's an issue with the selected model", or Anthropic's error types.
+#: OpenCode passes on the provider's own: OpenAI's "Incorrect API key" and
+#: "insufficient_quota", OpenRouter's "Insufficient credits", DeepSeek's
+#: "Insufficient Balance", Google's "API key not valid", an Azure deployment that
+#: does not exist, or a model the provider does not have (OpenAI, Groq and xAI:
+#: "The model ... does not exist"; DeepSeek: "The supported API model names are";
+#: Mistral: "Invalid model"; OpenRouter: "is not a valid model ID"; Google: "is not
+#: found for API version"). OpenCode runs the very model the user named, so a
+#: wrong name ends here instead of on another model.
+_OWN_KEY_REFUSED = re.compile(
+    r"invalid api key|incorrect api key|invalid x-api-key|invalid_api_key|api key not valid"
+    r"|api_key_invalid|credit balance|insufficient_quota|exceeded your current quota"
+    r"|insufficient balance|insufficient_balance|insufficient credits"
+    r"|authentication_error|permission_error|permission_denied|unauthorized"
+    r"|selected model|model_not_found|deploymentnotfound|the model \S+ does not exist"
+    r"|supported api model names|model not exist|invalid model:|invalid_model|is not a valid model"
+    r"|is not found for api version",
+    re.IGNORECASE,
+)
+
+
+#: The words of a model whose context the conversation has filled: OpenCode's own
+#: ("Input exceeds context window of this model") and the providers' it passes on
+#: (OpenAI and Azure "context_length_exceeded", Anthropic "prompt is too long",
+#: Google "input token count ... exceeds the maximum", Groq "reduce the length of
+#: the messages", xAI "maximum prompt length", DeepSeek and OpenRouter "maximum
+#: context length").
+_CONTEXT_FULL = re.compile(
+    r"exceeds (?:the )?context window|context[_ ]length[_ ]exceeded|maximum context length"
+    r"|prompt is too long|prompt too long|input is too long|input token count.*exceeds the max"
+    r"|reduce the length of the messages|maximum prompt length|context overflow",
+    re.IGNORECASE,
+)
+
+#: Sent when an OpenCode agent's context is full. The agent is ended, so the
+#: message sent again starts one from the stored conversation.
+CONTEXT_FULL_FRAME = {
+    "error": True,
+    "code": "context_full",
+    "message": "The conversation grew too long for the model. Send your message again: "
+    "the wizard goes on from the stored conversation.",
+}
+
+
+def own_key_refused_frame(provider: str = "Anthropic") -> dict:
+    """Sent instead of the error frame when the provider refused the user's own key:
+    the user can act on it, which a reference to the log does not let them do."""
+    return {
+        "error": True,
+        "code": "own_key_refused",
+        "message": f"{provider} did not accept your API key: it may be revoked, out of "
+        "credit or without access to the model. Change or remove it in the account menu.",
+    }
+
+
+OWN_KEY_REFUSED_FRAME = own_key_refused_frame()
+
+
+def _turn_error_frame(session: dict, cause: object, status: int | None = None) -> dict:
+    """The error frame of a failed turn: ``OWN_KEY_REFUSED_FRAME`` when the agent
+    runs on its user's own key and Anthropic refused it, else ``_error_frame``.
+
+    ``status`` is the API's HTTP status the CLI reported, if any. A refused key
+    also marks the agent broken, so stream_turn_for ends it: the next message
+    starts one on the key it carries. Only the status or the matched words go
+    to the log, never the cause: the user's account is not this deployment's to
+    diagnose.
+
+    An OpenCode agent whose context is full is marked broken too, and the chat
+    gets ``CONTEXT_FULL_FRAME``: OpenCode's compaction is off
+    (``opencode_agent.opencode_config``), so the same agent would fail on every
+    later message, while a new one starts from the stored conversation's recent
+    messages (``restore_context_prompt``).
+    """
+    if session.get("harness") == "opencode" and _CONTEXT_FULL.search(str(cause)):
+        logger.warning("an OpenCode agent's context is full; it is ended")
+        session["broken"] = True
+        return dict(CONTEXT_FULL_FRAME)
+    if session.get("key_digest"):
+        if status in _OWN_KEY_REFUSED_STATUSES:
+            refused = f"status {status}"
+        else:
+            words = _OWN_KEY_REFUSED.search(str(cause))
+            refused = words.group(0).lower() if words else None
+        if refused:
+            provider = session.get("provider_label") or "Anthropic"
+            logger.warning("%s refused a user's own API key (%s)", provider, refused)
+            session["broken"] = True
+            return own_key_refused_frame(provider)
+    return _error_frame(cause)
+
+
+def frame_is_own_key_refusal(frame: str) -> bool:
+    """True for the OWN_KEY_REFUSED_FRAME."""
+    try:
+        return json.loads(frame[len("data: ") :]).get("code") == "own_key_refused"
+    except (ValueError, AttributeError):
+        return False
+
+
 #: Sent when the agent used up WIZARD_AGENT_MAX_TURNS on one message. It is not
 #: a failure to retry: the work so far is kept and the user can let it go on.
 TURN_LIMIT_FRAME = {
@@ -1422,16 +1650,26 @@ async def get_or_create_session(
     transcript: list[dict] | None = None,
     user_id: str | None = None,
     budget_usd: float | None = None,
+    own_key: OwnAccount | str | None = None,
 ) -> dict:
     """Return the live agent session for ``session_id``, spawning + bootstrapping
-    a ClaudeSDKClient on first use. ``locale`` (fi/en) pins the agent's reply
-    language at bootstrap. Uses Azure Foundry when configured, else the ambient
-    ``claude`` CLI auth. Raises AgentNotConfiguredError if the Claude Agent
-    SDK/CLI or the wizard assets are missing, AgentUserLimitError when
+    a ClaudeSDKClient (or, for an account on OpenCode, an OpenCodeClient) on first
+    use. ``locale`` (fi/en) pins the agent's reply language at bootstrap. Uses
+    ``own_key``, the user's own account, when the message carries one; else Azure
+    Foundry when configured, else the ambient ``claude`` CLI auth. Raises
+    AgentNotConfiguredError if the Claude Agent SDK/CLI or the wizard assets are
+    missing, AgentKeyBusyError when the live
+    agent runs on another key and is in use, AgentUserLimitError when
     ``user_id`` already holds as many busy agents as it may, and
-    AgentCapacityError when the whole process is full."""
+    AgentCapacityError when the whole process is full.
+
+    ``own_key`` is the user's own account (``own_key.OwnAccount``); a plain
+    string is an Anthropic key on Claude Code."""
+    own_key = as_account(own_key)
+    await _end_if_other_key(session_id, own_key)
     existing = AGENT_SESSIONS.get(session_id)
     if existing is not None:
+        _require_key(existing, own_key)
         existing["last_active"] = time.time()  # keeps _make_room from ending it
         existing["handed_at"] = existing["last_active"]  # and fit_budget
         # The session is already live, so the locale cannot be pinned by
@@ -1453,6 +1691,8 @@ async def get_or_create_session(
     async with _START_LOCKS.setdefault(session_id, asyncio.Lock()):
         existing = AGENT_SESSIONS.get(session_id)
         if existing is not None:
+            # Started while this request waited, by another request that uses it.
+            _require_key(existing, own_key)
             existing["last_active"] = existing["handed_at"] = time.time()
             return existing
         if user_id:
@@ -1462,10 +1702,37 @@ async def get_or_create_session(
             _STARTING[session_id] = user_id
         try:
             return await _start_session(
-                session_id, output_dir, locale, resume_id, transcript, user_id, budget_usd
+                session_id,
+                output_dir,
+                locale,
+                resume_id,
+                transcript,
+                user_id,
+                budget_usd,
+                own_key,
             )
         finally:
             _STARTING.pop(session_id, None)
+
+
+async def _end_if_other_key(session_id: str, own_key: OwnAccount | None) -> None:
+    """End the idle live agent of ``session_id`` when it runs on another key.
+
+    The user added, changed or removed their own key since the agent started:
+    the message is answered on the key it carries, by a new agent that resumes
+    this one's conversation. A busy agent is left alone, and ``_require_key``
+    refuses the message that meets it.
+    """
+    live = AGENT_SESSIONS.get(session_id)
+    if live is None or live.get("key_digest") == key_digest(own_key) or is_busy(session_id):
+        return
+    await end_session(session_id)
+
+
+def _require_key(agent: dict, own_key: OwnAccount | None) -> None:
+    """Raise AgentKeyBusyError when ``agent`` runs on another key than ``own_key``."""
+    if agent.get("key_digest") != key_digest(own_key):
+        raise AgentKeyBusyError("The wizard is still responding.")
 
 
 async def _start_session(
@@ -1476,11 +1743,13 @@ async def _start_session(
     transcript: list[dict] | None,
     user_id: str | None,
     budget_usd: float | None = None,
+    own_key: OwnAccount | None = None,
 ) -> dict:
     """Spawn, connect and bootstrap the agent once room has been made for it.
 
     ``budget_usd`` is what the usage caps have left when it starts; the agent
-    keeps it for its life, and the next agent of the session gets a new one."""
+    keeps it for its life, and the next agent of the session gets a new one.
+    ``own_key`` is the user's own account it runs on, if any."""
     wizard_dir = resolve_wizard_dir()
     if wizard_dir is None or not (wizard_dir / "SKILL.md").is_file():
         raise AgentNotConfiguredError(
@@ -1503,6 +1772,15 @@ async def _start_session(
             "agent started without an owner: metered tool calls are capped per turn only"
         )
     guard = agent_tool_guard.ToolGuard(wizard_dir, out, user_id=user_id)
+    if own_key is not None and own_key.on_opencode:
+        return await _start_opencode_session(
+            session_id, wizard_dir, out, locale, transcript, user_id, budget_usd, own_key, guard
+        )
+    key = own_key.key if own_key is not None else None
+    # The model the user chose, else Anthropic's default in own_key.PROVIDERS, as
+    # on OpenCode: never the deployment's ANTHROPIC_MODEL, which may name a Foundry
+    # deployment, and not another model than the dialog showed.
+    model = own_key.model_id if own_key is not None else None
     if resume_id and transcript_exists(resume_id) is False:
         logger.info("agent session %s has no transcript to resume for %s", resume_id, session_id)
         resume_id = None
@@ -1522,6 +1800,8 @@ async def _start_session(
                     session_id=session_id,
                     guard=guard,
                     budget_usd=budget_usd,
+                    own_key=key,
+                    model=model,
                 )
             )
             await client.connect()
@@ -1540,7 +1820,13 @@ async def _start_session(
     if client is None:
         client = ClaudeSDKClient(
             options=_build_options(
-                wizard_dir, out, session_id=session_id, guard=guard, budget_usd=budget_usd
+                wizard_dir,
+                out,
+                session_id=session_id,
+                guard=guard,
+                budget_usd=budget_usd,
+                own_key=key,
+                model=model,
             )
         )
         try:
@@ -1587,12 +1873,115 @@ async def _start_session(
         "budget_from_caps": _budget_is_cap(budget_usd),
         # The budget it was started with; the CLI counts its spend against it.
         "budget_usd": _agent_budget(budget_usd),
+        # The user's own key it runs on, as a digest; None is the deployment's.
+        "key_digest": key_digest(own_key),
         # What its conversation had cost when it was resumed, which is in every
         # total_cost_usd it reports (telemetry.query_cost).
         "resumed_cost_usd": resumed_cost,
         # (purpose, ResultMessage) of each query not yet on a span (telemetry).
         "turn_results": turn_results,
+        "harness": "claude-code",
+        "provider_label": "Anthropic",
+        "model": model or _model(own_key is not None),
     }
+    # A deployment that names no model runs on DEFAULT_MODEL without a word else.
+    logger.info("session %s: the agent runs on Claude Code, model %s", session_id, session["model"])
+    AGENT_SESSIONS[session_id] = session
+    return session
+
+
+async def _start_opencode_session(
+    session_id: str,
+    wizard_dir: Path,
+    out: Path,
+    locale: str | None,
+    transcript: list[dict] | None,
+    user_id: str | None,
+    budget_usd: float | None,
+    account: OwnAccount,
+    guard: agent_tool_guard.ToolGuard,
+) -> dict:
+    """Start the agent on OpenCode (``opencode_agent``) and bootstrap it.
+
+    OpenCode's own conversation is not resumed: a new agent starts from the
+    stored transcript, as a Claude Code agent does when its transcript is gone.
+    Its token, which its guard and tool calls carry, is issued before it starts
+    (the bootstrap already reads files) and revoked, with its folder, when it ends.
+    """
+    if not opencode_agent.available():
+        raise OwnKeyHarnessError(account.label)
+    token = opencode_agent.issue_token(session_id, guard, wizard_dir)
+    grant = opencode_agent.grant_for_token(token)
+    state_dir = await asyncio.to_thread(opencode_agent.new_state_dir, session_id)
+
+    async def release() -> None:
+        opencode_agent.revoke_token(token)
+        await asyncio.to_thread(opencode_agent.remove_state_dir, state_dir)
+
+    env = opencode_agent.opencode_env(
+        account, token=token, state_dir=state_dir, max_steps=config.agent_max_turns()
+    )
+    if config.agent_bridge_socket():
+        # The bridge removes the emptied names once they have passed over the
+        # agent container's own.
+        env[agent_bridge.KIND_ENV] = agent_bridge.OPENCODE
+    else:
+        env = agent_bridge.without_emptied(env)
+    try:
+        argv = opencode_agent.agent_argv(wizard_dir)
+    except RuntimeError as exc:
+        await release()
+        raise AgentNotConfiguredError(str(exc)) from exc
+    model = opencode_agent.model_ref(account)
+    client = opencode_agent.OpenCodeClient(
+        argv,
+        env,
+        str(wizard_dir),
+        model=model,
+        budget_usd=_agent_budget(budget_usd),
+        secret=account.key,
+        on_close=release,
+        grant=grant,
+        max_steps=config.agent_max_turns(),
+    )
+    restore = restore_context_prompt(transcript) if transcript is not None else ""
+    try:
+        try:
+            await client.connect()
+        except (opencode_agent.OpenCodeError, OSError, TimeoutError) as exc:
+            logger.error("the OpenCode agent could not be started: %s", exc)
+            raise AgentNotConfiguredError("the OpenCode agent could not be started") from exc
+        await client.query(_bootstrap_prompt(out, locale, skill_command=False) + restore)
+        result = await asyncio.wait_for(_drain_silent(client), timeout=_BOOTSTRAP_TIMEOUT_SECONDS)
+    except BaseException:
+        await _disconnect_quietly(client)
+        raise
+    session = {
+        "client": client,
+        "output_dir": out,
+        "lock": asyncio.Lock(),
+        "last_active": time.time(),
+        "handed_at": time.time(),
+        "locale": _normalise_locale(locale),
+        "resumed": "transcript" if restore else None,
+        "notice_pending": bool(restore),
+        "sdk_session_id": None,
+        "user_id": user_id,
+        "tool_guard": guard,
+        "budget_from_caps": _budget_is_cap(budget_usd),
+        "budget_usd": _agent_budget(budget_usd),
+        "key_digest": key_digest(account),
+        "resumed_cost_usd": 0.0,
+        "turn_results": [("setup", result)] if result is not None else [],
+        "harness": "opencode",
+        "provider_label": account.label,
+        "model": model,
+    }
+    if result is not None and result.is_error:
+        # The agent never read its instructions: the next turn ends it with the
+        # reason (a refused key, said as such) instead of answering without them.
+        session["bootstrap_failed"] = result
+    logger.info("session %s: the agent runs on OpenCode, model %s", session_id, model)
     AGENT_SESSIONS[session_id] = session
     return session
 
@@ -1865,6 +2254,17 @@ async def stream_turn_for(
         if guard is not None:
             guard.start_turn()
         try:
+            failed = session.pop("bootstrap_failed", None)
+            if failed is not None:
+                session["broken"] = True
+                yield sse(
+                    _turn_error_frame(
+                        session,
+                        failed.result or "the agent's setup failed",
+                        getattr(failed, "api_error_status", None),
+                    )
+                )
+                return
             await session["client"].query(user_message)
             if session.get("stop_requested"):
                 # Stopped while the message was on its way: the agent has it in
@@ -1883,8 +2283,13 @@ async def stream_turn_for(
             raise
         finally:
             # An agent at its cost limit would stop again at once: the next
-            # message resumes it, and the CLI counts its budget from there.
-            if session.get("broken") or session.get("budget_spent"):
+            # message resumes it, and the CLI counts its budget from there. An
+            # OpenCode agent killed at its limit reports the limit, yet is gone.
+            if (
+                session.get("broken")
+                or session.get("budget_spent")
+                or getattr(session.get("client"), "process_ended", False)
+            ):
                 await _discard_session(session)
 
 

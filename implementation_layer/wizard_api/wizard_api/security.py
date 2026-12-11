@@ -29,6 +29,10 @@ SERVICE_TOKEN_HEADER = "x-wizard-service-token"
 # Probes must stay reachable without the secret: OpenShift liveness/readiness
 # checks hit /health directly on the pod and have no way to hold a token.
 EXEMPT_PATHS = frozenset({"/health"})
+# An OpenCode agent's guard and tool calls (routers/agent_callbacks.py): the
+# agent holds no service token, and each of these routes takes only a live
+# agent's own token instead.
+EXEMPT_PREFIXES = ("/agent/",)
 
 
 class ServiceTokenMiddleware(BaseHTTPMiddleware):
@@ -39,7 +43,7 @@ class ServiceTokenMiddleware(BaseHTTPMiddleware):
         if expected is None:
             return await call_next(request)
 
-        if request.url.path in EXEMPT_PATHS:
+        if request.url.path in EXEMPT_PATHS or request.url.path.startswith(EXEMPT_PREFIXES):
             return await call_next(request)
 
         # CORS preflight never carries custom headers.

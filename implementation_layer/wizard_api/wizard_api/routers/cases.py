@@ -109,7 +109,7 @@ def _bpmn(db: Session, session, session_id: uuid.UUID) -> str | None:
     to the roles of a diagram the user never saw. That file is now only the
     fallback for when the diagram cannot be generated.
     """
-    from wizard_api.services import bpmn_service
+    from wizard_api.services import ai_marking, bpmn_service
 
     detail = session_service.session_detail(db, session)
     try:
@@ -118,6 +118,7 @@ def _bpmn(db: Session, session, session_id: uuid.UUID) -> str | None:
             session_id=str(session_id),
             agent_draft=read_draft_blueprint(session.output_dir),
             extra_lane_ids=user_lanes(session.session_metadata),
+            model=ai_marking.model(session),
         )
     except Exception:  # noqa: BLE001 - fall back to the agent's diagram, see the docstring
         logger.warning("diagram for session %s could not be generated", session_id, exc_info=True)

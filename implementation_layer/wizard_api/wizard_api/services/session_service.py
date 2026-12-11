@@ -858,8 +858,12 @@ def append_messages(
     stopped: dict | None = None,
     from_client: bool = False,
     attachments: list[str] | None = None,
+    model: str | None = None,
 ) -> WizardSession:
     """Store one exchange. ``stopped`` marks a reply the user stopped.
+
+    ``model`` is the model the reply was written on (``agent_service.turn_model``),
+    which the AI marker names (``ai_marking.model``).
 
     ``attachments`` names the files the user attached to the message
     (``chat_attachments``), so a reload shows them under it.
@@ -893,6 +897,8 @@ def append_messages(
     }
     if from_client:
         reply["fromClient"] = True
+    if model:
+        reply["model"] = model
     if stopped is not None:
         reply["stopped"] = True
         reply["stoppedNote"] = stopped.get("note") or ""

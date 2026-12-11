@@ -1,5 +1,6 @@
 import { TRACE_HEADER, getIncomingTraceId, getTraceId } from "@/lib/request-context";
 import { withoutStartLines } from "@/lib/chat-background";
+import { accountHeaders, type OwnAccount } from "@/lib/providers";
 
 const DEFAULT_API_URL = "http://localhost:8100";
 
@@ -87,6 +88,35 @@ export async function getApiVersion(): Promise<string | null> {
   }
 }
 
+/**
+ * The agent harnesses wizard_api can run a user's own key on (`/health`,
+ * agent_harnesses): Claude Code, and OpenCode when the api's image has it. OpenCode
+ * is what runs a key of a provider other than Anthropic. Only what the api lists
+ * counts: an api that lists none, such as one from before own keys, ignores the
+ * account and answers on the deployment's own, and one that does not answer is
+ * taken as listing none. Without a wizard_api (the in-memory mock store) no agent
+ * runs, and every choice can be tried. Read at most once a minute.
+ */
+export async function getAgentHarnesses({ fresh = false }: { fresh?: boolean } = {}): Promise<string[]> {
+  const base = getWizardApiUrl();
+  if (!base) return ["claude-code", "opencode"];
+  try {
+    // `fresh` is for a check that lets a turn or an account through: a cached
+    // answer would outlive a rollback to an api that ignores the account and
+    // bills the deployment. The menu's offer can be a minute old.
+    const res = await fetch(`${base}/health`, {
+      ...(fresh ? { cache: "no-store" as const } : { next: { revalidate: 60 } }),
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { agent_harnesses?: unknown };
+    const listed = Array.isArray(data.agent_harnesses) ? data.agent_harnesses : [];
+    return ["claude-code", "opencode"].filter((harness) => listed.includes(harness));
+  } catch {
+    return [];
+  }
+}
+
 // --- Agent chat (#29 frontend half) -----------------------------------------
 //
 // The live V1 agent runs in wizard_api (#29, backend — owned by wizard_api).
@@ -118,6 +148,7 @@ export async function openAgentChatStream(
   locale?: string,
   /** Files attached to the message, by the names the upload gave them. */
   attachments: string[] = [],
+  ownKey?: OwnAccount | null,
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   // A session's first message starts with the app's own lines (lib/chat-background.ts).
@@ -131,6 +162,8 @@ export async function openAgentChatStream(
       "Content-Type": "application/json",
       Accept: "text/event-stream",
       ...(await outgoingHeaders()),
+      // The user's own model account (lib/own-key.ts): the agent runs on it.
+      ...(ownKey ? accountHeaders(ownKey) : {}),
     },
     // `locale` pins the agent's reply language to the UI locale (fi/en).
     body: JSON.stringify({
@@ -140,6 +173,8 @@ export async function openAgentChatStream(
       ...(attachments.length ? { attachments } : {}),
     }),
     cache: "no-store",
+    // The request may carry the user's key: it goes to wizard_api or nowhere.
+    redirect: "error",
   });
 }
 
