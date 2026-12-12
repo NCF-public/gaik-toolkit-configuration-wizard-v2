@@ -5,6 +5,7 @@
 // NOTE: not persistent storage. Data lives in dev-server memory and resets on
 // restart. Real persistence is wired to the same model later.
 
+import { RECORDING_NOTICE_VERSION } from "./recording-notice";
 import {
   buildGateStatus,
   transition,
@@ -173,6 +174,8 @@ export type WizardSession = {
   recording?: SessionRecordingState;
   /** The version of the wording that answer was given to (lib/recording-notice.ts). */
   recordingNotice?: number;
+  /** The wording this deployment asks with (wizard_api's `aiops_notice_offered`). */
+  recordingNoticeOffered?: number;
   /** The gate reopened for a change that still waits for its new approval. */
   gateReopened?: GateReopened | null;
   /** How far the files the wizard has written reach, as wizard_api reads them
@@ -966,7 +969,8 @@ export function createSession(
     activeVersion: 1,
     // Started from a first message, as the live wizard's sessions are: its
     // chat asks the recording question before the first reply.
-    ...(chatLed ? { recording: "not_asked" as const } : {}),
+    // The mock stands for a deployment that stores message text.
+    ...(chatLed ? { recording: "not_asked" as const, recordingNoticeOffered: RECORDING_NOTICE_VERSION } : {}),
     // A new session starts in gathering: the backend opens with the first
     // question as a persisted assistant message.
     messages: chatLed

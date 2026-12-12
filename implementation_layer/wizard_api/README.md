@@ -672,7 +672,9 @@ all of these hold:
   or 3. Version 1 is the first wording of the question, which said the text of messages
   and replies is not stored; a session that answered it never has its text sent.
   Version 3 says of the text what version 2 says, and adds that audit records are kept
-  with either answer. What
+  with either answer. Version 4 says the text is not stored, and the same of the audit
+  records: the session detail's `aiops_notice_offered` is 3 where
+  `WIZARD_AIOPS_RECORD_TEXT=1` and 4 elsewhere, and the web app asks with that one. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;

@@ -37,6 +37,7 @@ import {
   FIRST_RECORDING_NOTICE,
   UNKNOWN_NOTICE,
   noticeVersion,
+  offeredNotice,
   type StandingNotice,
 } from "@/lib/recording-notice";
 
@@ -183,6 +184,7 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
       : null,
     agentLive: typeof detail.agent_live === "boolean" ? detail.agent_live : null,
     recording: recordingState(detail.aiops_recording),
+    recordingNoticeOffered: offeredNotice(detail.aiops_notice_offered),
     gateReopened: gateReopenedIn(detail),
     // wizard_api's reading of the wizard's files (artifact_sync.step_reached).
     reachedStep: typeof detail.metadata.agent_step === "number" ? detail.metadata.agent_step : null,

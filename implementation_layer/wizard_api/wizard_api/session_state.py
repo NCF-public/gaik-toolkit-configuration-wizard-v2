@@ -18,21 +18,33 @@ RECORDING_NOT_ASKED = "not_asked"
 #: The recording notice the user answered. Version 1 said the text of messages
 #: and replies is not stored; version 2 says it is. Version 3 says the same of
 #: the text, and adds that audit records (``wizard_api.audit``) are kept with
-#: either answer. A session keeps the version of its one answer, so text is
+#: either answer. Version 4 says the text is not stored, and the same of the audit
+#: records. A session keeps the version of its one answer, so text is
 #: stored only for a user who was told so.
 NOTICE_WITHOUT_TEXT = 1
 NOTICE_WITH_TEXT = 2
 NOTICE_WITH_AUDIT = 3
+NOTICE_WITH_AUDIT_WITHOUT_TEXT = 4
 #: The newest notice there is; an answer cannot name a later one.
-NOTICE_LATEST = NOTICE_WITH_AUDIT
+NOTICE_LATEST = NOTICE_WITH_AUDIT_WITHOUT_TEXT
 #: Whether each notice told the user that the text is stored. A new notice is
 #: added here with what it says: a later number is not by itself a yes to text.
-_NOTICE_NAMES_TEXT = {NOTICE_WITHOUT_TEXT: False, NOTICE_WITH_TEXT: True, NOTICE_WITH_AUDIT: True}
+_NOTICE_NAMES_TEXT = {
+    NOTICE_WITHOUT_TEXT: False,
+    NOTICE_WITH_TEXT: True,
+    NOTICE_WITH_AUDIT: True,
+    NOTICE_WITH_AUDIT_WITHOUT_TEXT: False,
+}
 
 
 #: Whether each notice told the user that audit records are kept with either
 #: answer. Notices 1 and 2 said that only id-less metrics and logs are.
-_NOTICE_NAMES_AUDIT = {NOTICE_WITHOUT_TEXT: False, NOTICE_WITH_TEXT: False, NOTICE_WITH_AUDIT: True}
+_NOTICE_NAMES_AUDIT = {
+    NOTICE_WITHOUT_TEXT: False,
+    NOTICE_WITH_TEXT: False,
+    NOTICE_WITH_AUDIT: True,
+    NOTICE_WITH_AUDIT_WITHOUT_TEXT: True,
+}
 
 
 def audit_records_were_named(aiops_recording: str | None, notice_version: int | None) -> bool:
@@ -45,6 +57,19 @@ def audit_records_were_named(aiops_recording: str | None, notice_version: int | 
     """
     answered = aiops_recording in (RECORDING_STORED, RECORDING_NOT_STORED)
     return answered and _NOTICE_NAMES_AUDIT.get(notice_version, False)
+
+
+def notice_offered() -> int:
+    """The recording notice this deployment asks with: the one that says message
+    text is stored only where the API stores it (``WIZARD_AIOPS_RECORD_TEXT``).
+
+    Elsewhere the one that says it is not: a user is not told text is stored
+    where it is not, and an answer given to that notice does not let text be
+    stored if the switch is turned on later. Both name the audit records.
+    """
+    from wizard_api import config
+
+    return NOTICE_WITH_AUDIT if config.trace_text_enabled() else NOTICE_WITH_AUDIT_WITHOUT_TEXT
 
 
 def text_may_be_stored(aiops_recording: str, notice_version: int) -> bool:
