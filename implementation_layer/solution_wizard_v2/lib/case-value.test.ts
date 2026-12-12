@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatValue,
   groundingFlags,
+  groundingNotRead,
   pairLine,
   recordsLayout,
   valueText,
@@ -239,5 +240,26 @@ describe("groundingFlags", () => {
     expect(groundingFlags({ passed: false }, en)).toEqual([]);
     expect(groundingFlags(null, en)).toEqual([]);
     expect(groundingFlags({ passed: false, hallucination_flags: "many" }, en)).toEqual([]);
+  });
+});
+
+describe("groundingNotRead", () => {
+  it("is a check with no verdict when the judge's answer could not be read", () => {
+    // What gaik >= 0.9 writes when a local model answers with nothing.
+    const unread = {
+      passed: false,
+      hallucination_flags: [],
+      judge_error: "response is not JSON (0 characters)",
+    };
+    expect(groundingNotRead(unread)).toBe(true);
+    expect(groundingNotRead({ passed: false, judge_errors: ["judge 2: response is not JSON"] })).toBe(true);
+  });
+
+  it("is not for a check that passed or failed with a readable verdict", () => {
+    expect(groundingNotRead({ passed: true, hallucination_flags: [] })).toBe(false);
+    expect(groundingNotRead({ passed: false, hallucination_flags: [{ field: "total" }] })).toBe(false);
+    expect(groundingNotRead({ passed: false, judge_error: null, judge_errors: [] })).toBe(false);
+    expect(groundingNotRead({ passed: false, judge_error: "  " })).toBe(false);
+    expect(groundingNotRead(null)).toBe(false);
   });
 });

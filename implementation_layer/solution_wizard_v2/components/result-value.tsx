@@ -5,6 +5,7 @@ import {
   type ValueWords,
   EMPTY_MARK,
   groundingFlags,
+  groundingNotRead,
   recordsLayout,
 } from "@/lib/case-value";
 import { sourceRef, sourceRefPlace } from "@/lib/source-ref";
@@ -263,6 +264,8 @@ export type GroundingLabels = ResultLabels & {
   /** Said when the check passed. */
   ok: string;
   bad: string;
+  /** Said when the check gave no verdict: its judge's answer could not be read. */
+  notRead: string;
   /** What to do, under the values the check names. */
   checkThese: string;
   /** What to do when the check names no values. */
@@ -299,11 +302,14 @@ export function GroundingNote({
     );
   }
   const flags = groundingFlags(validation, words);
+  // No values named and no readable verdict: the check was not done, so it
+  // does not say values were invented.
+  const notRead = flags.length === 0 && groundingNotRead(validation);
   return (
     <div className="text-sm" data-testid={testId}>
       <p className="text-warning-text">
         <Icon name="circleAlert" size={15} className="mr-1.5 inline-block shrink-0 align-[-2px]" />
-        {labels.bad}
+        {notRead ? labels.notRead : labels.bad}
         {flags.length === 0 && <span className="text-text-secondary">. {labels.checkResult}</span>}
       </p>
       {flags.length > 0 && (

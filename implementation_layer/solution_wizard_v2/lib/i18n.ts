@@ -942,6 +942,8 @@ export type Dict = {
   pocResultChecksOk: string;
   /** The grounding check failed. */
   pocResultChecksBad: string;
+  /** The grounding check gave no verdict: its judge's answer could not be read. */
+  pocResultChecksNotRead: string;
   /** What to do, under the values the check names. */
   pocResultChecksThese: string;
   /** What to do when the check names no values. */
@@ -2051,6 +2053,7 @@ const fi: Dict = {
   pocResultNone: "Ajo onnistui, mutta se ei kirjoittanut tulostiedostoja output/-kansioon.",
   pocResultChecksOk: "Lähdetarkistus läpi",
   pocResultChecksBad: "Lähdetarkistus: mahdollisia keksittyjä arvoja",
+  pocResultChecksNotRead: "Lähdetarkistus jäi tekemättä: tarkistuksen vastausta ei voitu lukea",
   pocResultChecksThese: "Tarkista nämä arvot lähteestä ennen kuin käytät tulosta.",
   pocResultChecksResult: "Tarkista tulos lähteestä ennen kuin käytät sitä.",
   pocResultShowRaw: "Näytä raakadata",
@@ -3228,6 +3231,7 @@ const en: Dict = {
   pocResultNone: "The run succeeded but wrote no output files to output/.",
   pocResultChecksOk: "Grounding check passed",
   pocResultChecksBad: "Grounding check: possible invented values",
+  pocResultChecksNotRead: "Grounding check not done: its answer could not be read",
   pocResultChecksThese: "Check these values against the source before you use the result.",
   pocResultChecksResult: "Check the result against the source before you use it.",
   pocResultShowRaw: "Show raw",

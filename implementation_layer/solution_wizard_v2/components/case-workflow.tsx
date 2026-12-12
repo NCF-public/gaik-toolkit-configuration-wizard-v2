@@ -1882,6 +1882,7 @@ function SourceView(p: ViewProps & { files: Case["inputs"]; eventsOnly?: boolean
           page: s.page,
           ok: s.groundingOk,
           bad: s.groundingBad,
+          notRead: s.groundingNotRead,
           checkThese: s.groundingCheckThese,
           checkResult: s.groundingCheckResult,
         }}
