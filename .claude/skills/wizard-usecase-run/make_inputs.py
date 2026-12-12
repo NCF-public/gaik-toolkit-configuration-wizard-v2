@@ -337,6 +337,71 @@ Mikä asiakas osti eniten euroissa?
 """
 
 
+# -- Temporary traffic arrangement decisions for the road works case: invented ----
+# The third one leaves out the end date and the hours on purpose: the PoC should mark
+# what is missing for review, not fill it in.
+
+ROAD_WORKS_DECISIONS = {
+    "road-works-2026-041.pdf": [
+        "# Tilapäinen liikennejärjestely",
+        "Esimerkkilän kaupunki (keksitty kunta), katu- ja liikenneyksikkö",
+        "Päätös 41/2026, annettu 24.11.2026",
+        "",
+        "Kohde: Kuvitteellinenkatu 12-28, Esimerkkilä",
+        "Työ: kaukolämpöputken vaihto (kaivutyö)",
+        "Työn suorittaja: Mallikylän Putkityö Oy (keksitty yritys)",
+        "",
+        "Voimassa: 7.12.2026 klo 7.00 - 18.12.2026 klo 16.00",
+        "Työaika: maanantaista perjantaihin klo 7-16",
+        "",
+        "Järjestelyt:",
+        "- Pohjoiseen johtava ajokaista suljetaan työmaan kohdalla.",
+        "- Nopeusrajoitus 30 km/h työmaan kohdalla, matkalla noin 200 m.",
+        "- Jalkakäytävä suljetaan talon 20 kohdalla; jalankulku ohjataan kadun",
+        "  vastakkaiselle puolelle.",
+        "",
+        "Arvioitu viive: alle 5 minuuttia.",
+        "Päätöksen tekijä: liikenneinsinööri (keksitty nimike)",
+    ],
+    "road-works-2026-042.pdf": [
+        "# Tilapäinen liikennejärjestely",
+        "Esimerkkilän kaupunki (keksitty kunta), katu- ja liikenneyksikkö",
+        "Päätös 42/2026, annettu 26.11.2026",
+        "",
+        "Kohde: Esimerkkitien ja Mallipolun liittymä, Esimerkkilä",
+        "Työ: liikennevalojen uusiminen",
+        "Työn suorittaja: Esimerkkilän Valo ja Sähkö Oy (keksitty yritys)",
+        "",
+        "Voimassa: 9.12.2026 klo 20.00 - 11.12.2026 klo 6.00",
+        "Työaika: öisin klo 20-6",
+        "",
+        "Järjestelyt:",
+        "- Liikennevalot pois käytöstä; liikenteenohjaaja liittymässä.",
+        "- Mallipolku suljetaan; kiertotie Kuvitteellisenkadun kautta, noin 1,2 km.",
+        "- Nopeusrajoitus 40 km/h Esimerkkitiellä liittymän molemmin puolin.",
+        "",
+        "Päätöksen tekijä: liikenneinsinööri (keksitty nimike)",
+    ],
+    "road-works-2026-043.pdf": [
+        "# Tilapäinen liikennejärjestely",
+        "Esimerkkilän kaupunki (keksitty kunta), katu- ja liikenneyksikkö",
+        "Päätös 43/2026, annettu 27.11.2026",
+        "",
+        "Kohde: Mallikatu, Esimerkkilä",
+        "Työ: valokaapelin asennus",
+        "Työn suorittaja: Kuvitteellinen Verkko Oy (keksitty yritys)",
+        "",
+        "Voimassa: alkaen 14.12.2026, päättymisestä ilmoitetaan erikseen.",
+        "",
+        "Järjestelyt:",
+        "- Ajokaistaa kavennetaan työmaan kohdalla.",
+        "- Ajoittaisia lyhyitä pysäytyksiä.",
+        "",
+        "Päätöksen tekijä: katu- ja liikenneyksikkö",
+    ],
+}
+
+
 def generated() -> dict[str, bytes]:
     """Every input this script builds without --audio, by file name."""
     return {
@@ -363,6 +428,7 @@ def generated() -> dict[str, bytes]:
         "sales-rows.xlsx": xlsx(
             ["Päivämäärä", "Asiakas", "Tuote", "Määrä", "Yksikköhinta", "Myyjä"], sales_rows()
         ),
+        **{name: pdf(lines) for name, lines in ROAD_WORKS_DECISIONS.items()},
     }
 
 

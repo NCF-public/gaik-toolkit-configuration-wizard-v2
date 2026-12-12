@@ -193,7 +193,9 @@ few kilobytes (a recording under a minute), and keep customer documents out of t
 `ticket-classification` lists none: its test run has passed without. `policy-rag` has two
 one-page policies and a questions file, four questions the policies answer and two they do
 not: without them its first run stops at an empty `sample_input`. `sales-questions` has its
-sheet and a questions file for the same reason.
+sheet and a questions file for the same reason. `rtti-road-works` has three
+traffic arrangement decisions; the third has no end date or hours, so a PoC that fills
+them in instead of marking them for review shows in its output.
 
 ### Scripted answers
 
