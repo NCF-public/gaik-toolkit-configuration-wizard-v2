@@ -56,7 +56,6 @@ describe("saveOrganisation", () => {
       cost_warn_ratio: "70", "was:cost_warn_ratio": "80",
       sessions_per_user: "", "was:sessions_per_user": "2",
       gate_approval: "second", "was:gate_approval": "self",
-      record_text: "0", "was:record_text": "1",
       allowed_models: "a\nb", "was:allowed_models": "a",
       normal_models: "a", "was:normal_models": "a",
     }));
@@ -66,7 +65,6 @@ describe("saveOrganisation", () => {
       cost_warn_ratio: 0.7,
       sessions_per_user: null,
       gate_approval: "second",
-      record_text: false,
       allowed_models: ["a", "b"],
     });
   });

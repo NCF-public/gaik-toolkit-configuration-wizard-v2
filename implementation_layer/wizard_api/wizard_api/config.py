@@ -121,9 +121,9 @@ def trace_text_enabled() -> bool:
     The session has the last word: its user must have allowed storing under a
     notice that names the text (``session_state.text_may_be_stored``).
     """
-    allowed = os.getenv("WIZARD_AIOPS_RECORD_TEXT", "").strip() == "1"
-    # An admin can switch it off, never on: storing text is the deployment's decision.
-    return allowed and override("record_text") is not False
+    # The deployment's alone, set once by whoever installs the wizard: no admin
+    # setting changes it either way (an admin can read the monitoring stack).
+    return os.getenv("WIZARD_AIOPS_RECORD_TEXT", "").strip() == "1"
 
 
 #: What an admin changed in the interface, by setting name, as last read from the

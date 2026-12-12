@@ -575,8 +575,10 @@ Routes: `POST /me` (who the user is and what the tier gives), `PUT
 
 **Settings** (`services/org_settings.py`, table `wizard_settings`). What an admin
 changes in the interface lies over the environment variables. A variable is the
-default, and for a limit, message text and own keys also the upper bound: an admin
-can lower it or switch it off, never raise it. The process that stored a change
+default, and for a limit and own keys also the upper bound: an admin can lower it
+or switch it off, never raise it. Whether message text goes to the monitoring stack
+(`WIZARD_AIOPS_RECORD_TEXT`) is no admin setting at all: whoever installs the
+wizard sets it once. The process that stored a change
 uses it at once, another within ten seconds.
 
 | Variable | Default | Setting |

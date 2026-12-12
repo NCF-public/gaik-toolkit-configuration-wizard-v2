@@ -293,7 +293,6 @@ export function OrganisationForm({
           {["chat_turns_per_minute", "metered_calls_per_hour", "sessions_per_user", "live_agents_per_user"].map(number)}
         </Group>
         <Group title={s.org.groups.security}>
-          {flag("record_text")}
           {number("session_input_mb")}
         </Group>
 

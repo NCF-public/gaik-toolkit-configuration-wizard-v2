@@ -103,7 +103,7 @@ const NUMBERS: Record<string, "eur" | "usd" | "percent" | "count"> = {
   session_input_mb: "count",
 };
 const CHOICES = ["gate_approval", "provider", "provider_resource", "default_model", "fallback_model", "agent_effort"];
-const FLAGS = ["own_keys", "record_text"];
+const FLAGS = ["own_keys"];
 const MODEL_LISTS = ["allowed_models", "normal_models", "effort_models"];
 
 /**

@@ -354,15 +354,15 @@ def test_a_locked_setting_stays_at_its_variable(client, db_session, monkeypatch)
     assert res.status_code == 409
 
 
-def test_message_text_is_the_deployments_to_allow_and_the_admins_to_switch_off(
-    client, monkeypatch
-) -> None:
-    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
-    assert put(client, record_text=True).status_code == 422
-    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
-    assert config.trace_text_enabled()
-    assert put(client, record_text=False).status_code == 200
-    assert not config.trace_text_enabled()
+def test_message_text_is_the_deployments_alone(client, monkeypatch) -> None:
+    """Set once by whoever installs the wizard; an admin can neither allow nor stop it."""
+    for switch in ("1", ""):
+        monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", switch)
+        for value in (True, False):
+            res = put(client, record_text=value)
+            assert (res.status_code, res.json()["detail"]["error"]) == (422, "unknown")
+        assert config.trace_text_enabled() is (switch == "1")
+    assert "record_text" not in client.get("/admin/settings", headers=ADMIN).text
 
 
 def test_the_models_stay_within_the_deployments_list_and_fit_each_other(client) -> None:

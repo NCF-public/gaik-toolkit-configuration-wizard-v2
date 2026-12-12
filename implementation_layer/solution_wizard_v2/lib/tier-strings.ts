@@ -241,10 +241,6 @@ const fi: TierStrings = {
       metered_calls_per_hour: { label: "Mitatut kutsut" },
       sessions_per_user: { label: "Keskeneräisiä sessioita" },
       live_agents_per_user: { label: "Käynnissä olevia wizardeja" },
-      record_text: {
-        label: "Viestien teksti valvontaan",
-        hint: "Tallennetaan vain, jos myös session tekijä sallii.",
-      },
       session_input_mb: { label: "Session tiedostojen enimmäiskoko" },
     },
     gateModes: {
@@ -466,10 +462,6 @@ const en: TierStrings = {
       metered_calls_per_hour: { label: "Metered calls" },
       sessions_per_user: { label: "Sessions in progress" },
       live_agents_per_user: { label: "Running wizards" },
-      record_text: {
-        label: "Message text for monitoring",
-        hint: "Stored only if the session's maker allows it too.",
-      },
       session_input_mb: { label: "Largest size of a session's files" },
     },
     gateModes: {

@@ -225,13 +225,6 @@ SETTINGS: dict[str, Setting] = {
             bounded=True,
         ),
         _setting(
-            "record_text",
-            "WIZARD_AIOPS_RECORD_TEXT",
-            config.trace_text_enabled,
-            "flag",
-            bounded=True,
-        ),
-        _setting(
             "session_input_mb", "WIZARD_MAX_SESSION_INPUT_MB", _input_mb, "count", bounded=True
         ),
     )
