@@ -343,6 +343,8 @@ not the provider's bill, which keeps its own cap as the hard limit.
 | `WIZARD_USER_MAX_COST_USD` | `10.8` (about 10 €) | what one user may spend across all their sessions |
 | `WIZARD_DEPLOYMENT_MAX_COST_USD` | `2000` | what the deployment may spend in one calendar month (UTC) |
 | `WIZARD_MAX_SESSIONS_PER_USER` | `3` | sessions one user may have in progress at a time; one with all four gates approved is done and holds no place |
+| `WIZARD_ADVANCED_SESSION_MAX_COST_USD` | `21.6` (about 20 €) | `WIZARD_SESSION_MAX_COST_USD` for the Advanced tier |
+| `WIZARD_ADVANCED_USER_MAX_COST_USD` | `54` (about 50 €) | `WIZARD_USER_MAX_COST_USD` for the Advanced tier |
 | `WIZARD_COST_WARN_RATIO` | `0.8` | share of a session's or user's cap after which the chat says so, once; kept between 0 and 1, so `0` gives the default |
 
 - After each chat turn its cost is added to the session (`metadata.usage_cost_usd`,
@@ -396,12 +398,14 @@ not the provider's bill, which keeps its own cap as the hard limit.
 - The values are read when a message or a session comes in, so a changed variable
   applies once the process has it (a restart, on Kubernetes and Azure).
 
-**Own Anthropic API key.** A user can run the agent on their own Anthropic
-account: the web app's account menu takes the key, checks it with Anthropic
-(`GET /v1/models`) and keeps it sealed in an HttpOnly cookie of that browser
-(`solution_wizard_v2/lib/own-key.ts`), and its chat route sends it with each
-message in `X-Wizard-Anthropic-Key` (`own_key.py`). A malformed key is refused
-with `400 own_key_invalid`, without the value. On such a message:
+**Own Anthropic API key.** A user on the Advanced tier, while the admin allows
+own keys, can run the agent on their own Anthropic account: the web app's account
+menu takes the key, checks it with Anthropic (`GET /v1/models`) and keeps it
+sealed in an HttpOnly cookie of that browser (`solution_wizard_v2/lib/own-key.ts`),
+and its chat route sends it with each message in `X-Wizard-Anthropic-Key`
+(`own_key.py`). The wizard's database never holds it. A malformed key is refused
+with `400 own_key_invalid`, without the value, and a key from a user whose tier
+has none with `403 own_key_not_allowed`. On such a message:
 
 - The agent's environment empties the deployment's provider settings (Foundry,
   Bedrock, Vertex and their model mappings), base URL, custom headers and other
@@ -417,8 +421,9 @@ with `400 own_key_invalid`, without the value. On such a message:
   whole retry budget, the agent gets `CLAUDE_CODE_MAX_RETRIES=4`, so a refused
   key is said so in the chat in about twenty seconds, not four minutes. The
   model is the one the user chose, else Anthropic's default in `own_key.PROVIDERS`
-  (as on OpenCode); `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and the
-  fallback model are not used, as they may name Foundry deployments.
+  (as on OpenCode), not the session's; `ANTHROPIC_MODEL`,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL` and the fallback model are not used, as they
+  may name Foundry deployments.
 - The user's and the session's usage caps neither refuse nor charge the message,
   and the agent gets no cap budget (`WIZARD_AGENT_MAX_BUDGET_USD` still applies).
   The deployment's cap still refuses it, as the scripts below bill the deployment. The agent, rate and
@@ -541,6 +546,76 @@ next message, which tells it in a server line that its previous reply was
 stopped, and whether a tool call was running. An agent that does not take the
 interrupt within 10 seconds, or whose turn has not ended 20 seconds after it,
 is ended instead; the next message starts it again.
+
+## Usage tiers and settings
+
+Beside the ownership check, every user has a usage tier (`services/user_tiers.py`,
+table `wizard_users`). A user the admin has given none has `WIZARD_DEFAULT_TIER`.
+
+| Tier | Model | Reasoning level | Own key | Caps |
+|---|---|---|---|---|
+| `advanced` | any allowed model | yes, where the model has one | yes | `WIZARD_ADVANCED_*_MAX_COST_USD` |
+| `normal` (default) | the admin's shorter list | no | no | `WIZARD_USER_MAX_COST_USD`, `WIZARD_SESSION_MAX_COST_USD` |
+| `lite` | the default model | no | no | as `normal` |
+
+- **Admin** is a mark of the sign-in, not of this database: the web app sends
+  `X-Wizard-User-Admin: 1` under the service token for a user whose sign-in names
+  them one (`solution_wizard_v2/lib/admin.ts`). `/admin/*` answers 403 without it.
+  An admin has a tier of their own, `advanced` until it is changed.
+- The session keeps the model and the reasoning level it was started with
+  (`agent_model`, `agent_effort` on `POST /sessions`, `403 choice_not_allowed`
+  outside the tier). A choice the tier has since lost falls back to the default.
+- The caps in force are, in this order: the deployment's month, then the cap the
+  admin gave the user or else the tier's, then the user's own lower one.
+
+Routes: `POST /me` (who the user is and what the tier gives), `PUT
+/me/preferences`, `GET /me/usage`; for an admin
+`/admin/users`, `/admin/settings`, `/admin/settings/provider-key` and
+`/admin/usage` (amounts and sessions' names, never messages).
+
+**Settings** (`services/org_settings.py`, table `wizard_settings`). What an admin
+changes in the interface lies over the environment variables. A variable is the
+default, and for a limit, message text and own keys also the upper bound: an admin
+can lower it or switch it off, never raise it. The process that stored a change
+uses it at once, another within ten seconds.
+
+| Variable | Default | Setting |
+|---|---|---|
+| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users |
+| `WIZARD_DEFAULT_TIER` | `normal` | not in the interface |
+| `WIZARD_ALLOWED_MODELS` | the agent's own model | the models an admin may allow, separated by commas; unset, an admin may name any |
+| `WIZARD_NORMAL_MODELS` | the agent's own model | the Normal tier's list |
+| `WIZARD_EFFORT_MODELS` | the allowed ones but Haiku | models whose reasoning level an Advanced user may choose |
+| `WIZARD_OWN_KEYS` | on | `0`: no own keys on any tier |
+| `WIZARD_GATE_APPROVAL` | `self` | who approves a gate (below); an unknown value is `second` |
+
+An admin can also choose the model provider: the environment's account, Anthropic's
+API or an Azure Foundry resource, with a key that is stored encrypted and never
+shown. A chosen provider without a usable key answers messages with 503, never on
+the environment's account. A key is used only with the provider, and the Foundry
+resource, it was saved for. It is the agent's provider only: PoC test runs and
+`generate_schema.py` call the one in the environment.
+
+**Who approves a gate** (`services/gate_approval.py`). With `second` (every gate)
+or `poc` (Gate 3) the maker's own approval is refused (`403
+second_approver_required`). The maker sends the gate (`POST
+/sessions/{id}/gates/{n}/request-approval`), which asks the same readiness as an
+approval. While it waits:
+
+- users with the approver mark see it in `GET /approvals` and may read the
+  session (`READ_ROUTES`, `GET` only); anything else of it stays 404 for them;
+- `POST /approvals` approves it, with the fingerprint of what the approver was
+  shown. A change to the session takes the request back, so nothing is approved
+  unseen (`409 approval_changed`);
+- when no user but the maker has the mark, an admin may approve with a written
+  reason, also their own gate. The reason goes to the session's history and to the
+  audit record `gate.override`.
+
+Changes to users, settings and keys, and an admin's override with its reason,
+always leave an audit record (`audit.py`); a key's value is in none. A request, an
+approval and a read by an approver leave one that names the session only where the
+session's user was told of such records (recording notice 3), like every record of
+a session; the session's own history has the requests and approvals in any case.
 
 ## Telemetry for the WP5 stack
 
@@ -819,6 +894,8 @@ uv run --with-editable ../solution_wizard pytest -q tests/test_agent_sdk_contrac
 
 - `wizard_sessions` — step, gates, metadata (title, messages, status), `active_version`, `output_dir`
 - `blueprint_versions` — versioned blueprint JSON per session, each with its `author`: `user` (a save or edit through the API; `author_id` is the user named in `X-Wizard-User-Id` when that is the session's owner id, else empty, and never an e-mail address), `agent` (the agent's own file) or `system` (a new session's seed). Versions stored before migration 007 have none and `GET /sessions/{id}` lists them as `unknown`.
+- `wizard_users` — a user's tier, approver mark, caps and choices, with the address encrypted (an own API key stays in the web app)
+- `wizard_settings` — the settings an admin changed, with the provider's key encrypted
 
 ## Deleting a session
 

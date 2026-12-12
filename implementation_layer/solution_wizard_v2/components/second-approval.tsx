@@ -1,0 +1,105 @@
+"use client";
+
+import { useActionState, useId, useState } from "react";
+import { sendForApproval } from "@/app/(app)/sessions/[id]/actions";
+import { PendingSubmitButton } from "@/components/pending-submit-button";
+import { MAX_REASON } from "@/lib/approval-reason";
+
+export type SecondApprovalLabels = {
+  send: string;
+  sending: string;
+  sendNote: string;
+  sent: string;
+  sentNone: string;
+  overrideOwn: string;
+  reason: string;
+  override: string;
+  approving: string;
+  errors: Record<string, string>;
+};
+
+/**
+ * The maker's side of a gate that a second person approves: send it, wait, or
+ * as an admin whose gate has no approver approve it with a written reason.
+ */
+export function SecondApproval({
+  sessionId,
+  gateStep,
+  state,
+  blocked,
+  labels,
+}: {
+  sessionId: string;
+  gateStep: number;
+  /** "open": not sent yet; "sent": waits; "unattended": sent, and nobody can approve it;
+   *  "override": nobody else can approve it, and the maker is an admin. */
+  state: "open" | "sent" | "unattended" | "override";
+  /** The gate lacks what it needs, or the test result is an earlier package's. */
+  blocked: boolean;
+  labels: SecondApprovalLabels;
+}) {
+  const [result, submit] = useActionState(sendForApproval, { error: null });
+  const [reason, setReason] = useState("");
+  const id = useId();
+  const error = result.error ? (labels.errors[result.error] ?? labels.errors.failed) : null;
+  const hidden = (
+    <>
+      <input type="hidden" name="id" value={sessionId} />
+      <input type="hidden" name="step" value={gateStep} />
+    </>
+  );
+  const alert = error && (
+    <p role="alert" className="basis-full text-sm text-danger-text">
+      {error}
+    </p>
+  );
+  if (state === "sent" || state === "unattended") {
+    return (
+      <p role="status" data-testid="approval-sent" className="min-w-0 flex-1 basis-64 text-sm text-text-secondary @5xl:order-1">
+        {state === "sent" ? labels.sent : labels.sentNone}
+      </p>
+    );
+  }
+  if (state === "override") {
+    return (
+      <form action={submit} data-testid="override-own" className="flex min-w-0 flex-1 basis-full flex-wrap items-end gap-2 @5xl:order-3">
+        {hidden}
+        <p className="basis-full text-sm text-text-secondary">{labels.overrideOwn}</p>
+        <div className="min-w-0 flex-1 basis-64">
+          <label htmlFor={id} className="field-label">
+            {labels.reason}
+          </label>
+          <input
+            id={id}
+            name="reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            maxLength={MAX_REASON}
+            required
+            autoComplete="off"
+            className="input-field"
+          />
+        </div>
+        <PendingSubmitButton label={labels.override} pendingLabel={labels.approving} disabled={blocked} icon="check" className="btn-brand" />
+        {alert}
+      </form>
+    );
+  }
+  return (
+    <form action={submit} title={labels.sendNote} className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 @5xl:order-3">
+      {hidden}
+      <p id={id} className="sr-only text-xs text-text-muted @3xl:not-sr-only @3xl:flex-1">
+        {labels.sendNote}
+      </p>
+      <PendingSubmitButton
+        label={labels.send}
+        pendingLabel={labels.sending}
+        disabled={blocked}
+        icon="send"
+        describedBy={id}
+        className="btn-brand whitespace-nowrap font-semibold"
+      />
+      {alert}
+    </form>
+  );
+}

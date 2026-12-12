@@ -16,7 +16,15 @@ from wizard_api import config
 from wizard_api.config import get_database_url
 from wizard_api.db import get_db
 from wizard_api.main import app
-from wizard_api.models import Base, BlueprintVersion, UsageTotal, WizardSession
+from wizard_api.models import (
+    Base,
+    BlueprintVersion,
+    OrgSetting,
+    UsageTotal,
+    WizardSession,
+    WizardUser,
+)
+from wizard_api.services import org_settings
 
 requires_postgres = pytest.mark.skipif(not postgres_available(), reason="Postgres not available")
 
@@ -62,6 +70,13 @@ def _usage_caps_off_unless_a_test_sets_them(monkeypatch):
     monkeypatch.delenv("WIZARD_COST_WARN_RATIO", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_admin_settings_from_another_test():
+    org_settings.forget()
+    yield
+    org_settings.forget()
+
+
 @pytest.fixture
 def db_engine():
     url = get_database_url()
@@ -87,6 +102,8 @@ def db_session(db_engine):
         session.query(BlueprintVersion).delete()
         session.query(WizardSession).delete()
         session.query(UsageTotal).delete()
+        session.query(WizardUser).delete()
+        session.query(OrgSetting).delete()
         session.commit()
         session.close()
 

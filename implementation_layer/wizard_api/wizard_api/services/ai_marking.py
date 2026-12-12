@@ -14,6 +14,9 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy.orm import object_session
+
+from wizard_api.models import WizardSession
 from wizard_api.services import agent_service
 
 MARKER_FILE = "AI-GENERATED.json"
@@ -24,16 +27,23 @@ DIGITAL_SOURCE_TYPE = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlg
 
 
 def model(session: Any = None) -> str:
-    """The model or models that wrote ``session``'s replies, else this deployment's.
+    """The model or models that wrote ``session``'s replies, else the session's own.
 
     Each stored reply names the model it was written on
-    (``session_service.append_messages``): the deployment's, or the one the user
-    chose on their own key. A reply stored before replies named their model was
-    written on the deployment's. Several models are named in the order they first
-    wrote, comma separated; a reply a caller of the API wrote (``fromClient``) is
-    no model's.
+    (``session_service.append_messages``): the one the session's tier gave it, or
+    the one the user chose on their own key. A reply stored before replies named
+    their model, and a session with none, goes by the model the session's agent
+    runs on (``user_tiers.session_choice``), else the one agents use by default.
+    Several models are named in the order they first wrote, comma separated; a
+    reply a caller of the API wrote (``fromClient``) is no model's.
     """
-    deployment = agent_service.agent_model()
+    db = object_session(session) if isinstance(session, WizardSession) else None
+    if db is None:
+        deployment = agent_service.agent_model()
+    else:
+        from wizard_api.services import user_tiers
+
+        deployment = user_tiers.session_choice(db, session)[0]
     metadata = getattr(session, "session_metadata", None) or {}
     models: list[str] = []
     for message in metadata.get("messages") or []:

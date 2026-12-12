@@ -25,13 +25,16 @@ vi.mock("@/lib/wizard-api-client", () => ({
   openAgentChatStream: vi.fn(),
   getAgentHarnesses: vi.fn(async () => ["claude-code", "opencode"]),
 }));
+
 vi.mock("@/lib/own-key", () => ({ readOwnKey: vi.fn(async () => null) }));
+vi.mock("@/lib/profile", () => ({ getProfile: vi.fn(async () => null) }));
 
 import { POST } from "@/app/api/sessions/[id]/chat/route";
+import { readOwnKey } from "@/lib/own-key";
+import { getProfile } from "@/lib/profile";
 import { requireOwnedSession } from "@/lib/session-access";
 import { resolveChatReply } from "@/lib/chat-driver";
 import { postMessage } from "@/lib/sessions";
-import { readOwnKey } from "@/lib/own-key";
 import { resetMockSessions, setMockReplyPace, stopMockReply } from "@/lib/mock-sessions";
 import {
   getAgentHarnesses,
@@ -122,7 +125,7 @@ describe("POST /sessions/[id]/chat", () => {
       const res = await post("Luokittele reklamaatiot.", { opening: true });
 
       expect(res.status).toBe(200);
-      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi", [], null);
+      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi", [], null, undefined);
     });
 
     it("does not hold back a later message of a conversation that has begun", async () => {
@@ -297,7 +300,7 @@ describe("POST /sessions/[id]/chat — reply language", () => {
 
     await post("hei");
 
-    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi", [], null);
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi", [], null, undefined);
   });
 });
 
@@ -323,7 +326,33 @@ describe("POST /sessions/[id]/chat — the user's own model account", () => {
       "fi",
       [],
       ACCOUNT,
+      undefined,
     );
+  });
+
+  it("does not send a turn on a key the user's usage tier no longer has", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(readOwnKey).mockResolvedValueOnce(ACCOUNT);
+    vi.mocked(getProfile).mockResolvedValueOnce({ own_key: { allowed: false } } as never);
+
+    const res = await post("hei");
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "own_key_unavailable" });
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+
+  it("says so when wizard_api refuses a key the usage tier does not have", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(readOwnKey).mockResolvedValueOnce(ACCOUNT);
+    vi.mocked(openAgentChatStream).mockResolvedValue(
+      Response.json({ detail: { error: "own_key_not_allowed" } }, { status: 403 }),
+    );
+
+    const res = await post("hei");
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "own_key_unavailable" });
   });
 
   it("does not send an OpenCode account's turn to an api that does not run OpenCode", async () => {
@@ -362,6 +391,31 @@ describe("POST /sessions/[id]/chat — the user's own model account", () => {
     expect(readOwnKey).not.toHaveBeenCalled();
     expect(openAgentChatStream).not.toHaveBeenCalled();
   });
+
+  it("sends nothing on when the session is not the caller's", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(requireOwnedSession).mockResolvedValueOnce(null as never);
+
+    expect((await post("hei")).status).toBe(404);
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /sessions/[id]/chat — a gate another person approved", () => {
+  it("passes the gate on, and says when the wizard has been told already", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(Response.json({}, { status: 410 }));
+    const send = (body: object) =>
+      POST(
+        new NextRequest("http://localhost/api/sessions/s1/chat", { method: "POST", body: JSON.stringify(body) }),
+        { params: Promise.resolve({ id: "s1" }) },
+      );
+
+    expect((await send({ message: "hei", wake: 2 })).status).toBe(410);
+    expect(openAgentChatStream).toHaveBeenLastCalledWith("s1", "hei", "fi", [], null, 2);
+    await send({ message: "hei", wake: "2; x" });
+    expect(openAgentChatStream).toHaveBeenLastCalledWith("s1", "hei", "fi", [], null, undefined);
+  });
 });
 
 describe("POST /sessions/[id]/chat — attached files", () => {
@@ -371,7 +425,7 @@ describe("POST /sessions/[id]/chat — attached files", () => {
 
     await post("Katso liitteet.", { attachments: ["raportti.docx", "kuva.png"] });
 
-    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Katso liitteet.", "fi", ["raportti.docx", "kuva.png"], null);
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Katso liitteet.", "fi", ["raportti.docx", "kuva.png"], null, undefined);
   });
 
   it.each([

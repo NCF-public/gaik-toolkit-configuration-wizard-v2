@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   audit: vi.fn(),
   revalidatePath: vi.fn(),
   harnesses: ["claude-code", "opencode"],
+  profile: { own_key: { allowed: true } } as { own_key: { allowed: boolean } } | null,
 }));
 
 vi.mock("next/headers", () => ({
@@ -15,6 +16,7 @@ vi.mock("next/headers", () => ({
   headers: async () => ({ get: () => null }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: state.revalidatePath }));
+vi.mock("@/lib/profile", () => ({ getProfile: async () => state.profile }));
 vi.mock("@/lib/current-user", () => ({ getCurrentUser: async () => state.user }));
 vi.mock("@/lib/own-key-check", async (actual) => ({
   ...(await actual<typeof import("@/lib/own-key-check")>()),
@@ -49,6 +51,7 @@ beforeEach(() => {
   state.user = { email: "alice@example.test" };
   state.check.mockResolvedValue("ok");
   state.harnesses = ["claude-code", "opencode"];
+  state.profile = { own_key: { allowed: true } };
 });
 
 describe("saveOwnKey", () => {
@@ -76,6 +79,14 @@ describe("saveOwnKey", () => {
   it.each(["refused", "unreachable"] as const)("keeps nothing when the check says %s", async (verdict) => {
     state.check.mockResolvedValue(verdict);
     expect(await saveOwnKey({ error: null }, form(KEY))).toEqual({ error: verdict });
+    expect(state.set).not.toHaveBeenCalled();
+  });
+
+  it("keeps nothing for a user whose usage tier has no own key", async () => {
+    state.profile = { own_key: { allowed: false } };
+
+    expect(await saveOwnKey({ error: null }, form(KEY))).toEqual({ error: "unavailable" });
+    expect(state.check).not.toHaveBeenCalled();
     expect(state.set).not.toHaveBeenCalled();
   });
 

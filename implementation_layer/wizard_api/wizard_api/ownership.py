@@ -49,6 +49,7 @@ def requesting_user(
 def session_belongs_to_requester(
     request: Request,
     user_id: str | None = Depends(requesting_user),
+    x_wizard_user_admin: str | None = Header(default=None, alias="X-Wizard-User-Admin"),
     db: Session = Depends(get_db),
 ) -> None:
     """Router dependency: a ``/sessions/{session_id}/...`` route is served only
@@ -58,7 +59,8 @@ def session_belongs_to_requester(
     A request that passes the check is also named after its session, and the
     session's active blueprint version, in its trace, so what the user does in
     a session (the PoC tab's uploads too) is listed under that session and not
-    beside it. A refused request is not named,
+    beside it. One other user may read it: an approver, the session that awaits
+    their approval (``gate_approval.may_read``). A refused request is not named,
     and neither is one without the header, whose session nothing has checked.
 
     That is for a session whose user allowed storing its data. Any other
@@ -66,6 +68,10 @@ def session_belongs_to_requester(
     pod. The audit records are apart from this: once the user has answered a
     question that names them, each gate decision and stored input is recorded
     with its session, whichever answer it was (``wizard_api.audit``)."""
+    # The admin's settings, for every route from here on.
+    from wizard_api.services import org_settings
+
+    org_settings.refresh(db)
     raw = request.path_params.get("session_id")
     if raw is None:
         return
@@ -89,6 +95,16 @@ def session_belongs_to_requester(
         return
     if session is not None and session.user_id != user_id:
         from wizard_api import ops_metrics
+        from wizard_api.services import gate_approval
+
+        route = getattr(request.scope.get("route"), "path", None)
+        admin = (x_wizard_user_admin or "").strip() == "1"
+        if gate_approval.may_read(db, session, user_id, admin, request.method, route):
+            if route == "/sessions/{session_id}":
+                from wizard_api import audit
+
+                audit.write(audit.APPROVAL_READ, session, audit.from_request(user_id))
+            return
 
         ops_metrics.ownership_denied.add(1)
     if session is None or session.user_id != user_id:
@@ -100,9 +116,9 @@ def session_belongs_to_requester(
     # requests shows the name where a request has no text.
     telemetry.name_request(request.method, getattr(request.scope.get("route"), "path", None))
     telemetry.name_blueprint_version(getattr(session, "active_version", None))
-    from wizard_api.services import agent_service
+    from wizard_api.services import user_tiers
 
-    telemetry.name_agent(agent_service.agent_model(), config.agent_effort())
+    telemetry.name_agent(*user_tiers.session_choice(db, session))
 
 
 def require_same_user(user_id: str | None, claimed: str, what: str) -> None:

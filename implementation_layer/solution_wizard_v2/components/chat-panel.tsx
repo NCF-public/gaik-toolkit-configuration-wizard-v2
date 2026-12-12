@@ -321,6 +321,7 @@ export function ChatPanel({
   inputValue,
   onInputChange,
   autoSend,
+  autoSendWake,
   busyLabel,
   activityLabels,
   errorLabels,
@@ -366,6 +367,9 @@ export function ChatPanel({
   inputValue: string;
   onInputChange: (value: string) => void;
   autoSend?: string;
+  /** The gate `autoSend` tells of, when another person approved it: wizard_api
+   *  takes that message once, whichever page sends it. */
+  autoSendWake?: number;
   busyLabel: string;
   activityLabels?: ChatActivityLabels;
   errorLabels?: ChatErrorLabels;
@@ -666,7 +670,7 @@ export function ChatPanel({
     autoSent.current = autoSend;
     // Only the wake-up leaves the address; the open tab stays in it.
     router.replace(withoutStepParams(window.location.pathname, window.location.search));
-    void sendText(autoSend, { retryWhileBusy: true, keepInput: true, typed: false });
+    void sendText(autoSend, { retryWhileBusy: true, keepInput: true, typed: false, wake: autoSendWake });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoSend, streaming, needsAnswer]);
 
@@ -989,6 +993,7 @@ export function ChatPanel({
       fromPage = false,
       first = false,
       opening = false,
+      wake,
       keepInput,
       typed = true,
       onStarted,
@@ -1006,6 +1011,8 @@ export function ChatPanel({
       /** The message that starts the session (lib/first-message): the server
        *  takes it only into a conversation that has not begun. */
       opening?: boolean;
+      /** The gate another person approved that this message tells of. */
+      wake?: number;
       /** An `opening` message refused because the conversation had begun
        *  (another tab): nothing is said, the caller puts the words back. */
       onConversationBegun?: () => void;
@@ -1080,6 +1087,7 @@ export function ChatPanel({
           body: JSON.stringify({
             message: text,
             ...(opening ? { opening: true } : {}),
+            ...(wake ? { wake } : {}),
             ...(attachments.length ? { attachments } : {}),
           }),
         });
@@ -1113,6 +1121,11 @@ export function ChatPanel({
         onFailed?.(reason);
       };
       const typedHere = typed && !fromPage && !retryWhileBusy;
+      if (res.status === 410) {
+        // Told from another page: nothing to say here, the next read shows it.
+        setMessages((prev) => prev.filter((m) => m.id !== userId && m.id !== asstId));
+        return false;
+      }
       if (res.status === 409 && opening) {
         const refused = (await res.json().catch(() => null)) as { error?: unknown } | null;
         if (refused?.error === "conversation_begun") {

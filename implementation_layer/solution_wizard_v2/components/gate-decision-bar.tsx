@@ -64,6 +64,7 @@ export function GateDecisionBar({
   packageChanged = false,
   placement = "bottom",
   dismissible = false,
+  decision,
   labels,
 }: {
   sessionId: string;
@@ -84,6 +85,8 @@ export function GateDecisionBar({
   placement?: "bottom" | "top";
   /** Allows collapsing the panel out of the way while keeping actions reachable (#251). */
   dismissible?: boolean;
+  /** Stands in the approve button's place where a second person approves the gate. */
+  decision?: ReactNode;
   labels: GateDecisionLabels;
 }) {
   const noteId = useId();
@@ -217,7 +220,7 @@ export function GateDecisionBar({
           <Icon name="messageSquareText" size={16} className="@max-xl:hidden" />
           {labels.requestChanges}
         </button>
-        <form
+        {decision ?? (<form
           // Keyed so the highlight plays again on the next nudge.
           key={nudge}
           action={approve}
@@ -251,7 +254,7 @@ export function GateDecisionBar({
             describedBy={stale ? staleId : noteId}
             className="btn-brand w-full whitespace-nowrap font-semibold"
           />
-        </form>
+        </form>)}
         {dismissible && labels.dismissPanel && (
           <button
             type="button"
@@ -266,12 +269,12 @@ export function GateDecisionBar({
         )}
         {/* On a phone the line under the phase title says what to do; the
             note stays the approve button's description. */}
-        <p
+        {!decision && <p
           id={noteId}
           className="sr-only text-xs text-text-muted @5xl:not-sr-only @5xl:order-1 @5xl:basis-0 @5xl:flex-1 @5xl:text-left"
         >
           {labels.note}
-        </p>
+        </p>}
       </div>
     </div>
   );

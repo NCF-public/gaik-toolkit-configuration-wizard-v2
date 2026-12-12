@@ -13,7 +13,10 @@ const sessionsMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/sessions", () => sessionsMock);
 
-import { getSessionForUser, requireOwnedSession } from "@/lib/session-access";
+const api = vi.hoisted(() => ({ wizardApiEnabled: vi.fn(() => true) }));
+vi.mock("@/lib/wizard-api-client", () => api);
+
+import { getSessionForUser, requireOwnedSession, requireReadableSession } from "@/lib/session-access";
 
 const session = { id: "s1", userId: "owner:owner@gaik.local" } as unknown as WizardSession;
 
@@ -57,5 +60,31 @@ describe("requireOwnedSession", () => {
     sessionsMock.getSession.mockResolvedValue(session);
     const result = await requireOwnedSession("s1");
     expect(result).toEqual({ user: { email: "owner@gaik.local" }, session });
+  });
+});
+
+describe("requireReadableSession", () => {
+  const approver = { email: "approver@gaik.local" };
+  const waiting = { ...session, approval: { request: { gate: "gate_1", at: "", fingerprint: "f" } } };
+
+  it("is the owner's, and an approver's while a gate awaits them", async () => {
+    currentUserMock.getCurrentUser.mockResolvedValue({ email: "owner@gaik.local" });
+    sessionsMock.getSession.mockResolvedValue(session);
+    expect((await requireReadableSession("s1"))?.session).toBe(session);
+
+    currentUserMock.getCurrentUser.mockResolvedValue(approver);
+    expect(await requireReadableSession("s1")).toBeNull();
+    sessionsMock.getSession.mockResolvedValue(waiting);
+    expect((await requireReadableSession("s1"))?.session).toBe(waiting);
+  });
+
+  it("is the owner's alone in the mock store, and nobody's without a sign-in", async () => {
+    api.wizardApiEnabled.mockReturnValueOnce(false);
+    currentUserMock.getCurrentUser.mockResolvedValue(approver);
+    sessionsMock.getSession.mockResolvedValue(waiting);
+    expect(await requireReadableSession("s1")).toBeNull();
+
+    currentUserMock.getCurrentUser.mockResolvedValue(null);
+    expect(await requireReadableSession("s1")).toBeNull();
   });
 });

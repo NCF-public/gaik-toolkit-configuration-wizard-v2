@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from wizard_api import config
 from wizard_api.services import poc_service
 
 CASES_DIR = "cases"
@@ -201,7 +202,9 @@ def max_cases_per_session() -> int:
 
 
 def max_session_input_bytes() -> int:
-    return _limit("WIZARD_MAX_SESSION_INPUT_MB", MAX_SESSION_INPUT_BYTES, 1024 * 1024)
+    bound = _limit("WIZARD_MAX_SESSION_INPUT_MB", MAX_SESSION_INPUT_BYTES, 1024 * 1024)
+    chosen = config.override("session_input_mb")
+    return bound if chosen is None else min(bound, int(chosen * 1024 * 1024))
 
 
 def _open_case_dirs(output_dir: str) -> list[Path]:

@@ -2317,9 +2317,9 @@ const fi: Dict = {
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
     usageSession:
-      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai tässä omalla API-avaimella (tilivalikko).",
+      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai pyydä ylläpitäjältä suurempi katto.",
     usageUser:
-      "Tunnuksesi käyttöraja on täynnä. Jatka omalla API-avaimella (tilivalikko) tai pyydä uusi tunnus ylläpitäjältä.",
+      "Tunnuksesi käyttöraja on täynnä. Pyydä ylläpitäjältä suurempi katto.",
     usageDeployment:
       "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
     ownKeyRefused:
@@ -3494,9 +3494,9 @@ const en: Dict = {
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
     usageSession:
-      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or here with your own API key (account menu).",
+      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or ask the administrator for a higher cap.",
     usageUser:
-      "Your account has reached its usage limit. Continue with your own API key (account menu) or ask the administrator for a new account.",
+      "Your account has reached its usage limit. Ask the administrator for a higher cap.",
     usageDeployment:
       "The wizard has reached its usage limit for this month. Contact the administrator.",
     ownKeyRefused:

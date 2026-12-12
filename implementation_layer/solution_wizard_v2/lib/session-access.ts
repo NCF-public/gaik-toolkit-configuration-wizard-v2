@@ -1,6 +1,7 @@
 import { getCurrentUser } from "@/lib/current-user";
 import { claimLegacySessions, getSession, sessionOwnerFor, type WizardSession } from "@/lib/sessions";
 import { audit } from "@/lib/audit";
+import { wizardApiEnabled } from "@/lib/wizard-api-client";
 
 /**
  * Load a session only if it belongs to the signed-in user (US-S1-01 isolation).
@@ -28,6 +29,25 @@ export async function getSessionForUser(
     return undefined;
   }
   return session;
+}
+
+/**
+ * A session the signed-in user may read: their own, or one that awaits their
+ * approval. Whether another user's does is wizard_api's to say: it answers such
+ * a read for an approver only (wizard_api/ownership.py), and the mock store,
+ * which asks nobody, has no approvers.
+ */
+export async function requireReadableSession(
+  sessionId: string,
+): Promise<{ user: { email: string }; session: WizardSession } | null> {
+  if (!wizardApiEnabled()) return requireOwnedSession(sessionId);
+  const user = await getCurrentUser();
+  const session = user ? await getSession(sessionId) : undefined;
+  if (!user || !session) return null;
+  // Besides wizard_api's own check: another user's session is here only while a
+  // gate of it awaits an approval.
+  if (session.userId !== sessionOwnerFor(user.email) && !session.approval?.request) return null;
+  return { user, session };
 }
 
 /** Current user + owned session, or null if denied. */

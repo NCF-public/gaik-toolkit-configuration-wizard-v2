@@ -6,6 +6,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { startSessionFromMessage } from "@/app/actions";
 import { startText } from "@/lib/start-text";
 import {
+  AgentChoiceMenu,
   BackgroundChoice,
   ExampleChips,
   PaceChoice,
@@ -31,6 +32,19 @@ export type StartViewLabels = {
   sessionLimit: string;
 };
 
+/** What the user's usage tier lets them choose for a new session, with its words. */
+export type StartChoices = {
+  /** The Lite tier: the wizard is always told that the user is not technical. */
+  alwaysNonTechnical: boolean;
+  /** More than one: the model is a choice. The first is the default. */
+  models: Array<{ id: string; label: string; hint: string; effort: boolean }>;
+  efforts: Array<{ value: string; label: string }>;
+  defaultModel: string;
+  model: string;
+  effort: string;
+  labels: { model: string; effort: string; effortDefault: string; notAllowed: string };
+};
+
 /**
  * Where a session starts: one field. The first message creates the session,
  * named from what it says, and the session's chat sends it as its first turn
@@ -40,7 +54,7 @@ export type StartViewLabels = {
  * it, told to the wizard as the first lines of the message that is sent
  * (lib/chat-background).
  */
-export function StartView({ labels }: { labels: StartViewLabels }) {
+export function StartView({ labels, choices }: { labels: StartViewLabels; choices: StartChoices | null }) {
   const { panel } = labels;
   const start = panel.start;
   const router = useRouter();
@@ -51,6 +65,10 @@ export function StartView({ labels }: { labels: StartViewLabels }) {
   const [error, setError] = useState<string | null>(null);
   // The message is on its way: everything but the field steps back.
   const [leaving, setLeaving] = useState(false);
+  const [model, setModel] = useState(choices?.model ?? "");
+  const [effort, setEffort] = useState(choices?.effort ?? "");
+  const choosesModel = (choices?.models.length ?? 0) > 1;
+  const takesEffort = choices?.models.find((m) => m.id === model)?.effort ?? false;
   const field = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   // Also in a ref: a second Enter arrives before the first has re-rendered.
@@ -98,8 +116,14 @@ export function StartView({ labels }: { labels: StartViewLabels }) {
     setError(null);
     // Who the user is and how much to ask go ahead of their words, here and
     // not in the field.
-    const message = withStartLines(text, startLines(panel, { background, pace }));
-    const result = await startSessionFromMessage(message).catch(() => ({ error: "failed" as const }));
+    const message = withStartLines(
+      text,
+      startLines(panel, { background: choices?.alwaysNonTechnical ? "nonTechnical" : background, pace }),
+    );
+    const result = await startSessionFromMessage(
+      message,
+      choices && choices.models.length > 0 ? { model: model === choices.defaultModel ? "" : model, effort: takesEffort ? effort : "" } : undefined,
+    ).catch(() => ({ error: "failed" as const }));
     if (!result || "error" in result) {
       // The words stay in the field, to send again.
       sending.current = false;
@@ -111,7 +135,9 @@ export function StartView({ labels }: { labels: StartViewLabels }) {
             ? labels.tooLong
             : result?.error === "session_limit"
               ? labels.sessionLimit
-              : labels.failed,
+              : result?.error === "choice_not_allowed" && choices
+                ? choices.labels.notAllowed
+                : labels.failed,
         );
       }
       return;
@@ -189,8 +215,39 @@ export function StartView({ labels }: { labels: StartViewLabels }) {
             large
             tools={
               <>
-                <BackgroundChoice labels={panel} chosen={background} onChoose={chooseBackground} />
-                <PaceChoice labels={panel} chosen={pace} onChoose={choosePace} />
+                {!choices?.alwaysNonTechnical && (
+                  <BackgroundChoice labels={panel} chosen={background} onChoose={chooseBackground} crowded={choosesModel} />
+                )}
+                <PaceChoice labels={panel} chosen={pace} onChoose={choosePace} crowded={choosesModel} />
+                {choices && choosesModel && (
+                  <AgentChoiceMenu
+                    name={choices.labels.model}
+                    testId="start-model"
+                    icon="shapes"
+                    options={choices.models.map((m) => ({ value: m.id, label: m.label, hint: m.hint }))}
+                    chosen={model}
+                    onChoose={(value) => {
+                      setModel(value);
+                      focusField();
+                    }}
+                  />
+                )}
+                {choices && takesEffort && (
+                  <AgentChoiceMenu
+                    name={choices.labels.effort}
+                    testId="start-effort"
+                    icon="brain"
+                    options={[
+                      { value: "", label: choices.labels.effortDefault, hint: "" },
+                      ...choices.efforts.map((e) => ({ ...e, hint: "" })),
+                    ]}
+                    chosen={effort}
+                    onChoose={(value) => {
+                      setEffort(value);
+                      focusField();
+                    }}
+                  />
+                )}
               </>
             }
             sendLabel={labels.send}

@@ -17,6 +17,7 @@ export type AccountMenuLabels = {
    *  ("{provider}": the provider's name). */
   ownKey: string;
   ownKeyInUse: string;
+  settings: string;
 };
 
 const GAP = 4;
@@ -43,6 +44,7 @@ export function AccountMenu({
   demoUrl,
   ownKey,
   onOwnKey,
+  tier,
   localeSwitcher,
   signOut,
 }: {
@@ -55,7 +57,9 @@ export function AccountMenu({
   /** The user's own model account in use, without its key; null when none is. */
   ownKey: OwnKeySummary | null;
   /** Opens the own key's dialog, which the sidebar renders outside the menu. */
-  onOwnKey: () => void;
+  onOwnKey: (() => void) | null;
+  /** The user's usage tier and marks ("Advanced · Admin"); null where wizard_api gives none. */
+  tier: string | null;
   localeSwitcher: ReactNode;
   signOut: ReactNode;
 }) {
@@ -120,7 +124,7 @@ export function AccountMenu({
   const name = `${labels.account}: ${email}${inUse ? ` (${inUse})` : ""}`;
   const openOwnKey = () => {
     menu.current?.hidePopover();
-    onOwnKey();
+    onOwnKey?.();
   };
 
   return (
@@ -142,8 +146,15 @@ export function AccountMenu({
           >
             {initial}
           </span>
-          <span data-testid="user-email" className="min-w-0 flex-1 truncate text-[13px] text-text">
-            {email}
+          <span className="min-w-0 flex-1">
+            <span data-testid="user-email" className="block truncate text-[13px] text-text">
+              {email}
+            </span>
+            {tier && (
+              <span data-testid="user-tier" className="block truncate text-[11px] leading-tight text-text-muted">
+                {tier}
+              </span>
+            )}
           </span>
           {/* The messages run on the user's own account with a model provider. */}
           {ownKey && (
@@ -193,18 +204,26 @@ export function AccountMenu({
         )}
         {localeSwitcher}
         <div role="separator" className="mx-1 my-1 h-px bg-border" />
-        <button
-          type="button"
-          data-testid="own-key-open"
-          onClick={openOwnKey}
-          className={ACCOUNT_MENU_ITEM}
-        >
-          {ownKey ? <ProviderMark provider={ownKey.provider} size={14} /> : <Icon name="keyRound" size={14} />}
-          <span className="flex-1">{labels.ownKey}</span>
-          {ownKey && (
-            <span className="text-xs tabular-nums text-text-muted">••••{ownKey.tail}</span>
-          )}
-        </button>
+        {tier && (
+          <Link href="/settings" data-testid="settings-link" className={ACCOUNT_MENU_ITEM}>
+            <Icon name="settings" size={14} />
+            {labels.settings}
+          </Link>
+        )}
+        {onOwnKey && (
+          <button
+            type="button"
+            data-testid="own-key-open"
+            onClick={openOwnKey}
+            className={ACCOUNT_MENU_ITEM}
+          >
+            {ownKey ? <ProviderMark provider={ownKey.provider} size={14} /> : <Icon name="keyRound" size={14} />}
+            <span className="flex-1">{labels.ownKey}</span>
+            {ownKey && (
+              <span className="text-xs tabular-nums text-text-muted">••••{ownKey.tail}</span>
+            )}
+          </button>
+        )}
         <Link href="/help" data-testid="help-link" className={ACCOUNT_MENU_ITEM}>
           <Icon name="info" size={14} />
           {labels.help}

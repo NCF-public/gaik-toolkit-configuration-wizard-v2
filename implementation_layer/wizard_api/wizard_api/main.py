@@ -7,9 +7,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from wizard_api import config, errors, telemetry
+from wizard_api.routers.admin import router as admin_router
 from wizard_api.routers.agent_callbacks import router as agent_callbacks_router
+from wizard_api.routers.approvals import router as approvals_router
 from wizard_api.routers.blueprint_edit import router as blueprint_edit_router
 from wizard_api.routers.cases import router as cases_router
+from wizard_api.routers.me import router as me_router
 from wizard_api.routers.owners import router as owners_router
 from wizard_api.routers.sessions import router as sessions_router
 from wizard_api.security import ServiceTokenMiddleware
@@ -94,6 +97,9 @@ app.include_router(sessions_router)
 app.include_router(blueprint_edit_router)
 app.include_router(cases_router)
 app.include_router(owners_router)
+app.include_router(me_router)
+app.include_router(admin_router)
+app.include_router(approvals_router)
 app.include_router(agent_callbacks_router)
 
 if os.getenv("WIZARD_TEST_HOOKS") == "1":
