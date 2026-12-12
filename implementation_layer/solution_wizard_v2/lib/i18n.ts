@@ -477,6 +477,9 @@ export type Dict = {
   recordingChoice: {
     title: string;
     body: string;
+    /** Version 4's wording, asked where the API does not store message text. */
+    titleWithoutText: string;
+    bodyWithoutText: string;
     allow: string;
     decline: string;
     failed: string;
@@ -1157,27 +1160,55 @@ export type Dict = {
     usageSession: string;
     usageUser: string;
     usageDeployment: string;
-    /** Anthropic refused the user's own API key mid-turn (error frame own_key_refused). */
+    /** The provider refused the user's own API key or model mid-turn (error frame own_key_refused). */
     ownKeyRefused: string;
+    /** The user's own key needs OpenCode, which this wizard does not run now (own_key_unavailable). */
+    ownKeyUnavailable: string;
+    /** An OpenCode agent's context filled up and it was ended (error frame context_full). */
+    contextFull: string;
   };
-  /** The user's own Anthropic API key, set in the account menu (components/own-key-dialog.tsx). */
+  /** The user's own model account, set in the account menu (components/own-key-dialog.tsx).
+   *  "{provider}": the provider's name (lib/providers.ts). */
   ownKey: {
     menu: string;
     /** Beside the account row while a key is in use. */
     inUse: string;
     title: string;
     body: string;
+    provider: string;
     /** "{tail}": the key's last four characters. */
     current: string;
     label: string;
     replaceLabel: string;
     getKey: string;
+    model: string;
+    /** An Azure OpenAI model is named by its deployment. */
+    deployment: string;
+    resource: string;
+    resourcePlaceholder: string;
+    harness: string;
+    /** On a provider tile that only OpenCode could run, when the api has none. */
+    needsOpenCode: string;
+    /** On a provider tile while Claude Code is chosen: choosing it chooses OpenCode. */
+    onOpenCode: string;
+    /** Beside the model the wizard is made and tested on. */
+    recommended: string;
+    /** Under a provider other than Anthropic: the wizard was made on Claude. */
+    otherModels: string;
     save: string;
     checking: string;
     remove: string;
     cancel: string;
     errors: Record<
-      "format" | "refused" | "unreachable" | "throttled" | "unavailable" | "signedOut",
+      | "format"
+      | "model"
+      | "resource"
+      | "harness"
+      | "refused"
+      | "unreachable"
+      | "throttled"
+      | "unavailable"
+      | "signedOut",
       string
     >;
   };
@@ -1580,6 +1611,9 @@ const fi: Dict = {
     "Tunnuksellasi on jo niin monta keskeneräistä sessiota kuin se sallii. Vie yksi loppuun (hyväksy sen viimeinen gate) tai poista sessio, jota et enää tarvitse.",
   recordingChoice: {
     title: "Saako tämän session tiedot ja viestit tallentaa?",
+    titleWithoutText: "Saako tämän session käyttötiedot tallentaa?",
+    bodyWithoutText:
+      "Käyttötiedoilla seurataan ja kehitetään wizardia: kestot, token-määrät, kustannukset ja vaiheiden tilat. Viestiesi tai wizardin vastausten tekstiä ei tallenneta. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
     body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
     allow: "Saa tallentaa",
     decline: "Älä tallenna",
@@ -1711,7 +1745,7 @@ const fi: Dict = {
   wsFormSettingAdd: "Lisää asetus",
   wsFormSettingRemove: "Poista asetus",
   wsFormSettingKeyPlaceholder: "avain (esim. model)",
-  wsFormSettingValuePlaceholder: "arvo (esim. gpt-4o)",
+  wsFormSettingValuePlaceholder: "arvo (esim. gpt-6-luna)",
   planComponentLabel: "Komponentti",
   planSettingsLabel: "Asetukset",
   planHiddenSettingsOne: "1 tekninen asetus piilotettu",
@@ -2289,25 +2323,42 @@ const fi: Dict = {
     usageDeployment:
       "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
     ownKeyRefused:
-      "Anthropic ei hyväksynyt API-avaintasi: se voi olla poistettu, saldo loppu tai mallin käyttö estetty. Vaihda tai poista avain tilivalikosta.",
+      "Palveluntarjoaja ei hyväksynyt API-avaintasi tai mallia: avain voi olla poistettu, saldo loppu tai mallin nimi väärin. Vaihda tai poista avain tilivalikosta.",
+    ownKeyUnavailable:
+      "Tämä wizard ei voi nyt käyttää valitsemasi palveluntarjoajan avainta. Vaihda tai poista avain tilivalikosta.",
+    contextFull:
+      "Keskustelu kasvoi mallille liian pitkäksi. Lähetä viestisi uudelleen: wizard jatkaa tallennetusta keskustelusta.",
   },
   ownKey: {
     menu: "Oma API-avain",
-    inUse: "Oma Anthropic API -avain käytössä",
-    title: "Oma Anthropic API -avain",
-    body: "Agentti käyttää avaintasi, ja Anthropic laskuttaa viestit tililtäsi. Palvelu säilyttää avaimen salattuna, kunnes poistat sen, eikä näytä sitä uudelleen.",
-    current: "Käytössä avain, joka päättyy {tail}",
+    inUse: "Oma API-avain käytössä ({provider})",
+    title: "Oma API-avain",
+    body: "Agentti käyttää avaintasi: session viestit, myös aiemmat, menevät palveluntarjoajalle tililläsi ja sen ehdoilla, ja se laskuttaa ne sinulta. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
+    provider: "Palveluntarjoaja",
+    current: "Käytössä: {provider}, avain {tail}",
     label: "API-avain",
     replaceLabel: "Uusi avain",
-    getKey: "Luo avain Claude Consolessa",
+    getKey: "Luo avain ({provider})",
+    model: "Malli",
+    deployment: "Deployment (valinnainen)",
+    resource: "Azure-resurssi",
+    resourcePlaceholder: "resurssin-nimi",
+    harness: "Harness",
+    needsOpenCode: "Ei käytettävissä tässä palvelussa: vaatii OpenCoden.",
+    onOpenCode: "Toimii OpenCodella. Claude Code käyttää vain Anthropicin malleja.",
+    recommended: "Suositeltu",
+    otherModels: "Wizard on rakennettu ja testattu Clauden malleilla. Muilla malleilla vastaukset ja paketit voivat olla heikompia.",
     save: "Tallenna",
     checking: "Tarkistetaan…",
     remove: "Poista avain",
     cancel: "Peruuta",
     errors: {
-      format: "Tämä ei ole Anthropic API -avain. Avain alkaa ”sk-ant-”.",
-      refused: "Anthropic ei hyväksynyt avainta. Tarkista, että se on voimassa.",
-      unreachable: "Anthropiciin ei saatu yhteyttä. Yritä hetken päästä uudelleen.",
+      format: "Tämä ei ole palveluntarjoajan {provider} API-avain.",
+      model: "Mallin nimessä voi olla vain kirjaimia, numeroita ja merkit . _ : / @ + -",
+      resource: "Anna Azure-resurssin nimi: pieniä kirjaimia, numeroita ja väliviivoja.",
+      harness: "Tämä palvelu ajaa nyt vain Claude Codea, joten se käyttää vain Anthropic-avaimia.",
+      refused: "{provider} ei hyväksynyt avainta. Tarkista, että se on voimassa.",
+      unreachable: "Palveluun {provider} ei saatu yhteyttä. Tarkista resurssin nimi tai yritä hetken päästä uudelleen.",
       throttled: "Liian monta hylättyä avainta. Yritä uudelleen 10 minuutin päästä.",
       unavailable: "Omaa avainta ei voi nyt tallentaa tähän palveluun.",
       signedOut: "Istunto on päättynyt. Kirjaudu uudelleen sisään.",
@@ -2739,6 +2790,9 @@ const en: Dict = {
     "Your account has as many sessions in progress as it allows. Finish one (approve its last gate) or remove one you no longer need.",
   recordingChoice: {
     title: "May this session's data and messages be stored?",
+    titleWithoutText: "May this session's usage data be stored?",
+    bodyWithoutText:
+      "Usage data helps monitor and improve the wizard: durations, token counts, costs and step statuses. The text of your messages and the wizard's replies is not stored. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, without the text of messages. The answer cannot be changed later.",
     body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, without the text of messages. The answer cannot be changed later.",
     allow: "Store it",
     decline: "Do not store",
@@ -2869,7 +2923,7 @@ const en: Dict = {
   wsFormSettingAdd: "Add setting",
   wsFormSettingRemove: "Remove setting",
   wsFormSettingKeyPlaceholder: "key (e.g. model)",
-  wsFormSettingValuePlaceholder: "value (e.g. gpt-4o)",
+  wsFormSettingValuePlaceholder: "value (e.g. gpt-6-luna)",
   planComponentLabel: "Component",
   planSettingsLabel: "Settings",
   planHiddenSettingsOne: "1 technical setting hidden",
@@ -3446,25 +3500,42 @@ const en: Dict = {
     usageDeployment:
       "The wizard has reached its usage limit for this month. Contact the administrator.",
     ownKeyRefused:
-      "Anthropic did not accept your API key: it may be revoked, out of credit or without access to the model. Change or remove it in the account menu.",
+      "The provider did not accept your API key or model: the key may be revoked or out of credit, or the model name wrong. Change or remove it in the account menu.",
+    ownKeyUnavailable:
+      "This wizard cannot use your chosen provider's key right now. Change or remove the key in the account menu.",
+    contextFull:
+      "The conversation grew too long for the model. Send your message again: the wizard goes on from the stored conversation.",
   },
   ownKey: {
     menu: "Own API key",
-    inUse: "Your own Anthropic API key is in use",
-    title: "Your own Anthropic API key",
-    body: "The agent uses your key, and Anthropic bills the messages to your account. The service keeps the key encrypted until you remove it, and never shows it again.",
-    current: "In use: the key ending in {tail}",
+    inUse: "Your own API key is in use ({provider})",
+    title: "Your own API key",
+    body: "The agent uses your key: the session's messages, earlier ones included, go to the provider under your account and its terms, and it bills them to you. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
+    provider: "Provider",
+    current: "In use: {provider}, key {tail}",
     label: "API key",
     replaceLabel: "New key",
-    getKey: "Create a key in the Claude Console",
+    getKey: "Create a key ({provider})",
+    model: "Model",
+    deployment: "Deployment (optional)",
+    resource: "Azure resource",
+    resourcePlaceholder: "resource-name",
+    harness: "Harness",
+    needsOpenCode: "Not available on this service: needs OpenCode.",
+    onOpenCode: "Runs on OpenCode. Claude Code uses Anthropic models only.",
+    recommended: "Recommended",
+    otherModels: "The wizard was built and tested on Claude models. On other models its answers and packages may be weaker.",
     save: "Save",
     checking: "Checking…",
     remove: "Remove key",
     cancel: "Cancel",
     errors: {
-      format: "This is not an Anthropic API key. A key starts with “sk-ant-”.",
-      refused: "Anthropic did not accept the key. Check that it is still active.",
-      unreachable: "Anthropic could not be reached. Try again in a moment.",
+      format: "This is not an API key of {provider}.",
+      model: "A model name holds only letters, digits and . _ : / @ + -",
+      resource: "Give the Azure resource's name: lowercase letters, digits and hyphens.",
+      harness: "This service runs Claude Code only for now, so it takes Anthropic keys only.",
+      refused: "{provider} did not accept the key. Check that it is still active.",
+      unreachable: "{provider} could not be reached. Check the resource name or try again in a moment.",
       throttled: "Too many keys were refused. Try again in 10 minutes.",
       unavailable: "Your own key cannot be saved on this service right now.",
       signedOut: "Your session has ended. Sign in again.",

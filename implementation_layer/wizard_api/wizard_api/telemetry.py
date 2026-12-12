@@ -19,6 +19,7 @@ The ``gaik.*`` attribute names are a draft until the WP5 event schema v1.
 import asyncio
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -177,6 +178,35 @@ def session_in_path(path: str) -> tuple[str, str] | None:
     return session_id, path[: match.start(1)] + SESSION_ID_IN_PATH + path[match.end(1) :]
 
 
+UNMATCHED_PATH = "{unmatched}"
+
+
+def route_template(scope: Any) -> str:
+    """The template of the route a request's path matches, never the path itself.
+
+    The route the router chose; for a request answered before routing, the app's
+    route that matches it; for a path no route matches, a fixed placeholder after
+    the session's part, as the path's own segments can be a file's name."""
+    route = getattr(scope.get("route"), "path_format", None)
+    if route:
+        return str(route)
+    from starlette.routing import Match
+
+    for candidate in getattr(scope.get("app"), "routes", None) or ():
+        try:
+            match, _ = candidate.matches(scope)
+        except Exception:  # noqa: BLE001 - a route that cannot say is not this one
+            continue
+        if match == Match.FULL and getattr(candidate, "path_format", None):
+            return str(candidate.path_format)
+    found = session_in_path(str(scope.get("path") or ""))
+    if found:
+        _, without_id = found
+        head = without_id[: without_id.index(SESSION_ID_IN_PATH) + len(SESSION_ID_IN_PATH)]
+        return f"{head}/{UNMATCHED_PATH}"
+    return f"/{UNMATCHED_PATH}"
+
+
 def query_names_only(query_string: bytes | str) -> str:
     """A query string with its values taken out: ``path=&user_id=``.
 
@@ -197,9 +227,11 @@ class SessionPathMiddleware:
     anywhere else. Paths and queries also carry file names (``/poc/input/{filename}``,
     ``?path=``), which the privacy notice does not promise to send.
 
-    So ``url.path`` becomes the matched route's template (``http.route``), and a
-    path that matched no route keeps its shape with ``{session_id}`` where the
-    id was. ``url.query`` keeps its parameter names only. The recording guard is
+    So ``url.path`` becomes the matched route's template (``http.route``), also
+    for a request another middleware answered before it was routed. A path that
+    matches no route becomes ``/sessions/{session_id}/{unmatched}`` when it names
+    a session and ``/{unmatched}`` otherwise: its own segments can be a file's
+    name. ``url.query`` keeps its parameter names only. The recording guard is
     told which session the request names, so it still keeps a session that is
     not stored in the pod (``Recording.name_in_path``).
 
@@ -227,9 +259,8 @@ class SessionPathMiddleware:
             # ends the span when the response's last body is sent: set the path
             # when the response starts.
             def name_route() -> None:
-                route = getattr(scope.get("route"), "path_format", None)
-                if route and span.is_recording():
-                    span.set_attribute("url.path", str(route))
+                if span.is_recording():
+                    span.set_attribute("url.path", route_template(scope))
 
             async def send_with_route(message: Any) -> None:
                 if message.get("type") == "http.response.start":
@@ -417,19 +448,34 @@ _UUID = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+#: A sandbox run id: its start time and a tail (``sandbox_runner.new_run_id``).
+#: Runs started before the tail was random end in the last characters of their
+#: session's id, and they stay in the sessions that have them.
+_RUN_ID = re.compile(r"\b\d{14}-[a-z0-9]{1,8}(?:-chk)?\b")
+
+
+def run_ref(run_id: str) -> str:
+    """What a span says of a sandbox run: a digest of its id.
+
+    The same run gives the same value on every span, so a run's start and its
+    result still match up, and no run id leaves the pod, also not one of a run
+    whose id still carries part of its session's id.
+    """
+    return "run-" + hashlib.sha256(run_id.encode()).hexdigest()[:16]
 
 
 def exportable_record(record: logging.LogRecord) -> logging.LogRecord:
     """A copy of ``record`` fit to leave the pod.
 
     The collector pseudonymises session ids in attributes, not inside a message,
-    so ids (session, run, case: all UUIDs) and any e-mail address in the text are
-    replaced. The record keeps its trace id, which leads to the pseudonymised
-    session. A traceback stays in the pod's own log: it can hold paths and
-    values; the exported record names only the exception type.
+    so ids (session and case UUIDs, and sandbox run ids) and any e-mail address in
+    the text are replaced. The record keeps its trace id, which leads to the
+    pseudonymised session. A traceback stays in the pod's own log: it can hold
+    paths and values; the exported record names only the exception type.
     """
     copy = logging.makeLogRecord(record.__dict__)
-    text = _ADDRESS.sub("<address>", _UUID.sub("<id>", record.getMessage()))
+    text = _UUID.sub("<id>", record.getMessage())
+    text = _ADDRESS.sub("<address>", _RUN_ID.sub("<run>", text))
     if record.exc_info and record.exc_info[0] is not None:
         text = f"{text} ({record.exc_info[0].__name__})"
     copy.msg, copy.args = text, None
@@ -941,7 +987,7 @@ def sandbox_start_span(kind: str):
                     record_failure(span, exc)
                     raise
                 if isinstance(started, dict) and started.get("run_id"):
-                    span.set_attribute("gaik.sandbox.run_id", started["run_id"])
+                    span.set_attribute("gaik.sandbox.run_id", run_ref(started["run_id"]))
                 return started
 
         return traced
@@ -1063,7 +1109,8 @@ def record_turn_usage(
     attributes = {
         "gaik.event.class": "llm_call",
         "gen_ai.operation.name": "chat",
-        "gen_ai.system": "anthropic",
+        # An agent on OpenCode names its model "<provider>/<model>".
+        "gen_ai.system": model.split("/", 1)[0] if "/" in model else "anthropic",
         "gen_ai.request.model": model,
         "gen_ai.response.model": _response_model(result),
         "gen_ai.usage.input_tokens": sum(parts) if parts else None,

@@ -516,6 +516,85 @@ def test_the_list_keeps_its_releases_without_their_tags(monkeypatch):
     assert len(TEST_PAGE_VERSIONS - released) <= 1  # the page of this branch
 
 
+def _version_script():
+    import importlib.util
+
+    import pytest
+
+    path = Path(__file__).parents[1] / "scripts" / "test_page_versions.py"
+    if not path.is_file():
+        pytest.skip("the script is not in the test image")
+    spec = importlib.util.spec_from_file_location("write_test_page_versions", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+def _listing(tmp_path, monkeypatch, script, entries, tags=None):
+    """A written list with ``entries`` (origin, page) and a repository with ``tags``
+    (tag -> page files); the working tree has the real templates."""
+    lines = []
+    for origin, page in entries:
+        lines.append(f"        # {origin}")
+        lines.extend(f'            "{digest}",' for digest in page)
+    out = tmp_path / "test_page_versions.py"
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(script, "OUT", out)
+    monkeypatch.setattr(script, "ROOT", Path(__file__).resolve().parents[3])
+    tags = tags or {}
+
+    def git(*args):
+        if args[0] == "tag":
+            return " ".join(tags).encode()
+        tag, path = args[1].split(":", 1)
+        return tags[tag][path]
+
+    monkeypatch.setattr(script, "_git", git)
+
+
+def _fake_page(text: str):
+    import hashlib
+
+    return tuple(hashlib.sha256(f"{text}{n}".encode()).hexdigest() for n in range(2))
+
+
+def test_an_unreleased_page_is_named_after_the_tag_that_carries_it(tmp_path, monkeypatch):
+    script = _version_script()
+    files = {path: b"released page " + path.encode() for path in script.TEMPLATES.values()}
+    page = tuple(script._digest(files[path]) for path in script.TEMPLATES.values())
+    _listing(
+        tmp_path, monkeypatch, script, [("this branch", page)], tags={"wizard-v2-9.9.9": files}
+    )
+
+    assert script.releases()[page] == "wizard-v2-9.9.9"
+
+
+def test_an_unreleased_page_no_fetched_tag_carries_is_not_dropped(tmp_path, monkeypatch):
+    import pytest
+
+    script = _version_script()
+    _listing(
+        tmp_path,
+        monkeypatch,
+        script,
+        [("wizard-v2-0.5.0", _fake_page("old")), ("this branch", _fake_page("shipped elsewhere"))],
+    )
+
+    with pytest.raises(script.UnnamedPageError, match="git fetch --tags"):
+        script.releases()
+
+
+def test_the_current_page_stays_this_branch_until_it_is_released(tmp_path, monkeypatch):
+    script = _version_script()
+    root = Path(__file__).resolve().parents[3]
+    current = tuple(
+        script._digest((root / path).read_bytes()) for path in script.TEMPLATES.values()
+    )
+    _listing(tmp_path, monkeypatch, script, [("this branch", current)])
+
+    assert script.releases() == {current: "this branch"}
+
+
 def test_the_list_of_pages_has_the_current_templates():
     """Changing a page template without running scripts/test_page_versions.py would
     leave the packages generated with it refused after the next change."""

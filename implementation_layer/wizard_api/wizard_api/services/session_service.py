@@ -28,6 +28,7 @@ from wizard_api.session_state import (
     check_gates_for_step_change,
     default_gate_statuses,
     merge_gate_statuses,
+    notice_offered,
 )
 from wizard_api.storage import ensure_output_dir
 
@@ -536,6 +537,7 @@ def session_detail(
         agent_live=agent_service.is_live(str(session.id)),
         agent={"model": agent_model, "effort": agent_effort},
         approval=gate_approval.view(db, session),
+        aiops_notice_offered=notice_offered(),
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
@@ -882,8 +884,12 @@ def append_messages(
     stopped: dict | None = None,
     from_client: bool = False,
     attachments: list[str] | None = None,
+    model: str | None = None,
 ) -> WizardSession:
     """Store one exchange. ``stopped`` marks a reply the user stopped.
+
+    ``model`` is the model the reply was written on (``agent_service.turn_model``),
+    which the AI marker names (``ai_marking.model``).
 
     ``attachments`` names the files the user attached to the message
     (``chat_attachments``), so a reload shows them under it.
@@ -917,6 +923,8 @@ def append_messages(
     }
     if from_client:
         reply["fromClient"] = True
+    if model:
+        reply["model"] = model
     if stopped is not None:
         reply["stopped"] = True
         reply["stoppedNote"] = stopped.get("note") or ""

@@ -40,6 +40,8 @@ export type AuditEvent =
   | "case.submit"
   | "case.step"
   | "case.review"
+  | "ownkey.save"
+  | "ownkey.remove"
   // Written by the wizard API, not here (wizard_api/audit.py): the gate
   // decisions it records and the input files it stored after its own checks.
   // An upload leaves this app's *.input.upload and the API's *.input.stored,
@@ -49,10 +51,7 @@ export type AuditEvent =
   | "gate.reopen"
   | "poc.input.stored"
   | "case.input.stored"
-  | "session.import"
-  // The user's own API key, saved or removed.
-  | "ownkey.save"
-  | "ownkey.remove";
+  | "session.import";
 
 export type AuditFields = {
   /**

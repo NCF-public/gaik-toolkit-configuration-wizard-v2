@@ -11,12 +11,15 @@ import type { SessionRow } from "@/components/sidebar-sessions";
 import { getCurrentUser } from "@/lib/current-user";
 import { gaikDemoUrl } from "@/lib/gaik-demo";
 import { getI18n } from "@/lib/i18n";
+import { ownKeySummary, readOwnKey } from "@/lib/own-key";
 import { logger } from "@/lib/logger";
 import { getProfile } from "@/lib/profile";
 import { sessionRows } from "@/lib/session-rows";
 import { SIDEBAR_COOKIE } from "@/lib/shell";
 import { listSessions } from "@/lib/sessions";
 import { TIER_STRINGS } from "@/lib/tier-strings";
+import { getAgentHarnesses, wizardApiEnabled } from "@/lib/wizard-api-client";
+import { ownKeyOffered } from "@/lib/own-key-offer";
 
 /**
  * The shell of every signed-in page: the sidebar with the user's sessions
@@ -41,7 +44,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // What the user's usage tier gives them; null without wizard_api.
   const profile = await getProfile();
   const s = TIER_STRINGS[locale];
-  const ownKeyAllowed = profile?.own_key.allowed === true;
+  // The page gets only the end of the user's own key, never the key.
+  const ownKey = await readOwnKey(user.email);
+  const ownKeyAllowed = ownKeyOffered(profile, wizardApiEnabled(), ownKey !== null);
+  const harnesses = await getAgentHarnesses();
   // Whose Blueprint form drafts this browser keeps (lib/unsent-blueprint): a pseudonym, not the address.
   const draftsOwner = actorId(user.email);
 
@@ -56,8 +62,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         defaultCollapsed={collapsed}
         loadFailed={loadFailed}
         demoUrl={gaikDemoUrl()}
-        // Only the end of the user's own Anthropic key, never the key.
-        ownKeyTail={ownKeyAllowed ? profile.own_key.tail : null}
+        ownKey={ownKey ? ownKeySummary(ownKey) : null}
+        openCode={harnesses.includes("opencode")}
         ownKeyAllowed={ownKeyAllowed}
         tier={
           profile &&

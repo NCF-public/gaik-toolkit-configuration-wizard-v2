@@ -6,7 +6,7 @@ import pytest
 from helpers import requires_postgres
 from sqlalchemy import text
 from wizard_api import config, data_crypto
-from wizard_api.models import WizardSession, WizardUser
+from wizard_api.models import OrgSetting, WizardSession
 from wizard_api.services import agent_service, ai_marking, org_settings, usage_caps, user_tiers
 
 pytestmark = requires_postgres
@@ -384,52 +384,38 @@ def test_an_unknown_gate_approval_value_asks_for_a_second_person(monkeypatch) ->
 # --- keys -----------------------------------------------------------------------------
 
 
-def test_a_key_is_stored_encrypted_and_never_given_out(client, db_session, data_key) -> None:
+def test_only_the_advanced_tier_may_use_an_own_key(client, db_session, monkeypatch) -> None:
+    """The web app keeps the key and sends it with each message: the tier says
+    whether it may, and the database never holds it."""
+    monkeypatch.delenv("WIZARD_OWN_KEYS", raising=False)
     me(client, MATTI, "matti@example.com")
-    body = {"key": KEY}
-    assert client.put("/me/key", json=body, headers=as_user(MATTI)).status_code == 403
+    assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": False}
+    assert not user_tiers.own_key_allowed(db_session, MATTI)
     give(client, MATTI, tier="advanced")
-    assert client.put("/me/key", json=body, headers=as_user(MATTI)).status_code == 204
-
-    stored = db_session.execute(text("SELECT own_key::text, email::text FROM wizard_users")).one()
-    assert KEY not in stored[0] and "_enc" in stored[0]
-    assert "matti" not in stored[1]
-    mine = me(client, MATTI, "matti@example.com")
-    assert mine["own_key"]["tail"] == KEY[-4:]
-    assert KEY not in str(mine)
-    assert KEY not in client.get("/admin/users", headers=ADMIN).text
-    assert user_tiers.own_key_for(db_session, MATTI) == KEY
-
-    # Off the tier it is not used, and it can still be removed.
-    give(client, MATTI, tier="normal")
-    assert user_tiers.own_key_for(db_session, MATTI) is None
-    assert client.delete("/me/key", headers=as_user(MATTI)).status_code == 204
-    give(client, MATTI, tier="advanced")
-    assert user_tiers.own_key_for(db_session, MATTI) is None
+    assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": True}
+    assert user_tiers.own_key_allowed(db_session, MATTI)
+    # The admin can switch own keys off, never on where the environment has them off.
+    monkeypatch.setenv("WIZARD_OWN_KEYS", "0")
+    assert not user_tiers.own_key_allowed(db_session, MATTI)
+    assert client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI)).status_code in (
+        404,
+        405,
+    )
+    columns = db_session.execute(
+        text("SELECT column_name FROM information_schema.columns WHERE table_name='wizard_users'")
+    ).scalars()
+    assert not [c for c in columns if "key" in c]
 
 
 def test_without_a_data_key_no_credential_is_stored(client, db_session, monkeypatch) -> None:
     monkeypatch.delenv("WIZARD_DATA_KEYS", raising=False)
     config.forget_consumed_secret("WIZARD_DATA_KEYS")
-    me(client, MATTI, "matti@example.com")
-    give(client, MATTI, tier="advanced")
-
-    res = client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI))
-    assert (res.status_code, res.json()["detail"]["error"]) == (409, "no_data_key")
     res = client.put(
         "/admin/settings/provider-key",
         json={"provider": "anthropic", "key": "k" * 40},
         headers=ADMIN,
     )
     assert (res.status_code, res.json()["detail"]["error"]) == (409, "no_data_key")
-
-
-def test_a_malformed_own_key_is_refused_without_the_value(client, data_key) -> None:
-    me(client, MATTI, "matti@example.com")
-    give(client, MATTI, tier="advanced")
-    res = client.put("/me/key", json={"key": "not-a-key"}, headers=as_user(MATTI))
-    assert (res.status_code, res.json()["detail"]["error"]) == (400, "own_key_invalid")
-    assert "not-a-key" not in res.text
 
 
 def test_the_admins_provider_replaces_the_deployments(client, db_session, data_key, monkeypatch):
@@ -474,7 +460,7 @@ def test_a_secret_no_listed_key_opens_does_not_stop_the_start(
     row = user_tiers.ensure_row(db_session, MATTI)
     row.email = None
     db_session.commit()
-    user_tiers.save_own_key(db_session, MATTI, KEY)
+    org_settings.set_provider_key(db_session, KEY, ANNA, "anthropic")
 
     monkeypatch.setenv("WIZARD_DATA_KEYS", f"k2:{data_crypto.new_key()}")
     config.forget_consumed_secret("WIZARD_DATA_KEYS")
@@ -488,7 +474,10 @@ def test_rotating_the_data_key_rewrites_addresses_and_secrets(
     client, db_session, monkeypatch, data_key
 ) -> None:
     me(client, MATTI, "matti@example.com")
-    user_tiers.save_own_key(db_session, MATTI, KEY)
+    res = client.put(
+        "/admin/settings/provider-key", json={"provider": "anthropic", "key": KEY}, headers=ADMIN
+    )
+    assert res.status_code == 204
     old = config.get_data_keys_raw()
     monkeypatch.setenv("WIZARD_DATA_KEYS", f"k2:{data_crypto.new_key()},{old}")
     config.forget_consumed_secret("WIZARD_DATA_KEYS")
@@ -496,9 +485,9 @@ def test_rotating_the_data_key_rewrites_addresses_and_secrets(
     assert data_crypto.start(db_session) == 0
 
     state = data_crypto.column_state(db_session)
-    assert state["wizard_users.email"] == state["wizard_users.own_key"] == {"k2": 1}
+    assert state["wizard_users.email"] == state["wizard_settings.secret"] == {"k2": 1}
     db_session.expire_all()
-    assert db_session.query(WizardUser.own_key).scalar() == KEY
+    assert db_session.query(OrgSetting.secret).scalar() == KEY
 
 
 def test_an_address_stored_plain_does_not_break_the_start_report(client, db_session, data_key):
@@ -533,7 +522,6 @@ def test_changes_leave_audit_records_without_the_keys(client, data_key, caplog) 
     me(client, MATTI, "matti@example.com")
     give(client, MATTI, tier="advanced", approver=True)
     put(client, gate_approval="second")
-    client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI))
     client.put(
         "/admin/settings/provider-key", json={"provider": "anthropic", "key": KEY}, headers=ADMIN
     )
@@ -542,7 +530,6 @@ def test_changes_leave_audit_records_without_the_keys(client, data_key, caplog) 
     assert [r.__dict__["event.name"] for r in records] == [
         "user.change",
         "settings.change",
-        "ownkey.change",
         "settings.change",
     ]
     assert records[0].__dict__["enduser.id"] == ANNA

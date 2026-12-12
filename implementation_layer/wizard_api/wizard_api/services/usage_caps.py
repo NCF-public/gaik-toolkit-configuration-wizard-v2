@@ -175,6 +175,18 @@ def caps_left(db: Session, session: WizardSession, now: datetime | None = None) 
     return caps
 
 
+def check_deployment_cap(db: Session, session: WizardSession, now: datetime | None = None) -> None:
+    """Raise UsageCapError when the deployment's cap is reached.
+
+    A turn on the user's own key is held to this cap alone: its agent runs on
+    the user's account, but the wizard's own scripts (schema generation) still
+    call the deployment's.
+    """
+    for cap in _caps(db, session, now):
+        if cap.scope == DEPLOYMENT and cap.left < MIN_TURN_BUDGET_USD:
+            raise UsageCapError(DEPLOYMENT)
+
+
 def budget_of(caps: list[_Cap], reserved: float = 0.0) -> float | None:
     """The budget ``caps`` leave for a reply; None when no cap is on.
 

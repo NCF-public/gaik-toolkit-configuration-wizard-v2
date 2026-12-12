@@ -1153,7 +1153,7 @@ export function ChatPanel({
         return false;
       }
       if (res.status === 422 && typedHere && attachLabels) {
-        const refused = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        const refused = (await res.clone().json().catch(() => null)) as { error?: unknown } | null;
         if (refused?.error === "attachment_missing") {
           // A file the message named is gone from the session: only the ones
           // it still holds come back.
@@ -1163,7 +1163,7 @@ export function ChatPanel({
         }
       }
       const refusalBody =
-        res.status === 429 || res.status === 402
+        res.status === 429 || res.status === 402 || res.status === 422
           ? ((await res.json().catch(() => ({}))) as { error?: unknown; scope?: unknown })
           : {};
       const refusal = chatRefusalLabel(res.status, refusalBody.error, errorLabels, refusalBody.scope);
@@ -1284,11 +1284,19 @@ export function ChatPanel({
           );
           continue;
         }
-        if (evt.error && (evt.code === "agent_busy" || evt.code === "own_key_refused") && errorLabels) {
+        const told = {
+          agent_busy: errorLabels?.agentBusy,
+          own_key_refused: errorLabels?.ownKeyRefused,
+          own_key_unavailable: errorLabels?.ownKeyUnavailable,
+          context_full: errorLabels?.contextFull,
+        }[String(evt.code)];
+        if (evt.error && told) {
           // The agent had to be restarted mid-turn and the user's own agents
-          // were all busy (the same message as a 429 agent_busy), or Anthropic
-          // refused the user's own API key: what to do about it, not a failure.
-          const note = `⚠︎ ${evt.code === "agent_busy" ? errorLabels.agentBusy : errorLabels.ownKeyRefused}`;
+          // were all busy (the same message as a 429 agent_busy), the provider
+          // refused the user's own API key or model, the key needs OpenCode,
+          // which this wizard does not run, or an OpenCode agent's context
+          // filled up and it was ended: what to do about it, not a failure.
+          const note = `⚠︎ ${told}`;
           setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: note } : m)));
           continue;
         }

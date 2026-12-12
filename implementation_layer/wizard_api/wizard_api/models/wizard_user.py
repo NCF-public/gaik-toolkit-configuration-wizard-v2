@@ -4,7 +4,7 @@ from sqlalchemy import Boolean, DateTime, Float, String, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from wizard_api.data_crypto import EncryptedJSON, EncryptedSecret
+from wizard_api.data_crypto import EncryptedJSON
 from wizard_api.models.base import Base
 
 
@@ -35,12 +35,6 @@ class WizardUser(Base):
     own_cap_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     #: ``{"model": ..., "effort": ...}``: what the start view offers first.
     preferences: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-    #: The user's own Anthropic API key. Never stored unencrypted.
-    own_key: Mapped[str | None] = mapped_column(
-        EncryptedSecret("wizard_users.own_key"), nullable=True
-    )
-    #: Its last four characters, for the page.
-    own_key_tail: Mapped[str | None] = mapped_column(String(4), nullable=True)
     #: When the user first signed in; None for one who was only invited.
     first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

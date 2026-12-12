@@ -1,4 +1,4 @@
-"""The signed-in user's own tier, choices, key and usage.
+"""The signed-in user's own tier, choices and usage.
 
 ``POST /me`` is asked with every page: it records that the user is here and
 returns what their tier gives them, for the page to offer. The limits
@@ -14,11 +14,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from wizard_api import audit, config, data_crypto
+from wizard_api import config
 from wizard_api.db import get_db
 from wizard_api.errors import api_error
 from wizard_api.models import UsageTotal, WizardUser
-from wizard_api.own_key import OWN_KEY_FORMAT
 from wizard_api.owner_id import is_owner_id
 from wizard_api.services import (
     agent_service,
@@ -45,10 +44,6 @@ class Preferences(BaseModel):
     own_cap_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
-class OwnKey(BaseModel):
-    key: str = Field(min_length=1, max_length=400)
-
-
 def _profile(db: Session, row: WizardUser, admin: bool) -> dict[str, Any]:
     tier = user_tiers.tier_of(row)
     user_cap, session_cap = user_tiers.caps_of(row)
@@ -67,11 +62,8 @@ def _profile(db: Session, row: WizardUser, admin: bool) -> dict[str, Any]:
         "default_model": user_tiers.default_model_for(tier),
         "efforts": list(config.AGENT_EFFORTS),
         "preferences": {"model": model, "effort": effort},
-        "own_key": {
-            "allowed": tier == "advanced" and config.own_keys_allowed(),
-            "can_be_stored": data_crypto.secrets_can_be_stored(),
-            "tail": row.own_key_tail,
-        },
+        # The key itself stays in the web app, which sends it with each message.
+        "own_key": {"allowed": tier == "advanced" and config.own_keys_allowed()},
         "caps": {
             "user_usd": user_cap,
             "session_usd": session_cap,
@@ -137,40 +129,6 @@ def save_preferences(
         user_tiers.clear_warning(db, user_id)
     db.commit()
     return _profile(db, user_tiers.user_row(db, user_id), admin)
-
-
-@router.put("/key", status_code=204)
-def save_key(
-    payload: OwnKey,
-    user_id: str = Depends(named_user),
-    admin: bool = Depends(requester_is_admin),
-    db: Session = Depends(get_db),
-) -> None:
-    """Keep the user's own key, encrypted. It is never given out again."""
-    org_settings.refresh(db)
-    row = user_tiers.ensure_row(db, user_id, admin=admin)
-    if user_tiers.tier_of(row) != "advanced" or not config.own_keys_allowed():
-        db.rollback()
-        raise api_error(403, "own_key_not_allowed", "Your usage tier has no key of its own.")
-    key = payload.key.strip()
-    if not OWN_KEY_FORMAT.fullmatch(key):
-        db.rollback()
-        raise api_error(400, "own_key_invalid", "That is not an Anthropic API key.")
-    try:
-        user_tiers.save_own_key(db, user_id, key)
-    except data_crypto.DataKeyError as exc:
-        db.rollback()
-        raise api_error(409, "no_data_key", "Keys cannot be stored in this deployment.") from exc
-    audit.write_org(audit.OWN_KEY_CHANGE, user_id, **{"gaik.change": "saved"})
-
-
-@router.delete("/key", status_code=204)
-def remove_key(user_id: str = Depends(named_user), db: Session = Depends(get_db)) -> None:
-    """Forget the key. On any tier: a key left from before can always be removed."""
-    if user_tiers.user_row(db, user_id) is None:
-        return
-    user_tiers.save_own_key(db, user_id, None)
-    audit.write_org(audit.OWN_KEY_CHANGE, user_id, **{"gaik.change": "removed"})
 
 
 @router.get("/usage")

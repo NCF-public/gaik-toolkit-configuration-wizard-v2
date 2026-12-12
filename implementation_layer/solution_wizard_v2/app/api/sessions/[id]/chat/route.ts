@@ -5,9 +5,12 @@
 import { NextRequest } from "next/server";
 import { getI18n } from "@/lib/i18n";
 import { requireOwnedSession } from "@/lib/session-access";
+import { readOwnKey } from "@/lib/own-key";
+import { getProfile } from "@/lib/profile";
 import { postMessage } from "@/lib/sessions";
 import { resolveChatReply, toStreamTokens } from "@/lib/chat-driver";
 import {
+  getAgentHarnesses,
   openAgentChatStream,
   wizardAgentChatEnabled,
 } from "@/lib/wizard-api-client";
@@ -89,7 +92,26 @@ export const POST = withLogging("chat.post", async (
   if (wizardAgentChatEnabled()) {
     const json = { "Content-Type": "application/json" };
     try {
-      const upstream = await openAgentChatStream(id, userMessage, locale, attachments as string[], wake);
+      const ownKey = await readOwnKey(owned.user.email);
+      if (ownKey && (await getProfile())?.own_key.allowed === false) {
+        // Kept from before the user's usage tier lost its own key: wizard_api
+        // would refuse the message (own_key_not_allowed). The user removes the key.
+        return Response.json({ error: "own_key_unavailable" }, { status: 422 });
+      }
+      if (ownKey && !(await getAgentHarnesses({ fresh: true })).includes(ownKey.harness)) {
+        // An api that does not name the account's harness, such as an older one
+        // or one without OpenCode, would ignore the account and answer on the
+        // deployment's own: the turn is not sent.
+        return Response.json({ error: "own_key_unavailable" }, { status: 422 });
+      }
+      const upstream = await openAgentChatStream(
+        id,
+        userMessage,
+        locale,
+        attachments as string[],
+        ownKey,
+        wake,
+      );
       if (upstream.ok && upstream.body) {
         return new Response(upstream.body, { headers: SSE_HEADERS });
       }
@@ -122,18 +144,30 @@ export const POST = withLogging("chat.post", async (
           { status: 402, headers: json },
         );
       }
+      if (upstream.status === 403) {
+        // The user's usage tier has no own key (own_key_not_allowed): to be removed.
+        const upstreamBody = await upstream.clone().json().catch(() => ({}));
+        if (upstreamBody?.detail?.error === "own_key_not_allowed") {
+          return new Response(JSON.stringify({ error: "own_key_unavailable" }), { status: 422, headers: json });
+        }
+      }
       if (upstream.status === 410) {
         // Another page has told the wizard of the gate already.
         return new Response(JSON.stringify({ error: "wake_done" }), { status: 410, headers: json });
-      }
-      if (upstream.status === 424) {
-        return new Response(JSON.stringify({ error: "own_key" }), { status: 424, headers: json });
       }
       if (upstream.status === 422) {
         // A file the message names is no longer in the session.
         const upstreamBody = await upstream.json().catch(() => ({}));
         if (upstreamBody?.detail?.error === "attachment_not_found") {
           return new Response(JSON.stringify({ error: "attachment_missing" }), { status: 422, headers: json });
+        }
+      }
+      if (upstream.status === 503) {
+        // The user's own key needs OpenCode, which this wizard_api does not run:
+        // to be changed, not waited for as a full house is.
+        const upstreamBody = await upstream.clone().json().catch(() => ({}));
+        if (upstreamBody?.detail?.error === "own_key_unavailable") {
+          return new Response(JSON.stringify({ error: "own_key_unavailable" }), { status: 422, headers: json });
         }
       }
       if (upstream.status === 413 || upstream.status === 503) {

@@ -6,13 +6,34 @@
 // only what that wording named. Version 1 said the text of messages and replies
 // is not stored; version 2 says it is stored when the user allows storing.
 // Version 3 says the same of the text, and adds that audit records are kept
-// with either answer.
+// with either answer. Version 4 says the text is not stored, and the same of
+// the audit records.
 
 /** The first wording, and what an answer that names no version was given to. */
 export const FIRST_RECORDING_NOTICE = 1;
 
-/** The wording in lib/i18n.ts (`recordingChoice`) now. Raise it with the wording. */
+/** The wording in lib/i18n.ts (`recordingChoice`) now, where message text is stored.
+ * Give it a new version with the wording. */
 export const RECORDING_NOTICE_VERSION = 3;
+
+/** The wording now where message text is not stored (`titleWithoutText`, `bodyWithoutText`). */
+export const RECORDING_NOTICE_WITHOUT_TEXT = 4;
+
+/** The newest wording there is; an answer cannot name a later one. */
+const LATEST_NOTICE = 4;
+
+/**
+ * The version to ask with, from the `aiops_notice_offered` wizard_api gives: the
+ * wording that says message text is stored only where the API stores it
+ * (WIZARD_AIOPS_RECORD_TEXT). Anything else, a wording this app does not know
+ * or an API older than the field included, is the first version: the page then
+ * says the text is not stored, and the answer allows nothing more than that.
+ */
+export function offeredNotice(value: unknown): number {
+  return value === RECORDING_NOTICE_VERSION || value === RECORDING_NOTICE_WITHOUT_TEXT
+    ? value
+    : FIRST_RECORDING_NOTICE;
+}
 
 /** Whether the wording of that version says the text of messages and replies is stored. */
 export function noticeNamesText(version: number): boolean {
@@ -20,7 +41,7 @@ export function noticeNamesText(version: number): boolean {
 }
 
 /** What each wording says of the text; a new wording is added here with what it says. */
-const NAMES_TEXT: Record<number, boolean> = { 1: false, 2: true, 3: true };
+const NAMES_TEXT: Record<number, boolean> = { 1: false, 2: true, 3: true, 4: false };
 
 /** The wording an answer that stands was given to, when this app does not know that wording. */
 export const UNKNOWN_NOTICE = "unknown";
@@ -50,5 +71,5 @@ export function noticeVersion(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isInteger(value) || value < FIRST_RECORDING_NOTICE) {
     return FIRST_RECORDING_NOTICE;
   }
-  return value <= RECORDING_NOTICE_VERSION ? value : null;
+  return value <= LATEST_NOTICE ? value : null;
 }

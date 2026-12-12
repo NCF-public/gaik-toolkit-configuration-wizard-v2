@@ -33,6 +33,7 @@ from wizard_api.services.sandbox_runner import (
     runs_use_shared_key,
     status_from_job,
 )
+from wizard_api.telemetry import run_ref
 
 IMAGE = "registry.example/gaik/wizard-v2-poc-runner:latest"
 SESSION = "0b5b7b2b-a9ce-4896-b224-8d73614a9bb7"
@@ -46,7 +47,7 @@ SESSION = "0b5b7b2b-a9ce-4896-b224-8d73614a9bb7"
 def test_a_run_id_holds_nothing_of_the_sessions_id():
     """The id is stored in the monitoring stack, which knows the session by a pseudonym only."""
     letters = SESSION.replace("-", "")
-    ids = [new_run_id(SESSION) for _ in range(50)]
+    ids = [new_run_id() for _ in range(50)]
 
     for rid in ids:
         tail = rid.split("-", 1)[1]
@@ -70,7 +71,7 @@ def test_a_monitored_run_sends_the_stack_no_piece_of_the_sessions_id(toolkit_way
 
 
 def test_the_run_id_is_a_legal_job_name_component():
-    rid = new_run_id(SESSION, now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
+    rid = new_run_id(now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
 
     assert re.fullmatch(r"20260929083000-[0-9a-f]{8}", rid)
     assert job_name(rid).startswith(JOB_NAME_PREFIX)
@@ -1233,7 +1234,7 @@ def test_a_monitored_run_sends_gaiks_spans_to_the_relay_in_its_pod(toolkit_way_i
     assert env["OTEL_EXPORTER_OTLP_ENDPOINT"]["value"] == "http://127.0.0.1:4318"
     assert env["OTEL_SERVICE_NAME"]["value"] == "wizard-poc-run"
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
-        "gaik.run.id=r1,gaik.config.blueprint_version=3,deployment.environment.name=s4"
+        f"gaik.run.id={run_ref('r1')},gaik.config.blueprint_version=3,deployment.environment.name=s4"
     )
 
 
@@ -1274,7 +1275,7 @@ def test_the_relay_is_given_the_runs_labels_to_set_itself(toolkit_way_in):
     env = {e["name"]: e for e in _relay(manifest)["env"]}
 
     assert env["SPAN_RELAY_LABELS"]["value"] == (
-        "service.name=wizard-poc-run,gaik.run.id=r1,"
+        f"service.name=wizard-poc-run,gaik.run.id={run_ref('r1')},"
         "gaik.config.blueprint_version=3,deployment.environment.name=s4"
     )
 
@@ -1482,7 +1483,7 @@ def test_a_case_run_is_monitored_like_a_run(toolkit_way_in):
     case = "6f1c1f0e-3b5a-4c47-9a39-1c2b8f7e9d10"
     env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, case_id=case, monitored=True))
 
-    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith("gaik.run.id=r1")
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith(f"gaik.run.id={run_ref('r1')}")
 
 
 @pytest.mark.parametrize("version", ["v 3,x=y", ".3", "-3"])
@@ -1492,7 +1493,7 @@ def test_a_blueprint_version_of_another_shape_is_left_out(toolkit_way_in, versio
     )
 
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
-        "gaik.run.id=r1,deployment.environment.name=s4"
+        f"gaik.run.id={run_ref('r1')},deployment.environment.name=s4"
     )
 
 
@@ -1510,7 +1511,7 @@ def test_creating_a_monitored_run_submits_a_job_that_sends_its_spans(toolkit_way
 
     env = _run_env(batch.created[0]["body"])
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith(
-        f"gaik.run.id={run_id},gaik.config.blueprint_version=2"
+        f"gaik.run.id={run_ref(run_id)},gaik.config.blueprint_version=2"
     )
 
 

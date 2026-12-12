@@ -570,7 +570,7 @@ def test_the_same_answer_to_a_later_notice_does_not_change_what_was_agreed(clien
 
 
 @requires_postgres
-@pytest.mark.parametrize("version", [0, 4, 7])
+@pytest.mark.parametrize("version", [0, 5, 7])
 def test_a_notice_version_nobody_was_shown_is_refused(client, version):
     # Below the first, or later than the newest notice there is.
     headers = {"X-Wizard-User-Id": "rec-user"}
@@ -783,13 +783,97 @@ def test_a_stored_sessions_request_spans_carry_no_file_name_or_query_value(expor
     assert read["url.path"] == "/sessions/{session_id}/poc/file"
     assert read["url.query"] == "path="
     assert spans["GET /sessions"]["url.query"] == "user_id="
-    for text in ("Lastname", sid, owner):
-        assert [n for n in _mentions(exported(), text) if "no/such" not in n] == []
-    # A path that matched no route keeps its shape, without the session id.
-    (unmatched,) = [a for a in spans.values() if "/no/such/" in a["url.path"]]
-    assert unmatched["url.path"] == "/sessions/{session_id}/no/such/Firstname_route"
+    for text in ("Lastname", "Firstname", sid, owner):
+        assert _mentions(exported(), text) == []
+    # A path that matched no route keeps none of its own segments (#425).
+    unmatched = [a for a in spans.values() if a.get("http.response.status_code") == 404]
+    assert [a["url.path"] for a in unmatched] == ["/sessions/{session_id}/{unmatched}"]
+
+
+def test_an_unmatched_path_and_a_refused_request_carry_no_name_from_the_path(exported):
+    import uuid
+
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
+    from fastapi.testclient import TestClient
+
+    app = FastAPI(telemetry={"auto_configure": False})
+
+    @app.delete("/sessions/{session_id}/poc/input/{filename}")
+    def remove_input(session_id: str, filename: str) -> dict:
+        return {}
+
+    @app.middleware("http")
+    async def refuse_some(request: Request, call_next):
+        if request.headers.get("x-refuse"):
+            return JSONResponse({"detail": "no"}, status_code=401)
+        return await call_next(request)
+
+    app.add_middleware(telemetry.SessionPathMiddleware)
+    sid = str(uuid.uuid4())
+    telemetry.recording.allow(sid)
+    try:
+        with TestClient(app) as client:
+            client.delete(
+                f"/sessions/{sid}/poc/input/Firstname_payslip.pdf", headers={"x-refuse": "1"}
+            )
+            client.get("/elsewhere/Firstname_notes.pdf")
+    finally:
+        telemetry.recording.forget(sid)
+
+    paths = sorted(
+        s.attributes["url.path"] for s in exported() if "url.path" in (s.attributes or {})
+    )
+    assert paths == ["/sessions/{session_id}/poc/input/{filename}", "/{unmatched}"]
+    assert _mentions(exported(), "Firstname") == []
+
+
+def test_route_template_names_no_segment_of_an_unmatched_path():
+    sid = "12345678-1234-4234-8234-123456789abc"
+    assert telemetry.route_template({"path": f"/sessions/{sid}/a/b.pdf"}) == (
+        "/sessions/{session_id}/{unmatched}"
+    )
+    assert telemetry.route_template({"path": "/a/b.pdf"}) == "/{unmatched}"
 
 
 def test_query_names_only_drops_every_value():
     assert telemetry.query_names_only(b"path=a%2Fb.pdf&user_id=o_1&flag") == "path=&user_id=&flag="
     assert telemetry.query_names_only("") == ""
+
+
+# --- the notice this deployment asks with (#426) -------------------------------
+
+
+def test_the_notice_naming_the_text_is_offered_only_where_text_is_stored(monkeypatch):
+    from wizard_api.session_state import (
+        NOTICE_WITH_AUDIT,
+        NOTICE_WITH_AUDIT_WITHOUT_TEXT,
+        audit_records_were_named,
+        notice_offered,
+        text_may_be_stored,
+    )
+
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    assert notice_offered() == NOTICE_WITH_AUDIT_WITHOUT_TEXT
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "0")
+    assert notice_offered() == NOTICE_WITH_AUDIT_WITHOUT_TEXT
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    assert notice_offered() == NOTICE_WITH_AUDIT
+    # Both name the audit records; only one lets the text be stored.
+    for notice in (NOTICE_WITH_AUDIT, NOTICE_WITH_AUDIT_WITHOUT_TEXT):
+        assert audit_records_were_named("not_stored", notice)
+    assert text_may_be_stored("stored", NOTICE_WITH_AUDIT)
+    assert not text_may_be_stored("stored", NOTICE_WITH_AUDIT_WITHOUT_TEXT)
+
+
+@requires_postgres
+@pytest.mark.parametrize("switch,offered", [(None, 4), ("1", 3)])
+def test_the_session_says_which_notice_to_ask_with(client, monkeypatch, switch, offered):
+    if switch is None:
+        monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    else:
+        monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", switch)
+    created = client.post("/sessions", json={"user_id": "notice", "title": "N"}).json()
+
+    assert created["aiops_notice_offered"] == offered
+    assert client.get(f"/sessions/{created['id']}").json()["aiops_notice_offered"] == offered

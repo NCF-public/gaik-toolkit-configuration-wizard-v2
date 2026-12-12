@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from wizard_api import config, errors, telemetry
 from wizard_api.routers.admin import router as admin_router
+from wizard_api.routers.agent_callbacks import router as agent_callbacks_router
 from wizard_api.routers.approvals import router as approvals_router
 from wizard_api.routers.blueprint_edit import router as blueprint_edit_router
 from wizard_api.routers.cases import router as cases_router
@@ -15,7 +16,7 @@ from wizard_api.routers.me import router as me_router
 from wizard_api.routers.owners import router as owners_router
 from wizard_api.routers.sessions import router as sessions_router
 from wizard_api.security import ServiceTokenMiddleware
-from wizard_api.services import agent_service
+from wizard_api.services import agent_service, opencode_agent
 from wizard_api.services.blueprint_service import InvalidBlueprintContentError
 from wizard_api.services.case_service import CaseNotFoundError
 
@@ -35,6 +36,8 @@ async def lifespan(app: FastAPI):
             "sessions. Set WIZARD_API_TOKEN in any deployed environment (#132)."
         )
     telemetry.setup()
+    # What OpenCode agents of an earlier process left: their conversations.
+    await asyncio.to_thread(opencode_agent.clear_state_root)
     # Reap idle live wizard-agent clients so subprocesses don't accumulate.
     reaper = asyncio.create_task(agent_service.cleanup_idle_sessions())
     try:
@@ -97,6 +100,7 @@ app.include_router(owners_router)
 app.include_router(me_router)
 app.include_router(admin_router)
 app.include_router(approvals_router)
+app.include_router(agent_callbacks_router)
 
 if os.getenv("WIZARD_TEST_HOOKS") == "1":
     from wizard_api.routers.test_hooks import router as test_hooks_router
@@ -105,5 +109,8 @@ if os.getenv("WIZARD_TEST_HOOKS") == "1":
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "version": APP_VERSION}
+def health() -> dict[str, object]:
+    # The harnesses a user's own key can run the agent on: the web app offers
+    # other providers than Anthropic only where OpenCode is listed.
+    harnesses = ["claude-code", *(["opencode"] if opencode_agent.available() else [])]
+    return {"status": "ok", "version": APP_VERSION, "agent_harnesses": harnesses}

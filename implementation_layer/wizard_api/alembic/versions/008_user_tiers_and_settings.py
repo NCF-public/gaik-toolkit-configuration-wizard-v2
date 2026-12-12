@@ -39,8 +39,6 @@ def upgrade() -> None:
         sa.Column(
             "preferences", postgresql.JSONB(), nullable=False, server_default=sa.text("'{}'::jsonb")
         ),
-        sa.Column("own_key", postgresql.JSONB(), nullable=True),
-        sa.Column("own_key_tail", sa.String(4), nullable=True),
         sa.Column("first_seen_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False

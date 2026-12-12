@@ -8,6 +8,7 @@ import { fillTemplate } from "@/lib/chat-template";
 import { keepTyped } from "@/lib/keep-typed";
 import { amountInput, formatEur, usdToEur } from "@/lib/money";
 import { modelName } from "@/lib/model-name";
+import type { OwnKeySummary } from "@/lib/providers";
 import type { TierStrings } from "@/lib/tier-strings";
 import type { ApiProfile } from "@/lib/wizard-api-client";
 import { Group, Row } from "./parts";
@@ -69,19 +70,23 @@ export function MyPreferences({ profile, s, locale }: { profile: ApiProfile; s: 
   );
 }
 
-/** The own API key: whether one is in use, and the dialog that changes it. */
+/** The own API key: whether one is in use, and the dialog that changes it. The
+ *  key stays in this browser (lib/own-key.ts); the page gets only its end. */
 export function MyKey({
-  tail,
+  current,
   allowed,
+  openCode,
   labels,
   s,
 }: {
-  tail: string | null;
+  current: OwnKeySummary | null;
   allowed: boolean;
+  openCode: boolean;
   labels: OwnKeyLabels;
   s: TierStrings;
 }) {
   const [asking, setAsking] = useState(false);
+  const tail = current?.tail ?? null;
   const status = !tail ? s.mine.keyNone : fillTemplate(allowed ? s.mine.keyInUse : s.mine.keyNotUsed, { tail });
   return (
     <Row label={s.mine.key} hint={tail && allowed ? s.mine.keyUsage : undefined}>
@@ -94,7 +99,7 @@ export function MyKey({
         </button>
       </div>
       {asking && (
-        <OwnKeyDialog tail={tail} canSave={allowed} labels={labels} onClose={() => setAsking(false)} />
+        <OwnKeyDialog current={current} openCode={openCode} labels={labels} onClose={() => setAsking(false)} />
       )}
     </Row>
   );

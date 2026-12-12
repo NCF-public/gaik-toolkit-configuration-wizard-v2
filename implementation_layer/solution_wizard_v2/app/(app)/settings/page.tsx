@@ -7,7 +7,10 @@ import { getI18n } from "@/lib/i18n";
 import { formatEur, usdToEur } from "@/lib/money";
 import { getProfile } from "@/lib/profile";
 import { TIER_STRINGS } from "@/lib/tier-strings";
-import { apiMyUsage } from "@/lib/wizard-api-client";
+import { apiMyUsage, getAgentHarnesses } from "@/lib/wizard-api-client";
+import { getCurrentUser } from "@/lib/current-user";
+import { ownKeySummary, readOwnKey } from "@/lib/own-key";
+import { ownKeyOffered } from "@/lib/own-key-offer";
 
 export default async function MySettingsPage() {
   const profile = await getProfile();
@@ -15,6 +18,10 @@ export default async function MySettingsPage() {
   const { locale, t } = await getI18n();
   const s = TIER_STRINGS[locale];
   const usage = await apiMyUsage();
+  // The page gets only the end of the user's own key, never the key.
+  const user = await getCurrentUser();
+  const ownKey = user ? await readOwnKey(user.email) : null;
+  const harnesses = await getAgentHarnesses();
   const eur = (usd: number) => formatEur(usdToEur(usd, profile.usd_eur_rate), locale);
   const cap = (usd: number | null) => (usd === null ? s.mine.noCap : eur(usd));
   const meter = (used: number, limit: number | null, label: string) => (
@@ -52,8 +59,14 @@ export default async function MySettingsPage() {
         <Row label={s.mine.gateApproval}>
           <span className="text-sm text-text-secondary">{s.org.gateModes[profile.gate_approval]}</span>
         </Row>
-        {(profile.own_key.allowed || profile.own_key.tail) && (
-          <MyKey tail={profile.own_key.tail} allowed={profile.own_key.allowed} labels={t.ownKey} s={s} />
+        {ownKeyOffered(profile, true, ownKey !== null) && (
+          <MyKey
+            current={ownKey ? ownKeySummary(ownKey) : null}
+            allowed={profile.own_key.allowed}
+            openCode={harnesses.includes("opencode")}
+            labels={t.ownKey}
+            s={s}
+          />
         )}
       </Group>
 

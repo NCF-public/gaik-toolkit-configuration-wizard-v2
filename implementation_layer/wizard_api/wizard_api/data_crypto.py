@@ -247,7 +247,6 @@ def _columns() -> list[tuple[Any, Any, Any]]:
         (versions, versions.c.id, versions.c.content),
         (versions, versions.c.id, versions.c.draft),
         (users, users.c.owner_id, users.c.email),
-        (users, users.c.owner_id, users.c.own_key),
         (settings, settings.c.name, settings.c.secret),
     ]
 

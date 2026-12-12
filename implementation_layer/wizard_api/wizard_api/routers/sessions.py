@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError
 from starlette.background import BackgroundTask
 
-from wizard_api import audit, config, data_crypto, ops_metrics, telemetry
+from wizard_api import audit, config, ops_metrics, telemetry
 from wizard_api.db import get_db
 from wizard_api.errors import (
     api_error,
@@ -39,6 +39,7 @@ from wizard_api.errors import (
     stream_error,
 )
 from wizard_api.models.wizard_session import WizardSession
+from wizard_api.own_key import OwnAccount, own_key
 from wizard_api.owner_id import is_owner_id
 from wizard_api.ownership import (
     requesting_user,
@@ -312,7 +313,7 @@ def _session_bpmn_view(
 ) -> tuple[str, dict[str, Any]]:
     """The session's diagram, drawn now, and with ``with_mapping`` its element →
     blueprint mapping (else ``{}``)."""
-    from wizard_api.services import bpmn_service
+    from wizard_api.services import ai_marking, bpmn_service
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -323,6 +324,7 @@ def _session_bpmn_view(
         "agent_draft": artifact_sync.read_draft_blueprint(session.output_dir),
         "include_data_objects": bool(data_objects),
         "extra_lane_ids": artifact_sync.user_lanes(session.session_metadata),
+        "model": ai_marking.model(session),
     }
     try:
         if with_mapping:
@@ -335,7 +337,10 @@ def _session_bpmn_view(
             # Where the user placed the shapes of this drawing mode; the mapping
             # has element ids only, which the layout does not change.
             xml = bpmn_service.with_session_layout(
-                xml, session.session_metadata, include_data_objects=bool(data_objects)
+                xml,
+                session.session_metadata,
+                include_data_objects=bool(data_objects),
+                model=drawing["model"],
             )
             mapping = {}
     except bpmn_service.BpmnGenerationError as exc:
@@ -357,7 +362,10 @@ def get_session_bpmn(
     return Response(
         content=xml,
         media_type="application/xml; charset=utf-8",
-        headers={"Cache-Control": "no-store", **ai_marking.headers()},
+        headers={
+            "Cache-Control": "no-store",
+            **ai_marking.headers(session_service.get_session(db, session_id)),
+        },
     )
 
 
@@ -1024,7 +1032,7 @@ def download_poc(
         headers={
             "Content-Disposition": f'attachment; filename="poc-{session_id}.zip"',
             "Cache-Control": "no-store",
-            **ai_marking.headers(),
+            **ai_marking.headers(session),
         },
     )
 
@@ -1275,7 +1283,7 @@ def export_session(session_id: uuid.UUID, db: Session = Depends(get_db)) -> File
         target.name,
         media_type="application/zip",
         filename=f"session-{session_id}.zip",
-        headers={"Cache-Control": "no-store", **ai_marking.headers()},
+        headers={"Cache-Control": "no-store", **ai_marking.headers(session)},
         background=BackgroundTask(os.unlink, target.name),
     )
 
@@ -1855,6 +1863,7 @@ async def chat(
     payload: ChatRequest,
     request: Request,
     requester: str | None = Depends(requesting_user),
+    user_key: OwnAccount | None = Depends(own_key),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Send a user message to the live V1 wizard agent and stream its reply as
@@ -1862,22 +1871,24 @@ async def chat(
     session's ``metadata["messages"]`` so a reload shows the full transcript.
 
     The agent runs on the session's model and reasoning level, as far as its
-    maker's tier allows them now (services/user_tiers.py). A user on the Advanced
-    tier who saved their own Anthropic API key is answered on that key, and the
-    usage caps neither refuse the message nor count its cost: they bound what
-    this deployment pays.
+    maker's tier allows them now (services/user_tiers.py). A message with the
+    user's own provider and key (``wizard_api.own_key``) is answered on that key,
+    on Claude Code or OpenCode, when the user's tier has an own key; its model
+    goes before the session's. The user's and the session's usage caps neither
+    refuse it nor count its cost; the deployment's cap still refuses it, as the
+    wizard's own scripts bill the deployment.
 
     The turn runs as its own task (``agent_service.Turn``), not inside this
     response: a page that reloads or closes mid-reply does not stop it, and
     ``GET /chat/stream`` joins it again.
     """
     if payload.wake is None:
-        return await _answer(session_id, payload, request, requester, db)
+        return await _answer(session_id, payload, request, requester, user_key, db)
     if not await asyncio.to_thread(_claim_wake, db, session_id, payload.wake):
         # Another page has told the agent, or the user's own message has.
         raise api_error(410, "wake_done", "The wizard has been told of this gate.")
     try:
-        return await _answer(session_id, payload, request, requester, db)
+        return await _answer(session_id, payload, request, requester, user_key, db)
     except BaseException:
         # Not delivered (the agent is busy, a cap is reached): still to be told.
         await asyncio.to_thread(_give_wake_back, db, session_id, payload.wake)
@@ -1913,6 +1924,7 @@ async def _answer(
     payload: ChatRequest,
     request: Request,
     requester: str | None,
+    own_account: OwnAccount | None,
     db: Session,
 ) -> StreamingResponse:
     session = session_service.get_session(db, session_id)
@@ -1930,13 +1942,15 @@ async def _answer(
         agent_service.check_chat_rate(owner)
     except agent_service.ChatRateLimitError as exc:
         raise _chat_rate_limited(exc) from exc
-    user_key, choice = await asyncio.to_thread(_runs_on, db, session)
+    user_key, choice = await asyncio.to_thread(_runs_on, db, session, own_account)
     try:
         # A reached usage cap refuses the message before an agent is woken,
         # and an agent started for it gets what the caps have left as its budget,
         # held against the user's cap until the reply is charged. On the user's
-        # own key nothing is held: WIZARD_AGENT_MAX_BUDGET_USD alone bounds the agent.
+        # own key nothing is held: WIZARD_AGENT_MAX_BUDGET_USD alone bounds the agent,
+        # and only the deployment's cap is checked, as its scripts still bill it.
         if user_key:
+            await asyncio.to_thread(usage_caps.check_deployment_cap, db, session)
             reservation = usage_caps.Reservation(owner, 0.0, None)
         else:
             caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
@@ -1981,6 +1995,8 @@ async def _answer(
             raise _agent_busy(exc) from exc
         except agent_service.AgentCapacityError as exc:
             raise api_error(503, "agent_capacity", str(exc)) from exc
+        except agent_service.OwnKeyHarnessError as exc:
+            raise api_error(503, "own_key_unavailable", str(exc)) from exc
         except agent_service.AgentNotConfiguredError as exc:
             raise internal_error(
                 503, "agent_unavailable", "The wizard is not available right now.", exc
@@ -2095,8 +2111,9 @@ async def _answer(
                 f"{key}={value}" for key, value in sorted(session.gate_statuses.items())
             ),
             telemetry.BLUEPRINT_VERSION: session.active_version,
-            # On the user's own Anthropic account: the turn's cost is not this deployment's.
+            # On the user's own account: the turn's cost is not this deployment's.
             "gaik.own_key": bool(user_key),
+            "gaik.agent.harness": agent.get("harness") or "claude-code",
         }
         # What the user wrote and the reply are recorded too, only where the
         # deployment switched it on and this session's user allowed storing under
@@ -2180,6 +2197,9 @@ async def _answer(
                 except agent_service.AgentCapacityError as exc:
                     yield agent_service.sse(stream_error("agent_capacity", str(exc)))
                     return
+                except agent_service.OwnKeyHarnessError as exc:
+                    yield agent_service.sse(stream_error("own_key_unavailable", str(exc)))
+                    return
                 except agent_service.AgentNotConfiguredError as exc:
                     log_cause("agent_unavailable", exc)
                     yield agent_service.sse(
@@ -2221,7 +2241,21 @@ async def _answer(
         # A turn on a refused key leaves a CLI session that may hold no more than
         # its refused setup: the next message starts from the one stored before.
         sdk_id = None if refused else agent.get("sdk_session_id")
-        if sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
+        if (
+            agent.get("harness") == "opencode"
+            and not refused
+            and metadata.get("agent_sdk_session_id")
+        ):
+            # The conversation went on outside the stored Claude Code session:
+            # resumed later, that one would not know of it. A later agent on
+            # Claude Code starts from the stored transcript instead.
+            await asyncio.to_thread(
+                session_service.update_session,
+                turn_db,
+                turn_session,
+                SessionUpdate(metadata={"agent_sdk_session_id": None}),
+            )
+        elif sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
             # Remembered so the next process can resume this CLI session. A
             # server write: update_session, not the PATCH route that refuses it.
             # Every id the session had is kept too: removing the session removes
@@ -2266,7 +2300,9 @@ async def _answer(
             answered = telemetry.reply_attributes(assistant_text)
             turn_attributes.update(answered)
             telemetry.record_on_request(answered)
-        if assistant_text:
+        if assistant_text and not refused:
+            # A refused key's turn never reached the agent: nothing of it is kept,
+            # not even the restart notice, and what the agent was to be told stays.
             stored.append(True)
             # Persist off the event loop (sync SQLAlchemy commit).
             await asyncio.to_thread(
@@ -2277,6 +2313,7 @@ async def _answer(
                 assistant_text,
                 stopped=mark,
                 attachments=[item.name for item in attached],
+                model=agent_service.model_run(user_key, choice),
             )
             if seen_run:
                 # Told once: the next message does not repeat the same run.
@@ -2460,27 +2497,24 @@ async def _answer(
     )
 
 
-def _runs_on(db: Session, session: Any) -> tuple[str | None, agent_service.AgentChoice]:
-    """The user's own key, if their messages run on one, and what the agent runs on."""
-    try:
-        key = user_tiers.own_key_for(db, session.user_id)
-    except data_crypto.DataKeyError as exc:
-        # Not a quiet turn on the organisation's account: the user chose theirs.
-        log_cause("own_key_unreadable", exc)
-        raise api_error(
-            # Not 409, which the chat reads as "still responding".
-            424,
-            "own_key_unreadable",
-            "Your own API key cannot be opened. Save it again.",
-        ) from exc
+def _runs_on(
+    db: Session, session: Any, own_account: OwnAccount | None
+) -> tuple[OwnAccount | None, agent_service.AgentChoice]:
+    """The user's own account, if the message runs on one, and what the agent runs on.
+
+    The web app keeps the own key and sends it with each message
+    (``wizard_api.own_key``); the user's tier decides whether they may use one.
+    """
+    if own_account is not None and not user_tiers.own_key_allowed(db, session.user_id):
+        raise api_error(403, "own_key_not_allowed", "Your usage tier has no key of its own.")
     model, effort = user_tiers.session_choice(db, session)
     try:
-        provider = None if key else org_settings.provider(db)
+        provider = None if own_account else org_settings.provider(db)
     except org_settings.ProviderKeyError as exc:
         raise internal_error(
             503, "agent_unavailable", "The wizard is not available right now.", exc
         ) from exc
-    return key, agent_service.AgentChoice(model, effort, provider)
+    return own_account, agent_service.AgentChoice(model, effort, provider)
 
 
 def _append_usage_notice(open_db, session_id: uuid.UUID, text: str) -> None:
@@ -3471,7 +3505,7 @@ async def stream_poc_run(
                 span.set_attributes(
                     {
                         "gaik.session.id": str(session_id),
-                        "gaik.sandbox.run_id": run_id,
+                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
                         "gaik.sandbox.kind": kind or "run",
                         "gaik.sandbox.phase": status.phase,
                     }
@@ -3572,9 +3606,7 @@ async def upload_poc_input(
             # An image is stored without the text its file carries besides the
             # pixels, so neither the agent nor the PoC's model reads that text.
             # Before the limits below, so they count the bytes that are stored.
-            data, removed = await asyncio.to_thread(
-                input_content.without_image_metadata, kind, data
-            )
+            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
             # Within the limits a case's input has, and counted with the cases'. Off the
             # event loop: it waits for the session's input lock and writes the file.
             name = await asyncio.to_thread(
@@ -3713,7 +3745,7 @@ async def upload_chat_attachment(
         # A file the scanner reports, or one it could not check, is never written.
         await malware_scan.check_upload(data)
         # The agent sees the picture, not the text its file carries besides it.
-        data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
+        data, removed = await input_content.without_image_metadata_in_pool(kind, data)
         name = await asyncio.to_thread(
             chat_attachments.save, session.output_dir, file.filename or "", data, kind
         )
@@ -3876,6 +3908,7 @@ def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]
             session_id=str(session.id),
             agent_draft=artifact_sync.read_draft_blueprint(session.output_dir),
             extra_lane_ids=artifact_sync.user_lanes(session.session_metadata),
+            model=ai_marking.model(session),
         )
         return xml, {"made_from": "blueprint", "blueprint_version": session.active_version}
     except Exception:  # noqa: BLE001 - the package goes out with the diagram the session kept
@@ -3885,7 +3918,7 @@ def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]
         return None, {}
     path, source = stored
     with open(path, encoding="utf-8", errors="replace") as fh:
-        return ai_marking.mark_xml(fh.read()), {"made_from": source}
+        return ai_marking.mark_xml(fh.read(), ai_marking.model(session)), {"made_from": source}
 
 
 def _solution_made_from(
@@ -4080,6 +4113,6 @@ def download_deployable_poc(
             # What the zip carries beside the package, for the web app's audit line.
             **({"X-Wizard-Frontend": "included"} if frontend_added else {}),
             "Cache-Control": "no-store",
-            **ai_marking.headers(),
+            **ai_marking.headers(session),
         },
     )

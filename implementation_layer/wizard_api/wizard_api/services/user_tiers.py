@@ -17,9 +17,9 @@ from typing import Any
 
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session
 
-from wizard_api import config, data_crypto
+from wizard_api import config
 from wizard_api.models import UsageTotal, WizardSession, WizardUser
 from wizard_api.ownership import USER_HEADER, requesting_user
 from wizard_api.services import org_settings
@@ -58,11 +58,9 @@ def named_user(user_id: str | None = Depends(requesting_user)) -> str:
 
 
 def user_row(db: Session, owner_id: str) -> WizardUser | None:
-    """The user's row without their key, which only an agent's start opens."""
+    """The user's row."""
     return db.execute(
-        select(WizardUser)
-        .where(WizardUser.owner_id == owner_id)
-        .options(defer(WizardUser.own_key, raiseload=True))
+        select(WizardUser).where(WizardUser.owner_id == owner_id)
     ).scalar_one_or_none()
 
 
@@ -104,9 +102,7 @@ def caps(db: Session, owner_id: str) -> tuple[float | None, float | None]:
 
 
 def all_rows(db: Session) -> dict[str, WizardUser]:
-    rows = db.execute(
-        select(WizardUser).options(defer(WizardUser.own_key, raiseload=True))
-    ).scalars()
+    rows = db.execute(select(WizardUser)).scalars()
     return {row.owner_id: row for row in rows}
 
 
@@ -170,19 +166,14 @@ def session_choice(db: Session, session: WizardSession) -> tuple[str, str | None
 # --- the user's own key ------------------------------------------------------------
 
 
-def own_key_for(db: Session, owner_id: str) -> str | None:
-    """The key the user's messages run on, or None for the organisation's account.
+def own_key_allowed(db: Session, owner_id: str) -> bool:
+    """Whether the user may run their messages on a key of their own.
 
-    Only on the Advanced tier and while the admin allows own keys. A stored key
-    that can no longer be opened (the data key is gone) is an error for the
-    caller to say, not a quiet turn on the organisation's account.
+    Only on the Advanced tier and while the admin allows own keys. The key itself
+    is the web app's to keep and send with each message (``wizard_api.own_key``).
     """
     org_settings.refresh(db)
-    if not config.own_keys_allowed() or tier_of(user_row(db, owner_id)) != "advanced":
-        return None
-    return db.execute(
-        select(WizardUser.own_key).where(WizardUser.owner_id == owner_id)
-    ).scalar_one_or_none()
+    return config.own_keys_allowed() and tier_of(user_row(db, owner_id)) == "advanced"
 
 
 def ensure_row(db: Session, owner_id: str, *, admin: bool = False) -> WizardUser:
@@ -200,7 +191,6 @@ def ensure_row(db: Session, owner_id: str, *, admin: bool = False) -> WizardUser
     return db.execute(
         select(WizardUser)
         .where(WizardUser.owner_id == owner_id)
-        .options(defer(WizardUser.own_key, raiseload=True))
         .with_for_update()
         .execution_options(populate_existing=True)
     ).scalar_one()
@@ -222,16 +212,6 @@ def signed_in(db: Session, owner_id: str, email: str, admin: bool) -> WizardUser
     row.first_seen_at = row.first_seen_at or datetime.now(UTC)
     db.commit()
     return user_row(db, owner_id)  # type: ignore[return-value]
-
-
-def save_own_key(db: Session, owner_id: str, key: str | None, *, admin: bool = False) -> None:
-    """Keep the user's key encrypted, or remove it with None. DataKeyError without a data key."""
-    if key is not None and not data_crypto.secrets_can_be_stored():
-        raise data_crypto.DataKeyError("no data key is set")
-    row = ensure_row(db, owner_id, admin=admin)
-    row.own_key = key
-    row.own_key_tail = key[-4:] if key else None
-    db.commit()
 
 
 def clear_warning(db: Session, owner_id: str) -> None:
