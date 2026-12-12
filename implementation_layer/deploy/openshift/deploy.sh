@@ -739,13 +739,17 @@ verify() {
 DATA_KEY_SECRET="$NAME-data-key"
 
 data_key_value() {  # prints the keys; exits on any error other than "not found"
-    local out
-    if ! out="$(oc get secret "$DATA_KEY_SECRET" -n "$PROJECT" -o jsonpath='{.data.WIZARD_DATA_KEYS}' 2>&1)"; then
-        case "$out" in
+    local out err errfile
+    # oc's warnings go to stderr, kept apart so they never become part of the value.
+    errfile="$(mktemp)"
+    if ! out="$(oc get secret "$DATA_KEY_SECRET" -n "$PROJECT" -o jsonpath='{.data.WIZARD_DATA_KEYS}' 2>"$errfile")"; then
+        err="$(cat "$errfile")"; rm -f "$errfile"
+        case "$err" in
             *NotFound*|*"not found"*) return 0 ;;
-            *) echo -e "${RED}Could not read $DATA_KEY_SECRET: $out${NC}" >&2; exit 1 ;;
+            *) echo -e "${RED}Could not read $DATA_KEY_SECRET: $err${NC}" >&2; exit 1 ;;
         esac
     fi
+    rm -f "$errfile"
     if [ -z "$out" ]; then
         echo -e "${RED}$DATA_KEY_SECRET exists without WIZARD_DATA_KEYS; fix it by hand.${NC}" >&2
         exit 1
