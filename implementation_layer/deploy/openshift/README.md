@@ -67,7 +67,7 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > module and component ran, the model, tokens, cost and duration; gaik sends no
 > text, and it is the stack's way in, not the relay, that drops anything else a
 > run's code sends) to the AIOps stack's toolkit way in, where they show in MLflow's `gaik-toolkit`
-> experiment under the sender name `wizard-poc-run`, with the run id and the
+> experiment under the sender name `wizard-poc-run`, with a digest of the run id and the
 > blueprint version. It does so only for a session whose user allowed storing its
 > data, and never for the preflight. To turn it on, copy the toolkit's token into a
 > Secret of this project and set two variables on the api Deployment:

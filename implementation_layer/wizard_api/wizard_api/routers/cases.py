@@ -673,7 +673,7 @@ def submit_case(
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc
     runner = sandbox_runner.SandboxRunner()
-    run_id = sandbox_runner.new_run_id(str(session_id))
+    run_id = sandbox_runner.new_run_id()
     try:
         from wizard_api.routers.sessions import _run_monitoring
 
