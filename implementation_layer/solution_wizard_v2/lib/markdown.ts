@@ -220,6 +220,9 @@ function renderList(lines: string[], at: number, nested = false, depth = 0): [st
   return [`<${tag}${start}>${items.join("")}</${tag}>`, i];
 }
 
+/** A quoted line, as escaped: ">" and the space after it. */
+const QUOTE = /^ {0,3}&gt; ?/;
+
 export function renderMarkdown(src: string): string {
   const lines = escapeHtml(src.replace(/\u0000/g, "")).replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
@@ -287,6 +290,18 @@ export function renderMarkdown(src: string): string {
       continue;
     }
 
+    // blockquote: the lines that start with ">", one quote (the package README
+    // quotes the message for a coding assistant)
+    if (QUOTE.test(line)) {
+      const quoted: string[] = [];
+      while (i < lines.length && QUOTE.test(lines[i])) {
+        quoted.push(inline(lines[i].replace(QUOTE, "")));
+        i++;
+      }
+      out.push(`<blockquote><p>${quoted.join("<br>")}</p></blockquote>`);
+      continue;
+    }
+
     // blank line
     if (line.trim() === "") {
       i++;
@@ -300,6 +315,7 @@ export function renderMarkdown(src: string): string {
       lines[i].trim() !== "" &&
       !/^```/.test(lines[i].trim()) &&
       !/^(#{1,6})\s+/.test(lines[i]) &&
+      !QUOTE.test(lines[i]) &&
       // The same test the list branch above uses: a line it does not take as
       // a list item (say "1234567890. id", past its nine digits) is text here.
       !LIST_ITEM.test(lines[i]) &&

@@ -23,9 +23,28 @@ SCHEMA = "gaik.ai-generated/1"
 DIGITAL_SOURCE_TYPE = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
 
 
-def model() -> str:
-    """The model this deployment's agent uses."""
-    return agent_service.agent_model()
+def model(session: Any = None) -> str:
+    """The model or models that wrote ``session``'s replies, else this deployment's.
+
+    Each stored reply names the model it was written on
+    (``session_service.append_messages``): the deployment's, or the one the user
+    chose on their own key. A reply stored before replies named their model was
+    written on the deployment's. Several models are named in the order they first
+    wrote, comma separated; a reply a caller of the API wrote (``fromClient``) is
+    no model's.
+    """
+    deployment = agent_service.agent_model()
+    metadata = getattr(session, "session_metadata", None) or {}
+    models: list[str] = []
+    for message in metadata.get("messages") or []:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        if message.get("fromClient"):
+            continue
+        name = str(message.get("model") or deployment)
+        if name not in models:
+            models.append(name)
+    return ", ".join(models) or deployment
 
 
 def marker(session: Any, content: str, now: datetime | None = None) -> dict[str, Any]:
@@ -35,7 +54,7 @@ def marker(session: Any, content: str, now: datetime | None = None) -> dict[str,
         "digital_source_type": DIGITAL_SOURCE_TYPE,
         "generator": GENERATOR,
         "generator_version": os.getenv("APP_VERSION", "dev"),
-        "model": model(),
+        "model": model(session),
         "content": content,
         "session_id": str(session.id),
         "blueprint_version": session.active_version,
@@ -48,24 +67,27 @@ def marker_json(session: Any, content: str, **extra: Any) -> str:
     return json.dumps({**marker(session, content), **extra}, indent=2) + "\n"
 
 
-def headers() -> dict[str, str]:
-    return {"X-AI-Generated": "true", "X-AI-Model": model()}
+def headers(session: Any = None) -> dict[str, str]:
+    return {"X-AI-Generated": "true", "X-AI-Model": model(session)}
 
 
 #: How the diagram's comment starts; a diagram that has it is marked already.
 _XML_MARK = "<!-- ai_generated: true;"
 
 
-def mark_xml(xml: str) -> str:
+def mark_xml(xml: str, model_name: str | None = None) -> str:
     """The diagram with a comment after its declaration that says a model made it.
 
     A comment, not an element: every BPMN reader keeps the file valid, and a
     person who opens the file sees the line first. A diagram marked already,
-    such as one the session kept, is returned as it is.
+    such as one the session kept, is returned as it is. ``model_name`` is what
+    ``model`` gave for the session, else this deployment's model is named.
     """
     if _XML_MARK in xml:
         return xml
-    comment = f"{_XML_MARK} generator: {GENERATOR}; model: {model()} -->"
+    # A user's model name may hold "--", which no XML comment may.
+    named = (model_name or model()).replace("--", "- -")
+    comment = f"{_XML_MARK} generator: {GENERATOR}; model: {named} -->"
     head, sep, tail = xml.partition("?>")
     if sep:
         return f"{head}{sep}\n{comment}{tail}"

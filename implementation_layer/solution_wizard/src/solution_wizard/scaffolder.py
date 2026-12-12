@@ -949,22 +949,13 @@ def _build_generic_pipeline_skeleton(blueprint: Blueprint) -> str:
 
 def _build_input_loaders(blueprint: Blueprint) -> str:
     """Build input-loading code for each user_upload artifact, by type."""
-    from .blueprint import ArtifactSource
-
-    audio_exts = '(".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm", ".mp4")'
-    doc_exts = '(".pdf", ".docx", ".doc", ".jpg", ".jpeg", ".png", ".tiff", ".tif", ".txt", ".md")'
-
     lines: list[str] = []
-    for art_id, art in blueprint.artifacts.items():
-        if art.source != ArtifactSource.USER_UPLOAD:
-            continue
-        atype = art.type.lower()
-        if atype in ("audio", "video"):
-            exts = audio_exts
-        elif atype in ("pdf", "docx", "document", "image", "text"):
-            exts = doc_exts
-        else:
-            exts = doc_exts
+    for art_id, art, known in _upload_inputs(blueprint):
+        # The endings the test page takes for this artifact (_upload_inputs), so the
+        # page and the run agree; a type that names no known kind keeps the
+        # document endings.
+        endings = _UNKNOWN_UPLOAD_SUFFIXES if known is None else known[1]
+        exts = "(" + ", ".join(f'"{e}"' for e in endings) + ("," if len(endings) == 1 else "") + ")"
         lines.append(f"    # Load user-upload artifact: {art_id} (type={art.type})")
         # The id's words pick between several inputs. A file type ("pdf" in agenda_pdf)
         # is in every file name of that type, so it would pick none.
@@ -1491,6 +1482,126 @@ def _external_services_readme(blueprint: Blueprint) -> str:
     )
 
 
+#: Where a provider's key is made or found: its name, the `.env` names, and the page.
+#: Checked 7 Dec 2026 (Anthropic's console moved to platform.claude.com).
+_KEY_SOURCES: dict[str, tuple[str, str, str]] = {
+    "azure": (
+        "Azure OpenAI",
+        "`AZURE_API_KEY`, `AZURE_ENDPOINT`",
+        "[Azure portal](https://portal.azure.com): your Azure OpenAI resource, *Keys and Endpoint*",
+    ),
+    "openai": (
+        "OpenAI",
+        "`OPENAI_API_KEY`",
+        "[platform.openai.com/api-keys](https://platform.openai.com/api-keys)",
+    ),
+    "google": (
+        "Google Gemini",
+        "`GOOGLE_API_KEY`",
+        "[aistudio.google.com/apikey](https://aistudio.google.com/apikey)",
+    ),
+    "vertex": (
+        "Google Vertex AI",
+        "`GOOGLE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS`",
+        "[Vertex AI authentication](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth)",
+    ),
+    "anthropic": (
+        "Anthropic",
+        "`ANTHROPIC_API_KEY`",
+        "[platform.claude.com/settings/keys](https://platform.claude.com/settings/keys)",
+    ),
+    "anthropic_foundry": (
+        "Anthropic in Microsoft Foundry",
+        "`ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_RESOURCE`",
+        "[Azure portal](https://portal.azure.com): your Foundry resource, *Keys and Endpoint*",
+    ),
+    "aitta": (
+        "CSC Aitta",
+        "`AITTA_API_KEY`",
+        "[aitta-auth.csc.fi/myToken](https://aitta-auth.csc.fi/myToken) with your CSC "
+        "project; a token lasts 90 days",
+    ),
+    "openai_compatible": (
+        "OpenAI-compatible server",
+        "`OPENAI_API_KEY`, `OPENAI_BASE_URL`",
+        "the server's administrator",
+    ),
+    "litellm": (
+        "LiteLLM",
+        "`LITELLM_API_KEY` or the backend's own variables",
+        "the backend provider's own key page",
+    ),
+}
+
+
+def _used_providers(variables: dict[str, Any], needed: set[str]) -> list[str]:
+    """The providers of the stages the PoC runs, the top-level one first, each once.
+
+    config.yaml names a provider for every stage, and without models.provider a
+    stage the PoC never runs gets the default one: its keys are not asked for.
+    """
+    stages = variables.get("stage_settings") or {}
+    named = [stages[s].get("provider") for s in _STAGES if s in needed and s in stages]
+    if variables.get("provider") in named:
+        named.insert(0, variables["provider"])
+    found: list[str] = []
+    for provider in named:
+        if provider in _KEY_SOURCES and provider not in found:
+            found.append(provider)
+    return found
+
+
+def _start_here(variables: dict[str, Any], with_page: bool, needed: set[str]) -> str:
+    """The README's first steps for someone who does not program.
+
+    The same message the wizard's download step offers to copy: a coding
+    assistant opened on the unzipped package finds this README, sets the package
+    up and asks for the keys it lacks. The keys table names only the providers of
+    the ``needed`` stages (``_needed_stages``).
+    """
+    if with_page:
+        finish = (
+            "start the test page with `python app.py` and tell me the address to "
+            "open in my browser."
+        )
+    else:
+        finish = (
+            "put my input files in a folder named sample_input next to run_poc.py "
+            "(ask me for them), run `python run_poc.py` and tell me where the results are."
+        )
+    rows = [
+        f"| {name} | {names} | {source} |"
+        for name, names, source in (_KEY_SOURCES[p] for p in _used_providers(variables, needed))
+    ]
+    keys = (
+        "\n\nThis package uses:\n\n| Provider | In `.env` | Where to get it |\n"
+        "|---|---|---|\n" + "\n".join(rows)
+        if rows
+        else ""
+    )
+    return (
+        "## Start here\n\n"
+        "**With a coding assistant** (no programming needed): unzip the package, open its "
+        "folder in a coding assistant such as Claude Code, Codex, GitHub Copilot in VS Code "
+        "or Cursor, and give it this message:\n\n"
+        "> Find the folder that holds README.md and config.yaml (`poc/` in the downloaded "
+        "package) and start the proof of concept in it. Read README.md, create a Python "
+        "virtual environment, install requirements.txt and check which of the keys "
+        "config.yaml needs are missing from .env: look at the names only, never read or "
+        "show a value, and do not overwrite .env. Tell me which are missing and where to "
+        f"get each; I will add them to .env myself. Then {finish}\n\n"
+        "**By hand:** install [Python 3.11 or newer](https://www.python.org/downloads/), "
+        'then follow "Setup" and "Running the PoC" below.\n\n'
+        "**Keys** go in `.env` beside this README. The wizard's download adds the ones you "
+        "typed there; for an organisation's account, ask its IT for the key." + keys + "\n\n"
+        "**Suomeksi:** helpoin tapa on koodiavustaja (Claude Code, Codex, GitHub Copilot "
+        "VS Codessa tai Cursor): pura paketti, avaa kansio avustajassa ja anna sille yllä "
+        "oleva viesti. Itse käynnistäessäsi asenna Python 3.11 tai uudempi ja seuraa kohtia "
+        '"Setup" ja "Running the PoC". Avaimet tulevat `.env`-tiedostoon; taulukko kertoo, '
+        "mistä kunkin saa.\n\n---\n\n"
+    )
+
+
 # ---------------------------------------------------------------------------
 # File generators
 # ---------------------------------------------------------------------------
@@ -1649,7 +1760,9 @@ def _write_eval_script(variables: dict[str, Any], poc_dir: Path) -> None:
     (evals_dir / "ground_truth" / ".gitkeep").touch()
 
 
-def _write_readme(variables: dict[str, Any], poc_dir: Path, with_page: bool = True) -> None:
+def _write_readme(
+    variables: dict[str, Any], poc_dir: Path, needed: set[str], with_page: bool = True
+) -> None:
     tmpl = _read_template("_common", "README.md.tmpl") or ""
     # Markdown: the use case's own words are shown as text, not read as markup.
     shown = {**variables, **{k: md_text(variables[k]) for k in _CODE_TEXT_KEYS if k in variables}}
@@ -1657,6 +1770,7 @@ def _write_readme(variables: dict[str, Any], poc_dir: Path, with_page: bool = Tr
     # The browser section only when the package has the page (the user said yes).
     page_section = (_read_template("_common", "README_page.md.tmpl") or "") if with_page else ""
     shown["page_section"] = _fill(page_section, shown)
+    shown["start_here"] = _start_here(variables, with_page, needed)
     (poc_dir / "README.md").write_text(_fill(tmpl, shown), encoding="utf-8")
 
 
@@ -1678,12 +1792,73 @@ _INPUT_KINDS = {
     "image": ("document", _DOCUMENT_SUFFIXES),
     "document_collection": ("document", [".pdf"]),
     "text": ("text", [".txt", ".md"]),
-    "csv": ("table", [".csv", ".xlsx"]),
-    "xlsx": ("table", [".csv", ".xlsx"]),
-    "excel": ("table", [".csv", ".xlsx"]),
+    # As the wizard API reads the same words (input_content._CONTRACT_WORDS), so
+    # the test page takes no file the PoC tab refuses, and the other way round.
+    "csv": ("table", [".csv"]),
+    "xlsx": ("table", [".xlsx"]),
+    "excel": ("table", [".xlsx"]),
     "spreadsheet": ("table", [".csv", ".xlsx"]),
     "tabular": ("table", [".csv", ".xlsx"]),
     "json": ("data", [".json"]),
+}
+_IMAGE_SUFFIXES = [".jpg", ".jpeg", ".png", ".tiff", ".tif", ".gif", ".webp"]
+_TEXT_SUFFIXES = [".txt", ".md", ".markdown"]
+#: What a loader looks for when its artifact's type names no known kind.
+_UNKNOWN_UPLOAD_SUFFIXES = [*_DOCUMENT_SUFFIXES, ".txt", ".md"]
+#: An upload artifact's type -> (input kind, the endings its loader looks for). The
+#: generic run's loaders (``_build_input_loaders``) and the test page both read this,
+#: so the page takes the files the run reads for that artifact and no others.
+#: It knows every word the wizard API takes for an upload
+#: (``input_content._CONTRACT_WORDS``), and each word's endings hold every ending
+#: the PoC tab accepts for it, so a file the tab stored is one a loader finds
+#: (wizard_api/tests/test_input_types_agree_with_the_test_page.py).
+_UPLOAD_KINDS = {
+    "audio": ("audio", _AUDIO_SUFFIXES),
+    "video": ("audio", _AUDIO_SUFFIXES),
+    "recording": ("audio", _AUDIO_SUFFIXES),
+    "speech": ("audio", _AUDIO_SUFFIXES),
+    "voice": ("audio", _AUDIO_SUFFIXES),
+    "wav": ("audio", [".wav"]),
+    "mp3": ("audio", [".mp3"]),
+    "m4a": ("audio", [".m4a"]),
+    "pdf": ("document", [".pdf"]),
+    "docx": ("document", [".docx"]),
+    "word": ("document", [".docx"]),
+    "image": ("document", _IMAGE_SUFFIXES),
+    "images": ("document", _IMAGE_SUFFIXES),
+    "photo": ("document", _IMAGE_SUFFIXES),
+    "picture": ("document", _IMAGE_SUFFIXES),
+    "scan": ("document", [".pdf", *_IMAGE_SUFFIXES]),
+    "png": ("document", [".png"]),
+    "jpg": ("document", [".jpg", ".jpeg"]),
+    "jpeg": ("document", [".jpg", ".jpeg"]),
+    "gif": ("document", [".gif"]),
+    "webp": ("document", [".webp"]),
+    "tif": ("document", [".tif", ".tiff"]),
+    "tiff": ("document", [".tif", ".tiff"]),
+    "document": ("document", [*_DOCUMENT_SUFFIXES, ".txt", ".md", ".markdown"]),
+    "documents": ("document", [*_DOCUMENT_SUFFIXES, ".txt", ".md", ".markdown"]),
+    "document_collection": ("document", [".pdf"]),
+    "text": ("text", _TEXT_SUFFIXES),
+    "transcript": ("text", _TEXT_SUFFIXES),
+    "txt": ("text", [".txt"]),
+    "markdown": ("text", [".md", ".markdown"]),
+    "md": ("text", [".md", ".markdown"]),
+    "csv": ("table", [".csv"]),
+    "xlsx": ("table", [".xlsx"]),
+    "excel": ("table", [".xlsx"]),
+    "spreadsheet": ("table", [".csv", ".xlsx"]),
+    "tabular": ("table", [".csv", ".xlsx"]),
+    "table": ("table", [".csv", ".xlsx"]),
+    "json": ("data", [".json"]),
+}
+#: A promoted template's fixed run, as the page offers it: what each input is, the
+#: endings the run looks for and whether it reads more than one.
+_PROMOTED_PAGE_INPUTS = {
+    "hybrid_dataextractor_pymupdfparser_transcriber_831947a5": (
+        ("audio", _AUDIO_SUFFIXES, False),
+        ("document", [".pdf"], False),
+    ),
 }
 _INPUT_LABELS = {
     "en": {
@@ -1736,8 +1911,68 @@ def _spec_list(spec: Any, key: str) -> list:
     return value if isinstance(value, list) else []
 
 
+def _upload_kind(artifact_type: Any) -> tuple[str, list[str], bool] | None:
+    """An upload artifact's (input kind, endings, several files) by its type, as
+    ``input_content._kinds_for_word`` reads a word: the whole type, else its parts
+    (``structured_json`` is JSON). None for a type that names no known kind: it
+    adds nothing to what the page takes, never "any file"."""
+    if not isinstance(artifact_type, str):
+        return None
+    norm = artifact_type.strip().lower().lstrip(".").replace("-", "_").replace(" ", "_")
+    parts = norm.split("_")
+    words = [norm] if norm in _UPLOAD_KINDS else [w for w in parts if w in _UPLOAD_KINDS]
+    kinds = {_UPLOAD_KINDS[w][0] for w in words}
+    if len(kinds) != 1:
+        return None
+    endings: list[str] = []
+    for word in words:
+        endings.extend(e for e in _UPLOAD_KINDS[word][1] if e not in endings)
+    return kinds.pop(), endings, "collection" in parts
+
+
+def _upload_inputs(
+    blueprint: Blueprint,
+) -> list[tuple[str, Any, tuple[str, list[str], bool] | None]]:
+    """Each file the blueprint has the user upload: (artifact id, artifact, what
+    ``_upload_kind`` says of its type, or None).
+
+    The wizard API accepts a file for the session, not for one artifact: every ending
+    an upload's type or a declared input type or format names
+    (``input_content.allowed_kinds``). So an ending that a declared type names and no
+    upload's own type covers is read by the uploads of its input kind as well: a PDF
+    upload of a blueprint whose input types are PDF and image finds the image the PoC
+    tab stored, where it would otherwise end with "no input". A declared type of a
+    kind no upload has adds nothing here (a text beside a PDF upload: the page offers
+    it as an input of its own).
+    """
+    found = [
+        (art_id, art, _upload_kind(art.type))
+        for art_id, art in blueprint.artifacts.items()
+        if art.source == "user_upload"
+    ]
+    covered = {e for _, _, known in found if known for e in known[1]}
+    extra: dict[str, list[str]] = {}
+    spec = blueprint.technical_spec
+    for word in (*_spec_list(spec, "input_types"), *_spec_list(spec, "input_formats")):
+        declared = _upload_kind(word)
+        if declared is None:
+            continue
+        more = extra.setdefault(declared[0], [])
+        more.extend(e for e in declared[1] if e not in covered and e not in more)
+    out = []
+    for art_id, art, known in found:
+        if known is not None:
+            kind, endings, collection = known
+            more = extra.get(kind, [])
+            known = (kind, [*endings, *(e for e in more if e not in endings)], collection)
+        out.append((art_id, art, known))
+    return out
+
+
 def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[dict[str, Any]]:
-    """The primary inputs and any declared tabular/JSON lookup files for the run."""
+    """A wired pattern's primary input, a promoted template's inputs, or a generic
+    package's inputs: the files its blueprint has the user upload, as its run's
+    loaders read them, and the declared input types no upload covers."""
     labels = _INPUT_LABELS[ui_language]
 
     def entry(kind: str, suffixes: list[str], multiple: bool, label: str | None = None) -> dict:
@@ -1755,31 +1990,52 @@ def _page_inputs(blueprint: Blueprint, pattern: str, ui_language: str) -> list[d
         found["document"] = entry("document", _DOCUMENT_SUFFIXES, False)
     elif pattern == "rag":
         found["document"] = entry("document", [".pdf"], True, "documents")
-    has_primary = bool(found)
+    elif pattern in _PROMOTED_PAGE_INPUTS:
+        for kind, suffixes, multiple in _PROMOTED_PAGE_INPUTS[pattern]:
+            found[kind] = entry(kind, suffixes, multiple)
+    if found:
+        # A wired pattern's fixed run_poc.py reads its primary input and nothing
+        # else, so the page offers no lookup file beside it: one would be taken
+        # and have no effect on the result (#409). A package that marks an input
+        # "reference" in ui/solution.json still gets one beside its primary.
+        return list(found.values())
     reference_kinds = {"table", "data"}
     input_types = list(_spec_list(blueprint.technical_spec, "input_types"))
-    # A lookup may be declared as an upload artifact rather than an input type.
     # Generated outputs and packaged/static resources do not invite an upload.
-    uploads = [a.type for a in blueprint.artifacts.values() if a.source == "user_upload"]
-    lookups = [t for t in uploads if _INPUT_KINDS.get(t.lower(), ("",))[0] in reference_kinds]
-    # A generic package that declares no input type takes any file: a lookup beside its
-    # other uploads must not narrow that to lookup files.
-    if has_primary or input_types or len(lookups) == len(uploads):
-        input_types.extend(lookups)
+    upload_types = _upload_inputs(blueprint)
+    uploads = [known for _, _, known in upload_types if known is not None]
+    lookups = [k for k in uploads if k[0] in reference_kinds]
+    if not input_types and len(lookups) != len(upload_types):
+        # A generic package that declares no input type takes any file: a lookup
+        # beside its other uploads must not narrow that to lookup files.
+        uploads = []
+    # Each upload artifact is one file the run's loader finds with the endings of its
+    # type, and only the first if there are several (find_input(pick_first=True)):
+    # an input that one artifact gives takes one file, and only those endings. Every
+    # upload is offered, also one input_types leaves out (#411).
+    count: dict[str, int] = {}
+    for kind, suffixes, collection in uploads:
+        count[kind] = count.get(kind, 0) + (2 if collection else 1)
+        if kind in found:
+            merged = found[kind]["extensions"]
+            merged.extend(s for s in suffixes if s not in merged)
+        else:
+            found[kind] = entry(kind, suffixes, False)
+    for kind, n in count.items():
+        found[kind]["multiple"] = n > 1
+    # A declared input type that no upload covers: its kind's endings, or any file
+    # for a type the page does not know.
     for input_type in input_types:
         kind, suffixes = _INPUT_KINDS.get(str(input_type).lower(), ("file", []))
-        # Keep the wired pattern's primary types and typed-text behavior intact.
-        # In particular, an unknown type must not open it up to arbitrary files.
-        if has_primary and kind not in reference_kinds:
+        named = _upload_kind(input_type)
+        if kind in count or (named is not None and named[0] in count):
+            # An upload of this kind already reads this type's endings (_upload_inputs).
             continue
         if kind in found:
             merged = found[kind]["extensions"]
             merged.extend(s for s in suffixes if s not in merged)
         else:
             found[kind] = entry(kind, suffixes, True)
-            if has_primary:
-                # A lookup beside the file the entrypoint works on, never in its place.
-                found[kind]["reference"] = True
     return list(found.values()) or [entry("file", [], True)]
 
 
@@ -2117,7 +2373,7 @@ def scaffold_poc(
     files_created.append(poc_dir / "evals" / "run_basic_eval.py")
 
     # README
-    _write_readme(variables, poc_dir, with_page=plan.include)
+    _write_readme(variables, poc_dir, _needed_stages(blueprint, pattern), with_page=plan.include)
     files_created.append(poc_dir / "README.md")
 
     # The test page, when the user asked for one: a fixed server and page, and the

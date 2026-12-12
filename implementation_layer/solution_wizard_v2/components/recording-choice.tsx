@@ -49,7 +49,10 @@ export function RecordingChoice({
       aria-describedby="recording-choice-body"
       className="mb-2 rounded-xl border border-border-strong bg-surface px-4 py-3"
     >
-      <p id="recording-choice-body" className="text-sm leading-relaxed text-text-secondary">
+      <p
+        id="recording-choice-body"
+        className="max-h-[32dvh] overflow-y-auto text-sm leading-relaxed text-text-secondary"
+      >
         {labels.body}{" "}
         {/* What the question has no room for: how long it is kept and how to have it removed.
             In a new tab, so the question and the waiting first message stay where they are. */}

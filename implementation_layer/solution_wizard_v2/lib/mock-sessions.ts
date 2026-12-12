@@ -5,6 +5,7 @@
 // NOTE: not persistent storage. Data lives in dev-server memory and resets on
 // restart. Real persistence is wired to the same model later.
 
+import { RECORDING_NOTICE_VERSION } from "./recording-notice";
 import {
   buildGateStatus,
   transition,
@@ -105,6 +106,8 @@ export type ChatMessage = {
   stopped?: boolean;
   /** The note the stored text of a stopped reply ends with ("(Pysäytetty)"). */
   stoppedNote?: string;
+  /** Files the user attached to the message (lib/chat-attachments), by name. */
+  attachments?: string[];
 };
 
 export type SessionRecordingState = "stored" | "not_stored" | "not_asked";
@@ -171,6 +174,8 @@ export type WizardSession = {
   recording?: SessionRecordingState;
   /** The version of the wording that answer was given to (lib/recording-notice.ts). */
   recordingNotice?: number;
+  /** The wording this deployment asks with (wizard_api's `aiops_notice_offered`). */
+  recordingNoticeOffered?: number;
   /** The gate reopened for a change that still waits for its new approval. */
   gateReopened?: GateReopened | null;
   /** How far the files the wizard has written reach, as wizard_api reads them
@@ -178,7 +183,8 @@ export type WizardSession = {
   reachedStep?: number | null;
 };
 
-export type PendingTurn = { userMessage: string; startedAt: string };
+/** A message the wizard is answering; `attachments` are the files it carries. */
+export type PendingTurn = { userMessage: string; startedAt: string; attachments?: string[] };
 
 /** A gate whose approval was taken back for a change; set until it is approved again. */
 export type GateReopened = {
@@ -354,7 +360,7 @@ function buildSeedSessions(): WizardSession[] {
           type: "ai",
           component: "Azure OpenAI",
           description: "Compose an answer from the retrieved content",
-          settings: { model: "gpt-4o", temperature: "0.2" },
+          settings: { model: "gpt-6-luna", temperature: "0.2" },
         },
         {
           id: "review",
@@ -800,7 +806,7 @@ const MOCK_POC_FILES: Record<string, string> = {
     "",
   ].join("\n"),
   "requirements.txt": "gaik[extract]\npython-dotenv\n",
-  "config.yaml": "stages:\n  extraction:\n    provider: azure\n    model: gpt-4.1\n",
+  "config.yaml": "stages:\n  extraction:\n    provider: azure\n    model: gpt-6-luna\n",
   "schemas/output_schema.py": "from pydantic import BaseModel\n\n\nclass Invoice(BaseModel):\n    supplier: str\n",
   ".env.example": [
     "# Azure OpenAI: the model the PoC calls.",
@@ -963,7 +969,8 @@ export function createSession(
     activeVersion: 1,
     // Started from a first message, as the live wizard's sessions are: its
     // chat asks the recording question before the first reply.
-    ...(chatLed ? { recording: "not_asked" as const } : {}),
+    // The mock stands for a deployment that stores message text.
+    ...(chatLed ? { recording: "not_asked" as const, recordingNoticeOffered: RECORDING_NOTICE_VERSION } : {}),
     // A new session starts in gathering: the backend opens with the first
     // question as a persisted assistant message.
     messages: chatLed
