@@ -1288,7 +1288,7 @@ async def delete_session(
     await agent_service.end_session(str(session_id))
     # Read now: once removed, the row cannot say whether its user was told.
     removed = audit.ref(session)
-    by = audit.from_request(requester)
+    by = audit.deleted_by(requester, reason)
     try:
         await asyncio.to_thread(session_removal.remove, db, session)
     except session_removal.ProtectedSessionError as exc:

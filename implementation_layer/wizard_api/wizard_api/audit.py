@@ -26,7 +26,9 @@ service``. An action the agent or the API takes in a user's session (a gate
 reopened by the agent or by a change in the chat) or an operator's import
 names no actor either: it says who acted (``agent``, ``system`` or
 ``operator``), and the pseudonymised session id ties it to the session's
-owner. A record carries identifiers, statuses, counts,
+owner. A session removed by ``session_admin`` is the operator's act, or with
+``purge`` the retention schedule's (``system``), though its request carries the
+owner's id. A record carries identifiers, statuses, counts,
 the file's kind and the refusal's code, never a file name, free text the user
 wrote or anything read from a file.
 
@@ -112,6 +114,22 @@ def from_request(requester: str | None) -> Caller:
     if requester is None:
         return Caller("service")
     return Caller("user", actor=owner_or_none(requester))
+
+
+def deleted_by(requester: str | None, reason: str) -> Caller:
+    """Who removed a session, from the delete request's user and reason.
+
+    The web app deletes on its user's word and names no reason ("owner"). Every
+    other reason comes from ``session_admin``, which calls with the service
+    token and the session owner's id so the request passes the owner check:
+    ``delete`` is an operator's act, and ``purge`` ("retention") is the
+    retention schedule's. Neither is the owner's, so neither names them; the
+    pseudonymised session id still ties the record to the session."""
+    if reason == "retention":
+        return Caller("system")
+    if reason != "owner":
+        return Caller("operator")
+    return from_request(requester)
 
 
 def refusal(exc: HTTPException) -> tuple[str, str]:

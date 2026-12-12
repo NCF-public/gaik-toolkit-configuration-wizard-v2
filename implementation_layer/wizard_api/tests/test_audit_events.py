@@ -1006,6 +1006,33 @@ def test_removing_a_session_is_recorded_with_its_reason(client, records) -> None
     [record] = records("session.delete")
     assert record["gaik.session.id"] == sid and record["enduser.id"] == OWNER
     assert record["gaik.audit.reason"] == "owner" and record["gaik.audit.outcome"] == "success"
+    assert record["gaik.audit.caller"] == "user"
+
+
+@requires_postgres
+@pytest.mark.parametrize(
+    ("reason", "caller"),
+    [
+        ("data-subject-request", "operator"),
+        ("owner-left", "operator"),
+        ("other", "operator"),
+        ("retention", "system"),
+    ],
+)
+def test_a_removal_by_session_admin_is_not_recorded_as_the_owners(
+    client, records, reason, caller
+) -> None:
+    """session_admin deletes with the owner's id so the owner check passes; the
+    record must still say the operator or the retention schedule acted."""
+    sid = _created(client)["id"]
+
+    res = client.delete(f"/sessions/{sid}?reason={reason}", headers=AS_OWNER)
+
+    assert res.status_code == 204, res.text
+    [record] = records("session.delete")
+    assert record["gaik.audit.caller"] == caller
+    assert "enduser.id" not in record
+    assert record["gaik.audit.reason"] == reason and record["gaik.session.id"] == sid
 
 
 @requires_postgres
