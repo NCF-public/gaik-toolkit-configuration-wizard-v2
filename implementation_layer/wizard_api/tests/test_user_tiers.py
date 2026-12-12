@@ -568,6 +568,14 @@ def test_a_tier_nobody_gave_follows_the_deployments_default(client, monkeypatch)
     assert me(client, MATTI, "matti@example.com")["tier"] == "normal"
 
 
+def test_a_tier_the_admin_names_is_kept_when_it_equals_the_default(client, monkeypatch) -> None:
+    """Naming today's default stores it, so a later default does not move the user."""
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier="normal")
+    monkeypatch.setenv("WIZARD_DEFAULT_TIER", "lite")
+    assert me(client, MATTI, "matti@example.com")["tier"] == "normal"
+
+
 def test_an_admin_who_is_one_no_more_has_the_default_tier(client) -> None:
     assert me(client, ANNA, "a@example.com", **{"X-Wizard-User-Admin": "1"})["tier"] == "advanced"
     assert me(client, ANNA, "a@example.com")["tier"] == "normal"

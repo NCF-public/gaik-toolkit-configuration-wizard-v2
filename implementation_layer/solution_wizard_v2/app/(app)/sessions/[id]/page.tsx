@@ -135,7 +135,9 @@ export default async function SessionPage({
           ? t.noticePackageChanged
           : notice === GATE_MOVED_NOTICE
             ? t.noticeGateMoved
-            : undefined;
+            : notice === "second_approver_required"
+              ? t.noticeSecondApprover
+              : undefined;
   // The package changed after the run that passed: the way on is the test run
   // on the PoC tab, so the notice takes the user there.
   const noticeAction = notice === PACKAGE_CHANGED_NOTICE && (

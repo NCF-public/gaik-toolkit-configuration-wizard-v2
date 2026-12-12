@@ -26,6 +26,8 @@ function refresh() {
 /** Refusals the page explains instead of failing: the agent is still working,
  * or the gate has nothing behind it yet (customer test feedback, Oct 2026). */
 const NOTICE_CODES = new Set(["agent_busy", "gate_not_ready"]);
+/** The organisation started asking a second person after the page was drawn. */
+const SECOND_APPROVER_CODE = "second_approver_required";
 
 /**
  * Whether the gate the form was shown for is still the one waiting for a
@@ -74,9 +76,9 @@ async function standsOnGate(
 }
 
 function noticeFor(err: unknown): string | null {
-  if (!(err instanceof WizardApiError) || err.status !== 409 || !err.code || !NOTICE_CODES.has(err.code)) {
-    return null;
-  }
+  if (!(err instanceof WizardApiError) || !err.code) return null;
+  if (err.status === 403 && err.code === SECOND_APPROVER_CODE) return SECOND_APPROVER_CODE;
+  if (err.status !== 409 || !NOTICE_CODES.has(err.code)) return null;
   // Gate 3 with a successful run behind it, of a package that has changed
   // since: "continue in the chat" (gate_not_ready) is not the way on, a new
   // test run is, so the refusal has a notice of its own.

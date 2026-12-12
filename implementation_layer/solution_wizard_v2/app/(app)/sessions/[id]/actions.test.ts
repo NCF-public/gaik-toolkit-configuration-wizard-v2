@@ -178,6 +178,16 @@ describe("approve", () => {
     expect(next.revalidatePath).toHaveBeenCalledWith("/", "layout");
   });
 
+  it("refused because a second person now approves the gate, says so instead of failing", async () => {
+    // The page was drawn before the organisation started asking a second person.
+    access.requireOwnedSession.mockResolvedValue({ session: at(9) });
+    sessions.approveGate.mockRejectedValue(
+      new WizardApiError(403, "/sessions/s1", JSON.stringify({ detail: { error: "second_approver_required" } })),
+    );
+
+    expect(await redirectOf(approve(form(9)))).toBe("/sessions/s1?notice=second_approver_required");
+  });
+
   it("refused because the gate has nothing behind it yet keeps the notice it had", async () => {
     access.requireOwnedSession.mockResolvedValue({ session: at(11) });
     sessions.approveGate.mockRejectedValue(

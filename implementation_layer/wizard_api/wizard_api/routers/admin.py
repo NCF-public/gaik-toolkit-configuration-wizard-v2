@@ -146,7 +146,9 @@ def change_user(
         raise HTTPException(status_code=404, detail="user not found")
     row = user_tiers.ensure_row(db, owner_id)
     changes: dict[str, Any] = {}
-    if payload.tier is not None and payload.tier != user_tiers.tier_of(row):
+    # Against what is stored, not the tier in effect: a tier the admin names is kept
+    # even when it equals today's default, so a later default does not move the user.
+    if payload.tier is not None and payload.tier != row.tier:
         changes["gaik.user.tier"] = row.tier = payload.tier
     if payload.approver is not None and payload.approver != row.approver:
         changes["gaik.user.approver"] = row.approver = payload.approver

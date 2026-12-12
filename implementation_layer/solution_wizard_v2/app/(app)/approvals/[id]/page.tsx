@@ -111,6 +111,10 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
             {fillTemplate(s.by, { name: waiting.maker ?? s.someone })}
           </p>
           <p className="mt-3 text-sm text-text-muted">{s.readOnly}</p>
+          {/* AI Act art. 50: in view before the AI output below, as on the session page. */}
+          <p className="mt-1 text-xs text-text-muted" data-testid="approval-ai-notice">
+            {s.aiNotice}
+          </p>
 
           <Section title={s.requirements}>
             <BusinessContext session={session} s={s} />
