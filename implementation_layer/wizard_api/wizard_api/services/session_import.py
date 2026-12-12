@@ -35,6 +35,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from wizard_api import audit
 from wizard_api.config import build_session_output_dir, get_session_output_root
 from wizard_api.models import BlueprintVersion, WizardSession
 from wizard_api.owner_id import is_owner_id
@@ -44,6 +45,7 @@ from wizard_api.services.session_removal import PROTECTED_KEY
 from wizard_api.session_state import (
     GATE_KEYS,
     RECORDING_NOT_ASKED,
+    default_gate_statuses,
     validate_gate_statuses,
     validate_step,
 )
@@ -327,6 +329,19 @@ def import_archive(
             shutil.rmtree(folder, ignore_errors=True)
             raise
     db.refresh(session)
+    # Gates arrive approved without an approval in this session: the record
+    # says which, and that an operator made the copy.
+    statuses = {**default_gate_statuses(), **session.gate_statuses}
+    audit.write(
+        audit.SESSION_IMPORT,
+        session,
+        audit.Caller("operator"),
+        whatever_was_answered=True,
+        **{
+            "gaik.step": session.step,
+            "gaik.gate.statuses": [f"{key}={statuses[key]}" for key in GATE_KEYS],
+        },
+    )
     return session
 
 

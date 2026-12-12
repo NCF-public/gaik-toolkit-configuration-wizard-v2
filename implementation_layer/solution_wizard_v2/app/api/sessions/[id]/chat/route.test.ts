@@ -23,14 +23,18 @@ vi.mock("@/lib/chat-driver", async () => {
 vi.mock("@/lib/wizard-api-client", () => ({
   wizardAgentChatEnabled: vi.fn(() => false),
   openAgentChatStream: vi.fn(),
+  getAgentHarnesses: vi.fn(async () => ["claude-code", "opencode"]),
 }));
+vi.mock("@/lib/own-key", () => ({ readOwnKey: vi.fn(async () => null) }));
 
 import { POST } from "@/app/api/sessions/[id]/chat/route";
 import { requireOwnedSession } from "@/lib/session-access";
 import { resolveChatReply } from "@/lib/chat-driver";
 import { postMessage } from "@/lib/sessions";
+import { readOwnKey } from "@/lib/own-key";
 import { resetMockSessions, setMockReplyPace, stopMockReply } from "@/lib/mock-sessions";
 import {
+  getAgentHarnesses,
   openAgentChatStream,
   wizardAgentChatEnabled,
 } from "@/lib/wizard-api-client";
@@ -118,7 +122,7 @@ describe("POST /sessions/[id]/chat", () => {
       const res = await post("Luokittele reklamaatiot.", { opening: true });
 
       expect(res.status).toBe(200);
-      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi");
+      expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Luokittele reklamaatiot.", "fi", [], null);
     });
 
     it("does not hold back a later message of a conversation that has begun", async () => {
@@ -257,6 +261,18 @@ describe("POST /sessions/[id]/chat", () => {
     expect(await res.json()).toEqual({ error: "usage_cap", scope: "session" });
   });
 
+  it("passes a key that needs OpenCode where the api has none on as a 422, not as a full house", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(
+      new Response(JSON.stringify({ detail: { error: "own_key_unavailable", message: "x" } }), { status: 503 }),
+    );
+    const res = await post();
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "own_key_unavailable" });
+    vi.mocked(openAgentChatStream).mockResolvedValue(new Response("busy", { status: 503 }));
+    expect(await (await post()).json()).toEqual({ error: "capacity" });
+  });
+
   it("answers 409 while the agent is still responding", async () => {
     vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
     vi.mocked(openAgentChatStream).mockResolvedValue(
@@ -281,6 +297,106 @@ describe("POST /sessions/[id]/chat — reply language", () => {
 
     await post("hei");
 
-    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi");
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "hei", "fi", [], null);
+  });
+});
+
+describe("POST /sessions/[id]/chat — the user's own model account", () => {
+  const ACCOUNT = {
+    provider: "openai" as const,
+    key: "sk-proj-own-key-for-the-test-0000000",
+    harness: "opencode" as const,
+  };
+
+  it("passes on the account this browser keeps for the signed-in user", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(readOwnKey).mockResolvedValueOnce(ACCOUNT);
+    vi.mocked(openAgentChatStream).mockResolvedValue(upstreamSse('{"done":true}'));
+
+    await post("hei");
+
+    // Opened for the session's owner, as requireOwnedSession found them.
+    expect(readOwnKey).toHaveBeenCalledWith("dev@gaik.local");
+    expect(openAgentChatStream).toHaveBeenCalledWith(
+      "s1",
+      "hei",
+      "fi",
+      [],
+      ACCOUNT,
+    );
+  });
+
+  it("does not send an OpenCode account's turn to an api that does not run OpenCode", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(readOwnKey).mockResolvedValueOnce(ACCOUNT);
+    vi.mocked(getAgentHarnesses).mockResolvedValueOnce(["claude-code"]);
+
+    const res = await post("hei");
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "own_key_unavailable" });
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+    // Asked afresh: a cached answer could outlive a rollback.
+    expect(getAgentHarnesses).toHaveBeenLastCalledWith({ fresh: true });
+  });
+
+  it("does not send a Claude Code account's turn to an api that takes no own key", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(readOwnKey).mockResolvedValueOnce({ ...ACCOUNT, harness: "claude-code" });
+    vi.mocked(getAgentHarnesses).mockResolvedValueOnce([]);
+
+    const res = await post("hei");
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "own_key_unavailable" });
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+
+  it("does not look for a key when the session is not the caller's", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(requireOwnedSession).mockResolvedValueOnce(null as never);
+
+    const res = await post("hei");
+
+    expect(res.status).toBe(404);
+    expect(readOwnKey).not.toHaveBeenCalled();
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /sessions/[id]/chat — attached files", () => {
+  it("passes the names of the attached files to the agent", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(upstreamSse('{"done":true}'));
+
+    await post("Katso liitteet.", { attachments: ["raportti.docx", "kuva.png"] });
+
+    expect(openAgentChatStream).toHaveBeenCalledWith("s1", "Katso liitteet.", "fi", ["raportti.docx", "kuva.png"], null);
+  });
+
+  it.each([
+    ["not a list", "raportti.docx"],
+    ["more than five", ["a", "b", "c", "d", "e", "f"]],
+    ["an empty name", [""]],
+    ["a name that is not text", [7]],
+    ["a name over 255 characters", ["a".repeat(256)]],
+  ])("refuses %s with 400 and sends nothing", async (_case, attachments) => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    const res = await post("hei", { attachments });
+    expect(res.status).toBe(400);
+    expect(openAgentChatStream).not.toHaveBeenCalled();
+  });
+
+  it("says a file the session no longer holds is missing", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    vi.mocked(openAgentChatStream).mockResolvedValue(
+      Response.json(
+        { detail: { error: "attachment_not_found", message: "No such attached file." } },
+        { status: 422 },
+      ),
+    );
+    const res = await post("hei", { attachments: ["poistettu.pdf"] });
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "attachment_missing" });
   });
 });

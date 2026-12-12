@@ -105,6 +105,8 @@ export type ChatMessage = {
   stopped?: boolean;
   /** The note the stored text of a stopped reply ends with ("(Pysäytetty)"). */
   stoppedNote?: string;
+  /** Files the user attached to the message (lib/chat-attachments), by name. */
+  attachments?: string[];
 };
 
 export type SessionRecordingState = "stored" | "not_stored" | "not_asked";
@@ -178,7 +180,8 @@ export type WizardSession = {
   reachedStep?: number | null;
 };
 
-export type PendingTurn = { userMessage: string; startedAt: string };
+/** A message the wizard is answering; `attachments` are the files it carries. */
+export type PendingTurn = { userMessage: string; startedAt: string; attachments?: string[] };
 
 /** A gate whose approval was taken back for a change; set until it is approved again. */
 export type GateReopened = {
@@ -354,7 +357,7 @@ function buildSeedSessions(): WizardSession[] {
           type: "ai",
           component: "Azure OpenAI",
           description: "Compose an answer from the retrieved content",
-          settings: { model: "gpt-4o", temperature: "0.2" },
+          settings: { model: "gpt-6-luna", temperature: "0.2" },
         },
         {
           id: "review",
@@ -800,7 +803,7 @@ const MOCK_POC_FILES: Record<string, string> = {
     "",
   ].join("\n"),
   "requirements.txt": "gaik[extract]\npython-dotenv\n",
-  "config.yaml": "stages:\n  extraction:\n    provider: azure\n    model: gpt-4.1\n",
+  "config.yaml": "stages:\n  extraction:\n    provider: azure\n    model: gpt-6-luna\n",
   "schemas/output_schema.py": "from pydantic import BaseModel\n\n\nclass Invoice(BaseModel):\n    supplier: str\n",
   ".env.example": [
     "# Azure OpenAI: the model the PoC calls.",

@@ -1491,6 +1491,126 @@ def _external_services_readme(blueprint: Blueprint) -> str:
     )
 
 
+#: Where a provider's key is made or found: its name, the `.env` names, and the page.
+#: Checked 7 Dec 2026 (Anthropic's console moved to platform.claude.com).
+_KEY_SOURCES: dict[str, tuple[str, str, str]] = {
+    "azure": (
+        "Azure OpenAI",
+        "`AZURE_API_KEY`, `AZURE_ENDPOINT`",
+        "[Azure portal](https://portal.azure.com): your Azure OpenAI resource, *Keys and Endpoint*",
+    ),
+    "openai": (
+        "OpenAI",
+        "`OPENAI_API_KEY`",
+        "[platform.openai.com/api-keys](https://platform.openai.com/api-keys)",
+    ),
+    "google": (
+        "Google Gemini",
+        "`GOOGLE_API_KEY`",
+        "[aistudio.google.com/apikey](https://aistudio.google.com/apikey)",
+    ),
+    "vertex": (
+        "Google Vertex AI",
+        "`GOOGLE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS`",
+        "[Vertex AI authentication](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth)",
+    ),
+    "anthropic": (
+        "Anthropic",
+        "`ANTHROPIC_API_KEY`",
+        "[platform.claude.com/settings/keys](https://platform.claude.com/settings/keys)",
+    ),
+    "anthropic_foundry": (
+        "Anthropic in Microsoft Foundry",
+        "`ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_RESOURCE`",
+        "[Azure portal](https://portal.azure.com): your Foundry resource, *Keys and Endpoint*",
+    ),
+    "aitta": (
+        "CSC Aitta",
+        "`AITTA_API_KEY`",
+        "[aitta-auth.csc.fi/myToken](https://aitta-auth.csc.fi/myToken) with your CSC "
+        "project; a token lasts 90 days",
+    ),
+    "openai_compatible": (
+        "OpenAI-compatible server",
+        "`OPENAI_API_KEY`, `OPENAI_BASE_URL`",
+        "the server's administrator",
+    ),
+    "litellm": (
+        "LiteLLM",
+        "`LITELLM_API_KEY` or the backend's own variables",
+        "the backend provider's own key page",
+    ),
+}
+
+
+def _used_providers(variables: dict[str, Any], needed: set[str]) -> list[str]:
+    """The providers of the stages the PoC runs, the top-level one first, each once.
+
+    config.yaml names a provider for every stage, and without models.provider a
+    stage the PoC never runs gets the default one: its keys are not asked for.
+    """
+    stages = variables.get("stage_settings") or {}
+    named = [stages[s].get("provider") for s in _STAGES if s in needed and s in stages]
+    if variables.get("provider") in named:
+        named.insert(0, variables["provider"])
+    found: list[str] = []
+    for provider in named:
+        if provider in _KEY_SOURCES and provider not in found:
+            found.append(provider)
+    return found
+
+
+def _start_here(variables: dict[str, Any], with_page: bool, needed: set[str]) -> str:
+    """The README's first steps for someone who does not program.
+
+    The same message the wizard's download step offers to copy: a coding
+    assistant opened on the unzipped package finds this README, sets the package
+    up and asks for the keys it lacks. The keys table names only the providers of
+    the ``needed`` stages (``_needed_stages``).
+    """
+    if with_page:
+        finish = (
+            "start the test page with `python app.py` and tell me the address to "
+            "open in my browser."
+        )
+    else:
+        finish = (
+            "put my input files in a folder named sample_input next to run_poc.py "
+            "(ask me for them), run `python run_poc.py` and tell me where the results are."
+        )
+    rows = [
+        f"| {name} | {names} | {source} |"
+        for name, names, source in (_KEY_SOURCES[p] for p in _used_providers(variables, needed))
+    ]
+    keys = (
+        "\n\nThis package uses:\n\n| Provider | In `.env` | Where to get it |\n"
+        "|---|---|---|\n" + "\n".join(rows)
+        if rows
+        else ""
+    )
+    return (
+        "## Start here\n\n"
+        "**With a coding assistant** (no programming needed): unzip the package, open its "
+        "folder in a coding assistant such as Claude Code, Codex, GitHub Copilot in VS Code "
+        "or Cursor, and give it this message:\n\n"
+        "> Find the folder that holds README.md and config.yaml (`poc/` in the downloaded "
+        "package) and start the proof of concept in it. Read README.md, create a Python "
+        "virtual environment, install requirements.txt and check which of the keys "
+        "config.yaml needs are missing from .env: look at the names only, never read or "
+        "show a value, and do not overwrite .env. Tell me which are missing and where to "
+        f"get each; I will add them to .env myself. Then {finish}\n\n"
+        "**By hand:** install [Python 3.11 or newer](https://www.python.org/downloads/), "
+        'then follow "Setup" and "Running the PoC" below.\n\n'
+        "**Keys** go in `.env` beside this README. The wizard's download adds the ones you "
+        "typed there; for an organisation's account, ask its IT for the key." + keys + "\n\n"
+        "**Suomeksi:** helpoin tapa on koodiavustaja (Claude Code, Codex, GitHub Copilot "
+        "VS Codessa tai Cursor): pura paketti, avaa kansio avustajassa ja anna sille yllä "
+        "oleva viesti. Itse käynnistäessäsi asenna Python 3.11 tai uudempi ja seuraa kohtia "
+        '"Setup" ja "Running the PoC". Avaimet tulevat `.env`-tiedostoon; taulukko kertoo, '
+        "mistä kunkin saa.\n\n---\n\n"
+    )
+
+
 # ---------------------------------------------------------------------------
 # File generators
 # ---------------------------------------------------------------------------
@@ -1649,7 +1769,9 @@ def _write_eval_script(variables: dict[str, Any], poc_dir: Path) -> None:
     (evals_dir / "ground_truth" / ".gitkeep").touch()
 
 
-def _write_readme(variables: dict[str, Any], poc_dir: Path, with_page: bool = True) -> None:
+def _write_readme(
+    variables: dict[str, Any], poc_dir: Path, needed: set[str], with_page: bool = True
+) -> None:
     tmpl = _read_template("_common", "README.md.tmpl") or ""
     # Markdown: the use case's own words are shown as text, not read as markup.
     shown = {**variables, **{k: md_text(variables[k]) for k in _CODE_TEXT_KEYS if k in variables}}
@@ -1657,6 +1779,7 @@ def _write_readme(variables: dict[str, Any], poc_dir: Path, with_page: bool = Tr
     # The browser section only when the package has the page (the user said yes).
     page_section = (_read_template("_common", "README_page.md.tmpl") or "") if with_page else ""
     shown["page_section"] = _fill(page_section, shown)
+    shown["start_here"] = _start_here(variables, with_page, needed)
     (poc_dir / "README.md").write_text(_fill(tmpl, shown), encoding="utf-8")
 
 
@@ -2117,7 +2240,7 @@ def scaffold_poc(
     files_created.append(poc_dir / "evals" / "run_basic_eval.py")
 
     # README
-    _write_readme(variables, poc_dir, with_page=plan.include)
+    _write_readme(variables, poc_dir, _needed_stages(blueprint, pattern), with_page=plan.include)
     files_created.append(poc_dir / "README.md")
 
     # The test page, when the user asked for one: a fixed server and page, and the

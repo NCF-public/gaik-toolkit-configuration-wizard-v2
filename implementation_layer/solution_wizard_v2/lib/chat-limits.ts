@@ -18,6 +18,9 @@ export type ChatErrorLabels = {
   usageSession: string;
   usageUser: string;
   usageDeployment: string;
+  ownKeyRefused: string;
+  ownKeyUnavailable: string;
+  contextFull: string;
 };
 
 /**
@@ -37,6 +40,8 @@ export function chatRefusalLabel(
   if (status === 413) return labels.tooLong;
   if (status === 503) return labels.capacity;
   if (status === 429) return error === "rate_limited" ? labels.rateLimited : labels.agentBusy;
+  // The user's own key needs a harness this wizard_api does not run (OpenCode).
+  if (status === 422 && error === "own_key_unavailable") return labels.ownKeyUnavailable;
   if (status === 402) {
     if (scope === "user") return labels.usageUser;
     if (scope === "deployment") return labels.usageDeployment;

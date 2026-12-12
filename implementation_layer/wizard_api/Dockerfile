@@ -1,6 +1,54 @@
+# OpenCode, the agent harness for a user's own key of a provider other than
+# Anthropic (wizard_api/services/opencode_agent.py). npm checks the package
+# against the registry's integrity record; the binary needs no Node at run time.
+# An empty OPENCODE_VERSION leaves it out, and the web app then offers Anthropic only.
+ARG OPENCODE_VERSION=1.19.6
+
+FROM node:22-slim AS opencode
+ARG OPENCODE_VERSION
+# Set by BuildKit and Buildah; a builder that leaves it empty builds for amd64.
+ARG TARGETARCH
+WORKDIR /tmp/opencode
+RUN mkdir -p /out \
+    && if [ -n "$OPENCODE_VERSION" ]; then \
+        case "${TARGETARCH:-amd64}" in \
+            amd64) arch=x64 ;; \
+            arm64) arch=arm64 ;; \
+            *) echo "OpenCode has no Linux build for ${TARGETARCH}" >&2; exit 1 ;; \
+        esac \
+        && npm pack "opencode-linux-${arch}@${OPENCODE_VERSION}" --silent \
+        && tar -xzf "opencode-linux-${arch}-${OPENCODE_VERSION}.tgz" \
+        && cp package/bin/opencode /out/opencode; \
+    fi
+
 FROM python:3.11-slim AS base
 
 WORKDIR /app
+
+# The agent's Read tool reads a PDF of more than 10 pages in page ranges, which it
+# renders with pdftoppm; without it a longer PDF attached to the chat goes unread.
+# OpenCode's grep and glob run ripgrep, which it would otherwise download at its
+# first search. The agent container runs this image too.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends poppler-utils ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
+# OpenCode and its configuration folder: the wizard's guard plugin and tools
+# (wizard_api/opencode/). Run once here so that the packages they import are
+# installed into the folder, which is then read-only: an agent starts without
+# fetching anything, and nothing an agent does can change the guard.
+COPY --from=opencode /out/ /usr/local/bin/
+COPY wizard_api/opencode /opt/opencode/config/opencode
+RUN if [ -x /usr/local/bin/opencode ]; then \
+        mkdir -p /tmp/prewarm/project && cd /tmp/prewarm/project \
+        && XDG_CONFIG_HOME=/opt/opencode/config XDG_DATA_HOME=/tmp/prewarm/data \
+           XDG_CACHE_HOME=/tmp/prewarm/cache XDG_STATE_HOME=/tmp/prewarm/state HOME=/tmp/prewarm \
+           OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_PROJECT_CONFIG=1 \
+           timeout 300 opencode debug config > /dev/null \
+        && test -d /opt/opencode/config/opencode/node_modules/@opencode-ai/plugin \
+        && cd / && rm -rf /tmp/prewarm /tmp/opencode \
+        && chmod -R a+rX,a-w /opt/opencode; \
+    else rm -rf /opt/opencode; fi
 
 RUN pip install --no-cache-dir --upgrade pip
 
@@ -79,6 +127,9 @@ for module in (
     "dotenv",
 ):
     importlib.import_module(module)
+import shutil
+
+assert shutil.which("pdftoppm"), "pdftoppm is missing: the agent cannot read a long PDF"
 print("import smoke test ok")
 PY
 
