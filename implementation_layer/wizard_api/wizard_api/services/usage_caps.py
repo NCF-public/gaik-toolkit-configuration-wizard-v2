@@ -157,6 +157,15 @@ def caps_left(db: Session, session: WizardSession, now: datetime | None = None) 
     caps = sorted(_caps(db, session, now), key=lambda c: c.scope != DEPLOYMENT)
     for cap in caps:
         if cap.left < MIN_TURN_BUDGET_USD:
+            from wizard_api import audit
+
+            audit.write_account(
+                audit.USAGE_CAP_REACHED,
+                session,
+                audit.Caller("user", audit.owner_or_none(session.user_id)),
+                outcome="denied",
+                code=cap.scope,
+            )
             raise UsageCapError(cap.scope)
     return caps
 
@@ -384,18 +393,24 @@ def record_cost(
     is marked as given, so the next turn gives it. Nothing is done for a cost
     that is not positive.
     """
-    from wizard_api import ops_metrics
+    from wizard_api import audit, ops_metrics
     from wizard_api.services import session_service
 
     if not cost or cost <= 0:
         return []
     ratio = config.cost_warn_ratio()
     notices: list[str] = []
+    # Read before the commit, which expires the row: a session deleted meanwhile
+    # would fail the read after it.
+    spent_in: audit.SessionRef | None = None
+    session_total: float | None = None
 
     if session is not None:
         session_service.lock_fresh(db, session)
+        spent_in = audit.ref(session)
         metadata = dict(session.session_metadata or {})
         total = session_spent(session) + cost
+        session_total = round(total, 6)
         metadata[SESSION_COST_KEY] = round(total, 6)
         cap = config.session_max_cost_usd()
         if (
@@ -425,6 +440,20 @@ def record_cost(
         ops_metrics.usage_warnings.add(1, {"scope": DEPLOYMENT})
     db.commit()
     ops_metrics.usage_cost.add(cost)
+    # Who spent what. Kept apart from the caps' totals, which an operator can
+    # delete to start a user again (README): this record of the spend stays.
+    audit.write_account(
+        audit.USAGE_COST,
+        spent_in,
+        audit.Caller("user", audit.owner_or_none(user_id)),
+        **{
+            "gaik.cost.usd": round(cost, 6),
+            "gaik.cost.session_total_usd": session_total,
+            "gaik.cost.user_total_usd": round(user_total, 6),
+            "gaik.cost.deployment_total_usd": round(deployment_total, 6),
+            "gaik.cost.period": period,
+        },
+    )
     for scope in notices:
         ops_metrics.usage_warnings.add(1, {"scope": scope})
     return notices

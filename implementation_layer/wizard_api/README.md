@@ -652,8 +652,9 @@ exported log records, in which ids and addresses are replaced before they leave,
 the audit records (`wizard_api/audit.py`). An audit record is kept for a session whose
 user answered the question from notice version 3 on, with either answer; a session
 that answered an earlier notice, or that nobody has asked (`not_asked`), is named in
-none, since its user was told that nothing with its id is kept unless allowed. Only
-the operator's `session.import` is recorded regardless. A record says who did what in
+none, since its user was told that nothing with its id is kept unless allowed. The
+operator's `session.import` is recorded regardless, and the records of the account's use
+leave such a session's id out ("Audit events" below). A record says who did what in
 which session (the session id, the requester's owner id, the step, the gate and its
 status, the outcome and a refusal's code) and never has message text, a file name or
 anything read from a file. The collector turns its session id and owner id into keyed
@@ -742,6 +743,45 @@ already on the root (a `basicConfig`, a uvicorn `--log-config`), so no line is
 printed twice. The collector's handler keeps its own level: an `INFO` line
 reaches the collector only with `WIZARD_OTEL_LOG_LEVEL=INFO`, which now works for
 the API's lines even where the pod prints warnings only.
+
+### Audit events
+
+`wizard_api/audit.py` writes the audit records, through the same log export
+(`gaik.event.class=audit` and `event.name`, which the collection sink needs to keep them
+apart from the logs, for the audit retention period, and unchangeable:
+`gaik-aiops/shared/collection`). Each carries `gaik.audit.outcome` (`success`, `denied`,
+`error`), who acted as `gaik.audit.caller` (`user`, `service`, `agent`, `system`,
+`operator`, `unknown`) with the user's owner id as `enduser.id`, the session as
+`gaik.session.id` (the collector pseudonymises both ids), a refusal's code as
+`gaik.audit.code` and `gaik.trace_id` (the request's `x-trace-id`, which the web app's
+own log lines carry too, for following one request across both). Values are fixed codes,
+ids and numbers: never an address, a title, a file name or anything a user or the agent
+wrote.
+
+Two kinds of record:
+
+- **What is decided inside a session** (`audit.write`): a gate approved, rejected or
+  reopened and an input file stored or refused. Written only for a session whose user
+  answered the storing question from notice version 3 on (see "Not covered by the choice"
+  above).
+- **The account's use** (`audit.write_account`): the events below. Written for every
+  session and for requests that have none; the record names the session only where its
+  user was told, and otherwise says who and what without the session.
+
+| Event | When | Fields |
+|---|---|---|
+| `session.create` | created, or refused at the session limit | code `session_limit` when denied |
+| `session.delete` | removed, or the removal failed | `gaik.audit.reason`: `owner`, `data-subject-request`, `owner-left`, `retention`, `other` |
+| `authz.denied` | a session asked for by someone else | the requester as `enduser.id`; code `not_owner`, `gaik.http.method` |
+| `auth.token_rejected` | a request without the service token | code `missing_token` or `bad_token`, `gaik.http.method`; no user and no session |
+| `usage.cost` | each turn's cost added to the caps | `gaik.cost.usd`, the session's, user's and month's totals, `gaik.cost.period` |
+| `usage.cap_reached` | a message refused at a cap | code: `session`, `user` or `deployment` |
+| `usage.budget_stop` | the agent stopped at its budget | `gaik.usage.limit`: `agent` or `usage_cap`; no session |
+| `operator.session_admin` | each `session_admin` command | `gaik.operator.command`, `gaik.operator.apply`, `gaik.audit.reason` (delete reason, protect on/off); no session |
+
+The pod's log gets one `INFO` line per record (`audit.<event>`) where its log level lets
+INFO through. `session_admin` prints and sends its own records from the pod with the
+container's OTLP settings; who ran the command is not known to the pod.
 
 No metric or log label carries an e-mail address or what anyone wrote. Checks that read
 the database or walk the sessions volume run at most every `WIZARD_OPS_CHECK_SECONDS`
