@@ -121,3 +121,13 @@ package = "toml"
 target = "Node.js"
 reason = """As CVE-2026-114141: through effect in the OpenCode plugin, no TOML from users."""
 expires = 2027-03-31
+
+[[finding]]
+id = "CVE-2025-47273"
+source = "trivy"
+package = "setuptools"
+reason = """setuptools 70.3.0 is the copy of pkg_resources that pip vendors (pip/_vendor), \
+also in the newest pip; the advisory concerns setuptools' PackageIndex, which \
+that copy does not include. The installed setuptools itself is patched. Ends \
+when pip vendors a newer copy."""
+expires = 2027-03-31
