@@ -35,7 +35,7 @@
     "channel": ""
   },
   "reviews": {
-    "reviewModel": "tickets",
+    "reviewModel": "claude-opus-5-5",
     "reviewEffort": "tickets",
     "reviewAgents": "2",
     "reviewCode": true,
