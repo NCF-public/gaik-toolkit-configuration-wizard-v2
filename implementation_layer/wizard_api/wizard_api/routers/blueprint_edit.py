@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from wizard_api.db import get_db
 from wizard_api.errors import api_error
-from wizard_api.ownership import session_belongs_to_requester
+from wizard_api.ownership import requesting_user, session_belongs_to_requester
 from wizard_api.schemas.blueprint import SessionDetailResponse
 from wizard_api.schemas.blueprint_ops import (
     MAX_BLUEPRINT_CHARS,
@@ -96,6 +96,7 @@ def apply_blueprint_operations(
     session_id: uuid.UUID,
     payload: OperationsRequest = Depends(_operations_body),
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> OperationsResponse:
     """Apply the operations to the agent's draft, write it and keep it as a new version.
 
@@ -114,6 +115,7 @@ def apply_blueprint_operations(
         session,
         base_version=payload.base_version,
         operations_for=lambda draft: payload.operations,
+        writer=writer,
     )
     if result is None:  # not reached: a request has at least one operation
         raise HTTPException(status_code=500, detail="the edit changed nothing")
@@ -141,6 +143,7 @@ def undo_blueprint_edit(
     session_id: uuid.UUID,
     payload: UndoRequest = Depends(_undo_body),
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Go back to the blueprint before the last write, as a new version (note "Undo").
 
@@ -160,7 +163,7 @@ def undo_blueprint_edit(
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    blueprint_edit_service.undo(db, session, base_version=payload.base_version)
+    blueprint_edit_service.undo(db, session, base_version=payload.base_version, writer=writer)
     return session_service.session_detail(db, session)
 
 
@@ -275,6 +278,7 @@ def put_full_blueprint(
     session_id: uuid.UUID,
     payload: FullBlueprintRequest = Depends(_full_body),
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> OperationsResponse:
     """Replace the agent's draft with ``draft``, as one edit of the workspace.
 
@@ -321,7 +325,11 @@ def put_full_blueprint(
         return [blueprint_ops.ReplaceDraft(submitted)]
 
     result = blueprint_edit_service.apply_edit(
-        db, session, base_version=payload.base_version, operations_for=operations_for
+        db,
+        session,
+        base_version=payload.base_version,
+        operations_for=operations_for,
+        writer=writer,
     )
     return OperationsResponse(
         session=session_service.session_detail(db, session),

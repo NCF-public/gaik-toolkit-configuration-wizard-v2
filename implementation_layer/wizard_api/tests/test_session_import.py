@@ -412,6 +412,12 @@ def test_an_unsafe_archive_leaves_nothing_behind(
         {"gate_statuses": {"gate_1": "approved"}},
         {"gate_statuses": {"gate_1": "maybe", "gate_2": "pending"}},
         {"blueprint_versions": []},
+        {"blueprint_versions": [{"version": 1, "note": "", "content": {"_enc": "v1:k1:AAAA"}}]},
+        {
+            "blueprint_versions": [
+                {"version": 1, "note": "", "content": {}, "draft": {"_enc": "v1:k1:AAAA"}}
+            ]
+        },
         {"active_version": 7},
         {"session_id": "not-an-id"},
     ],

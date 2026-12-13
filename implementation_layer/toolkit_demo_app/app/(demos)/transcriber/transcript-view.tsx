@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { modelLabel } from "@/lib/model-labels";
 import { cn } from "@/lib/utils";
 import {
   AlertTriangle,
@@ -285,8 +286,8 @@ export function TranscriptView({
             {result.filename}
           </Badge>
           {result.transcription_model && (
-            <Badge variant="secondary" className="font-mono font-normal">
-              {result.transcription_model}
+            <Badge variant="secondary" className="font-normal">
+              {modelLabel(result.transcription_model)}
             </Badge>
           )}
           <div className="ml-auto flex flex-wrap gap-1.5">
@@ -593,7 +594,7 @@ export function TranscriptView({
                 </span>
               </div>
 
-              <div className="grid gap-3 lg:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                 {(["original", "corrected"] as const).map((side) => (
                   <div key={side} className="min-w-0 space-y-1">
                     <div className="flex items-center gap-2 text-sm font-semibold">

@@ -48,6 +48,9 @@ def session_record(session: WizardSession, now: datetime | None = None) -> dict[
                 # The agent's full draft the version was made from (a restore
                 # to this version goes back to it); null for one made without.
                 "draft": version.draft,
+                # Who made it; null for a version stored before authors were.
+                "author": version.author,
+                "author_id": version.author_id,
                 "created_at": version.created_at.isoformat(),
             }
             for version in session.blueprint_versions

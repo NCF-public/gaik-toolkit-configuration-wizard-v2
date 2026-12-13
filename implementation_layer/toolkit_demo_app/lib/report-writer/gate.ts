@@ -1,16 +1,25 @@
 import { USER_HEADER } from "@/lib/api-access";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
-import { EMAIL_UNCONFIRMED, isEmailConfirmed } from "@/lib/api-access";
+import {
+  EMAIL_UNCONFIRMED,
+  TRIAL_ENDED,
+  isEmailConfirmed,
+} from "@/lib/api-access";
 import { clientIp } from "@/lib/client-ip";
 import { ADMIN_COOKIE_NAME, MODEL_TIER_HEADER, isModelStaff } from "@/lib/model-tier";
-import { checkRateLimit, ratelimit } from "@/lib/rate-limit";
+import { checkRateLimit, rateLimitKey, ratelimit } from "@/lib/rate-limit";
 import {
   pickUsageFromEvents,
   type ReportUsageInfo,
 } from "@/lib/report-writer/usage";
 import { parseSSEEvents } from "@/lib/sse";
-import { getTrialLimits, takeTrialRun, trialEnabled } from "@/lib/trial";
+import {
+  getTrialLimits,
+  takeTrialRun,
+  trialEnabled,
+  withinTrialWindow,
+} from "@/lib/trial";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://localhost:8000";
 const BYPASS_AUTH = process.env.BYPASS_AUTH === "true";
@@ -68,7 +77,7 @@ export async function gateReportWriter(
     return {
       userId: null,
       // As in the proxy: without a session only the admin cookie counts.
-      staff: isModelStaff(null, request.cookies.get(ADMIN_COOKIE_NAME)?.value),
+      staff: isModelStaff(null, request.cookies.get(ADMIN_COOKIE_NAME)?.value, false),
     };
 
   const supabase = await createClient();
@@ -90,11 +99,11 @@ export async function gateReportWriter(
   const trialReports = trialEnabled() ? getTrialLimits().reports : 0;
   const denial = accessDenial(row as AccessRow | null, maxReports, trialReports);
   if (denial) return NextResponse.json(denial, { status: 403 });
-  // The per-IP limit comes before the trial run, so a refused request spends
+  // The rate limit comes before the trial run, so a refused request spends
   // none. While the configured Redis does not answer, it refuses (503).
   const limited = await checkRateLimit(
     ratelimit,
-    clientIp(request.headers),
+    rateLimitKey(user.id, clientIp(request.headers)),
     "Liian monta pyyntöä. Yritä hetken päästä uudelleen.",
     "[report-writer]",
   );
@@ -112,6 +121,11 @@ export async function gateReportWriter(
         { error: EMAIL_UNCONFIRMED.error },
         { status: EMAIL_UNCONFIRMED.status },
       );
+    if (!withinTrialWindow(user.created_at))
+      return NextResponse.json(
+        { error: TRIAL_ENDED.error },
+        { status: TRIAL_ENDED.status },
+      );
     const trial = await takeTrialRun(user.id);
     if (!trial.ok)
       return NextResponse.json({ error: trial.error }, { status: trial.status });
@@ -120,6 +134,7 @@ export async function gateReportWriter(
   const staff = isModelStaff(
     user.email?.toLowerCase() ?? null,
     request.cookies.get(ADMIN_COOKIE_NAME)?.value,
+    row?.status === "approved",
   );
   return { userId: user.id, staff };
 }

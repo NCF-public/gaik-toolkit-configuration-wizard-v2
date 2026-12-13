@@ -1,11 +1,19 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from wizard_api.session_state import NOTICE_WITH_AUDIT_WITHOUT_TEXT
 
 
 class BlueprintVersionSummary(BaseModel):
     version: int
     note: str
+    #: Who made the version: ``user``, ``agent``, ``system`` (a new session's
+    #: seed) or ``unknown`` (stored before authors were).
+    author: Literal["user", "agent", "system", "unknown"] = "unknown"
+    #: The owner id of the user who made a ``user`` version, else None.
+    author_id: str | None = None
     created_at: datetime
 
 
@@ -81,6 +89,8 @@ class PendingTurn(BaseModel):
 
     user_message: str
     started_at: datetime
+    #: The files attached to the message (``chat_attachments``), by stored name.
+    attachments: list[str] = Field(default_factory=list)
 
 
 class SessionDetailResponse(BaseModel):
@@ -101,8 +111,12 @@ class SessionDetailResponse(BaseModel):
     #: leave the API for the AIOps stack. Only ``stored`` does.
     aiops_recording: str = "not_asked"
     #: The version of the recording notice the answer was given to: 1 said message
-    #: text is not stored, 2 says it is. Text is stored only for a version that says so.
+    #: text is not stored, 2 says it is (``session_state`` lists what each says).
+    #: Text is stored only for a version that says so.
     aiops_notice_version: int = 1
+    #: The recording notice to ask with in this deployment
+    #: (``session_state.notice_offered``): 3 where message text is stored, 4 elsewhere.
+    aiops_notice_offered: int = NOTICE_WITH_AUDIT_WITHOUT_TEXT
     versions: list[BlueprintVersionSummary]
     blueprint: BlueprintContent
     business_context: BusinessContext | None = None
@@ -118,5 +132,10 @@ class SessionDetailResponse(BaseModel):
     #: released when idle for long, when its place is needed, or when the user
     #: ends it (POST /agent/end); the next message starts it again.
     agent_live: bool = False
+    #: What the next message runs on: ``model`` and ``effort`` (null: the model's own).
+    agent: dict = Field(default_factory=dict)
+    #: Who approves the session's gates and what has been decided
+    #: (services/gate_approval.view).
+    approval: dict = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime

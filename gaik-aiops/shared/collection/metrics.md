@@ -26,7 +26,10 @@ names no session; span metrics are the fallback for a service without it
 (`prometheus/rules/collection-recording.yml`).
 
 Usage and errors therefore need no new code in producers that already emit traces or logs. Every series
-carries `service_name` (and `deployment_environment_name` when set).
+carries `service_name` (and `deployment_environment_name` when set). A span series of a run of the GAIK
+toolkit also carries `gaik_module_name`, the software module the span was made for; the toolkit's runs
+are under `service_name="gaik-toolkit"`, whatever name their sender gave, and count gaik's own spans
+only (`wp5-a1/quickstart-producers.md`).
 
 ## Recording rules
 

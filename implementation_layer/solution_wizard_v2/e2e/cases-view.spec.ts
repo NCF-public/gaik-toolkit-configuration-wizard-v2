@@ -625,6 +625,39 @@ test.describe("cases view: direct input on first arrival (#253)", () => {
     await resetMockSessions(request);
   });
 
+  test("before the package is ready the page says so in one sentence with a way back, and no empty-state line", async ({ page }) => {
+    await fakeCases(page, [], {
+      ...MODEL,
+      package_ready: false,
+      package_problems: ["run_poc.py is missing", "requirements.txt is missing"],
+    });
+    await openCases(page);
+
+    const notice = page.getByTestId("case-not-ready");
+    await expect(notice).toContainText("Testipaketti tehdään ensin");
+    await expect(notice).not.toContainText("run_poc.py");
+    await expect(notice.getByRole("link")).toHaveAttribute("href", `/sessions/${SESSION}`);
+    await expect(page.getByTestId("case-new")).toBeDisabled();
+    await expect(page.getByText("Ei tapauksia vielä")).toHaveCount(0);
+  });
+
+  test("a package that was made but fails its check says there is something to fix, not that it is made later", async ({
+    page,
+  }) => {
+    await fakeCases(page, [], {
+      ...MODEL,
+      package_ready: false,
+      package_problems: ["schema.json cannot be loaded by gaik"],
+    });
+    await openCases(page);
+
+    const notice = page.getByTestId("case-not-ready");
+    await expect(notice).toContainText("Testipaketissa on vielä korjattavaa sessiossa.");
+    await expect(notice).not.toContainText("tehdään ensin");
+    await expect(notice).not.toContainText("schema.json");
+    await expect(notice.getByRole("link")).toHaveAttribute("href", `/sessions/${SESSION}`);
+  });
+
   test("a failed case list shows a loading error instead of the first-case form", async ({ page }) => {
     await fakeCases(page, [fakeCase(1, "draft")]);
     await page.route(`**${CASES}`, (route) => route.fulfill({ status: 503 }));

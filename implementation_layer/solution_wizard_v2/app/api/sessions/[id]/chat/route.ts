@@ -5,14 +5,18 @@
 import { NextRequest } from "next/server";
 import { getI18n } from "@/lib/i18n";
 import { requireOwnedSession } from "@/lib/session-access";
+import { readOwnKey } from "@/lib/own-key";
+import { getProfile } from "@/lib/profile";
 import { postMessage } from "@/lib/sessions";
 import { resolveChatReply, toStreamTokens } from "@/lib/chat-driver";
 import {
+  getAgentHarnesses,
   openAgentChatStream,
   wizardAgentChatEnabled,
 } from "@/lib/wizard-api-client";
 import { withLogging } from "@/lib/with-logging";
 import { chatMessageTooLong } from "@/lib/chat-limits";
+import { MAX_ATTACHMENTS_PER_MESSAGE } from "@/lib/chat-attachments";
 import { STOPPED_NOTE, withStoppedNote } from "@/lib/chat-stopped";
 import { beginMockReply, endMockReply, mockReplyPace } from "@/lib/mock-sessions";
 import { setContextUserId, getTraceId } from "@/lib/request-context";
@@ -40,11 +44,23 @@ export const POST = withLogging("chat.post", async (
   const body = await req.json().catch(() => ({}));
   const userMessage = ((body?.message as string) ?? "").trim();
 
+  const wake = [1, 2, 3, 4].includes(body?.wake) ? (body.wake as number) : undefined;
+
   if (!userMessage) {
     return new Response("Empty message", { status: 400 });
   }
   if (chatMessageTooLong(userMessage)) {
     return new Response("Message too long", { status: 413 });
+  }
+  // Files attached to the message, by the names their upload gave them;
+  // wizard_api checks that the session holds each one.
+  const attachments: unknown = body?.attachments ?? [];
+  if (
+    !Array.isArray(attachments) ||
+    attachments.length > MAX_ATTACHMENTS_PER_MESSAGE ||
+    !attachments.every((name) => typeof name === "string" && name.length > 0 && name.length <= 255)
+  ) {
+    return new Response("Invalid attachments", { status: 400 });
   }
 
   const owned = await requireOwnedSession(id);
@@ -76,7 +92,26 @@ export const POST = withLogging("chat.post", async (
   if (wizardAgentChatEnabled()) {
     const json = { "Content-Type": "application/json" };
     try {
-      const upstream = await openAgentChatStream(id, userMessage, locale);
+      const ownKey = await readOwnKey(owned.user.email);
+      if (ownKey && (await getProfile())?.own_key.allowed === false) {
+        // Kept from before the user's usage tier lost its own key: wizard_api
+        // would refuse the message (own_key_not_allowed). The user removes the key.
+        return Response.json({ error: "own_key_unavailable" }, { status: 422 });
+      }
+      if (ownKey && !(await getAgentHarnesses({ fresh: true })).includes(ownKey.harness)) {
+        // An api that does not name the account's harness, such as an older one
+        // or one without OpenCode, would ignore the account and answer on the
+        // deployment's own: the turn is not sent.
+        return Response.json({ error: "own_key_unavailable" }, { status: 422 });
+      }
+      const upstream = await openAgentChatStream(
+        id,
+        userMessage,
+        locale,
+        attachments as string[],
+        ownKey,
+        wake,
+      );
       if (upstream.ok && upstream.body) {
         return new Response(upstream.body, { headers: SSE_HEADERS });
       }
@@ -108,6 +143,32 @@ export const POST = withLogging("chat.post", async (
           }),
           { status: 402, headers: json },
         );
+      }
+      if (upstream.status === 403) {
+        // The user's usage tier has no own key (own_key_not_allowed): to be removed.
+        const upstreamBody = await upstream.clone().json().catch(() => ({}));
+        if (upstreamBody?.detail?.error === "own_key_not_allowed") {
+          return new Response(JSON.stringify({ error: "own_key_unavailable" }), { status: 422, headers: json });
+        }
+      }
+      if (upstream.status === 410) {
+        // Another page has told the wizard of the gate already.
+        return new Response(JSON.stringify({ error: "wake_done" }), { status: 410, headers: json });
+      }
+      if (upstream.status === 422) {
+        // A file the message names is no longer in the session.
+        const upstreamBody = await upstream.json().catch(() => ({}));
+        if (upstreamBody?.detail?.error === "attachment_not_found") {
+          return new Response(JSON.stringify({ error: "attachment_missing" }), { status: 422, headers: json });
+        }
+      }
+      if (upstream.status === 503) {
+        // The user's own key needs OpenCode, which this wizard_api does not run:
+        // to be changed, not waited for as a full house is.
+        const upstreamBody = await upstream.clone().json().catch(() => ({}));
+        if (upstreamBody?.detail?.error === "own_key_unavailable") {
+          return new Response(JSON.stringify({ error: "own_key_unavailable" }), { status: 422, headers: json });
+        }
       }
       if (upstream.status === 413 || upstream.status === 503) {
         // Too long, or no free agent slot: the chat says which, and the gate

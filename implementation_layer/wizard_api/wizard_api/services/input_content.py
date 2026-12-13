@@ -21,13 +21,17 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
 from wizard_api.services import image_metadata, pdf_content, poc_service
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # The supported types
@@ -317,7 +321,15 @@ def _zip_kind(data: bytes) -> str:
                             )
         except InvalidInputError:
             raise
-        except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, EOFError) as exc:
+        except (
+            zipfile.BadZipFile,
+            zlib.error,
+            OSError,
+            ValueError,
+            NotImplementedError,
+            EOFError,
+        ) as exc:
+            # zlib.error: an entry whose compressed data is damaged.
             raise InvalidInputError("the file is not a readable archive") from exc
         archive_types = b""
         if "[Content_Types].xml" in names:
@@ -378,6 +390,13 @@ async def check_in_pool(filename: str, data: bytes, allowed: frozenset[str] = AL
     return await loop.run_in_executor(_checks, check, filename, data, allowed)
 
 
+async def without_image_metadata_in_pool(kind: str, data: bytes) -> tuple[bytes, tuple[str, ...]]:
+    """``without_image_metadata`` in the same threads: cleaning an image decodes
+    it, so no more of them run at a time than checks."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_checks, without_image_metadata, kind, data)
+
+
 def without_image_metadata(kind: str, data: bytes) -> tuple[bytes, tuple[str, ...]]:
     """An image of ``kind`` without the text its file carries besides the pixels
     (EXIF with the GPS position, XMP, IPTC, PNG text, comments), and what was
@@ -387,8 +406,15 @@ def without_image_metadata(kind: str, data: bytes) -> tuple[bytes, tuple[str, ..
         return data, ()
     try:
         return image_metadata.strip_image_metadata(data, strict=True)
-    except image_metadata.UnreadableImageError as exc:
+    except Exception as exc:  # noqa: BLE001 - fail closed, see below
         # Not stored with text no one can see: the user gets the file back.
+        # Broad on purpose: the walk parses untrusted bytes, and an error it
+        # raises on a file it was not written for (an IndexError, a struct.error)
+        # must refuse the file as a 422, never answer 500 or store it uncleaned.
+        # Such an error is a bug in the walk, so it is logged with its traceback,
+        # which holds no file content or name: the bytes are only in memory.
+        if not isinstance(exc, image_metadata.UnreadableImageError):
+            logger.error("The image cleaner failed on a %s image", kind, exc_info=True)
         raise UnsafeContentError(
             f"the {kind.upper()} image could not be read to remove the text its file "
             "carries besides the picture. Save it again as PNG or JPEG and upload it."

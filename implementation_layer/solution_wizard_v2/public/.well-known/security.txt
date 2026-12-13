@@ -1,0 +1,7 @@
+# Security contact for the GAIK Solution Wizard (RFC 9116).
+# Report a weakness privately through the repository's security advisories; the policy
+# says what is in scope and how reports are handled.
+Contact: https://github.com/NCF-public/gaik-toolkit-configuration-wizard-v2/security/advisories/new
+Policy: https://github.com/NCF-public/gaik-toolkit-configuration-wizard-v2/blob/develop/SECURITY.md
+Preferred-Languages: en, fi
+Expires: 2027-06-30T00:00:00.000Z

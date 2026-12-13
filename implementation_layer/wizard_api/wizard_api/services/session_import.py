@@ -35,14 +35,17 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from wizard_api import audit
 from wizard_api.config import build_session_output_dir, get_session_output_root
 from wizard_api.models import BlueprintVersion, WizardSession
-from wizard_api.services import ai_marking, session_service, usage_caps
+from wizard_api.owner_id import is_owner_id
+from wizard_api.services import ai_marking, blueprint_service, session_service, usage_caps
 from wizard_api.services.session_export import _INTERNAL_METADATA, _LEFT_OUT
 from wizard_api.services.session_removal import PROTECTED_KEY
 from wizard_api.session_state import (
     GATE_KEYS,
     RECORDING_NOT_ASKED,
+    default_gate_statuses,
     validate_gate_statuses,
     validate_step,
 )
@@ -56,7 +59,9 @@ MAX_REWRITE_BYTES = 5 * 1024**2
 _FILES = "files/"
 #: Not copied: the service's bookkeeping, and an operator's mark to keep the
 #: session, which would make the copy impossible to remove.
-_NOT_COPIED = _INTERNAL_METADATA | {PROTECTED_KEY}
+#: ``_enc`` is the form an encrypted value is stored in (data_crypto); a
+#: session's own state never has it.
+_NOT_COPIED = _INTERNAL_METADATA | {PROTECTED_KEY, "_enc"}
 
 #: A text or a pattern, and what it becomes.
 Replacement = tuple[str | re.Pattern[str], str]
@@ -145,6 +150,11 @@ def _record(archive: zipfile.ZipFile) -> dict[str, Any]:
                 raise ValueError(f"blueprint version {number} has a note that is not text")
             if version.get("draft") is not None and not isinstance(version["draft"], dict):
                 raise ValueError(f"blueprint version {number} has a draft that is not an object")
+            if "_enc" in version["content"] or "_enc" in (version.get("draft") or {}):
+                raise ValueError(f"blueprint version {number} uses the reserved key _enc")
+            for field in ("author", "author_id"):
+                if version.get(field) is not None and not isinstance(version[field], str):
+                    raise ValueError(f"blueprint version {number} has an {field} that is not text")
             numbers.append(number)
         if len(numbers) != len(set(numbers)):
             raise ValueError("two blueprint versions have the same number")
@@ -314,6 +324,7 @@ def import_archive(
                         note=version.get("note", "")[:512],
                         content=_rewritten_json(version["content"], replacements),
                         draft=_rewritten_json(draft, replacements) if draft else None,
+                        **_imported_author(version, user_id),
                     )
                 )
             db.commit()
@@ -322,4 +333,35 @@ def import_archive(
             shutil.rmtree(folder, ignore_errors=True)
             raise
     db.refresh(session)
+    # Gates arrive approved without an approval in this session: the record
+    # says which, and that an operator made the copy.
+    statuses = {**default_gate_statuses(), **session.gate_statuses}
+    audit.write(
+        audit.SESSION_IMPORT,
+        session,
+        audit.Caller("operator"),
+        whatever_was_answered=True,
+        **{
+            "gaik.step": session.step,
+            "gaik.gate.statuses": [f"{key}={statuses[key]}" for key in GATE_KEYS],
+        },
+    )
     return session
+
+
+def _imported_author(version: dict, user_id: str) -> dict[str, str | None]:
+    """The author a copied version keeps: its own, when it is one the API
+    stores, else none (it reads as ``unknown``, as in an export made before
+    authors were stored). A user's id is kept only when it is the importing
+    user's own, so a copy never names someone else as its author."""
+    author = version.get("author")
+    if author not in blueprint_service.AUTHORS:
+        return {"author": None, "author_id": None}
+    author_id = version.get("author_id")
+    keep_id = (
+        author == blueprint_service.AUTHOR_USER
+        and isinstance(author_id, str)
+        and author_id == user_id
+        and is_owner_id(author_id)
+    )
+    return {"author": author, "author_id": author_id if keep_id else None}
