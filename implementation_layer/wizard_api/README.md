@@ -598,9 +598,7 @@ port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in
 the order of the switch-over). Sent to the way in every producer shares, the API's numbers
 and traces arrive as before and the text is dropped. Only the api container gets that
 token, and the API takes the OTLP header variables out of its environment once its
-exporters have read them, so the agent's processes do not get them as variables. Whether
-that keeps the token from everything the agent can run in the same container is not
-settled; the agent's own pod, planned after the hackathon, does.
+exporters have read them, so the agent's processes do not get them as variables.
 The collector also knows those spans by two names the API must keep sending:
 the service name `wizard-v2-api` and the request span's name
 `POST /sessions/{session_id}/chat`. An `OTEL_SERVICE_NAME` set to something else drops
@@ -733,7 +731,7 @@ the address, which needs the web app's key in the command's environment
 
 Deleting a session does not remove what was stored of it for monitoring (its traces in MLflow, where the user
 allowed storing). When a user asks for that too, note the session's id before deleting: the removal goes by it
-(the maintainers' Rahti deployment guide for the AIOps stack, "Removing one session's traces"), and once the
+(`gaik-aiops/deploy/k8s/stack/README.md`, "Removing one session's traces"), and once the
 session is gone the account no longer leads to the id.
 
 `--reason` is one of `data-subject-request`, `owner-left` or `other`, and it goes to the log with the session id. Deleting removes the database row and blueprint versions, the session folder, the session's sandbox Jobs and the agent's conversation files. It does not reach backups or logs already written. A session in mid-turn or a protected session is refused.
