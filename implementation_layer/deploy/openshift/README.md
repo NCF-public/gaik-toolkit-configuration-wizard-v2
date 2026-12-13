@@ -415,6 +415,33 @@ them nothing stored can be read. After every `new` and `rotate`, store a copy of
 `WIZARD_DATA_KEYS` outside the cluster, in the password store the team keeps its
 other deployment secrets in, and check that copy before `retire`.
 
+### When the Secret is gone
+
+Without the Secret the api refuses to start once encrypted rows are stored: it
+never reads them as empty. Put the keys back from the copy, without printing
+them or putting them on a command line, then point the api and the retention job
+at the Secret again and check:
+
+```bash
+d="$(mktemp -d)"; chmod 700 "$d"
+( umask 077; IFS= read -rs v; printf '%s' "$v" > "$d/WIZARD_DATA_KEYS" )   # paste the copy, then Enter
+oc create secret generic <name>-data-key -n <project> --from-file="$d/WIZARD_DATA_KEYS" \
+    --dry-run=client -o yaml | oc apply -n <project> -f -
+rm -rf "$d"
+oc set env deployment/<name>-api -n <project> --containers=<name>-api --from=secret/<name>-data-key
+oc set env cronjob/<name>-session-retention -n <project> --from=secret/<name>-data-key
+PROJECT=<project> INSTANCE=<instance> ./deploy.sh data-key status   # "0 values not on it"
+```
+
+The value is the whole `WIZARD_DATA_KEYS` as stored, every `<id>:<key>` entry
+in order. If `oc set env` changed nothing (the reference was still there),
+`oc rollout restart deployment/<name>-api` starts the api on the restored Secret.
+
+A database restored into another project or cluster (see "Database backups")
+needs the same keys there, set the same way before its api starts. Never run
+`data-key new` against a database that already holds encrypted rows: a new key
+reads none of them, and the api refuses to start.
+
 The keys belong to the GAIK team; how to change them, and how to go back to an
 api from before this, is in the operations guide the team was given.
 
