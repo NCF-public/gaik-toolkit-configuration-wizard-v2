@@ -20,7 +20,10 @@ FROM python:3.11-slim
 # user as "the PoC is broken". No build toolchain: every extra below must resolve
 # to a wheel, and a missing wheel should fail this build loudly rather than be
 # papered over with gcc.
+# The base image's own packages are brought up to their patched versions, and
+# pip's setuptools and wheel with them (setuptools vendors wheel and jaraco.context).
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends curl ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
@@ -79,6 +82,7 @@ ARG GAIK_EXTRAS="extract,transcriber,enhance-transcript,audio-to-structured-data
 # Each is pinned to one exact version, the same as in the api image, so the api's
 # package check looks a PoC's imports up against what the run uses. A test
 # (test_deploy_instances) keeps the two lists and their versions equal.
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=84.2.1" "wheel>=0.46.3"
 RUN pip install --no-cache-dir "gaik[${GAIK_EXTRAS}]==${GAIK_VERSION}" "pyyaml==6.0.3" "reportlab==5.1.0" "pandas==3.1.1"
 
 # Fail the build, not the run, if the image cannot import what the five use
