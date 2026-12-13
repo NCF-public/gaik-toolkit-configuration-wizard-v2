@@ -29,7 +29,9 @@ WORKDIR /app
 # renders with pdftoppm; without it a longer PDF attached to the chat goes unread.
 # OpenCode's grep and glob run ripgrep, which it would otherwise download at its
 # first search. The agent container runs this image too.
+# The base image's own packages are brought up to their patched versions.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends poppler-utils ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
@@ -50,7 +52,8 @@ RUN if [ -x /usr/local/bin/opencode ]; then \
         && chmod -R a+rX,a-w /opt/opencode; \
     else rm -rf /opt/opencode; fi
 
-RUN pip install --no-cache-dir --upgrade pip
+# setuptools vendors wheel and jaraco.context: all three at their patched versions.
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=84.2.1" "wheel>=0.46.3"
 
 COPY wizard_api/pyproject.toml ./
 COPY wizard_api/wizard_api ./wizard_api

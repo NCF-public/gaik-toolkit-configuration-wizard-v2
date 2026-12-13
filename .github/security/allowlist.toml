@@ -60,3 +60,64 @@ reason = """The platform runs every container as a random non-root uid whatever 
 says, so the missing USER line changes nothing there. A USER line is added \
 with the image rebuild that also moves the images to patched bases."""
 expires = 2027-01-31
+
+[[finding]]
+id = "CVE-2026-137199"
+source = "trivy"
+package = "cross-spawn"
+target = "Node.js"
+reason = """cross-spawn 7.0.6 is pinned exactly by @opencode-ai/sdk, a dependency of the \
+OpenCode agent plugin in the wizard-api image. The advisories concern spawning \
+on Windows; the image runs on Linux. Ends when OpenCode is upgraded to a \
+release that takes a fixed cross-spawn."""
+expires = 2027-03-31
+
+[[finding]]
+id = "CVE-2026-137197"
+source = "trivy"
+package = "cross-spawn"
+target = "Node.js"
+reason = """As CVE-2026-137199: pinned by @opencode-ai/sdk, Windows only."""
+expires = 2027-03-31
+
+[[finding]]
+id = "CVE-2026-137198"
+source = "trivy"
+package = "cross-spawn"
+target = "Node.js"
+reason = """As CVE-2026-137199: pinned by @opencode-ai/sdk, Windows only."""
+expires = 2027-03-31
+
+[[finding]]
+id = "CVE-2026-114141"
+source = "trivy"
+package = "toml"
+target = "Node.js"
+reason = """toml 4.x comes in through effect, a dependency of the OpenCode agent plugin, \
+whose range does not allow the fixed 5.x. The plugin parses no TOML from users \
+or uploads. Ends with an OpenCode release on a fixed toml."""
+expires = 2027-03-31
+
+[[finding]]
+id = "CVE-2026-114142"
+source = "trivy"
+package = "toml"
+target = "Node.js"
+reason = """As CVE-2026-114141: through effect in the OpenCode plugin, no TOML from users."""
+expires = 2027-03-31
+
+[[finding]]
+id = "CVE-2026-114143"
+source = "trivy"
+package = "toml"
+target = "Node.js"
+reason = """As CVE-2026-114141: through effect in the OpenCode plugin, no TOML from users."""
+expires = 2027-03-31
+
+[[finding]]
+id = "CVE-2026-114144"
+source = "trivy"
+package = "toml"
+target = "Node.js"
+reason = """As CVE-2026-114141: through effect in the OpenCode plugin, no TOML from users."""
+expires = 2027-03-31
