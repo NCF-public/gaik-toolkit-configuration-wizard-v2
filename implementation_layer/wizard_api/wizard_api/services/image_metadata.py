@@ -14,7 +14,12 @@ the same picture without it.
 
 PNG, JPEG and WebP are cleaned without decoding the pixels: the file is walked
 part by part, a part is kept only when the picture needs it, and kept parts are
-copied byte for byte. What stays: a JPEG's JFIF and Adobe segments, tables,
+copied byte for byte. A kept part must also be shown: a second copy of a part a
+picture has once, a part its header does not call for, a table longer than its
+kind holds, and a colour profile whose header does not match it go too. A PNG's
+compressed pixels are written again with only the bytes a decoder reads, and the
+palette entries no pixel uses are written as zero (with Pillow; a palette PNG is
+not walked without it). What stays: a JPEG's JFIF and Adobe segments, tables,
 frames and scans (also the later scans of a progressive JPEG), its ICC colour
 profile; a PNG's critical chunks and its transparency, colour and animation
 chunks (the ICC profile's name is replaced); a WebP's image, alpha, animation
@@ -39,7 +44,8 @@ with ``strict=True``, refused with ``UnreadableImageError``.
 Text drawn in the pixels is not touched: it is the picture. Prompts frame it as
 material, never instructions (``source_material.SOURCE_MATERIAL_INSTRUCTION``).
 An ICC profile keeps its own description tags, which no model or parser here
-reads as text.
+reads as text. A WebP image chunk is copied as it is, also any bytes after its
+frame data, which only decoding the picture could find.
 """
 
 from __future__ import annotations
@@ -47,6 +53,7 @@ from __future__ import annotations
 import io
 import logging
 import struct
+import zlib
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +98,19 @@ class _Parts:
             raise _TooManyPartsError
 
 
+#: The largest colour profile kept; a profile is tens of kilobytes at most.
+_MAX_ICC = 4 * 1024 * 1024
+
+
+def _icc_ok(profile: bytes) -> bool:
+    """Whether ``profile`` is a colour profile: its header's size and signature match."""
+    return (
+        128 <= len(profile) <= _MAX_ICC
+        and struct.unpack_from(">I", profile)[0] == len(profile)
+        and profile[36:40] == b"acsp"
+    )
+
+
 # --- JPEG -----------------------------------------------------------------
 
 _SOI = b"\xff\xd8"
@@ -101,6 +121,9 @@ _RST = frozenset(range(0xD0, 0xD8))
 #: DQT, DNL, DRI, DHP, EXP.
 _JPEG_KEEP = frozenset({*range(0xC0, 0xD0), 0xDB, 0xDC, 0xDD, 0xDE, 0xDF}) - {0xC8}
 _ICC = b"ICC_PROFILE\x00"
+_DQT, _DHT, _DAC, _DNL, _DRI, _EXP = 0xDB, 0xC4, 0xCC, 0xDC, 0xDD, 0xDF
+#: Frame headers: SOF0-15 without DHT, JPG and DAC, and DHP.
+_SOF = frozenset(range(0xC0, 0xD0)) - {_DHT, 0xC8, _DAC} | {0xDE}
 _EXIF_HEADER = b"Exif\x00\x00"
 _ORIENTATION_TAG = 0x0112
 
@@ -136,6 +159,52 @@ def _segment(marker: int, payload: bytes) -> bytes:
     return b"\xff" + bytes([marker]) + struct.pack(">H", len(payload) + 2) + payload
 
 
+def _jpeg_part_fits(marker: int, payload: bytes) -> bool:
+    """Whether a kept table or frame segment is as long as its contents say."""
+    n = len(payload)
+    if marker == _DQT:  # tables of 64 bytes or 64 words, each after its id byte
+        i = 0
+        while i < n:
+            precision = payload[i] >> 4
+            if precision > 1:
+                return False
+            i += 65 + 64 * precision
+        return n > 0 and i == n
+    if marker == _DHT:  # id, 16 counts, then that many values
+        i = 0
+        while i < n:
+            if i + 17 > n:
+                return False
+            count = sum(payload[i + 1 : i + 17])
+            if count > 256:
+                return False
+            i += 17 + count
+        return n > 0 and i == n
+    if marker in _SOF:
+        return n >= 6 and n == 6 + 3 * payload[5]
+    if marker == _DAC:
+        return n > 0 and n % 2 == 0
+    if marker in (_DNL, _DRI):
+        return n == 2
+    if marker == _EXP:
+        return n == 1
+    return False
+
+
+def _jpeg_icc(parts: list[bytes]) -> list[bytes] | None:
+    """The APP2 profile segments in order, if together they hold one profile."""
+    if not parts or any(len(p) < len(_ICC) + 2 for p in parts):
+        return None
+    count = parts[0][len(_ICC) + 1]
+    ordered = sorted(parts, key=lambda p: p[len(_ICC)])
+    if len(parts) != count or [p[len(_ICC)] for p in ordered] != list(range(1, count + 1)):
+        return None
+    if any(p[len(_ICC) + 1] != count for p in parts):
+        return None
+    profile = b"".join(p[len(_ICC) + 2 :] for p in ordered)
+    return ordered if _icc_ok(profile) else None
+
+
 def _scan_end(data: bytes, i: int) -> int | None:
     """Where the entropy-coded data starting at ``i`` ends: at the first marker
     that is not a restart marker, a stuffed 0xFF00 or a fill byte."""
@@ -161,6 +230,8 @@ def _jpeg(data: bytes) -> tuple[bytes, list[str]] | None:
     orientation: int | None = None
     # Where the orientation goes: after SOI, or after a JFIF APP0 right behind it.
     exif_at = len(out)
+    icc: list[bytes] = []  # APP2 profile payloads, put back where the first was
+    icc_at = 0
     parts = _Parts()
     n, i = len(data), 2
     while True:
@@ -188,6 +259,8 @@ def _jpeg(data: bytes) -> tuple[bytes, list[str]] | None:
             return None
         segment, payload, i = memoryview(data)[i - 2 : end], data[i + 2 : end], end
         if marker == _SOS:
+            if not payload or len(payload) != 4 + 2 * payload[0]:
+                return None  # a scan header longer or shorter than it says
             scan_end = _scan_end(data, i)
             if scan_end is None:
                 return None
@@ -207,7 +280,13 @@ def _jpeg(data: bytes) -> tuple[bytes, list[str]] | None:
             out += _segment(_APP14, payload[:12])
             if len(payload) > 12:
                 removed.setdefault(OTHER)
-        elif marker in _JPEG_KEEP or (marker == _APP2 and payload.startswith(_ICC)):
+        elif marker == _APP2 and payload.startswith(_ICC):
+            if not icc:
+                icc_at = len(out)
+            icc.append(bytes(payload))
+        elif marker in _JPEG_KEEP:
+            if not _jpeg_part_fits(marker, payload):
+                return None  # saved again instead: the walk keeps exact parts only
             out += segment
         elif marker == _APP1 and payload.startswith(_EXIF_HEADER):
             orientation = orientation or _tiff_orientation(payload)
@@ -220,6 +299,12 @@ def _jpeg(data: bytes) -> tuple[bytes, list[str]] | None:
             removed.setdefault(COMMENT)
         else:
             removed.setdefault(OTHER)
+    if icc:
+        profile = _jpeg_icc(icc)
+        if profile is None:
+            removed.setdefault(OTHER)
+        else:
+            out[icc_at:icc_at] = b"".join(_segment(_APP2, p) for p in profile)
     if orientation and orientation != 1:
         # After SOI and a JFIF APP0, where readers look for it.
         exif = _segment(_APP1, _EXIF_HEADER + _orientation_exif(orientation))
@@ -244,10 +329,116 @@ _PNG_NAMES = {b"tEXt": PNG_TEXT, b"zTXt": PNG_TEXT, b"iTXt": PNG_TEXT, b"eXIf": 
 
 
 def _png_chunk(kind: bytes, payload: bytes) -> bytes:
-    import zlib
-
     crc = zlib.crc32(kind + payload)
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+
+#: Chunks a picture may have more than once; any other kept chunk counts once.
+_PNG_REPEATS = frozenset({b"IDAT", b"fcTL", b"fdAT"})
+#: Channels per colour type, and the bit depths each allows.
+_PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+_PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+#: Adam7: the first column and row, and the steps, of each pass.
+_ADAM7 = (
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+)
+
+
+class _PngHeader:
+    def __init__(self, payload: bytes) -> None:
+        if len(payload) != 13:
+            raise ValueError
+        self.width, self.height, self.depth, self.colour, _, _, self.interlace = struct.unpack(
+            ">IIBBBBB", payload
+        )
+        if self.depth not in _PNG_DEPTHS.get(self.colour, ()) or self.interlace > 1:
+            raise ValueError
+        if not self.width or not self.height or self.width * self.height > _MAX_IMAGE_PIXELS:
+            raise ValueError
+
+    def raw_size(self, width: int, height: int) -> int:
+        """The bytes a ``width`` x ``height`` picture's filtered rows take."""
+        bits = _PNG_CHANNELS[self.colour] * self.depth
+
+        def rows(w: int, h: int) -> int:
+            return h * (1 + (w * bits + 7) // 8) if w and h else 0
+
+        if not self.interlace:
+            return rows(width, height)
+        return sum(
+            rows(
+                (width - x + dx - 1) // dx if width > x else 0,
+                (height - y + dy - 1) // dy if height > y else 0,
+            )
+            for x, y, dx, dy in _ADAM7
+        )
+
+
+def _png_pixels(payloads: list[bytes], size: int) -> tuple[bytes, bool] | None:
+    """The zlib stream in ``payloads`` written again with the ``size`` bytes a decoder
+    reads, and whether anything was left over; None if the stream is short or broken.
+    """
+    decompress, compress = zlib.decompressobj(), zlib.compressobj()
+    out: list[bytes] = []
+    left, extra = size, False
+    for payload in payloads:
+        data = payload
+        while data and left:
+            piece = decompress.decompress(data, min(left, 1 << 20))
+            left -= len(piece)
+            out.append(compress.compress(piece))
+            data = decompress.unconsumed_tail
+            if decompress.eof:
+                break
+        if data and not decompress.eof:
+            # Everything a decoder reads is in: more pixels, or the checksum.
+            extra = extra or bool(decompress.decompress(data, 1))
+            data = decompress.unconsumed_tail
+        if decompress.unused_data or (decompress.eof and data):
+            extra = True
+    if left:
+        return None
+    if not decompress.eof:
+        extra = True
+    out.append(compress.flush())
+    return b"".join(out), extra
+
+
+def _png_icc(payload: bytes) -> bool:
+    """Whether an iCCP chunk's payload (name, method, zlib data) holds a profile."""
+    name_end = payload.find(b"\x00", 0, 80)
+    if name_end < 1 or name_end + 2 > len(payload) or payload[name_end + 1] != 0:
+        return False
+    try:
+        decompress = zlib.decompressobj()
+        profile = decompress.decompress(payload[name_end + 2 :], _MAX_ICC + 1)
+    except zlib.error:
+        return False
+    return decompress.eof and _icc_ok(profile)
+
+
+def _png_palette_used(data: bytes) -> set[int] | None:
+    """The palette entries a palette PNG's pixels use, with Pillow, or None."""
+    try:
+        from PIL import Image, ImageSequence
+    except ImportError:
+        return None
+    used: set[int] = set()
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            for frames, frame in enumerate(ImageSequence.Iterator(image), 1):
+                if frames > _MAX_FRAMES or frame.mode != "P":
+                    return None
+                used.update(i for i, n in enumerate(frame.histogram()) if n)
+    except Exception:  # noqa: BLE001 - not readable here: not walked
+        return None
+    return used
 
 
 def _png(data: bytes) -> tuple[bytes, list[str]] | None:
@@ -255,8 +446,45 @@ def _png(data: bytes) -> tuple[bytes, list[str]] | None:
     removed: dict[str, None] = {}  # in the order found
     orientation: int | None = None
     first_idat: int | None = None
+    header: _PngHeader | None = None
+    seen: set[bytes] = set()
+    animated = False  # an acTL before the first IDAT
+    frames = 0
+    sequence = 0  # fcTL and fdAT are numbered again in the order written
+    frame_size: int | None = None  # of the last fcTL, for its fdAT
+    group: list[bytes] = []  # the IDAT or fdAT payloads being read
+    group_kind: bytes | None = None
+    idat_done = False
+    plte_at: int | None = None
+    trns_at: int | None = None
+    background: int | None = None
     parts = _Parts()
     view = memoryview(data)
+
+    def flush() -> bool:
+        nonlocal group_kind, sequence, idat_done
+        if group_kind is None:
+            return True
+        size = header.raw_size(header.width, header.height) if group_kind == b"IDAT" else frame_size
+        if size is None:
+            return False
+        pixels = _png_pixels(group, size)
+        if pixels is None:
+            return False
+        stream, extra = pixels
+        if extra:
+            removed.setdefault(OTHER)
+        if group_kind == b"IDAT":
+            out.extend(_png_chunk(b"IDAT", stream))
+        else:
+            out.extend(_png_chunk(b"fdAT", struct.pack(">I", sequence) + stream))
+            sequence += 1
+        if group_kind == b"IDAT":
+            idat_done = True
+        group.clear()
+        group_kind = None
+        return True
+
     i = len(_PNG)
     while True:
         parts.take()
@@ -266,29 +494,117 @@ def _png(data: bytes) -> tuple[bytes, list[str]] | None:
         end = i + 12 + length
         if end > len(data):
             return None
-        if kind == b"iCCP":
-            # The profile's name is free text: a neutral one in its place.
-            name_end = data.find(b"\x00", i + 8, i + 8 + min(length, 80))
-            if name_end < 0:
+        payload = data[i + 8 : end - 4]
+        if group_kind is not None and kind != group_kind:
+            if not flush():
                 return None
-            out += _png_chunk(kind, b"ICC profile" + data[name_end : end - 4])
-        elif kind == b"IDAT" and first_idat is None:
-            first_idat = len(out)
+        if header is None and kind != b"IHDR":
+            return None
+        if kind not in _PNG_REPEATS and kind in seen and kind in _PNG_KEEP:
+            if kind[:1].isupper():
+                return None  # a second IHDR, PLTE or IEND: not walked, saved again
+            removed.setdefault(OTHER)  # a decoder reads the first only
+        elif kind == b"IHDR":
+            try:
+                header = _PngHeader(payload)
+            except ValueError:
+                return None
             out += view[i:end]
+        elif kind == b"IDAT":
+            if idat_done:
+                return None  # image data in two runs: not a PNG a decoder reads
+            if first_idat is None:
+                first_idat = len(out)
+            group.append(payload)
+            group_kind = b"IDAT"
+        elif kind == b"PLTE" and header.colour != 3:
+            removed.setdefault(OTHER)  # a suggestion for a screen with few colours
+        elif kind == b"PLTE":
+            if not length or length % 3 or length > 768:
+                return None
+            plte_at = len(out)
+            out += view[i:end]
+        elif kind == b"iCCP":
+            # The profile's name is free text: a neutral one in its place.
+            if not _png_icc(payload):
+                removed.setdefault(OTHER)
+            else:
+                name_end = payload.find(b"\x00")
+                out += _png_chunk(kind, b"ICC profile" + payload[name_end:])
+        elif kind == b"acTL":
+            if first_idat is not None or length != 8:
+                removed.setdefault(OTHER)  # after the image: not an animation
+            else:
+                animated = True
+                frames = struct.unpack(">I", payload[:4])[0]
+                out += view[i:end]
+        elif kind == b"fcTL":
+            if not animated or length != 26:
+                removed.setdefault(OTHER)
+            else:
+                width, height, x, y = struct.unpack_from(">IIII", payload, 4)
+                if (
+                    not width
+                    or not height
+                    or x + width > header.width
+                    or y + height > header.height
+                ):
+                    return None
+                frame_size = header.raw_size(width, height)
+                out += _png_chunk(kind, struct.pack(">I", sequence) + payload[4:])
+                sequence += 1
+                frames -= 1
+        elif kind == b"fdAT":
+            if not animated or frame_size is None or length < 4:
+                removed.setdefault(OTHER)
+            else:
+                group.append(payload[4:])
+                group_kind = b"fdAT"
+        elif kind == b"hIST":
+            removed.setdefault(OTHER)  # how often each colour is used: never shown
         elif kind in _PNG_KEEP and (_PNG_KEEP[kind] is None or length <= _PNG_KEEP[kind]):
+            if kind == b"tRNS" and header.colour == 3:
+                trns_at = len(out)
+            if kind == b"bKGD" and header.colour == 3 and length == 1:
+                background = payload[0]
             out += view[i:end]
         elif kind[:1].isupper():
             return None  # a critical chunk not known here: not walked, saved again
         else:
             if kind == b"eXIf":
-                orientation = orientation or _tiff_orientation(data[i + 8 : end - 4])
+                orientation = orientation or _tiff_orientation(payload)
             removed.setdefault(_PNG_NAMES.get(kind, OTHER))
+        if kind in _PNG_KEEP:
+            seen.add(kind)
         i = end
         if kind == b"IEND":
             if i < len(data):
                 removed.setdefault(TRAILING)
             break
-    if orientation and orientation != 1 and first_idat is not None:
+    if first_idat is None or (header.colour == 3 and plte_at is None):
+        return None
+    if animated and frames:
+        return None  # acTL counts other frames than the file has
+    if plte_at is not None:
+        used = _png_palette_used(bytes(out))
+        if used is None:
+            return None
+        if background is not None:
+            used.add(background)
+        (plte_length,) = struct.unpack_from(">I", out, plte_at)
+        palette = bytearray(out[plte_at + 8 : plte_at + 8 + plte_length])
+        for entry in range(len(palette) // 3):
+            if entry not in used:
+                palette[entry * 3 : entry * 3 + 3] = b"\x00\x00\x00"
+        out[plte_at : plte_at + 12 + plte_length] = _png_chunk(b"PLTE", bytes(palette))
+        if trns_at is not None:
+            (trns_length,) = struct.unpack_from(">I", out, trns_at)
+            alpha = bytearray(out[trns_at + 8 : trns_at + 8 + trns_length])
+            for entry in range(len(alpha)):
+                if entry not in used:
+                    alpha[entry] = 0
+            out[trns_at : trns_at + 12 + trns_length] = _png_chunk(b"tRNS", bytes(alpha))
+    if orientation and orientation != 1:
         # The orientation alone, before the image data, where readers look for it.
         exif = _png_chunk(b"eXIf", _orientation_exif(orientation))
         out[first_idat:first_idat] = exif
@@ -298,7 +614,6 @@ def _png(data: bytes) -> tuple[bytes, list[str]] | None:
 # --- WebP -----------------------------------------------------------------
 
 _WEBP_KEEP = frozenset({b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"})
-_ANMF_KEEP = frozenset({b"VP8 ", b"VP8L", b"ALPH"})
 _ANMF_HEADER = 16
 _VP8X_EXIF, _VP8X_XMP, _VP8X_ALPHA = 0x08, 0x04, 0x10
 _VP8X_SIZE = 10
@@ -349,6 +664,36 @@ def _webp_vp8x(chunks: list[tuple[bytes, bytes]]) -> bytes | None:
     return _riff_chunk(b"VP8X", bytes([flags, 0, 0, 0]) + size)
 
 
+_VP8X_ICC, _VP8X_ANIMATION = 0x20, 0x02
+_WEBP_IMAGES = frozenset({b"VP8 ", b"VP8L"})
+
+
+def _webp_image(chunks: list[tuple[bytes, bytes]], removed: list[str]) -> list[bytes] | None:
+    """A picture's chunks: its first image, with an ALPH before it if it is lossy.
+
+    Decoders show the first image only, and an ALPH only with a lossy one; the
+    rest is reported in ``removed``. None if there is no image.
+    """
+    alpha: bytes | None = None
+    image: tuple[bytes, bytes] | None = None
+    for kind, payload in chunks:
+        if image is None and kind == b"ALPH" and alpha is None:
+            alpha = payload
+        elif image is None and kind in _WEBP_IMAGES:
+            image = (kind, payload)
+        else:
+            removed.append(OTHER)
+    if image is None:
+        return None
+    kept = [_riff_chunk(*image)]
+    if alpha is not None:
+        if image[0] == b"VP8 ":
+            kept.insert(0, _riff_chunk(b"ALPH", alpha))
+        else:
+            removed.append(OTHER)
+    return kept
+
+
 def _webp(data: bytes) -> tuple[bytes, list[str]] | None:
     if len(data) < 12 or data[8:12] != b"WEBP":
         return None
@@ -360,40 +705,73 @@ def _webp(data: bytes) -> tuple[bytes, list[str]] | None:
     if chunks is None:
         return None
     removed = [TRAILING] if len(data) > riff_end else []
-    kept: list[bytes] = []
     orientation: int | None = None
+    vp8x: bytes | None = None
+    if chunks and chunks[0][0] == b"VP8X":
+        if len(chunks[0][1]) != _VP8X_SIZE:
+            return None
+        vp8x = chunks[0][1]
+        chunks = chunks[1:]
+    flags = vp8x[0] if vp8x else 0
+    animated = bool(flags & _VP8X_ANIMATION)
+    icc: bytes | None = None
+    anim: bytes | None = None
+    frames: list[bytes] = []
+    still: list[tuple[bytes, bytes]] = []
     for kind, payload in chunks:
         if kind not in _WEBP_KEEP:
             if kind == b"EXIF":
                 orientation = orientation or _tiff_orientation(payload)
             removed.append({b"EXIF": EXIF, b"XMP ": XMP}.get(kind, OTHER))
-            continue
-        if kind == b"VP8X":
-            if len(payload) != _VP8X_SIZE:
+        elif kind == b"ICCP" and flags & _VP8X_ICC and icc is None and _icc_ok(payload):
+            icc = payload
+        elif kind == b"ANIM" and animated and anim is None and len(payload) == 6:
+            anim = payload
+        elif kind == b"ANMF" and animated:
+            if len(payload) < _ANMF_HEADER:
                 return None
-            payload = bytes([payload[0] & ~(_VP8X_EXIF | _VP8X_XMP)]) + payload[1:]
-        elif kind == b"ANMF":
             frame = _riff_chunks(payload, _ANMF_HEADER, len(payload))
-            if frame is None or len(payload) < _ANMF_HEADER:
+            if frame is None:
                 return None
-            parts = [_riff_chunk(k, p) for k, p in frame if k in _ANMF_KEEP]
-            if len(parts) < len(frame):
-                removed.append(OTHER)
-            payload = payload[:_ANMF_HEADER] + b"".join(parts)
-        kept.append(_riff_chunk(kind, payload))
-    if not kept:
-        return None
+            parts = _webp_image(frame, removed)
+            if parts is None:
+                return None
+            frames.append(_riff_chunk(kind, payload[:_ANMF_HEADER] + b"".join(parts)))
+        elif kind in (b"VP8 ", b"VP8L", b"ALPH") and not animated:
+            still.append((kind, payload))
+        else:
+            removed.append(OTHER)  # a part this picture's header does not call for
+    if vp8x is None and any(kind == b"ALPH" for kind, _ in still):
+        # Alpha needs the extended header: a simple WebP shows its image alone.
+        still = [(kind, payload) for kind, payload in still if kind != b"ALPH"]
+        removed.append(OTHER)
+    if animated:
+        if anim is None or not frames:
+            return None
+        kept = [_riff_chunk(b"ANIM", anim), *frames]
+    else:
+        image = _webp_image(still, removed)
+        if image is None:
+            return None
+        kept = image
+    if icc is not None:
+        kept.insert(0, _riff_chunk(b"ICCP", icc))
+    if vp8x is not None:
+        new_flags = flags & ~(_VP8X_EXIF | _VP8X_XMP)
+        if icc is None:
+            new_flags &= ~_VP8X_ICC
+        kept.insert(0, _riff_chunk(b"VP8X", bytes([new_flags]) + vp8x[1:]))
     if orientation and orientation != 1:
         # The orientation alone, flagged in VP8X (added for a simple WebP).
-        if kept[0][:4] != b"VP8X":
-            vp8x = _webp_vp8x(chunks)
-            if vp8x is None:
+        if vp8x is None:
+            header = _webp_vp8x([next(c for c in still if c[0] in _WEBP_IMAGES)])
+            if header is None:
                 return None
-            kept.insert(0, vp8x)
+            kept.insert(0, header)
         kept[0] = kept[0][:8] + bytes([kept[0][8] | _VP8X_EXIF]) + kept[0][9:]
         kept.append(_riff_chunk(b"EXIF", _orientation_exif(orientation)))
     body = b"WEBP" + b"".join(kept)
-    return b"RIFF" + struct.pack("<I", len(body)) + body, removed
+    return b"RIFF" + struct.pack("<I", len(body)) + body, list(dict.fromkeys(removed))
 
 
 # --- GIF ------------------------------------------------------------------
@@ -628,6 +1006,8 @@ def _resave(data: bytes, tiff: bool) -> tuple[bytes, list[str]] | None:
                         for key in ("dpi", "icc_profile"):
                             if frame.info.get(key):
                                 options[key] = frame.info[key]
+                        if "icc_profile" in options and not _icc_ok(options["icc_profile"]):
+                            del options["icc_profile"]
                         # Turned upright here, so the page needs no orientation tag.
                         # A new image without the file's tags: the page and this.
                         page = ImageOps.exif_transpose(frame)
@@ -642,6 +1022,8 @@ def _resave(data: bytes, tiff: bool) -> tuple[bytes, list[str]] | None:
                 for key in ("icc_profile", "transparency")
                 if image.info.get(key) is not None
             }
+            if "icc_profile" in options and not _icc_ok(options["icc_profile"]):
+                del options["icc_profile"]
             if image.format == "JPEG":
                 options["quality"] = 95
             image_format = image.format
