@@ -550,6 +550,7 @@ case "$1" in
             echo 'Error from server (NotFound): secrets not found' >&2
             exit 1
         fi
+        [ -z "${FAKE_OC_WARN:-}" ] || echo 'Warning: a deprecated API version was used' >&2
         case "$*" in *jsonpath*) base64 < "$FAKE_OC_LOG.secret" | tr -d '\\n' ;; esac ;;
     create)
         [ -z "${FAKE_OC_FAIL_CREATE:-}" ] || exit 1
@@ -667,6 +668,19 @@ def test_an_installed_retention_job_gets_the_key_when_the_api_does(tmp_path: Pat
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"set env {job} -n {PROJECT} --from={secret}" in log.read_text()
     assert "session-retention reads the key too" in result.stdout
+
+
+def test_a_warning_from_oc_is_not_read_as_part_of_the_key(tmp_path: Path) -> None:
+    """oc writes warnings to stderr; the key value is its stdout alone."""
+    (tmp_path / "oc.log.secret").write_text("k1:" + "A" * 43 + "=")
+    result, _, scratch = deploy_copy(tmp_path, "data-key", "rotate", FAKE_OC_WARN="1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    kept = (tmp_path / "oc.log.secret").read_text()
+    new, old = kept.split(",")
+    assert new.startswith("k") and old == "k1:" + "A" * 43 + "="
+    assert "Warning" not in kept
+    assert list(scratch.iterdir()) == []
 
 
 def test_an_instance_without_the_retention_job_gets_none_from_a_new_key(tmp_path: Path) -> None:

@@ -21,9 +21,15 @@ KEY_B = base64.b64encode(b"b" * 32).decode()
 
 @pytest.fixture(autouse=True)
 def _keys_from_this_test_only():
+    # The run's own keys (WIZARD_DATA_KEYS set for the whole suite) are consumed
+    # out of the environment at import; put them back after each test here, so
+    # the test files after this one still run encrypted.
+    kept = config._consumed.get(config.DATA_KEYS_ENV)
     config.forget_consumed_secret(config.DATA_KEYS_ENV)
     yield
     config.forget_consumed_secret(config.DATA_KEYS_ENV)
+    if kept is not None:
+        config._consumed[config.DATA_KEYS_ENV] = kept
 
 
 def use_keys(monkeypatch, value: str | None) -> None:
