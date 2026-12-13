@@ -95,6 +95,31 @@ def test_the_refusals_start_at_zero_for_alerting() -> None:
 
 
 @requires_postgres
+def test_a_refusal_after_a_resume_is_not_sent_again(client, monkeypatch) -> None:
+    """A resumed agent whose first message is declined: the decline is not taken
+    for a missing CLI session, so the message goes to the provider once."""
+    streams: list[int] = []
+
+    async def fake_get_or_create_session(session_id, output_dir, locale=None, **kwargs):
+        return {"lock": asyncio.Lock(), "resumed": "sdk", "sdk_session_id": SID}
+
+    async def fake_stream_turn_for(agent, message, parts):
+        streams.append(1)
+        agent["provider_refused"] = True
+        yield agent_service.sse(agent_service.PROVIDER_REFUSED_FRAME)
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", fake_get_or_create_session)
+    monkeypatch.setattr(agent_service, "stream_turn_for", fake_stream_turn_for)
+    sid = client.post("/sessions", json={"user_id": "refused", "title": "R"}).json()["id"]
+
+    res = client.post(f"/sessions/{sid}/chat", json={"message": "write an essay", "locale": "en"})
+
+    assert res.status_code == 200
+    assert '"provider_refused"' in res.text
+    assert len(streams) == 1
+
+
+@requires_postgres
 def test_after_a_refusal_the_conversation_is_forgotten_and_the_message_not_stored(
     client, db_session, monkeypatch
 ) -> None:

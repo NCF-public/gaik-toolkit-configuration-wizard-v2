@@ -2173,7 +2173,10 @@ async def _answer(
                 and agent_service.frame_is_error(frame)
                 and not agent_service.frame_is_turn_limit(frame)
                 and not agent_service.frame_is_own_key_refusal(frame)
+                and not agent_service.frame_is_provider_refusal(frame)
             ):
+                # A declined message is not a missing session: sent again, it
+                # would be declined again.
                 # The resumed CLI session was not there after all (its file is
                 # gone): drop the id, start again from the stored transcript,
                 # say so, and give this message a second go (#174). A session
