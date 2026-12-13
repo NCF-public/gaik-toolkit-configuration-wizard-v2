@@ -5,6 +5,7 @@
 // NOTE: not persistent storage. Data lives in dev-server memory and resets on
 // restart. Real persistence is wired to the same model later.
 
+import type { ApiApproval } from "@/lib/wizard-api-client";
 import { RECORDING_NOTICE_VERSION } from "./recording-notice";
 import {
   buildGateStatus,
@@ -166,6 +167,8 @@ export type WizardSession = {
    *  the next message starts one first (lib/wizard-start). Absent in the mock
    *  store, and null from a wizard_api that does not say. */
   agentLive?: boolean | null;
+  /** Who approves the gates and what has been decided; absent in the mock store. */
+  approval?: ApiApproval | null;
   /**
    * The user's answer to whether the session's usage data may be stored for
    * monitoring: "stored", "not_stored", or "not_asked" while the chat still has

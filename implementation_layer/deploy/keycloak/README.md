@@ -35,6 +35,8 @@ browser ──> Route ──> oauth2-proxy (<stack>-signin) ──> web app ─�
   at Keycloak, so they can try another account.
 
 Groups: `pending` (waiting for approval), `wizard-user` (Solution Wizard),
+`wizard-admin` (its admin, who is in `wizard-user` too: usage tiers, settings and
+usage in the wizard itself),
 `demo-user` (reserved for the demo app), `admin` (approvers), `aiops-admin` and
 `aiops-viewer` (the AIOps stack's Grafana and MLflow, in project `gaik-aiops`;
 the maintainers' Rahti deployment guide for the AIOps stack says what each gets).

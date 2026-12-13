@@ -9,6 +9,7 @@ import uuid
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import (
@@ -59,11 +60,15 @@ from wizard_api.services import (
     blueprint_ops,
     blueprint_service,
     chat_attachments,
+    gate_approval,
+    org_settings,
     session_service,
     usage_caps,
+    user_tiers,
 )
 from wizard_api.services import blueprint_edit_service as edits
 from wizard_api.session_state import (
+    GATE_KEY_TO_STEP,
     GATE_KEYS,
     NOTICE_WITHOUT_TEXT,
     RECORDING_STORED,
@@ -108,6 +113,9 @@ class ChatRequest(BaseModel):
     #: What the user wrote, when the web app put lines of its own in front of it
     #: in ``message``. It decides one thing: the text recorded on the turn's spans.
     written: str | None = Field(default=None, max_length=config.max_chat_message_chars())
+    #: The message tells the agent of this gate, which another person approved
+    #: (``approval.wake`` of the session). It is taken once.
+    wake: int | None = Field(default=None, ge=1, le=4)
     #: Files attached to this message (``POST /attachments``), by their stored names.
     attachments: list[Annotated[str, Field(max_length=255)]] = Field(
         default_factory=list, max_length=chat_attachments.MAX_PER_MESSAGE
@@ -1165,6 +1173,15 @@ def create_session(
         session_service.check_metadata_patch(payload.metadata)
     except session_service.ServerOwnedMetadataError as exc:
         raise api_error(422, "server_owned_metadata", str(exc), keys=exc.keys) from exc
+    org_settings.refresh(db)
+    try:
+        user_tiers.check_choice(
+            user_tiers.tier_of(user_tiers.user_row(db, payload.user_id)),
+            payload.agent_model,
+            payload.agent_effort,
+        )
+    except user_tiers.ChoiceNotAllowedError as exc:
+        raise api_error(403, "choice_not_allowed", str(exc)) from exc
     try:
         # Room is made before the session exists, under a lock that creating
         # it commits: a refused one leaves nothing behind.
@@ -1323,10 +1340,30 @@ def update_session(
             session_service.check_metadata_patch(payload.metadata)
         except session_service.ServerOwnedMetadataError as exc:
             raise api_error(422, "server_owned_metadata", str(exc), keys=exc.keys) from exc
-    approves_gate_3 = (payload.gate_statuses or {}).get(
-        "gate_3"
-    ) == "approved" and session.gate_statuses.get("gate_3") != "approved"
+    return decide_gates(db, session, payload, requester, by_maker=True)
+
+
+def decide_gates(
+    db: Session,
+    session: Any,
+    payload: SessionUpdate,
+    requester: str | None,
+    *,
+    by_maker: bool,
+    content: dict[str, Any] | None = None,
+) -> SessionDetailResponse:
+    """Apply a session update with the checks and the records of its gate decisions.
+
+    ``by_maker``: the request came as the session's own. A gate that needs a
+    second person's approval is refused then; that person decides it through
+    ``POST /approvals``, which has checked who they are. ``content`` is the
+    approved content (``session_service.approved_content``) as that person saw it.
+    """
     caller = audit.from_request(requester)
+    if payload.gate_statuses:
+        # Every check below is of the row as it is written: a gate reopened by
+        # another request meanwhile is asked for again, not taken as approved.
+        session_service.lock_fresh(db, session)
     asked = {
         key: value
         for key, value in (payload.gate_statuses or {}).items()
@@ -1334,7 +1371,20 @@ def update_session(
     }
     try:
         with _gate_span(session, payload, named_user=requester is not None):
+            if by_maker:
+                _check_maker_may_approve(asked)
             _check_gate_readiness(session, payload)
+            if asked.get("gate_3") == "approved":
+                # What is accepted, to tell a later change by: read before the
+                # approval and stored with it, so a file saved at the same moment
+                # shows as a change and is not taken for approved.
+                content = content or _approved_content(session)
+                if content is not None:
+                    metadata = {
+                        **(payload.metadata or {}),
+                        session_service.APPROVED_CONTENT_KEY: content,
+                    }
+                    payload = payload.model_copy(update={"metadata": metadata})
             try:
                 updated = session_service.update_session(db, session, payload, caller=caller)
             except GateNotApprovedError as exc:
@@ -1353,14 +1403,66 @@ def update_session(
         # A gate decision that was refused is recorded too, with the refusal's code.
         for key, value in asked.items():
             audit.gate_refused(session, caller, key, value, exc)
+        db.rollback()  # the lock
         raise
-    if approves_gate_3:
-        # What the user has now accepted, to tell a later change by.
-        content = _approved_content(updated)
-        if content is not None:
-            updated = session_service.update_session(
-                db, updated, SessionUpdate(metadata={session_service.APPROVED_CONTENT_KEY: content})
+    return session_service.session_detail(db, updated)
+
+
+def _check_maker_may_approve(asked: dict[str, str]) -> None:
+    """Refuse the maker's own approval of a gate the organisation wants a second person for."""
+    for key, value in asked.items():
+        if value == "approved" and gate_approval.needs_second(key):
+            raise api_error(
+                403,
+                "second_approver_required",
+                "This gate needs a second person's approval. Send it for approval.",
+                gate=key,
             )
+
+
+@router.post("/{session_id}/gates/{gate}/request-approval", response_model=SessionDetailResponse)
+def request_gate_approval(
+    session_id: uuid.UUID,
+    gate: int = Path(ge=1, le=4),
+    db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
+) -> SessionDetailResponse:
+    """Send the gate the session stands on to the organisation's approvers.
+
+    Only where the gate needs a second person, and only when it could be
+    approved: the same readiness is asked as of an approval. From then on the
+    approvers see the session, read only, until the gate is decided or its
+    content changes (services/gate_approval.py).
+    """
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    key = f"gate_{gate}"
+    caller = audit.from_request(requester)
+    if not gate_approval.needs_second(key):
+        raise api_error(409, "no_second_approver", "The maker approves this gate.", gate=key)
+    status = session.gate_statuses.get(key, "pending")
+    if status == "approved" or session.step != GATE_KEY_TO_STEP[key]:
+        raise api_error(409, "gate_not_waiting", "The session does not stand on this gate.")
+    _check_gate_readiness(session, SessionUpdate(gate_statuses={key: "approved"}))
+    session_service.lock_fresh(db, session)
+    asked = {
+        "gate": key,
+        "at": datetime.now(UTC).isoformat(),
+        "fingerprint": gate_approval.fingerprint(db, session),
+    }
+    entry = gate_approval.history_entry(key, "requested", session.user_id)
+    updated = session_service.update_session(
+        db,
+        session,
+        SessionUpdate(
+            metadata={
+                gate_approval.REQUEST_KEY: asked,
+                gate_approval.HISTORY_KEY: gate_approval.with_history(session, entry),
+            }
+        ),
+    )
+    audit.write(audit.GATE_REQUEST, updated, caller, **{"gaik.gate": key})
     return session_service.session_detail(db, updated)
 
 
@@ -1768,15 +1870,63 @@ async def chat(
     SSE (UI chat contract). On turn end the exchange is persisted to the
     session's ``metadata["messages"]`` so a reload shows the full transcript.
 
-    A message with the user's own provider and key (``wizard_api.own_key``) is
-    answered on that key, on Claude Code or OpenCode. The user's and the session's
-    usage caps neither refuse it nor count its cost; the deployment's cap still
-    refuses it, as the wizard's own scripts bill the deployment.
+    The agent runs on the session's model and reasoning level, as far as its
+    maker's tier allows them now (services/user_tiers.py). A message with the
+    user's own provider and key (``wizard_api.own_key``) is answered on that key,
+    on Claude Code or OpenCode, when the user's tier has an own key; its model
+    goes before the session's. The user's and the session's usage caps neither
+    refuse it nor count its cost; the deployment's cap still refuses it, as the
+    wizard's own scripts bill the deployment.
 
     The turn runs as its own task (``agent_service.Turn``), not inside this
     response: a page that reloads or closes mid-reply does not stop it, and
     ``GET /chat/stream`` joins it again.
     """
+    if payload.wake is None:
+        return await _answer(session_id, payload, request, requester, user_key, db)
+    if not await asyncio.to_thread(_claim_wake, db, session_id, payload.wake):
+        # Another page has told the agent, or the user's own message has.
+        raise api_error(410, "wake_done", "The wizard has been told of this gate.")
+    try:
+        return await _answer(session_id, payload, request, requester, user_key, db)
+    except BaseException:
+        # Not delivered (the agent is busy, a cap is reached): still to be told.
+        await asyncio.to_thread(_give_wake_back, db, session_id, payload.wake)
+        raise
+
+
+def _claim_wake(db: Session, session_id: uuid.UUID, gate: int) -> bool:
+    """Take the wake-up for ``gate``; False when it is no longer there to take."""
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    session_service.lock_fresh(db, session)
+    if session.session_metadata.get(gate_approval.WAKE_KEY) != gate:
+        db.rollback()
+        return False
+    session_service.update_session(
+        db, session, SessionUpdate(metadata={gate_approval.WAKE_KEY: None})
+    )
+    return True
+
+
+def _give_wake_back(db: Session, session_id: uuid.UUID, gate: int) -> None:
+    db.rollback()
+    session = session_service.get_session(db, session_id)
+    if session is not None and session.gate_statuses.get(f"gate_{gate}") == "approved":
+        session_service.update_session(
+            db, session, SessionUpdate(metadata={gate_approval.WAKE_KEY: gate})
+        )
+
+
+async def _answer(
+    session_id: uuid.UUID,
+    payload: ChatRequest,
+    request: Request,
+    requester: str | None,
+    own_account: OwnAccount | None,
+    db: Session,
+) -> StreamingResponse:
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
@@ -1792,6 +1942,7 @@ async def chat(
         agent_service.check_chat_rate(owner)
     except agent_service.ChatRateLimitError as exc:
         raise _chat_rate_limited(exc) from exc
+    user_key, choice = await asyncio.to_thread(_runs_on, db, session, own_account)
     try:
         # A reached usage cap refuses the message before an agent is woken,
         # and an agent started for it gets what the caps have left as its budget,
@@ -1836,6 +1987,7 @@ async def chat(
                 user_id=owner,
                 budget_usd=budget,
                 own_key=user_key,
+                choice=choice,
             )
         except agent_service.AgentKeyBusyError as exc:
             raise HTTPException(status_code=409, detail="The wizard is still responding.") from exc
@@ -1880,6 +2032,14 @@ async def chat(
         # The agent was started above, which takes a while: a gate reopened or
         # approved in the panel meanwhile is what this turn is told.
         await asyncio.to_thread(db.refresh, session)
+        if session.session_metadata.get(gate_approval.WAKE_KEY) is not None:
+            # The agent hears of the gate another person approved with this message.
+            await asyncio.to_thread(
+                session_service.update_session,
+                db,
+                session,
+                SessionUpdate(metadata={gate_approval.WAKE_KEY: None}),
+            )
         user_message = payload.message
         # The agent gets the UI's gate state with every message; the transcript
         # keeps what the user wrote (#173).
@@ -2029,6 +2189,7 @@ async def chat(
                         user_id=owner,
                         budget_usd=budget,
                         own_key=user_key,
+                        choice=choice,
                     )
                 except (agent_service.AgentKeyBusyError, agent_service.AgentUserLimitError) as exc:
                     yield agent_service.sse(stream_error("agent_busy", str(exc)))
@@ -2152,7 +2313,7 @@ async def chat(
                 assistant_text,
                 stopped=mark,
                 attachments=[item.name for item in attached],
-                model=agent_service.turn_model(user_key),
+                model=agent_service.model_run(user_key, choice),
             )
             if seen_run:
                 # Told once: the next message does not repeat the same run.
@@ -2260,7 +2421,7 @@ async def chat(
                     frames(turn_db, turn_session),
                     turn_attributes,
                     turn_agents,
-                    agent_service.turn_model(user_key),
+                    agent_service.model_run(user_key, choice),
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,
@@ -2334,6 +2495,26 @@ async def chat(
         media_type="text/event-stream",
         headers=agent_service.sse_headers(),
     )
+
+
+def _runs_on(
+    db: Session, session: Any, own_account: OwnAccount | None
+) -> tuple[OwnAccount | None, agent_service.AgentChoice]:
+    """The user's own account, if the message runs on one, and what the agent runs on.
+
+    The web app keeps the own key and sends it with each message
+    (``wizard_api.own_key``); the user's tier decides whether they may use one.
+    """
+    if own_account is not None and not user_tiers.own_key_allowed(db, session.user_id):
+        raise api_error(403, "own_key_not_allowed", "Your usage tier has no key of its own.")
+    model, effort = user_tiers.session_choice(db, session)
+    try:
+        provider = None if own_account else org_settings.provider(db)
+    except org_settings.ProviderKeyError as exc:
+        raise internal_error(
+            503, "agent_unavailable", "The wizard is not available right now.", exc
+        ) from exc
+    return own_account, agent_service.AgentChoice(model, effort, provider)
 
 
 def _append_usage_notice(open_db, session_id: uuid.UUID, text: str) -> None:

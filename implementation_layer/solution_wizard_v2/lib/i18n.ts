@@ -966,6 +966,7 @@ export type Dict = {
   noticeAgentBusy: string;
   noticeGateNotReady: string;
   noticeGateMoved: string;
+  noticeSecondApprover: string;
   /** Gate 3 was refused: the package changed after the test run that passed. */
   noticePackageChanged: string;
   /** The button in that notice: opens the PoC tab at its run button. */
@@ -2071,6 +2072,7 @@ const fi: Dict = {
   noticeAgentBusy: "Wizard työskentelee vielä tässä vaiheessa. Odota sen vastausta chatissa ja yritä sitten uudelleen.",
   noticeGateNotReady: "Tätä gatea ei voi vielä hyväksyä: wizard ei ole tuottanut sitä, mitä gate tarkistaa. Jatka chatissa, kunnes wizard esittää tuloksen.",
   noticeGateMoved: "Sessio oli jo edennyt toisessa ikkunassa, joten päätöstäsi ei tallennettu. Tässä on session nykyinen tila.",
+  noticeSecondApprover: "Tämän vaiheen hyväksyy nyt toinen henkilö, joten päätöstäsi ei tallennettu. Lähetä vaihe hyväksyttäväksi.",
   noticePackageChanged:
     "PoC-paketti muuttui viimeisen onnistuneen testiajon jälkeen, joten hyväksyntää ei tallennettu. Aja testi uudelleen ja hyväksy sitten.",
   noticePackageChangedAction: "Siirry testiajoon",
@@ -2317,9 +2319,9 @@ const fi: Dict = {
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
     usageSession:
-      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai tässä omalla API-avaimella (tilivalikko).",
+      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai pyydä ylläpitäjältä suurempi katto.",
     usageUser:
-      "Tunnuksesi käyttöraja on täynnä. Jatka omalla API-avaimella (tilivalikko) tai pyydä uusi tunnus ylläpitäjältä.",
+      "Tunnuksesi käyttöraja on täynnä. Pyydä ylläpitäjältä suurempi katto.",
     usageDeployment:
       "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
     ownKeyRefused:
@@ -3248,6 +3250,7 @@ const en: Dict = {
   noticeAgentBusy: "The wizard is still working on this step. Wait for its reply in the chat, then try again.",
   noticeGateNotReady: "This gate cannot be approved yet: the wizard has not produced what the gate reviews. Continue in the chat until the wizard presents the result.",
   noticeGateMoved: "The session had already moved on in another window, so your decision was not saved. This is where the session stands now.",
+  noticeSecondApprover: "A second person now approves this step, so your decision was not saved. Send the step for approval.",
   noticePackageChanged:
     "The PoC package changed after the last successful test run, so the approval was not saved. Run the test again, then approve.",
   noticePackageChangedAction: "Go to the test run",
@@ -3494,9 +3497,9 @@ const en: Dict = {
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
     usageSession:
-      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or here with your own API key (account menu).",
+      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or ask the administrator for a higher cap.",
     usageUser:
-      "Your account has reached its usage limit. Continue with your own API key (account menu) or ask the administrator for a new account.",
+      "Your account has reached its usage limit. Ask the administrator for a higher cap.",
     usageDeployment:
       "The wizard has reached its usage limit for this month. Contact the administrator.",
     ownKeyRefused:

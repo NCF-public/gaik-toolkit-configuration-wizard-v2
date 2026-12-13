@@ -8,6 +8,7 @@ use, also in the agent container, whose own variables the bridge overrides. The
 usage caps neither refuse nor count such a turn. An idle live agent on another
 key is replaced by one on the message's key, one in use is not used, and a key
 Anthropic refuses is said so in the chat instead of a reference to the log.
+Only a user whose usage tier has an own key may send one (services/user_tiers.py).
 """
 
 import asyncio
@@ -26,7 +27,7 @@ from wizard_api.db import get_db
 from wizard_api.main import app
 from wizard_api.models import WizardSession
 from wizard_api.own_key import OPENCODE, OWN_KEY_HEADER, OwnAccount, as_account, key_digest
-from wizard_api.services import agent_service, usage_caps
+from wizard_api.services import agent_service, org_settings, usage_caps
 from wizard_api.services.agent_service import sse
 from wizard_api.services.agent_tool_guard import ToolGuard
 
@@ -36,6 +37,13 @@ OTHER_KEY = "sk-ant-api03-" + "z9Y8_x7W-" * 6
 needs_sdk = pytest.mark.skipif(
     not agent_service._SDK_AVAILABLE, reason="claude-agent-sdk not installed"
 )
+
+
+@pytest.fixture(autouse=True)
+def advanced_by_default(monkeypatch):
+    """Only the Advanced tier has an own key; these users have no tier of their own."""
+    monkeypatch.setenv("WIZARD_DEFAULT_TIER", "advanced")
+    monkeypatch.delenv("WIZARD_OWN_KEYS", raising=False)
 
 
 @pytest.fixture
@@ -137,6 +145,44 @@ def test_the_agents_options_carry_the_own_key(deployment_on_foundry, tmp_path) -
     assert own.model == "claude-haiku-5-5"
     assert agent_service.OWN_KEY_ENV not in deployment.env
     assert deployment.settings is None
+
+
+@needs_sdk
+def test_the_agents_options_carry_the_sessions_choice(
+    deployment_on_foundry, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("WIZARD_AGENT_EFFORT", "low")
+    guard = ToolGuard(tmp_path, tmp_path, user_id="ann")
+    choice = agent_service.AgentChoice("claude-opus-5-5", "high")
+
+    options = agent_service._build_options(tmp_path, tmp_path, guard=guard, choice=choice)
+    assert (options.model, options.effort) == ("claude-opus-5-5", "high")
+    assert options.env["ANTHROPIC_FOUNDRY_API_KEY"] == "deployment-secret"
+
+    # A model without a level gets none, whatever the deployment's is.
+    plain = agent_service.AgentChoice("claude-haiku-5-5")
+    options = agent_service._build_options(tmp_path, tmp_path, guard=guard, choice=plain)
+    assert options.effort is None
+
+    # The admin's provider; a user's own key, and the model they chose for it, go before it.
+    theirs = agent_service.AgentChoice(
+        "claude-opus-5-5", None, org_settings.Provider("anthropic", OTHER_KEY)
+    )
+    options = agent_service._build_options(tmp_path, tmp_path, guard=guard, choice=theirs)
+    assert options.env[agent_service.OWN_KEY_ENV] == OTHER_KEY
+    assert json.loads(options.settings) == {"apiKeyHelper": agent_service.OWN_KEY_HELPER}
+    options = agent_service._build_options(
+        tmp_path, tmp_path, guard=guard, own_key=KEY, model="claude-haiku-5-5", choice=theirs
+    )
+    assert (options.model, options.env[agent_service.OWN_KEY_ENV]) == ("claude-haiku-5-5", KEY)
+
+
+def test_on_an_own_account_its_model_goes_before_the_sessions_choice() -> None:
+    choice = agent_service.AgentChoice("claude-opus-5-5", "high")
+    assert agent_service.model_run(None, choice) == "claude-opus-5-5"
+    assert agent_service.model_run(KEY, choice) == "claude-haiku-5-5"
+    chosen = OwnAccount("anthropic", KEY, model="claude-sonnet-5-5")
+    assert agent_service.model_run(chosen, choice) == "claude-sonnet-5-5"
 
 
 @needs_sdk
@@ -270,6 +316,7 @@ def agents(monkeypatch):
         user_id,
         budget_usd=None,
         own_key=None,
+        choice=None,
     ):
         started.append(own_key)
         sessions[session_id] = _live(own_key)
@@ -514,6 +561,9 @@ def turn_client(client, db_engine, monkeypatch):
     monkeypatch.setenv("WIZARD_SESSION_MAX_COST_USD", "5")
     monkeypatch.setenv("WIZARD_USER_MAX_COST_USD", "10")
     monkeypatch.setenv("WIZARD_DEPLOYMENT_MAX_COST_USD", "100")
+    # These users are on the Advanced tier (advanced_by_default), which has caps of its own.
+    monkeypatch.setenv("WIZARD_ADVANCED_SESSION_MAX_COST_USD", "5")
+    monkeypatch.setenv("WIZARD_ADVANCED_USER_MAX_COST_USD", "10")
     return client
 
 
@@ -541,6 +591,29 @@ def test_a_message_with_a_malformed_key_is_refused_before_an_agent_is_woken(
     assert res.status_code == 400
     assert res.json()["detail"]["error"] == "own_key_invalid"
     assert "not-a-key" not in res.text
+
+
+@requires_postgres
+@pytest.mark.parametrize("tier, own_keys", [("normal", None), ("lite", None), ("advanced", "0")])
+def test_a_key_from_a_user_whose_tier_has_none_is_refused_before_an_agent_is_woken(
+    turn_client, monkeypatch, tier, own_keys
+) -> None:
+    async def no_agent(*args, **kwargs):
+        raise AssertionError("no agent may be started")
+
+    monkeypatch.setattr(agent_service, "get_or_create_session", no_agent)
+    monkeypatch.setenv("WIZARD_DEFAULT_TIER", tier)
+    if own_keys is not None:
+        monkeypatch.setenv("WIZARD_OWN_KEYS", own_keys)
+    sid = turn_client.post("/sessions", json={"user_id": "ann", "title": "S"}).json()["id"]
+
+    res = turn_client.post(
+        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={OWN_KEY_HEADER: KEY}
+    )
+
+    assert res.status_code == 403
+    assert res.json()["detail"]["error"] == "own_key_not_allowed"
+    assert KEY not in res.text
 
 
 @requires_postgres

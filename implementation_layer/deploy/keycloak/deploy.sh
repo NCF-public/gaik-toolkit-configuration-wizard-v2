@@ -151,7 +151,7 @@ print(json.dumps(profile))' | kcadm_script '
 
     # Groups added after a realm was first imported (the import runs once).
     local g
-    for g in pending wizard-user demo-user admin aiops-admin aiops-viewer; do
+    for g in pending wizard-user wizard-admin demo-user admin aiops-admin aiops-viewer; do
         if [ -z "$(group_id "$g")" ]; then
             kcadm create groups -r "$REALM" -s name="$g" >/dev/null
             echo "Group $g created."
