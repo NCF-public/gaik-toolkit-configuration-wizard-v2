@@ -502,3 +502,235 @@ def test_an_upright_photo_saved_again_keeps_its_pixels_turned():
     with image_module.open(io.BytesIO(cleaned)) as image:
         assert image.size == (20, 40)
         assert image.getexif().get(0x0112) is None
+
+
+# --- A kept part is one the picture shows -------------------------------------
+
+PIECES = [HIDDEN_TEXT[i : i + 4] for i in range(0, len(HIDDEN_TEXT), 4)]
+
+
+def _png(*chunks: bytes, ihdr: bytes | None = None) -> bytes:
+    ihdr = ihdr or struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + b"".join(chunks) + _chunk(b"IEND", b"")
+
+
+def _pixels(data: bytes):
+    image_module = pytest.importorskip("PIL.Image")
+    from PIL import ImageSequence
+
+    with image_module.open(io.BytesIO(data)) as image:
+        return [frame.convert("RGBA").tobytes() for frame in ImageSequence.Iterator(image)]
+
+
+def test_a_png_keeps_one_copy_of_a_chunk_a_decoder_reads_once():
+    idat = _chunk(b"IDAT", zlib.compress(b"\x00\x10\x20\x30"))
+    data = _png(*(_chunk(b"gAMA", piece) for piece in PIECES), idat)
+
+    cleaned, removed = strip_image_metadata(data)
+
+    assert cleaned.count(b"gAMA") == 1
+    assert b"".join(PIECES[1:]) not in cleaned and PIECES[1] not in cleaned
+    assert removed == ("other metadata",)
+
+
+def test_a_png_keeps_only_the_pixel_bytes_a_decoder_reads():
+    stream = zlib.compress(b"\x00\x10\x20\x30")
+    data = _png(
+        _chunk(b"IDAT", stream + HIDDEN_TEXT),  # after the end of the stream
+        _chunk(b"IDAT", HIDDEN_TEXT),  # a run of image data after the stream ended
+    )
+
+    cleaned, removed = strip_image_metadata(data)
+
+    assert HIDDEN_TEXT not in cleaned
+    assert cleaned.count(b"IDAT") == 1
+    assert removed == ("other metadata",)
+    assert _pixels(cleaned) == _pixels(_png(_chunk(b"IDAT", stream)))
+
+
+def test_a_png_whose_pixels_hold_more_than_its_size_loses_the_rest():
+    raw = b"\x00\x10\x20\x30" + b"\x00" + HIDDEN_TEXT  # a second row the 1 x 1 picture lacks
+    cleaned, removed = strip_image_metadata(_png(_chunk(b"IDAT", zlib.compress(raw))))
+
+    assert zlib.decompress(cleaned[cleaned.index(b"IDAT") + 4 : -12 - 4]) == b"\x00\x10\x20\x30"
+    assert removed == ("other metadata",)
+
+
+def test_a_palette_png_writes_the_colours_no_pixel_uses_as_zero():
+    pytest.importorskip("PIL.Image")
+    palette = b"\x10\x20\x30" + HIDDEN_TEXT + b"\x00" * (-len(HIDDEN_TEXT) % 3)
+    alpha = b"\xff" + b"\x7f" * 20
+    data = _png(
+        _chunk(b"PLTE", palette),
+        _chunk(b"tRNS", alpha),
+        _chunk(b"IDAT", zlib.compress(b"\x00\x00")),
+        ihdr=struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0),
+    )
+
+    cleaned, _ = strip_image_metadata(data, strict=True)
+
+    assert HIDDEN_TEXT[:3] not in cleaned
+    assert cleaned.count(b"\x7f" * 20) == 0
+    assert _pixels(cleaned) == _pixels(data)
+
+
+def test_a_png_colour_profile_that_is_not_one_goes():
+    data = _png(
+        _chunk(b"iCCP", b"name\x00\x00" + zlib.compress(HIDDEN_TEXT)),
+        _chunk(b"IDAT", zlib.compress(b"\x00\x10\x20\x30")),
+    )
+
+    cleaned, removed = strip_image_metadata(data)
+
+    assert b"iCCP" not in cleaned
+    assert removed == ("other metadata",)
+
+
+def test_a_real_colour_profile_stays_in_a_png():
+    image_module = pytest.importorskip("PIL.Image")
+    image_cms = pytest.importorskip("PIL.ImageCms")
+    profile = image_cms.ImageCmsProfile(image_cms.createProfile("sRGB")).tobytes()
+    out = io.BytesIO()
+    image_module.new("RGB", (4, 4), (1, 2, 3)).save(out, format="PNG", icc_profile=profile)
+
+    cleaned, _ = strip_image_metadata(out.getvalue(), strict=True)
+
+    with image_module.open(io.BytesIO(cleaned)) as image:
+        assert image.info["icc_profile"] == profile
+
+
+def test_animation_chunks_without_an_animation_go():
+    fctl = struct.pack(">IIIIIHHBB", 0, 1, 1, 0, 0, 1, 1, 0, 0)
+    data = _png(
+        _chunk(b"IDAT", zlib.compress(b"\x00\x10\x20\x30")),
+        _chunk(b"fcTL", fctl),
+        _chunk(b"fdAT", struct.pack(">I", 1) + zlib.compress(b"\x00" + HIDDEN_TEXT[:3])),
+    )
+
+    cleaned, removed = strip_image_metadata(data)
+
+    assert b"fcTL" not in cleaned and b"fdAT" not in cleaned
+    assert removed == ("other metadata",)
+
+
+def test_an_animated_png_keeps_its_frames_and_loses_what_they_do_not_show():
+    image_module = pytest.importorskip("PIL.Image")
+    frames = [image_module.new("RGB", (4, 2), colour) for colour in ((1, 2, 3), (4, 5, 6))]
+    out = io.BytesIO()
+    frames[0].save(out, format="PNG", save_all=True, append_images=frames[1:], duration=100)
+    data = out.getvalue()
+    # Hidden text after the second frame's stream, inside its fdAT.
+    at = data.index(b"fdAT") - 4
+    (length,) = struct.unpack_from(">I", data, at)
+    payload = data[at + 8 : at + 8 + length] + HIDDEN_TEXT
+    data = data[:at] + _chunk(b"fdAT", payload) + data[at + 12 + length :]
+
+    cleaned, removed = strip_image_metadata(data, strict=True)
+
+    assert HIDDEN_TEXT not in cleaned
+    assert removed == ("other metadata",)
+    assert _pixels(cleaned) == _pixels(out.getvalue())
+
+
+def _webp(*chunks: bytes) -> bytes:
+    body = b"WEBP" + b"".join(chunks)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def _riff(kind: bytes, payload: bytes) -> bytes:
+    return kind + struct.pack("<I", len(payload)) + payload + b"\x00" * (len(payload) & 1)
+
+
+VP8L = b"\x2f\x00\x00\x00\x00" + b"\x00"
+
+
+def test_a_webp_keeps_the_one_image_a_decoder_shows():
+    data = _webp(_riff(b"VP8L", VP8L), _riff(b"VP8L", HIDDEN_TEXT), _riff(b"ALPH", HIDDEN_TEXT))
+
+    cleaned, removed = strip_image_metadata(data)
+
+    assert HIDDEN_TEXT not in cleaned
+    assert cleaned == _webp(_riff(b"VP8L", VP8L))
+    assert removed == ("other metadata",)
+
+
+def test_a_webp_loses_animation_and_profile_parts_its_header_does_not_call_for():
+    vp8x = bytes([0x00]) + bytes(9)  # no animation, no profile
+    data = _webp(
+        _riff(b"VP8X", vp8x),
+        _riff(b"ICCP", HIDDEN_TEXT),
+        _riff(b"ANIM", HIDDEN_TEXT),
+        _riff(b"VP8L", VP8L),
+    )
+
+    cleaned, _ = strip_image_metadata(data)
+
+    assert HIDDEN_TEXT not in cleaned
+    assert cleaned == _webp(_riff(b"VP8X", vp8x), _riff(b"VP8L", VP8L))
+
+
+def test_a_webp_profile_that_is_not_one_goes_and_the_header_says_so():
+    vp8x = bytes([0x20]) + bytes(9)
+    cleaned, _ = strip_image_metadata(
+        _webp(_riff(b"VP8X", vp8x), _riff(b"ICCP", HIDDEN_TEXT), _riff(b"VP8L", VP8L))
+    )
+
+    assert HIDDEN_TEXT not in cleaned
+    assert cleaned[20] & 0x20 == 0
+
+
+def test_a_webp_animation_header_longer_than_it_holds_is_not_kept_as_it_is():
+    vp8x = bytes([0x02]) + bytes(9)
+    frame = bytes(16) + _riff(b"VP8L", VP8L)
+    data = _webp(
+        _riff(b"VP8X", vp8x), _riff(b"ANIM", bytes(6) + HIDDEN_TEXT), _riff(b"ANMF", frame)
+    )
+
+    cleaned, _ = strip_image_metadata(data)
+
+    assert HIDDEN_TEXT not in cleaned or cleaned == data
+    with pytest.raises(image_metadata.UnreadableImageError):
+        strip_image_metadata(data, strict=True)
+
+
+def _real_jpeg() -> bytes:
+    image_module = pytest.importorskip("PIL.Image")
+    out = io.BytesIO()
+    image_module.new("RGB", (16, 16), (10, 20, 30)).save(out, format="JPEG")
+    return out.getvalue()
+
+
+def test_a_jpeg_table_longer_than_its_tables_is_not_copied_as_it_is():
+    data = _real_jpeg()
+    at = data.index(b"\xff\xdb")
+    (length,) = struct.unpack_from(">H", data, at + 2)
+    longer = data[at + 4 : at + 2 + length] + HIDDEN_TEXT
+    data = data[:at] + _segment(0xDB, longer) + data[at + 2 + length :]
+
+    assert image_metadata._jpeg(data) is None  # not walked: saved again or refused
+    with pytest.raises(image_metadata.UnreadableImageError):
+        strip_image_metadata(data, strict=True)
+
+
+def test_a_jpeg_colour_profile_that_is_not_one_goes():
+    data = _real_jpeg()
+    data = data[:2] + _segment(0xE2, b"ICC_PROFILE\x00\x01\x01" + HIDDEN_TEXT) + data[2:]
+
+    cleaned, removed = strip_image_metadata(data, strict=True)
+
+    assert HIDDEN_TEXT not in cleaned
+    assert removed == ("other metadata",)
+
+
+def test_a_real_colour_profile_stays_in_a_jpeg():
+    image_module = pytest.importorskip("PIL.Image")
+    image_cms = pytest.importorskip("PIL.ImageCms")
+    profile = image_cms.ImageCmsProfile(image_cms.createProfile("sRGB")).tobytes()
+    out = io.BytesIO()
+    image_module.new("RGB", (8, 8), (1, 2, 3)).save(out, format="JPEG", icc_profile=profile)
+
+    cleaned, removed = strip_image_metadata(out.getvalue(), strict=True)
+
+    assert removed == ()
+    with image_module.open(io.BytesIO(cleaned)) as image:
+        assert image.info["icc_profile"] == profile
