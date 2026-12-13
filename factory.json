@@ -1,8 +1,8 @@
 {
   "models": {
     "lead": {
-      "model": "claude-opus-5-5",
-      "effort": "high"
+      "model": "claude-fable-5-2",
+      "effort": "medium"
     },
     "leads": {
       "model": "claude-opus-5-5",
