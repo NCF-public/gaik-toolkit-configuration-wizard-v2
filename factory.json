@@ -1,0 +1,16 @@
+{
+  "models": {
+    "lead": {
+      "model": "claude-fable-5-2",
+      "effort": "medium"
+    },
+    "leads": {
+      "model": "claude-fable-5-2",
+      "effort": "medium"
+    },
+    "tickets": {
+      "model": "claude-opus-5-5",
+      "effort": "medium"
+    }
+  }
+}

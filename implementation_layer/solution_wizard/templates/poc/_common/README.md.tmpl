@@ -13,7 +13,7 @@ ${use_case_description}
 
 ---
 
-## Prerequisites
+${start_here}## Prerequisites
 
 - Python 3.11+
 - GAIK toolkit: `pip install -r requirements.txt`
@@ -30,7 +30,8 @@ source .venv/bin/activate
 # Windows: .venv\Scripts\activate.bat (Command Prompt) or .venv\Scripts\Activate.ps1 (PowerShell)
 python -m pip install -r requirements.txt
 
-# 2. Set up credentials
+# 2. Set up credentials (skip the copy if the package already has .env:
+#    the wizard's download writes it with the keys you typed there)
 cp .env.example .env             # Windows: copy .env.example .env
 # Edit .env and fill in the credentials for your config.yaml providers
 ```

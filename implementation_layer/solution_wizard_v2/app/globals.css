@@ -733,6 +733,12 @@ body {
   background: none;
   padding: 0;
 }
+.chat-md-body blockquote {
+  margin: 0.5em 0;
+  padding-left: 0.75em;
+  border-left: 2px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
 .chat-md-body hr {
   border: none;
   border-top: 1px solid var(--color-border);
@@ -1155,9 +1161,18 @@ form [data-testid="chat-ai-notice"] {
     transform: translateY(4px);
   }
 }
+/* A dialog the account menu opens (the own API key): in as the diagram's is. */
+.modal-dialog[open] {
+  animation: chat-dialog-in 180ms ease-out;
+}
+.modal-dialog::backdrop {
+  animation: chat-backdrop-in 180ms ease-out;
+}
 @media (prefers-reduced-motion: reduce) {
   .chat-diagram-dialog[open],
   .chat-diagram-dialog::backdrop,
+  .modal-dialog[open],
+  .modal-dialog::backdrop,
   .chat-chip-in {
     animation: none;
   }

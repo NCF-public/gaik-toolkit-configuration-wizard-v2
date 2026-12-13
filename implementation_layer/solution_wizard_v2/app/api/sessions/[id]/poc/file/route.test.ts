@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 
 vi.mock("@/lib/session-access", () => ({
   requireOwnedSession: vi.fn(async () => ({ user: { email: "dev@gaik.local" }, session: {} })),
+  requireReadableSession: vi.fn(async () => ({ user: { email: "dev@gaik.local" }, session: {} })),
 }));
 vi.mock("@/lib/wizard-api-client", () => ({
   wizardApiEnabled: vi.fn(() => true),
@@ -19,7 +20,7 @@ import { GET, PUT } from "@/app/api/sessions/[id]/poc/file/route";
 import { audit } from "@/lib/audit";
 import { resetMockSessions } from "@/lib/mock-sessions";
 import { MAX_POC_FILE_BYTES } from "@/lib/poc-file";
-import { requireOwnedSession } from "@/lib/session-access";
+import { requireOwnedSession, requireReadableSession } from "@/lib/session-access";
 import { apiGetPocFile, apiPutPocFile, wizardApiEnabled } from "@/lib/wizard-api-client";
 
 const TRACE = "trace-file-0001";
@@ -58,10 +59,15 @@ describe("PoC file relay", () => {
       user: { email: "dev@gaik.local" },
       session: {},
     } as Awaited<ReturnType<typeof requireOwnedSession>>);
+    vi.mocked(requireReadableSession).mockResolvedValue({
+      user: { email: "dev@gaik.local" },
+      session: {},
+    } as Awaited<ReturnType<typeof requireOwnedSession>>);
   });
 
   it("answers 404 for a session that is not the caller's, without asking the api", async () => {
     vi.mocked(requireOwnedSession).mockResolvedValue(null);
+    vi.mocked(requireReadableSession).mockResolvedValue(null);
 
     expect((await get("run_poc.py")).status).toBe(404);
     expect((await put("run_poc.py", { content: "x", base_digest: "d" })).status).toBe(404);
