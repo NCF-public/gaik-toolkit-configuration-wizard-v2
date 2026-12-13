@@ -1058,6 +1058,8 @@ export function WorkspacePanel({
   }
   const [runPhase, setRunPhase] = useState<RunPhase>("idle");
   const [runMessage, setRunMessage] = useState<string | null>(null);
+  // The run's done frame said the model provider declined a call (provider_refused).
+  const [runProviderRefused, setRunProviderRefused] = useState(false);
   // True once the Job exists: an error after that is "following the run was
   // interrupted", not "the run could not be started".
   const [runStarted, setRunStarted] = useState(false);
@@ -1672,6 +1674,7 @@ export function WorkspacePanel({
     setClock(Date.now());
     setRunPhase("pending");
     setRunMessage(null);
+    setRunProviderRefused(false);
     setRunStarted(false);
     setRunLogs([]);
     setRunOutput(null);
@@ -1797,6 +1800,7 @@ export function WorkspacePanel({
           }
           if (evt.done) {
             ended = true;
+            setRunProviderRefused(evt.provider_refused === true);
             showFinishedRun(runId, (evt.phase as RunPhase) ?? "failed", runEndMessage(evt));
           }
         }
@@ -2213,6 +2217,7 @@ export function WorkspacePanel({
     setRunStarted(false);
     setRunLogs([]);
     setRunMessage(null);
+    setRunProviderRefused(false);
     setRunOutput(null);
     setRunWarningList([]);
     setRunStartedAt(null);
@@ -3048,6 +3053,15 @@ export function WorkspacePanel({
         const inputHint = explainRunInputError(runMessage, t);
         return (
           <div className="flex flex-col gap-2 border-t border-border px-4 py-2.5" role="alert" data-testid="poc-run-message">
+            {runProviderRefused && (
+              <p
+                className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-text"
+                data-testid="poc-run-provider-refused"
+              >
+                <Icon name="circleAlert" size={14} className="mt-0.5 shrink-0" />
+                <span>{t.pocRunProviderRefused}</span>
+              </p>
+            )}
             {inputHint && (
               <p
                 className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-text"

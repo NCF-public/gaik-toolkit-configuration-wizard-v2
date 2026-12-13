@@ -452,3 +452,51 @@ def test_other_case_run_failures_are_not_counted(
 
     assert first["status"] == "failed"
     assert blocks == []
+
+
+# --- the run's done frame tells a provider block apart (T46) ---------------------------
+
+
+def _done_frame(text: str) -> dict:
+    import json
+
+    frames = [json.loads(f[6:]) for f in text.split("\n\n") if f.startswith("data: ")]
+    return [f for f in frames if f.get("done")][-1]
+
+
+@requires_postgres
+def test_a_run_the_provider_blocked_says_so_in_its_done_frame(client, monkeypatch, blocks) -> None:
+    sid = _stream(client, monkeypatch)
+
+    done = _done_frame(client.get(f"/sessions/{sid}/runs/run-1/stream").text)
+
+    assert done["phase"] == "failed"
+    assert done["provider_refused"] is True
+    assert done["reason"]  # the reason from the log stays beside the flag
+
+
+@requires_postgres
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"lines": ("Traceback (most recent call last):", "KeyError: 'total'")},
+        {
+            "lines": (
+                "ERROR: KeyError: 'total'",
+                "=== POC OUTPUT BEGIN === run-1",
+                AZURE_FILTER_PRINTED,
+                "=== POC OUTPUT END === run-1",
+            )
+        },
+        {"phase": "succeeded"},
+        {"kind": "check"},
+    ],
+)
+def test_other_run_results_are_not_called_a_provider_block(
+    client, monkeypatch, blocks, overrides
+) -> None:
+    sid = _stream(client, monkeypatch, **overrides)
+
+    done = _done_frame(client.get(f"/sessions/{sid}/runs/run-1/stream").text)
+
+    assert "provider_refused" not in done
