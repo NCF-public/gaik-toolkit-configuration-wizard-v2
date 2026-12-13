@@ -63,6 +63,10 @@ processors:
         statements:
           - set(log.attributes["enduser.pseudo.id"], SHA256(Concat(["${env:PSEUDONYM_KEY}", log.attributes["enduser.id"]], ""))) where log.attributes["enduser.id"] != nil
           - delete_matching_keys(log.attributes, "^enduser\\.id$$")
+          # The user an admin's change was about (wizard_api user.*), hashed as enduser.id is.
+          - set(log.cache["gaik.target.id"], SHA256(Concat(["${env:PSEUDONYM_KEY}", log.attributes["gaik.target.id"]], ""))) where log.attributes["gaik.target.id"] != nil
+          - delete_matching_keys(log.attributes, "^gaik\\.target\\.id$$")
+          - set(log.attributes["gaik.target.id"], log.cache["gaik.target.id"]) where log.cache["gaik.target.id"] != nil
           # These rules act on the log record's own attributes. The masked or hashed value is worked out
           # apart, the field is removed from among them, and the value is written back once.
           - set(log.cache["client.address"], log.attributes["client.address"])
