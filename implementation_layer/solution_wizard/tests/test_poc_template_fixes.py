@@ -325,9 +325,21 @@ def test_skill_asks_before_the_schema_goes_to_azure_instead_of_the_named_provide
     user named may have been chosen for where the text is processed."""
     text = SKILL.read_text(encoding="utf-8")
 
-    assert "Ask the user first, once, in the language you reply in" in text
-    assert "never retry without that yes" in text
-    assert "On a yes, run it once more with the same files, `--provider azure`" in text
-    assert "on a no, tell the user the schema could not be generated here and stop" in text
-    # The governance flags still rule the retry out before anyone is asked.
-    assert "Do not offer the retry when the provider is already `azure`" in text
+    paragraph = next(
+        line for line in text.splitlines() if "not found in environment` before" in line
+    )
+    assert (
+        "ask the user first, in the language you reply in, each time the schema is generated"
+        in paragraph
+    )
+    assert "never retry without that yes" in paragraph
+    assert "On a yes, run it once more with the same files, `--provider azure`" in paragraph
+    assert "on a no, tell the user the schema could not be generated here and stop" in paragraph
+    # The user is told that the server's test run of the PoC goes to Azure too.
+    assert "the sample files of the test run would go to Azure too" in paragraph
+    # The governance flags rule the retry out before anyone is asked.
+    flags = paragraph.index(
+        "`external_model_api_allowed` is false or `local_processing_required` is true"
+    )
+    assert paragraph.index("Do not offer the retry when the provider is already `azure`") < flags
+    assert flags < paragraph.index("ask the user first")
