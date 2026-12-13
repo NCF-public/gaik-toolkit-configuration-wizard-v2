@@ -129,7 +129,6 @@ and a restart of the collector and of each producer.
 ## Not yet covered
 
 - OpenBao on Kubernetes; the pseudonymisation key comes from a Secret here
-- A purge CronJob for `collection.purge_expired()`
 - MLflow runs two workers within a 2 GiB limit. Without the job processes the rest add up to about
   0.9 GiB at rest, going by their sizes on Rahti before the change; the container has not been read
   after it, nor with many users at once

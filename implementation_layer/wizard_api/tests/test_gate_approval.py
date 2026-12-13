@@ -117,7 +117,14 @@ def test_an_approver_reads_the_waiting_session_and_approves_it(
         for r in caplog.records
         if r.name == "wizard_api.audit"
     }
-    assert events == {"gate.request": MAKER, "approval.read": APPROVER, "gate.approve": APPROVER}
+    # The approver's reads before and after the wait were refused, and recorded so.
+    assert events == {
+        "session.create": MAKER,
+        "authz.denied": APPROVER,
+        "gate.request": MAKER,
+        "approval.read": APPROVER,
+        "gate.approve": APPROVER,
+    }
 
 
 def test_an_approver_can_only_read(client, approver) -> None:
