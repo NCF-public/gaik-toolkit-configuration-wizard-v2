@@ -12,5 +12,37 @@
       "model": "claude-opus-5-5",
       "effort": "medium"
     }
+  },
+  "git": {
+    "pr": {
+      "draft": true,
+      "autoMerge": true,
+      "needApproval": false,
+      "intro": "",
+      "outro": "",
+      "linkTicket": true,
+      "summary": true,
+      "tests": true,
+      "files": true,
+      "screenshots": false,
+      "aiMention": true,
+      "factoryNotes": false,
+      "noSecrets": true
+    }
+  },
+  "branches": {},
+  "slack": {
+    "channel": ""
+  },
+  "reviews": {
+    "reviewModel": "claude-opus-5-5",
+    "reviewEffort": "tickets",
+    "reviewAgents": "2",
+    "reviewCode": true,
+    "reviewSecurity": true,
+    "reviewTests": false,
+    "reviewSpeed": false,
+    "reviewAuto": true,
+    "reviewComment": false
   }
 }
