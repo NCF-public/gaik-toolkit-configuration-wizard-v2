@@ -1,8 +1,9 @@
-# Deletes MLflow traces older than TRACE_RETENTION_DAYS (90, as the wizard's own session clean-up)
-# from the wizard API's experiment, every night (trace_retention.py). A trace can hold the text of
-# chat messages and replies, and once the wizard has removed a session its traces can no longer be
-# found by the session's id; so they are kept no longer than the session. Runs the MLflow image's
-# Python with the script from a ConfigMap, talks to MLflow alone, and holds no secret.
+# Deletes MLflow traces that started more than TRACE_RETENTION_DAYS ago (90) from the wizard API's
+# experiment, every night (trace_retention.py). A trace can hold the text of chat messages and
+# replies, and once the wizard has removed a session its traces can no longer be found by the
+# session's id. The age is the trace's own: a session still in use, or kept by an operator, loses its
+# traces older than that. Runs the MLflow image's Python with the script from a ConfigMap, talks to
+# MLflow alone, and holds no secret.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -10,6 +11,7 @@ metadata:
   labels: {app.kubernetes.io/name: trace-retention}
 spec:
   schedule: "30 2 * * *"
+  timeZone: Europe/Helsinki
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 3600
   successfulJobsHistoryLimit: 1
@@ -37,8 +39,8 @@ spec:
               volumeMounts:
                 - {name: script, mountPath: /retention, readOnly: true}
               resources:
-                requests: {cpu: 20m, memory: 64Mi}
-                limits: {cpu: 200m, memory: 128Mi}
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {cpu: 250m, memory: 128Mi}
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true

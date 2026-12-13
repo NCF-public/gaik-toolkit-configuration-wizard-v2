@@ -4,8 +4,9 @@
 Run nightly by the CronJob in trace-retention.yaml. The wizard API's traces can hold the text of
 chat messages and replies, and MLflow knows a session only by its pseudonym: once the wizard has
 removed a session (by its user, or 90 days after it last changed), its traces can no longer be found
-by its id. So they are kept no longer than the session: TRACE_RETENTION_DAYS, 90 by default, as the
-wizard's own clean-up.
+by its id. So a trace is deleted TRACE_RETENTION_DAYS after it started, 90 by default. The age is the
+trace's own, not the session's: a session still in use after that, or kept by an operator, loses its
+older traces while the session stays.
 
     MLFLOW_URL=http://127.0.0.1:5000 TRACE_RETENTION_DAYS=90 python3 trace_retention.py [--dry-run]
 
