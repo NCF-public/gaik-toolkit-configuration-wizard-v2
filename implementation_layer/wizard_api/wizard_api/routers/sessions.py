@@ -3448,6 +3448,15 @@ def _count_provider_block(run_id: str, kind: str | None, phase: str, lines: Iter
         logger.warning("could not read a run's log for a provider block", exc_info=True)
 
 
+def _provider_refused(lines: Iterable[str]) -> bool:
+    """Whether a failed run's error lines name a provider's content block."""
+    try:
+        return ops_metrics.provider_block_in("\n".join(lines)) is not None
+    except Exception:  # noqa: BLE001 - the flag never breaks the run's result
+        logger.warning("could not read a run's log for a provider block", exc_info=True)
+        return False
+
+
 @router.get("/{session_id}/runs/{run_id}/stream")
 async def stream_poc_run(
     session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db)
@@ -3594,6 +3603,11 @@ async def stream_poc_run(
                 done["reason"] = case_service.run_failure_message(
                     status.phase, "\n".join(tail), public
                 )
+                if status.phase == "failed" and kind in (None, "run") and _provider_refused(errors):
+                    # The model provider's content rules stopped a call: the
+                    # package did not crash, and trying again with the same
+                    # input fails the same way, so the tab says so plainly.
+                    done["provider_refused"] = True
             yield agent_service.sse(done)
         finally:
             task.cancel()
