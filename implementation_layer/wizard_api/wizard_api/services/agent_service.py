@@ -64,6 +64,13 @@ except ImportError:  # pragma: no cover - exercised only where the SDK is absent
     AssistantMessage = ClaudeAgentOptions = ClaudeSDKClient = ResultMessage = TextBlock = None  # type: ignore
     HookMatcher = SystemMessage = ToolUseBlock = create_sdk_mcp_server = tool = None  # type: ignore
 
+# Tool results come back in a UserMessage; read only to count a schema
+# generation the model provider blocked (ops_metrics.provider_blocks).
+try:
+    from claude_agent_sdk import UserMessage  # type: ignore
+except ImportError:  # pragma: no cover
+    UserMessage = None  # type: ignore
+
 # StreamEvent (token-level partials) lives in the types submodule on some SDK
 # versions, the top level on others. Optional.
 try:
@@ -916,6 +923,8 @@ async def _stream_turn(
     # ends without one is charged an estimate (telemetry.traced_turn).
     session["query_unfinished"] = True
     tool: str | None = None  # the kind of tool call that is running, if one is
+    refused = False  # the provider declined a model call of this turn
+    schema_calls: set[str] = set()  # ids of this turn's generate_schema.py runs
 
     def stopped() -> list[str]:
         """The frames that end a stopped turn; the text on screen is kept."""
@@ -952,6 +961,11 @@ async def _stream_turn(
                 continue
 
             if isinstance(message, AssistantMessage):
+                if getattr(message, "stop_reason", None) == "refusal":
+                    # The provider's safeguard declined the request. Its words
+                    # (the CLI's error text) are not the wizard's reply.
+                    refused = True
+                    continue
                 if StreamEvent is None:
                     # Without partials the full TextBlocks are the only text.
                     for block in message.content:
@@ -971,6 +985,8 @@ async def _stream_turn(
                 if ToolUseBlock is not None:
                     for block in message.content:
                         if isinstance(block, ToolUseBlock):
+                            if _runs_schema_generator(block):
+                                schema_calls.add(block.id)
                             try:
                                 frame = activity_frame(block)
                             except Exception:  # noqa: BLE001 - never break the reply
@@ -980,6 +996,8 @@ async def _stream_turn(
                                 yield sse(frame)
             elif SystemMessage is not None and isinstance(message, SystemMessage):
                 _note_system_message(message)
+            elif schema_calls and UserMessage is not None and isinstance(message, UserMessage):
+                _count_schema_blocks(message, schema_calls)
             elif isinstance(message, ResultMessage):
                 finished = True
                 session["query_unfinished"] = False
@@ -999,6 +1017,12 @@ async def _stream_turn(
                         tool = "work"
                     for frame in stopped():
                         yield frame
+                    break
+                if refused or getattr(message, "stop_reason", None) == "refusal":
+                    refused = True
+                    for frame in _provider_refused(session, shown or "".join(current)):
+                        yield frame
+                    out_parts[:] = []
                     break
                 if message.is_error:
                     subtype = getattr(message, "subtype", None)
@@ -1053,6 +1077,10 @@ async def _stream_turn(
     finally:
         await messages.aclose()
         session["last_active"] = time.time()
+        if refused:
+            # Once per turn, on every way out: also when the user's stop or the
+            # end of the agent's stream came before the result that says so.
+            _count_agent_block()
 
 
 def _budget_stop(session: dict, reply: str, out_parts: list[str]):
@@ -1100,6 +1128,111 @@ def _budget_stop(session: dict, reply: str, out_parts: list[str]):
     yield sse({"delta": f"\n\n{notice}" if reply else notice})
     out_parts[:] = [f"{reply}\n\n{notice}" if reply else notice]
     yield sse({"done": True, "limit": "budget"})
+
+
+#: Sent when the model provider's safeguard declined a model call of the turn
+#: (``stop_reason`` "refusal"). Not a failure to retry: the same message would be
+#: declined again. The web app shows its own words for ``code``.
+PROVIDER_REFUSED_FRAME = {
+    "error": True,
+    "code": "provider_refused",
+    "message": "The model provider declined to answer this message under its usage rules. "
+    "The message was not kept: write it another way, or go on with your solution.",
+}
+
+
+def _provider_refused(session: dict, reply: str):
+    """The frames that end a turn the provider declined.
+
+    The CLI keeps the declined exchange in its own conversation, so every later
+    message to the same agent was declined too. The agent is ended after this
+    turn (stream_turn_for) and the router forgets its conversation id: the next
+    message starts the agent again from the stored transcript, which does not
+    hold the declined message, since nothing of this turn is stored.
+    """
+    from wizard_api import ops_metrics
+
+    ops_metrics.agent_errors.add(1, {"kind": "provider_refused"})
+    logger.warning("the model provider declined a model call of the turn; the agent is ended")
+    session["provider_refused"] = True
+    if reply.strip():
+        yield sse({"narration_end": True})  # what streamed before it is not kept
+    yield sse(PROVIDER_REFUSED_FRAME)
+
+
+def _count_agent_block() -> None:
+    """Count a reply the provider declined (path ``agent``); never breaks the turn."""
+    from wizard_api import ops_metrics
+
+    try:
+        ops_metrics.provider_block("agent", ops_metrics.agent_provider())
+    except Exception:  # noqa: BLE001 - a metric never breaks the reply
+        logger.warning("could not count a declined reply", exc_info=True)
+
+
+def _runs_schema_generator(block) -> bool:
+    """True for a shell call of a wizard script that calls a model: generate_schema.py.
+
+    As the tool guard sees it (``call_kind``), so the guard and the count agree
+    on which calls are the schema generator.
+    """
+    tool_input = getattr(block, "input", None)
+    try:
+        kind, _ = agent_tool_guard.call_kind(
+            getattr(block, "name", "") or "", tool_input if isinstance(tool_input, dict) else {}
+        )
+    except Exception:  # noqa: BLE001 - a metric never breaks the reply
+        return False
+    return kind == "model_script"
+
+
+def _tool_result_text(content) -> str:
+    """The text of a tool result, whether a string or a list of content blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            item.get("text", "") if isinstance(item, dict) else str(getattr(item, "text", ""))
+            for item in content
+        )
+    return ""
+
+
+def _count_schema_blocks(message, schema_calls: set[str]) -> None:
+    """Count a schema generation the model provider blocked (path ``schema``).
+
+    Only a failed run of generate_schema.py is read, and of it only its
+    exception and ``ERROR:`` lines (case_service.failure_lines), for the
+    provider's fixed words (ops_metrics.provider_block_in); nothing of the
+    output is kept. Each run is counted once. A successful result is not read:
+    the tool guard lets the script run only as a plain command, with no pipe,
+    ``;`` or ``&`` after it, so its exit status is its own and a block (an
+    uncaught error) always fails it.
+    """
+    from wizard_api import ops_metrics
+    from wizard_api.services import case_service
+
+    content = getattr(message, "content", None)
+    for block in content if isinstance(content, list) else []:
+        tool_use_id = getattr(block, "tool_use_id", None)
+        if tool_use_id not in schema_calls or not getattr(block, "is_error", False):
+            continue
+        schema_calls.discard(tool_use_id)
+        try:
+            lines = case_service.failure_lines(_tool_result_text(block.content))
+            provider = ops_metrics.provider_block_in("\n".join(lines))
+        except Exception:  # noqa: BLE001 - a metric never breaks the reply
+            continue
+        if provider:
+            ops_metrics.provider_block("schema", provider)
+
+
+def frame_is_provider_refusal(frame: str) -> bool:
+    """True for the frame ``_provider_refused`` sends."""
+    try:
+        return json.loads(frame[len("data: ") :]).get("code") == "provider_refused"
+    except (ValueError, AttributeError):
+        return False
 
 
 async def _drain_silent(client):
@@ -2395,9 +2528,12 @@ async def stream_turn_for(
             # An agent at its cost limit would stop again at once: the next
             # message resumes it, and the CLI counts its budget from there. An
             # OpenCode agent killed at its limit reports the limit, yet is gone.
+            # A declined exchange stays in the CLI's conversation: the next
+            # message starts it again without it.
             if (
                 session.get("broken")
                 or session.get("budget_spent")
+                or session.get("provider_refused")
                 or getattr(session.get("client"), "process_ended", False)
             ):
                 await _discard_session(session)

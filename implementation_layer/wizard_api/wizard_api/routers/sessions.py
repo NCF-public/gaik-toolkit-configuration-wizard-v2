@@ -7,7 +7,7 @@ import posixpath
 import tempfile
 import uuid
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -2188,7 +2188,10 @@ async def _answer(
                 and agent_service.frame_is_error(frame)
                 and not agent_service.frame_is_turn_limit(frame)
                 and not agent_service.frame_is_own_key_refusal(frame)
+                and not agent_service.frame_is_provider_refusal(frame)
             ):
+                # A declined message is not a missing session: sent again, it
+                # would be declined again.
                 # The resumed CLI session was not there after all (its file is
                 # gone): drop the id, start again from the stored transcript,
                 # say so, and give this message a second go (#174). A session
@@ -2256,12 +2259,14 @@ async def _answer(
         # A turn on a refused key leaves a CLI session that may hold no more than
         # its refused setup: the next message starts from the one stored before.
         sdk_id = None if refused else agent.get("sdk_session_id")
-        if (
+        if agent.get("provider_refused") or (
             agent.get("harness") == "opencode"
             and not refused
             and metadata.get("agent_sdk_session_id")
         ):
-            # The conversation went on outside the stored Claude Code session:
+            # The CLI's conversation holds the declined message: forgotten, so
+            # the next message starts from the stored transcript, which does not.
+            # Or the conversation went on outside the stored Claude Code session:
             # resumed later, that one would not know of it. A later agent on
             # Claude Code starts from the stored transcript instead.
             await asyncio.to_thread(
@@ -3428,6 +3433,21 @@ def _saved_run_output(session: Any, run_id: str) -> tuple[dict[str, str], dict[s
         return None
 
 
+def _count_provider_block(run_id: str, kind: str | None, phase: str, lines: Iterable[str]) -> None:
+    """Count a PoC run that failed because the model provider blocked a call.
+
+    Only a failed run of the package is read (a preflight calls no model; case
+    runs settle in routers/cases.py), and only its exception and ``ERROR:``
+    lines from before its output markers, once per run.
+    """
+    if phase != "failed" or kind not in (None, "run"):
+        return
+    try:
+        ops_metrics.provider_block_of_run(run_id, "poc_run", list(lines))
+    except Exception:  # noqa: BLE001 - a metric never breaks the run's result
+        logger.warning("could not read a run's log for a provider block", exc_info=True)
+
+
 @router.get("/{session_id}/runs/{run_id}/stream")
 async def stream_poc_run(
     session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db)
@@ -3443,7 +3463,7 @@ async def stream_poc_run(
     answers — so the heartbeat is what keeps the connection from being dropped
     by a proxy in between.
     """
-    from wizard_api.services import agent_service, sandbox_runner
+    from wizard_api.services import agent_service, case_service, sandbox_runner
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3473,11 +3493,20 @@ async def stream_poc_run(
         queue: asyncio.Queue = asyncio.Queue()
         # The log's tail, for the reason a failed run gives in its last lines.
         tail: collections.deque[str] = collections.deque(maxlen=400)
+        # Its error lines before the output markers, which a long output after
+        # them would push out of the tail (a provider block, _count_provider_block).
+        errors: collections.deque[str] = collections.deque(maxlen=50)
+        in_output = False
 
         def pump() -> None:
+            nonlocal in_output
             try:
                 for line in runner.stream_logs(run_id):
                     tail.append(line)
+                    if line.startswith(case_service.OUTPUT_BEGIN):
+                        in_output = True
+                    elif not in_output and case_service.is_failure_line(line):
+                        errors.append(line.strip())
                     queue.put_nowait(("log", line))
             except Exception as exc:  # noqa: BLE001 - reported to the client below
                 queue.put_nowait(("error", exc))
@@ -3530,6 +3559,7 @@ async def stream_poc_run(
                 if status.phase != "succeeded":
                     span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
             ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": status.phase})
+            _count_provider_block(run_id, kind, status.phase, errors)
             # Only a run of the package itself: a preflight calls no model, and a
             # case run ran on one case's inputs, so neither proves the package.
             if status.phase == "succeeded" and kind is None:
@@ -3561,8 +3591,6 @@ async def stream_poc_run(
             if status.phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
-                from wizard_api.services import case_service
-
                 done["reason"] = case_service.run_failure_message(
                     status.phase, "\n".join(tail), public
                 )
