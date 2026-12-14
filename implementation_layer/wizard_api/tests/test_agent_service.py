@@ -260,6 +260,8 @@ def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(
     assert '"Check the run against what was agreed, before Gate 3"' in prompt
     assert "every test file processed" in prompt
     assert "both passes of a human review" in prompt
+    assert "compared with the test file it came from" in prompt
+    assert "never a flag file of your own beside a final result" in prompt
     assert "A run that ended without an error is not yet a passed test run." in prompt
     assert "what is met, not met and not tested" in prompt
     assert "fix what is not met yourself before you present Gate 3 (Test run)" in prompt
