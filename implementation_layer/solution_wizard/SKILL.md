@@ -925,22 +925,29 @@ passes with these file names, and no other way:
    {"<field>": <value>}, "questions": ["..."], "conflicts": ["..."]}]}`. Every question the
    person must answer and every conflict the run found is listed there: the run never
    answers its own question. It also writes `output/review_decision.template.json`, the same
-   items with `"decision": ""`, `"corrections": {}` and `"answers": {}` for the person to
-   fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
+   items, each with its `proposed` values and with `"decision": ""`, `"corrections": {}` and
+   `"answers": {}` for the person to fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
    has run: no export, no record to another system, no report marked approved.
 2. **The decision** comes as `review_decision.json`:
-   `{"items": [{"item": "<same id>", "decision": "approve" | "correct" | "reject",
+   `{"items": [{"item": "<same id>", "proposed": {"<field>": <value>},
+   "decision": "approve" | "correct" | "reject",
    "corrections": {"<field>": <value>}, "answers": {"<question>": "<answer>"},
-   "comment": ""}]}`. The run reads it from `sample_input/review_decision.json` or from
+   "comment": ""}]}`. `proposed` is what the person looked at, kept as the template gave it.
+   A correction names a field of the output schema; a value inside a list or a nested
+   object is named by its path (`lines[1].quantity`, counting from 0). The run reads it from `sample_input/review_decision.json` or from
    `--decision <path>`. With a page, add it to the `inputs` of `ui/solution.json` as
    `"reference": true`, so it goes beside the files. The input loaders never take this file
    for a case input.
-3. **Second pass, decision given.** For each item: `approve` goes on along the approved
-   branch; `correct` writes every correction and answer into the record first and then goes
+3. **Second pass, decision given.** Each run works in a new folder, and a model does not
+   give the same answer twice, so the second pass takes each item's record from the
+   `proposed` values in the decision file and does not make it anew: the person's decision
+   is on the values they saw. An item whose entry has no `proposed` stays pending. For each
+   item: `approve` goes on along the approved branch; `correct` writes every correction and answer into the record first and then goes
    on as approved; `reject` follows the rejected branch of the blueprint and exports
    nothing. An item with no entry, or with an empty or unknown `decision`, stays pending:
-   the file being there is never an approval. A correction that names a field the record
-   does not have stops the run with an error that names it. Then the steps after the review
+   the file being there is never an approval. A correction that names a field or a path the
+   output schema does not have stops the run with an error that names it; a field the
+   schema has and the record left empty can be filled in. Then the steps after the review
    run, and every output the blueprint names is written (each of
    `technical_spec.output_types`, and a file that stands in for each integration target).
    The run prints `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`.
