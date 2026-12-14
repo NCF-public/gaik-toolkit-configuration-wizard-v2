@@ -932,9 +932,11 @@ passes with these file names, and no other way:
    "input_sha256": "<hash of the input file>", "proposed":
    {"<field>": <value>}, "questions": ["..."], "conflicts": ["..."]}]}`. Every question the
    person must answer and every conflict the run found is listed there: the run never
-   answers its own question. `package` is a SHA-256 the run takes over the package's own
-   `run_poc.py`, `config.yaml` and the files in `schemas/` and `prompts/`, so a decision can
-   be told from one made for an earlier version; `input_sha256` is the SHA-256 of the input
+   answers its own question. `package` is a SHA-256 the run takes, before it writes anything, over
+   every file of the package (each file's relative path and bytes, in sorted order) except
+   `README*`, `.env*`, `ui/`, `sample_input/`, `output/`, `__pycache__/` and any file the run
+   itself writes (a schema model it saves), so a decision can
+   be told from one made for an earlier version, whichever file changed; `input_sha256` is the SHA-256 of the input
    file the item came from, so a decision can be told from one made on another version of
    that file. It also writes
    `output/review_decision.template.json`, the same `package` and items, each with its `input_sha256` and `proposed` values and with `"decision": ""`, `"corrections": {}` and
