@@ -841,29 +841,69 @@ def _waiting_case(out, review_needed=True):
     )
 
 
-def test_a_run_that_stops_for_a_review_is_never_complete_without_a_reviewer(out):
+def test_a_run_that_waits_for_a_person_fails_a_case_with_no_reviewer(out):
+    """Nobody could answer it from the case, and it must not stick in review (#296)."""
     settled = _waiting_case(out, review_needed=False)
-    assert settled["status"] == "review"
-    assert settled["open_points"] == [
+    assert settled["status"] == "failed"
+    assert "1 item(s) waiting for a person's decision" in settled["run_message"]
+    assert "no review step" in settled["run_message"]
+    assert "Which urgency?" in settled["run_message"]
+
+
+def test_the_runs_questions_go_with_the_case_for_the_review_screen(out):
+    case = _waiting_case(out)
+    assert case["status"] == "review"
+    assert case["open_points"] == [
         "file0.txt: Which urgency?",
         "file0.txt: two dates: 01/02 and 03/02",
     ]
+    approved = case_service.review(
+        out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+    )
+    assert approved["status"] == "approved"
 
 
-def test_the_runs_questions_are_said_before_such_a_case_can_be_approved(out):
-    case = _waiting_case(out)
+def test_a_partly_decided_run_is_told_and_does_not_complete_unreviewed(out):
+    still = json.dumps({"items": [{"item": "c.txt", "questions": ["Which supplier?"]}]})
+    log = _files_log(("report_ticket.json", json.dumps([RECORD])), ("pending_review.json", still))
+    result = case_service.parse_run_output(log, SPEC)
+    assert result["record"] == RECORD
+    assert result["pending_review"] is False
+    assert result["pending_items"] == 1
+    told = [w for w in case_service.output_warnings(result, SPEC) if w["code"] == "pending_review"]
+    assert "1 item(s) of the run still wait" in told[0]["message"]
+    assert "Which supplier?" in told[0]["message"]
 
-    def approve():
-        return case_service.review(
-            out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
-        )
+    case = _running_case(out)
+    settled = case_service.finish_run(
+        out, case["id"], phase="succeeded", log=log, message=None, spec=SPEC, review_needed=False
+    )
+    assert settled["status"] == "failed"
 
-    with pytest.raises(case_service.CaseStateError) as refused:
-        approve()
-    assert "Which urgency?" in str(refused.value)
-    assert "two dates: 01/02 and 03/02" in str(refused.value)
-    assert case_service.get_case(out, case["id"])["status"] == "review"
-    assert approve()["status"] == "approved"
+
+def test_a_stopped_run_that_proposes_nothing_says_so(out):
+    case = _running_case(out)
+    empty = json.dumps({"items": [{"item": "a.txt", "questions": ["What is it?"]}]})
+    settled = case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(("pending_review.json", empty)),
+        message=None,
+        spec=SPEC,
+    )
+    assert settled["status"] == "failed"
+    assert "proposed no values to review" in settled["run_message"]
+
+
+def test_the_runs_open_points_are_limited():
+    many = _pending(RECORD, questions=["q" * 1000] * 50)
+    points = case_service.parse_run_output(_files_log(("pending_review.json", many)), SPEC)[
+        "open_points"
+    ]
+    assert len(points) == case_service.MAX_OPEN_POINTS + 1
+    assert points[-1] == "and 30 more"
+    assert all(len(p) <= case_service.MAX_OPEN_POINT_CHARS for p in points)
 
 
 def test_a_case_with_a_plain_result_is_approved_at_once(out):
