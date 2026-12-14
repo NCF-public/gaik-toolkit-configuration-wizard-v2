@@ -913,7 +913,11 @@ exit code.
 
 This holds for a package you wire yourself (`template_wired=False`). A package whose
 `run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
-`run_poc.py` as generated. The fixed RAG package indexes every document in `sample_input/`
+`run_poc.py` as generated, with one exception, the review step below. Once you change a
+fixed `run_poc.py`, for that step or for anything else, the package is one you wire
+yourself from then on, and every rule here for such a package holds for it: the files come
+from `find_inputs`, every one of them is processed in one run, and the run prints the
+`INPUTS:` line. The fixed RAG package indexes every document in `sample_input/`
 in one run, so all of them are tested together. The fixed audio and document packages read
 one file a run: with several samples, each is tested in a run of
 its own (`python poc/run_poc.py --input <file>`; in the wizard's web app, a run with that
@@ -993,10 +997,17 @@ passes with these file names, and no other way:
    pending counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
    with a byte order mark is still a decision.
 
-Say in the README which two commands make the two passes. A package whose `run_poc.py` is
-fixed (`template_wired=True`) does not run its review step, and you do not add one to it:
-tell the user so in the handoff message, and report the review as `not tested` in Phase 11's
-check.
+Say in the README which two commands make the two passes.
+
+A package whose `run_poc.py` is fixed (`template_wired=True`) has no review step as
+generated. When the workflow has one, add it to that `run_poc.py` before the handoff
+message, the two passes above and nothing else, and treat the package as one you wire
+yourself from then on (above). The review step is those two passes or it is not there: a
+file of your own that only flags an input for the person (a `<name>_review.json`, a
+`needs_review` field in the result) while the run goes on to write the final result is not
+a review step, so never write one in its place, in a new package or when you mend one in
+Phase 11. If the step cannot be added, tell the user so in the handoff message, and report
+the review as `not tested` in Phase 11's check.
 
 **After the scaffolder runs, check its output:**
 
