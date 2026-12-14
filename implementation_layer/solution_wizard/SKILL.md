@@ -981,8 +981,11 @@ passes with these file names, and no other way:
    item stays pending with a question that names the field. The run prints
    `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`. While anything
    is pending (a file added after the decision, a stale item, an empty decision), the run
-   writes `output/pending_review.json` and the template again for those items only, so the
-   person has something to decide them from. In the `INPUTS:` line an input whose item is
+   writes `output/pending_review.json` again for those items only, and the template again
+   with every item: the ones already decided with their decision, corrections and answers
+   as given, the pending ones with `"decision": ""`. So the person has something to decide
+   the pending ones from, and saving the filled-in template as `review_decision.json`
+   loses no decision already made. In the `INPUTS:` line an input whose item is
    pending counts as processed. Read the decision file as `utf-8-sig`: one saved with a
    byte order mark is still a decision.
 
