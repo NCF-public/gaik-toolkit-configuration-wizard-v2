@@ -970,7 +970,14 @@ passes with these file names, and no other way:
    schema has and the record left empty can be filled in. Then the steps after the review
    run, and every output the blueprint names is written (each of
    `technical_spec.output_types`, and a file that stands in for each integration target).
-   The run prints `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`.
+   `approve` on an item whose record lacks a required field does not go through: the
+   item stays pending with a question that names the field. The run prints
+   `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`. While anything
+   is pending (a file added after the decision, a stale item, an empty decision), the run
+   writes `output/pending_review.json` and the template again for those items only, so the
+   person has something to decide them from. In the `INPUTS:` line an input whose item is
+   pending counts as processed. Read the decision file as `utf-8-sig`: one saved with a
+   byte order mark is still a decision.
 
 Say in the README which two commands make the two passes. A package whose `run_poc.py` is
 fixed (`template_wired=True`) does not run its review step, and you do not add one to it:
