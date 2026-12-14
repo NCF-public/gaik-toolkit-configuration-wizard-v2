@@ -619,6 +619,11 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   decision of your own only with their permission, as SKILL.md says).
   Adding the file starts no run: either way, tell them every time to start
   the second pass with "Run the test again" ("Aja testi uudelleen").
+  A run that ends waiting for the reviewer is half a test: say which items
+  wait, ask for the decision in the same reply, and take the reviewer's
+  notes from the chat when the user has them as text. Mend the package before
+  you ask; after a change that made a decision stale, carry over the earlier
+  decisions whose proposed values are the same, as SKILL.md says.
   When the user says what is wrong, decide from
   SKILL.md whether it changes what the solution is meant to do (update the
   blueprint first, show the user what changed, then regenerate the affected
