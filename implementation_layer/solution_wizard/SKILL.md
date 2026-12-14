@@ -32,7 +32,8 @@ in that directory.
 **Where this skill runs.** Four hosts follow this file: Solution Wizard v2's web app, the
 GAIK toolkit demo's chat, Claude Code and the interactive runner (`run_wizard_interactive.py`).
 You are in v2 only when you have its `reopen_gate` tool. What this file says about "the web app", "the web session", "the wizard's web app" or
-"the sandbox" belongs to v2: its PoC tab and test data step, its gate buttons and the Gate 4
+"the sandbox" belongs to v2: its PoC tab and test data step (also where a review decision file is added
+for a second test run), its gate buttons and the Gate 4
 (Handover) message, `reopen_gate`, and the sandbox that runs the PoC with only the Azure
 credentials. Anywhere else, follow the instruction given for elsewhere, ask for each gate's
 approval in the chat, end the Phase 12 message with the AI Act question, and leave out what
@@ -897,7 +898,105 @@ document/RAG cases: it shows that the package runs, not what it extracts.
 Audio cannot be synthesised. For an audio use case ask for a recording; if the user has none,
 offer a short script with invented people and details that they can read aloud and record.
 
+**The test run uses every test file.** When the user gives several samples of the same kind
+(three invoices, two orders), each one is a case of its own: the package reads them all
+(`"multiple": true` for that input on a page) and writes one result per input, never only
+the first file or the first row of a list. Take the files from
+`find_inputs(sample_dir, ".pdf", ...)` in the package's `input_bundle.py`, never from a
+listing of `sample_input/` of your own: it gives the user's own files when they added any
+(so the wizard's example does not run as a case beside them) and leaves out the bundle
+file, `review_decision.json` and its template; `<m>` below is the number of files it
+returns. Near its end the run prints
+`INPUTS: processed <n> of <m>` and, for each file, the result file it led to or why it was
+skipped. A run that processed fewer inputs than it was given has not passed, whatever its
+exit code.
+
+This holds for a package you wire yourself (`template_wired=False`). A package whose
+`run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
+`run_poc.py` as generated. The fixed RAG package indexes every document in `sample_input/`
+in one run, so all of them are tested together. The fixed audio and document packages read
+one file a run: with several samples, each is tested in a run of
+its own (`python poc/run_poc.py --input <file>`; in the wizard's web app, a run with that
+file alone in the test data step), and a sample no run has read is `not tested` in
+Phase 11's check, never passed.
+
 A run that fails or gives a wrong result is fixed and run again in Phase 11.
+
+**A human review step is built one fixed way.** When the workflow has a `human_review` step,
+or a step where the solution asks a person something before it goes on (a confirmation, a
+correction, a choice between conflicting values), the package you wire builds it as two
+passes with these file names, and no other way:
+
+1. **First pass, no decision yet.** The run does the steps before the review, then writes
+   `output/pending_review.json` and stops:
+   `{"review_step": "<step id>", "package": "<digest>", "items": [{"item": "<input file or record id>",
+   "input_sha256": "<hash of the input file>", "proposed":
+   {"<field>": <value>}, "questions": ["..."], "conflicts": ["..."]}]}`. Every question the
+   person must answer and every conflict the run found is listed there: the run never
+   answers its own question. `package` is `package_digest(poc_dir)` from the package's `input_bundle.py`: a
+   SHA-256 over every file of the package that decides a run (not `README*`, hidden files,
+   `ui/`, `sample_input/`, `output/`, `__pycache__/` or the schema model a run saves), so a
+   decision can be told from one made for an earlier version, whichever file changed. Call
+   it; do not write a digest of your own. `input_sha256` is `file_sha256(path)` of the input
+   file the item came from, so a decision can be told from one made on another version of
+   that file. It also writes
+   `output/review_decision.template.json`, the same `package` and items, each with its `input_sha256` and `proposed` values and with `"decision": ""`, `"corrections": {}` and
+   `"answers": {}` for the person to fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
+   has run: no export, no record to another system, no report marked approved.
+2. **The decision** comes as `review_decision.json`:
+   `{"package": "<digest>", "items": [{"item": "<same id>",
+   "input_sha256": "<hash of the input file>", "proposed": {"<field>": <value>},
+   "decision": "approve" | "correct" | "reject",
+   "corrections": {"<field>": <value>}, "answers": {"<question>": "<answer>"},
+   "comment": ""}]}`. It is the template with the decisions filled in: `package`, each
+   `input_sha256` and each `proposed` (what the person looked at) stay as the template gave
+   them, whoever writes the file. A decision written without them is stale by the rule in
+   step 3, so start from `output/review_decision.template.json` of the latest run, also when
+   you write the user's decision from the chat for them.
+   A correction names a field of the output schema; a value inside a list or a nested
+   object is named by its path (`lines[1].quantity`, counting from 0). The run reads it from `sample_input/review_decision.json` or from
+   `--decision <path>`. With a page, add it to the `inputs` of `ui/solution.json` as
+   `"reference": true`, so it goes beside the files. The input loaders never take this file
+   for a case input.
+3. **Second pass, decision given.** Read the decision with
+   `load_decision(sample_dir, poc_dir, args.decision)` from `input_bundle.py`: it returns the
+   decision, or `None` when there is none (a first pass). A decision whose `package` is not the digest of the
+   package as it is now was made for an earlier version: `load_decision` prints
+   `STALE DECISION: made for an earlier version of the package`, leaves it unread and
+   returns `None`, so the run makes a first pass. So after you change the package, the next run shows the change, and the
+   person decides again on the new `pending_review.json`; tell them so, and that the old
+   `review_decision.json` in `sample_input/` no longer counts. Each run works in a new folder, and a model does not
+   give the same answer twice, so the second pass takes each item's record from the
+   `proposed` values in the decision file and does not make it anew: the person's decision
+   is on the values they saw. An item whose entry has no `proposed` stays pending, and so
+   does one whose input file no longer has the `input_sha256` of its entry
+   (`item_is_stale(entry, path)`; a file replaced
+   under the same name is a new input: the run prints `STALE ITEM: <item>` and makes that
+   item's record anew for a new decision). For each
+   item: `approve` goes on along the approved branch; `correct` writes every correction and answer into the record first and then goes
+   on as approved; `reject` follows the rejected branch of the blueprint and exports
+   nothing. An item with no entry, or with an empty or unknown `decision`, stays pending:
+   the file being there is never an approval. A correction that names a field or a path the
+   output schema does not have stops the run with an error that names it; a field the
+   schema has and the record left empty can be filled in. Then the steps after the review
+   run, and every output the blueprint names is written (each of
+   `technical_spec.output_types`, and a file that stands in for each integration target).
+   `approve` on an item whose record lacks a required field does not go through: the
+   item stays pending with a question that names the field. The run prints
+   `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`. While anything
+   is pending (a file added after the decision, a stale item, an empty decision), the run
+   writes `output/pending_review.json` again for those items only, and the template again
+   with every item: the ones already decided with their decision, corrections and answers
+   as given, the pending ones with `"decision": ""`. So the person has something to decide
+   the pending ones from, and saving the filled-in template as `review_decision.json`
+   loses no decision already made. In the `INPUTS:` line an input whose item is
+   pending counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
+   with a byte order mark is still a decision.
+
+Say in the README which two commands make the two passes. A package whose `run_poc.py` is
+fixed (`template_wired=True`) does not run its review step, and you do not add one to it:
+tell the user so in the handoff message, and report the review as `not tested` in Phase 11's
+check.
 
 **After the scaffolder runs, check its output:**
 
@@ -1047,11 +1146,13 @@ The page is the same fixed code in every package that has one:
    call. `out_of_scope` is about the interface only; other things the PoC leaves out (a real
    CRM, an ERP submission) go in the assumptions, not there.
 5. The page shows results; it takes no decisions and keeps no state between runs (each run
-   works in a new folder). When the workflow has `human_review` steps, the person decides on
-   the command line as before: the run writes what is pending to `output/` (the page lists
-   the file for download) and stops, the answer comes in a file or an argument the next
-   command-line run reads, and a run that stops at a pending decision exits 0, a successful
-   run for Gate 3's test run. Say so in the README and in `settings.intro`.
+   works in a new folder). When the workflow has `human_review` steps, the person decides
+   the fixed way of Phase 10 ("A human review step is built one fixed way"): the run writes
+   `output/pending_review.json` and the decision template (the page lists both for
+   download) and stops, and the answer comes as `review_decision.json` beside the files or
+   with `--decision` on the command line. A run that stops at a pending decision exits 0,
+   but it is only the first half of Gate 3's test run: the run with the decision is the
+   other half (Phase 11). Say so in the README and in `settings.intro`.
 6. The views read these outputs: synthesis `output/report.md` and `output/sources.json` (a
    list of `{"title", "document", "page"}`) beside any `.pdf` or `.docx`; access
    `query_result.json` or `session_results.json` items with `query`, `answer` and
@@ -1191,7 +1292,41 @@ Applying intent changes to the PoC without updating the blueprint leaves two com
 truths: the blueprint says one thing while `run_poc.py` does another. This breaks
 blueprint-as-source-of-truth and makes any later template promotion unreliable.
 
-### 11.2 Refinement loop
+### 11.2 Check the run against what was agreed, before Gate 3
+
+A run that ended without an error shows only that the package runs. Before you present
+Gate 3, or call a run passed, check its output yourself:
+
+1. **List what was agreed**, from the blueprint: each field of the target output, each
+   business rule and decision point with its branches, each `human_review` step, each
+   output the solution delivers (`technical_spec.output_types`, integration targets) and
+   each exception path the test material covers.
+2. **Check every input.** Read the run's log and its output files. In a package you wired,
+   the `INPUTS:` line must show every test file processed (Phase 10); a fixed audio or
+   document package reads one file a run, so see from the log which one, and a fixed RAG
+   package indexes every document there. For each file a run has read, compare its
+   result with every item of the list; a sample no run has read is `not tested`.
+3. **Check both passes of a review.** With a `human_review` step in a package you wired,
+   the test is two runs (a fixed package does not run its review step: report it as
+   `not tested` and say why): the first must stop with `output/pending_review.json` that shows each question and conflict
+   (after a change to the package the next run is a first pass again: an earlier decision is stale),
+   and the second, with a `review_decision.json`, must show the corrections in the final
+   record and the outputs written. Ask the user to fill in
+   `output/review_decision.template.json` and save it as
+   `poc/sample_input/review_decision.json` (in the wizard's web app: add it in the test data
+   step, or give the decision in the chat for you to write into that file); only when they would
+   rather not, ask for permission to write a test decision yourself, one that approves one
+   item and corrects one field with an invented value.
+4. **Tell the user the result** in plain language, as a short table: what was agreed, on
+   which input, and `met`, `not met` or `not tested` with the reason. Never report a run
+   as passed from its exit code alone.
+5. **Fix what is not met** with the refinement loop below and run again, before you present
+   Gate 3. What stays `not tested` (no sample reaches that branch, an external service was
+   skipped) is said plainly, with the sample that would test it; the user decides whether
+   to approve Gate 3 without it. The same holds for what is still `not met` after two
+   fixes: present Gate 3 with it marked `not met` and the reason, never as passed.
+
+### 11.3 Refinement loop
 
 Repeat until the user is satisfied or chooses to proceed:
 

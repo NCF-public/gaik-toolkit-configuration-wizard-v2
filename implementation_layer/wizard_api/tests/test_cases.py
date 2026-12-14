@@ -796,6 +796,159 @@ def test_a_markdown_only_report_puts_the_case_up_for_review(out):
     assert settled["record"]["sections"][0]["title"] == "Findings"
 
 
+def _pending(*records, questions=(), conflicts=()):
+    items = [
+        {
+            "item": f"file{n}.txt",
+            "proposed": r,
+            "questions": list(questions),
+            "conflicts": list(conflicts),
+        }
+        for n, r in enumerate(records)
+    ]
+    return json.dumps({"review_step": "review", "package": "abc", "items": items})
+
+
+def test_a_run_that_stops_for_a_review_puts_the_case_up_for_review(out):
+    case = _running_case(out)
+    settled = case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(
+            ("pending_review.json", _pending(RECORD)),
+            ("review_decision.template.json", _pending(RECORD)),
+        ),
+        message=None,
+        spec=SPEC,
+    )
+    assert settled["status"] == "review"
+    assert settled["record"] == RECORD
+    assert settled["result"]["pending_review"] is True
+
+
+def _waiting_case(out, review_needed=True):
+    case = _running_case(out)
+    asked = _pending(RECORD, questions=["Which urgency?"], conflicts=["two dates: 01/02 and 03/02"])
+    return case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(("pending_review.json", asked)),
+        message=None,
+        spec=SPEC,
+        review_needed=review_needed,
+    )
+
+
+def test_a_run_that_waits_for_a_person_fails_a_case_with_no_reviewer(out):
+    """Nobody could answer it from the case, and it must not stick in review (#296)."""
+    settled = _waiting_case(out, review_needed=False)
+    assert settled["status"] == "failed"
+    assert "1 item(s) waiting for a person's decision" in settled["run_message"]
+    assert "no review step" in settled["run_message"]
+    assert "Which urgency?" in settled["run_message"]
+
+
+def test_the_runs_questions_go_with_the_case_for_the_review_screen(out):
+    case = _waiting_case(out)
+    assert case["status"] == "review"
+    assert case["open_points"] == [
+        "file0.txt: Which urgency?",
+        "file0.txt: two dates: 01/02 and 03/02",
+    ]
+    approved = case_service.review(
+        out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+    )
+    assert approved["status"] == "approved"
+
+
+def test_a_partly_decided_run_is_told_and_does_not_complete_unreviewed(out):
+    still = json.dumps({"items": [{"item": "c.txt", "questions": ["Which supplier?"]}]})
+    log = _files_log(("report_ticket.json", json.dumps([RECORD])), ("pending_review.json", still))
+    result = case_service.parse_run_output(log, SPEC)
+    assert result["record"] == RECORD
+    assert result["pending_review"] is False
+    assert result["pending_items"] == 1
+    told = [w for w in case_service.output_warnings(result, SPEC) if w["code"] == "pending_review"]
+    assert "1 item(s) of the run still wait" in told[0]["message"]
+    assert "Which supplier?" in told[0]["message"]
+
+    case = _running_case(out)
+    settled = case_service.finish_run(
+        out, case["id"], phase="succeeded", log=log, message=None, spec=SPEC, review_needed=False
+    )
+    assert settled["status"] == "failed"
+
+
+def test_a_stopped_run_that_proposes_nothing_says_so(out):
+    case = _running_case(out)
+    empty = json.dumps({"items": [{"item": "a.txt", "questions": ["What is it?"]}]})
+    settled = case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(("pending_review.json", empty)),
+        message=None,
+        spec=SPEC,
+    )
+    assert settled["status"] == "failed"
+    assert "proposed no values to review" in settled["run_message"]
+
+
+def test_the_runs_open_points_are_limited():
+    many = _pending(RECORD, questions=["q" * 1000] * 50)
+    points = case_service.parse_run_output(_files_log(("pending_review.json", many)), SPEC)[
+        "open_points"
+    ]
+    assert len(points) == case_service.MAX_OPEN_POINTS + 1
+    assert points[-1] == "and 30 more"
+    assert all(len(p) <= case_service.MAX_OPEN_POINT_CHARS for p in points)
+
+
+def test_a_case_with_a_plain_result_is_approved_at_once(out):
+    case = _running_case(out)
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    approved = case_service.review(
+        out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+    )
+    assert approved["status"] == "approved"
+
+
+def test_a_first_pass_read_as_a_result_is_warned_about():
+    asked = _pending(RECORD, questions=["Which urgency?"])
+    result = case_service.parse_run_output(_files_log(("pending_review.json", asked)), SPEC)
+    warnings = case_service.output_warnings(result, SPEC)
+    told = [w for w in warnings if w["code"] == "pending_review"]
+    assert len(told) == 1
+    assert "second run, with the decision, has not been made" in told[0]["message"]
+    assert "Which urgency?" in told[0]["message"]
+
+    plain = case_service.parse_run_output(_log(), SPEC)
+    assert "pending_review" not in [w["code"] for w in case_service.output_warnings(plain, SPEC)]
+
+
+def test_the_pending_review_file_is_never_the_result_itself():
+    spec = {"fields": ["items", "total"]}
+    log = _files_log(("pending_review.json", _pending({"items": ["a"], "total": 1})))
+    assert case_service.parse_run_output(log, spec)["record"] == {"items": ["a"], "total": 1}
+
+    final = {"items": ["a", "b"], "total": 2}
+    both = _files_log(
+        ("pending_review.json", _pending({"items": ["a"], "total": 1})),
+        ("result.json", json.dumps(final)),
+    )
+    result = case_service.parse_run_output(both, spec)
+    assert result["record"] == final
+    assert result["pending_review"] is False
+
+
+def test_several_items_waiting_for_a_review_are_a_list():
+    other = {**RECORD, "location": "Hall 4"}
+    log = _files_log(("pending_review.json", _pending(RECORD, other)))
+    assert case_service.parse_run_output(log, SPEC)["record"] == [RECORD, other]
+
+
 def _cut_log(name="report_ticket.json", size=case_service.OUTPUT_FILE_LIMIT):
     """A result the container cut at its per-file limit: valid JSON up to there."""
     whole = json.dumps({**RECORD, "notes": "n" * size})

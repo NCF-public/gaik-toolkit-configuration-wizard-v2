@@ -743,16 +743,32 @@ def finish_run(
             if phase == "succeeded"
             else None
         )
-        if result and result.get("record") is not None:
+        waiting = int((result or {}).get("pending_items") or 0)
+        if result and result.get("record") is not None and (review_needed or not waiting):
             case.update(
                 status="review" if review_needed else "completed",
                 result=result,
                 record=result["record"],
                 run_message=None,
+                # What the run asked a person, for the review screen to show.
+                open_points=result.get("open_points") or [],
             )
             _event(case, "ai", "result")
         else:
-            if phase == "succeeded" and result and result.get("truncated"):
+            if phase == "succeeded" and waiting:
+                # The run's own review step waits for a person. With no reviewer in the
+                # process nobody could answer it from the case (#296), so say so.
+                asked = "; ".join((result or {}).get("open_points") or [])
+                reason = (
+                    f"the run stopped with {waiting} item(s) waiting for a person's decision"
+                    + (
+                        ", and this process has no review step to give it in"
+                        if result and result.get("record") is not None
+                        else ", and proposed no values to review"
+                    )
+                    + (f": {asked}" if asked else "")
+                )
+            elif phase == "succeeded" and result and result.get("truncated"):
                 cut = ", ".join(f"output/{n}" for n in result["truncated"])
                 reason = (
                     f"the result {cut} is larger than the {OUTPUT_FILE_LIMIT // 1024} KB the run "
@@ -1325,6 +1341,37 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
     return files, skipped
 
 
+#: What a PoC's own review step writes (SKILL.md Phase 10); never the result itself.
+PENDING_REVIEW_FILE = "pending_review.json"
+_REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, "review_decision.template.json"})
+
+
+#: How many of a run's questions and conflicts are kept, and how long each may be.
+MAX_OPEN_POINTS = 20
+MAX_OPEN_POINT_CHARS = 300
+
+
+def _pending_items(data: Any) -> list[dict[str, Any]]:
+    """The items a run left waiting for a person's decision."""
+    items = data.get("items") if isinstance(data, dict) else None
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def _open_points(items: list[dict[str, Any]]) -> list[str]:
+    """Each question and conflict the run left for a person, with the item it is about."""
+    points: list[str] = []
+    for item in items:
+        name = " ".join(str(item.get("item") or "").split())[:80]
+        for kind in ("questions", "conflicts"):
+            told = item.get(kind)
+            for text in told if isinstance(told, list) else []:
+                text = " ".join(text.split()) if isinstance(text, str) else ""
+                if text:
+                    points.append((f"{name}: {text}" if name else text)[:MAX_OPEN_POINT_CHARS])
+    more = len(points) - MAX_OPEN_POINTS
+    return points[:MAX_OPEN_POINTS] + ([f"and {more} more"] if more > 0 else [])
+
+
 def parse_run_output(
     log: str,
     spec: dict[str, Any] | None,
@@ -1350,6 +1397,7 @@ def parse_run_output(
     # record and the real one could not be approved.
     candidates: list[tuple[int, int, Any]] = []
     truncated: list[str] = []
+    pending: list[dict[str, Any]] = []
     printed = sum(len(body.encode("utf-8")) for body in files.values())
     for name, body in files.items():
         body = body.strip()
@@ -1362,6 +1410,10 @@ def parse_run_output(
                 size = len(body.encode("utf-8"))
                 if size >= OUTPUT_FILE_LIMIT or printed >= OUTPUT_TOTAL_LIMIT:
                     truncated.append(name)
+                continue
+            if name.rsplit("/", 1)[-1] in _REVIEW_FILES:
+                if name.rsplit("/", 1)[-1] == PENDING_REVIEW_FILE:
+                    pending = _pending_items(data)
                 continue
             first = data[0] if isinstance(data, list) and data else data
             if not isinstance(first, dict):
@@ -1386,8 +1438,24 @@ def parse_run_output(
         # A report written only as Markdown is still the result: read as the
         # same sections a JSON report has, so review and approval work as usual.
         record = markdown_document(document)
+    proposed = [
+        item["proposed"]
+        for item in pending
+        if isinstance(item.get("proposed"), dict) and item["proposed"]
+    ]
+    pending_review = record is None and bool(proposed)
+    if pending_review:
+        # The run stopped for a person's decision: what it proposes is the record the
+        # case's own review step approves or corrects.
+        record = proposed[0] if len(proposed) == 1 else proposed
     return {
         "record": record,
+        # The record is what a stopped run proposes, not a result a decision was applied to.
+        "pending_review": pending_review,
+        # How many items the run left waiting, also beside a result for the others.
+        "pending_items": len(pending),
+        # What the run asked a person and the conflicts it found, for whoever decides.
+        "open_points": _open_points(pending),
         "validation": validation,
         "transcript": transcript,
         "document": document,
@@ -1600,6 +1668,9 @@ def output_warnings(
       model asks for its input or says it was given none. "No attachments were
       provided" alone is a value about the source and is not told; nor is any
       text of a field the spec gives allowed values or a type other than text.
+    - ``pending_review``: the run left items waiting for a person's decision
+      (``pending_review.json``), with what it asked: either the record is only
+      what the run proposes, or the result lacks those items.
     - ``answer_blocked``: a record the PoC wrote for a reply the model provider
       blocked or declined (gaik's ``ContentBlockedError``; ``"blocked"`` names
       the reason and the answer is that reason's text). It has no answer, so the
@@ -1621,6 +1692,22 @@ def output_warnings(
         if field is not None:
             warning["field"] = field
         warnings.append(warning)
+
+    waiting = int((result or {}).get("pending_items") or 0)
+    if waiting:
+        points = [p for p in (result or {}).get("open_points") or [] if isinstance(p, str)]
+        asked = f" It asked: {'; '.join(points)}." if points else ""
+        if (result or {}).get("pending_review"):
+            told = (
+                "The run stopped for a person's decision: these are the values it proposes, "
+                "not a final result. The second run, with the decision, has not been made."
+            )
+        else:
+            told = (
+                f"{waiting} item(s) of the run still wait for a person's decision and are "
+                "not in this result."
+            )
+        warn("pending_review", list(range(1, total + 1)), told + asked)
 
     empty = [i for i, r in enumerate(records, 1) if _is_blank(r)]
     if empty:

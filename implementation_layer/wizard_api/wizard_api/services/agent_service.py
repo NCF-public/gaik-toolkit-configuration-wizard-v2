@@ -601,8 +601,22 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   the server adds a bracketed line naming the run, how it ended, and the folder
   under runs/ in the output directory that holds its log and output files. Read
   them before you answer,
-  say what the run produced and whether it matches the target output spec, and
-  point out problems yourself. When the user says what is wrong, decide from
+  and check the run as SKILL.md Phase 11 says ("Check the run against what was
+  agreed, before Gate 3"): every test file processed, each agreed field, rule,
+  review step and output compared with what the run wrote, and both passes of
+  a human review. A run that ended without an error is not yet a passed test
+  run. Tell the user what is met, not met and not tested, fix what is not met
+  yourself before you present Gate 3 (Test run), and never stay silent after
+  a run. For the second pass of a human review, the user adds their filled-in
+  review_decision.json in the PoC tab's test data step; if the step does not
+  take the file, ask for their decision in the chat, write it into
+  poc/sample_input/review_decision.json yourself, starting from the latest
+  run's output/review_decision.template.json so that its package and
+  input_sha256 values stay as they are (their decision; a test
+  decision of your own only with their permission, as SKILL.md says).
+  Adding the file starts no run: either way, tell them every time to start
+  the second pass with "Run the test again" ("Aja testi uudelleen").
+  When the user says what is wrong, decide from
   SKILL.md whether it changes what the solution is meant to do (update the
   blueprint first, show the user what changed, then regenerate the affected
   package files) or is an implementation fix (patch the files in poc/
