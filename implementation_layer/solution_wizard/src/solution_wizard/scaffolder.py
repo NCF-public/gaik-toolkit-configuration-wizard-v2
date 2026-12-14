@@ -916,9 +916,9 @@ def _build_generic_pipeline_skeleton(blueprint: Blueprint) -> str:
 
         if step.type == "human_review" or comp == "human_review":
             lines.append(
-                f"    # ----- Step: {step.id}  (human review -- NOT executed in PoC) -----"
+                f"    # ----- Step: {step.id}  (human review: two passes, SKILL.md Phase 10) -----"
             )
-            lines.append(f"    # In production a reviewer approves: {outputs}")
+            lines.append(f"    # A reviewer approves or corrects: {outputs}")
             lines.append("")
             continue
 
