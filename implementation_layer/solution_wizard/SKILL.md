@@ -32,7 +32,8 @@ in that directory.
 **Where this skill runs.** Four hosts follow this file: Solution Wizard v2's web app, the
 GAIK toolkit demo's chat, Claude Code and the interactive runner (`run_wizard_interactive.py`).
 You are in v2 only when you have its `reopen_gate` tool. What this file says about "the web app", "the web session", "the wizard's web app" or
-"the sandbox" belongs to v2: its PoC tab and test data step, its gate buttons and the Gate 4
+"the sandbox" belongs to v2: its PoC tab and test data step (also where a review decision file is added
+for a second test run), its gate buttons and the Gate 4
 (Handover) message, `reopen_gate`, and the sandbox that runs the PoC with only the Azure
 credentials. Anywhere else, follow the instruction given for elsewhere, ask for each gate's
 approval in the chat, end the Phase 12 message with the AI Act question, and leave out what
