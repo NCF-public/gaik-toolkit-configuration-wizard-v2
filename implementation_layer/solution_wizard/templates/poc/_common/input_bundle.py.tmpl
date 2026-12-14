@@ -33,6 +33,9 @@ BUNDLE_NAMES = ("poc_input_bundle.json", "input_bundle.json", "bundle.json")
 UPLOADED_NAMES_FILE = ".uploaded"
 #: A person's answer to a review step (SKILL.md Phase 10): read by the review step, never an input.
 REVIEW_DECISION_FILE = "review_decision.json"
+#: The run's own template for that answer; uploaded as it is, it is not an input either.
+REVIEW_TEMPLATE_FILE = "review_decision.template.json"
+_NOT_INPUTS = (UPLOADED_NAMES_FILE, REVIEW_DECISION_FILE, REVIEW_TEMPLATE_FILE)
 
 
 class InputNotFound(FileNotFoundError):
@@ -166,7 +169,7 @@ def find_input(
         for p in sample_dir.rglob("*")
         if p.is_file()
         and p.suffix.lower() in wanted
-        and p.name != REVIEW_DECISION_FILE
+        and p.name not in _NOT_INPUTS
         and p.resolve() not in skip
         and p.resolve().is_relative_to(root)
     )
@@ -193,7 +196,7 @@ def find_input(
     present = sorted(
         str(p.relative_to(sample_dir))
         for p in sample_dir.rglob("*")
-        if p.is_file() and p.name not in (UPLOADED_NAMES_FILE, REVIEW_DECISION_FILE)
+        if p.is_file() and p.name not in _NOT_INPUTS
     )
     if not candidates:
         raise InputNotFound(
@@ -204,3 +207,34 @@ def find_input(
         f"{len(candidates)} inputs with {list(suffixes)} under {sample_dir} and no hint "
         f"picks one: {[str(p.relative_to(sample_dir)) for p in candidates]}"
     )
+
+
+def find_inputs(sample_dir, *suffixes: str) -> list[Path]:
+    """Every input file with one of ``suffixes``, for a run that makes one result per file.
+
+    The files the user added themselves (``uploaded_names``) when there are any, so the
+    package's own examples do not run as cases beside them; otherwise every match in
+    ``sample_dir`` and its subfolders. The bundle file, a review decision and its template
+    are never inputs. Sorted; none at all is an ``InputNotFound``.
+    """
+    sample_dir = Path(sample_dir)
+    wanted = tuple(s.lower() for s in suffixes)
+    bundle = load_bundle(sample_dir)
+    skip = {bundle.path.resolve()} if bundle is not None else set()
+    root = sample_dir.resolve()
+    candidates = sorted(
+        p
+        for p in sample_dir.rglob("*")
+        if p.is_file()
+        and p.suffix.lower() in wanted
+        and p.name not in _NOT_INPUTS
+        and p.resolve() not in skip
+        and p.resolve().is_relative_to(root)
+    )
+    own = uploaded_names(sample_dir)
+    mine = [p for p in candidates if p.name in own and p.parent.resolve() == root]
+    if mine:
+        return mine
+    if not candidates:
+        raise InputNotFound(f"no input with {list(suffixes)} under {sample_dir}")
+    return candidates
