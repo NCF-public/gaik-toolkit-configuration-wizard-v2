@@ -603,8 +603,10 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   them before you answer,
   and check the run as SKILL.md Phase 11 says ("Check the run against what was
   agreed, before Gate 3"): every test file processed, each agreed field, rule,
-  review step and output compared with what the run wrote, and both passes of
-  a human review. A run that ended without an error is not yet a passed test
+  review step and output compared with what the run wrote, each value of the
+  result and of a review item compared with the test file it came from, and
+  both passes of a human review (two passes, never a flag file of your own
+  beside a final result). A run that ended without an error is not yet a passed test
   run. Tell the user what is met, not met and not tested, fix what is not met
   yourself before you present Gate 3 (Test run), and never stay silent after
   a run. For the second pass of a human review, the user adds their filled-in
