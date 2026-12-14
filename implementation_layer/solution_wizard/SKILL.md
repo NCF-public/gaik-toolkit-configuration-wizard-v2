@@ -1236,7 +1236,34 @@ Applying intent changes to the PoC without updating the blueprint leaves two com
 truths: the blueprint says one thing while `run_poc.py` does another. This breaks
 blueprint-as-source-of-truth and makes any later template promotion unreliable.
 
-### 11.2 Refinement loop
+### 11.2 Check the run against what was agreed, before Gate 3
+
+A run that ended without an error shows only that the package runs. Before you present
+Gate 3, or call a run passed, check its output yourself:
+
+1. **List what was agreed**, from the blueprint: each field of the target output, each
+   business rule and decision point with its branches, each `human_review` step, each
+   output the solution delivers (`technical_spec.output_types`, integration targets) and
+   each exception path the test material covers.
+2. **Check every input.** Read the run's log and its output files. The `INPUTS:` line must
+   show every test file processed (Phase 10); for each one, compare its result with every
+   item of the list.
+3. **Check both passes of a review.** With a `human_review` step the test is two runs: the
+   first must stop with `output/pending_review.json` that shows each question and conflict,
+   and the second, with a `review_decision.json`, must show the corrections in the final
+   record and the outputs written. Ask the user to fill in
+   `output/review_decision.template.json` and add it as a test file; only when they would
+   rather not, ask for permission to write a test decision yourself, one that approves one
+   item and corrects one field with an invented value.
+4. **Tell the user the result** in plain language, as a short table: what was agreed, on
+   which input, and `met`, `not met` or `not tested` with the reason. Never report a run
+   as passed from its exit code alone.
+5. **Fix what is not met** with the refinement loop below and run again, before you present
+   Gate 3. What stays `not tested` (no sample reaches that branch, an external service was
+   skipped) is said plainly, with the sample that would test it; the user decides whether
+   to approve Gate 3 without it.
+
+### 11.3 Refinement loop
 
 Repeat until the user is satisfied or chooses to proceed:
 
