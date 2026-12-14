@@ -1,0 +1,76 @@
+"""What SKILL.md says about a PoC's answers: a human review step is built one fixed way,
+the test run uses every test file, and the run is checked against what was agreed before
+Gate 3.
+
+These tests check the skill's text, not what an agent does with it."""
+
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+
+
+def _section(start: str, end: str) -> str:
+    text = SKILL.read_text(encoding="utf-8")
+    return " ".join(text[text.index(start) : text.index(end, text.index(start))].split())
+
+
+def test_a_human_review_step_has_one_fixed_file_contract() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "A human review step is built one fixed way." in phase_10
+    for name in (
+        "output/pending_review.json",
+        "output/review_decision.template.json",
+        "sample_input/review_decision.json",
+        "--decision <path>",
+    ):
+        assert name in phase_10
+    for decision in ('"approve"', '"correct"', '"reject"'):
+        assert decision in phase_10
+    assert "PENDING REVIEW: <n> item(s)" in phase_10
+    assert "REVIEW APPLIED:" in phase_10
+
+
+def test_a_decision_file_alone_is_never_an_approval() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "the file being there is never an approval" in phase_10
+    assert "the run never answers its own question" in phase_10
+    assert "No step after the review has run" in phase_10
+    assert "writes every correction and answer into the record first" in phase_10
+    assert "every output the blueprint names is written" in phase_10
+
+
+def test_a_pending_run_is_only_half_of_gate_3s_test_run() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "it is only the first half of Gate 3's test run" in phase_10
+    assert "a successful run for Gate 3's test run" not in phase_10
+
+
+def test_the_test_run_uses_every_test_file() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "The test run uses every test file." in phase_10
+    assert "never only the first file or the first row of a list" in phase_10
+    assert "INPUTS: processed <n> of <m>" in phase_10
+    assert "has not passed, whatever its exit code" in phase_10
+
+
+def test_the_run_is_checked_against_what_was_agreed_before_gate_3() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "A run that ended without an error shows only that the package runs." in check
+    for agreed in (
+        "each field of the target output",
+        "each business rule and decision point",
+        "each `human_review` step",
+        "each output the solution delivers",
+    ):
+        assert agreed in check
+    assert "must show every test file processed" in check
+    assert "the test is two runs" in check
+    for verdict in ("`met`", "`not met`", "`not tested`"):
+        assert verdict in check
+    assert "Never report a run as passed from its exit code alone." in check
+    assert "before you present Gate 3" in check
