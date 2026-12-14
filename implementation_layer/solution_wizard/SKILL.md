@@ -1319,8 +1319,12 @@ Gate 3, or call a run passed, check its output yourself:
    result with every item of the list; a sample no run has read is `not tested`.
    Then compare the values with the test file itself, not only with the list: read the
    file (or the text the run parsed from it, where the log or an output file has it) and
-   check that each value in the result, and each value a review item shows (both values
-   of a conflict, each candidate), stands in the file as written. Amounts, dates, numbers
+   check that each value the solution takes from the input (a name, an amount, a date, a
+   number, an identifier, a quoted passage), in the result and in a review item (both
+   values of a conflict, each candidate), stands in the file as written. A value the
+   solution works out (a category, a decision, a sum it computes, a summary, an answer) is
+   not in the file: judge it against the rule or the content that should produce it, never
+   as `not met` for not being there. Amounts, dates, numbers
    and identifiers must agree character for character apart from the agreed format (a
    date written `YYYY-MM-DD`, a decimal point for a comma): `125.00` for an invoice that
    says `1255,00` is `not met`, although the field is filled and of the right kind. A
