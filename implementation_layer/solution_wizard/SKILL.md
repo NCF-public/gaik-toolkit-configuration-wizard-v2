@@ -1335,8 +1335,10 @@ Gate 3, or call a run passed, check its output yourself:
    not in the file: judge it against the rule or the content that should produce it, never
    as `not met` for not being there. Amounts, dates, numbers
    and identifiers must agree character for character apart from the agreed format (a
-   date written `YYYY-MM-DD`, a decimal point for a comma): `125.00` for an invoice that
-   says `1255,00` is `not met`, although the field is filled and of the right kind. The
+   date written `YYYY-MM-DD`, a decimal point for a comma, grouping spaces or dots, a
+   currency sign or code, spaces around the value): the digits and their order are what
+   must agree. `125.00` for an invoice that
+   says `1 255,00 EUR` is `not met`, although the field is filled and of the right kind. The
    text the run parsed from the file (in the log or an output file) is the run's own
    reading and can carry the very mistake you are looking for: compare with it only when
    you cannot read the file (a recording, a scanned image), and then the values are
