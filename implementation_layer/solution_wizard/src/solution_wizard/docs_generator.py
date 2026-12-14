@@ -221,8 +221,8 @@ def _browser_page_line(blueprint: Blueprint) -> str:
     return (
         "To try it in a browser, run `python poc/app.py` and open http://127.0.0.1:8000. "
         f"The page shows {_VIEW_WORDS[plan.view]}. Where a run stops for a person's decision, "
-        "it is answered with a decision file (`review_decision.json`) and a second run of "
-        "the command above, as the decision steps say."
+        "fill in `output/review_decision.template.json`, save it as "
+        "`sample_input/review_decision.json` and run the command above again."
     )
 
 
