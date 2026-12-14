@@ -181,3 +181,23 @@ def test_a_flag_file_is_not_a_review_step() -> None:
     assert "a `<name>_review.json`" in phase_10
     assert "never write one in its place" in phase_10
     assert "writes its final result all the same has no review step: that is `not met`" in check
+
+
+def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "do not make them start over, and never copy the old file as it is" in phase_10
+    assert "`proposed` values and `input_sha256` are the same as in the earlier decision" in phase_10
+    assert 'Every item that changed keeps `"decision": ""`' in phase_10
+    assert "which decisions you carried over, which items need a new decision" in phase_10
+
+
+def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
+    check = _section("### 11.2", "### 11.3")
+
+    assert "`PENDING REVIEW` is the first half of the test, never its end" in check
+    assert "in the same reply say which items wait and what each one asks" in check
+    assert "paste the notes into the chat and write the decision from them" in check
+    assert "an item the notes say nothing about stays pending" in check
+    assert "Settle the package first" in check
+    assert "the second pass is `not tested` for that item" in check
