@@ -1006,8 +1006,10 @@ yourself from then on (above). The review step is those two passes or it is not 
 file of your own that only flags an input for the person (a `<name>_review.json`, a
 `needs_review` field in the result) while the run goes on to write the final result is not
 a review step, so never write one in its place, in a new package or when you mend one in
-Phase 11. If the step cannot be added, tell the user so in the handoff message, and report
-the review as `not tested` in Phase 11's check.
+Phase 11. Generating `run_poc.py` again (the scaffolder, after a blueprint change in
+Phase 11) writes the fixed file anew without the step: add it again before the next run.
+If the step cannot be added, tell the user so in the handoff message, and report the
+review as `not tested` in Phase 11's check.
 
 **After the scaffolder runs, check its output:**
 
@@ -1388,7 +1390,8 @@ Repeat until the user is satisfied or chooses to proceed:
      python scripts/validate_blueprint.py --blueprint <output_dir>/use_case.blueprint.json
      ```
    - Regenerate only the affected PoC files (prompt, schema, `run_poc.py`, diagram --
-     do not re-scaffold everything from scratch).
+     do not re-scaffold everything from scratch). A regenerated `run_poc.py` has lost what
+     you added to it: put back the review step of Phase 10 where the workflow has one.
    - Record the change in `blueprint.change_log`.
 
 5. **For implementation fixes -- PoC direct:**
