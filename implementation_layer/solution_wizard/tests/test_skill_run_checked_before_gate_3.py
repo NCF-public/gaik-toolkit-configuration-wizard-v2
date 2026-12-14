@@ -85,7 +85,9 @@ def test_a_decision_is_on_the_values_the_person_saw() -> None:
     assert "a file replaced under the same name is a new input" in phase_10
     assert '`{"package": "<digest>", "items": [{"item": "<same id>",' in phase_10
     assert "start from `output/review_decision.template.json` of the latest run" in phase_10
-    assert "every file of the package (each file's relative path and bytes" in phase_10
+    for helper in ("package_digest(poc_dir)", "file_sha256(path)", "load_decision(", "item_is_stale("):
+        assert helper in phase_10
+    assert "do not write a digest of your own" in phase_10
     assert "loses no decision already made" in phase_10
     assert "`lines[1].quantity`" in phase_10
     assert "a field the schema has and the record left empty can be filled in" in phase_10

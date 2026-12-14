@@ -932,11 +932,11 @@ passes with these file names, and no other way:
    "input_sha256": "<hash of the input file>", "proposed":
    {"<field>": <value>}, "questions": ["..."], "conflicts": ["..."]}]}`. Every question the
    person must answer and every conflict the run found is listed there: the run never
-   answers its own question. `package` is a SHA-256 the run takes, before it writes anything, over
-   every file of the package (each file's relative path and bytes, in sorted order) except
-   `README*`, `.env*`, `ui/`, `sample_input/`, `output/`, `__pycache__/` and any file the run
-   itself writes (a schema model it saves), so a decision can
-   be told from one made for an earlier version, whichever file changed; `input_sha256` is the SHA-256 of the input
+   answers its own question. `package` is `package_digest(poc_dir)` from the package's `input_bundle.py`: a
+   SHA-256 over every file of the package that decides a run (not `README*`, hidden files,
+   `ui/`, `sample_input/`, `output/`, `__pycache__/` or the schema model a run saves), so a
+   decision can be told from one made for an earlier version, whichever file changed. Call
+   it; do not write a digest of your own. `input_sha256` is `file_sha256(path)` of the input
    file the item came from, so a decision can be told from one made on another version of
    that file. It also writes
    `output/review_decision.template.json`, the same `package` and items, each with its `input_sha256` and `proposed` values and with `"decision": ""`, `"corrections": {}` and
@@ -957,16 +957,19 @@ passes with these file names, and no other way:
    `--decision <path>`. With a page, add it to the `inputs` of `ui/solution.json` as
    `"reference": true`, so it goes beside the files. The input loaders never take this file
    for a case input.
-3. **Second pass, decision given.** A decision whose `package` is not the digest of the
-   package as it is now was made for an earlier version: the run prints
-   `STALE DECISION: made for an earlier version of the package`, leaves it unread and makes
-   a first pass. So after you change the package, the next run shows the change, and the
+3. **Second pass, decision given.** Read the decision with
+   `load_decision(sample_dir, poc_dir, args.decision)` from `input_bundle.py`: it returns the
+   decision, or `None` when there is none (a first pass). A decision whose `package` is not the digest of the
+   package as it is now was made for an earlier version: `load_decision` prints
+   `STALE DECISION: made for an earlier version of the package`, leaves it unread and
+   returns `None`, so the run makes a first pass. So after you change the package, the next run shows the change, and the
    person decides again on the new `pending_review.json`; tell them so, and that the old
    `review_decision.json` in `sample_input/` no longer counts. Each run works in a new folder, and a model does not
    give the same answer twice, so the second pass takes each item's record from the
    `proposed` values in the decision file and does not make it anew: the person's decision
    is on the values they saw. An item whose entry has no `proposed` stays pending, and so
-   does one whose input file no longer has the `input_sha256` of its entry (a file replaced
+   does one whose input file no longer has the `input_sha256` of its entry
+   (`item_is_stale(entry, path)`; a file replaced
    under the same name is a new input: the run prints `STALE ITEM: <item>` and makes that
    item's record anew for a new decision). For each
    item: `approve` goes on along the approved branch; `correct` writes every correction and answer into the record first and then goes
@@ -986,8 +989,8 @@ passes with these file names, and no other way:
    as given, the pending ones with `"decision": ""`. So the person has something to decide
    the pending ones from, and saving the filled-in template as `review_decision.json`
    loses no decision already made. In the `INPUTS:` line an input whose item is
-   pending counts as processed. Read the decision file as `utf-8-sig`: one saved with a
-   byte order mark is still a decision.
+   pending counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
+   with a byte order mark is still a decision.
 
 Say in the README which two commands make the two passes. A package whose `run_poc.py` is
 fixed (`template_wired=True`) does not run its review step, and you do not add one to it:
