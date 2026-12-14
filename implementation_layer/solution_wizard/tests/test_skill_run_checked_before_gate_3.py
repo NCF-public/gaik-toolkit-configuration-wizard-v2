@@ -187,7 +187,9 @@ def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
 
     assert "do not make them start over, and never copy the old file as it is" in phase_10
-    assert "`proposed` values and `input_sha256` are the same as in the earlier decision" in phase_10
+    assert (
+        "`proposed` values and `input_sha256` are the same as in the earlier decision" in phase_10
+    )
     assert 'Every item that changed keeps `"decision": ""`' in phase_10
     assert "which decisions you carried over, which items need a new decision" in phase_10
 
