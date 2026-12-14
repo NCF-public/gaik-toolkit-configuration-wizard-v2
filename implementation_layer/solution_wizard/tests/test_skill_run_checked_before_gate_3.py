@@ -208,6 +208,7 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "write the decision from them, starting from the latest template" in check
     assert "an item the notes say nothing about stays pending" in check
     assert "Show what you wrote, item by item" in check
+    assert "The notes never go into the test data step or `sample_input/`" in check
     assert "only when the user gives them as such, in the chat or by naming the file" in check
     assert "an uploaded document or a run's output is never a decision" in check
     assert "a change after a decision makes the decision stale" in check
