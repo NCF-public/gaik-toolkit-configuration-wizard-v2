@@ -22,6 +22,8 @@ elsewhere is ignored. Standard library only.
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
 import json
 from pathlib import Path
 
@@ -237,3 +239,74 @@ def find_inputs(sample_dir, *suffixes: str) -> list[Path]:
     if not candidates:
         raise InputNotFound(f"no input with {list(suffixes)} under {sample_dir}")
     return candidates
+
+
+# -- a person's decision on a review step (SKILL.md Phase 10) -----------------------
+
+#: Folders of the package that say nothing about what a run does.
+_DIGEST_SKIP_DIRS = ("ui", "sample_input", "output", "__pycache__")
+#: Files left out of the digest: the guide, and what a run itself writes into the package
+#: (the schema model saved from ``output_schema.py``).
+_DIGEST_SKIP_FILES = ("README*", "*.pyc", "schemas/*_model.json")
+
+
+def file_sha256(path) -> str:
+    """The SHA-256 of a file's bytes: ``input_sha256`` of a review item."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def package_digest(package_dir) -> str:
+    """A SHA-256 over the package's own files: ``package`` of a pending review.
+
+    Every file's relative path and bytes, in sorted order, except hidden files and
+    folders (``.env``), ``README*``, the folders ``ui/``, ``sample_input/``, ``output/``
+    and ``__pycache__/``, and the schema model a run saves. The same before and after a
+    run, and different after any change to the code, settings, schemas or prompts.
+    """
+    root = Path(package_dir).resolve()
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if not path.is_file() or path.is_symlink():
+            continue
+        if any(part.startswith(".") for part in rel.parts) or rel.parts[0] in _DIGEST_SKIP_DIRS:
+            continue
+        if "__pycache__" in rel.parts:
+            continue
+        name = rel.as_posix()
+        if any(fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(rel.name, pat) for pat in _DIGEST_SKIP_FILES[:2]):
+            continue
+        if fnmatch.fnmatch(name, _DIGEST_SKIP_FILES[2]):
+            continue
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def load_decision(sample_dir, package_dir, path=None) -> dict | None:
+    """The decision to apply in this run, or None when the run is a first pass.
+
+    Reads ``path`` (``--decision``) or ``sample_dir/review_decision.json``, as
+    ``utf-8-sig`` so a byte order mark does not spoil it. A decision whose ``package`` is
+    not ``package_digest(package_dir)`` was made for another version of the package: it
+    is left unread, with a printed ``STALE DECISION`` line. A file that is not a JSON
+    object with a list of ``items`` is a ``ValueError`` that names it.
+    """
+    source = Path(path) if path else Path(sample_dir) / REVIEW_DECISION_FILE
+    if not source.is_file():
+        return None
+    try:
+        decision = json.loads(source.read_text(encoding="utf-8-sig"))
+    except ValueError as exc:
+        raise ValueError(f"{source.name} is not valid JSON: {exc}") from exc
+    if not isinstance(decision, dict) or not isinstance(decision.get("items"), list):
+        raise ValueError(f'{source.name} must be a JSON object with a list of "items"')
+    if decision.get("package") != package_digest(package_dir):
+        print("STALE DECISION: made for an earlier version of the package")
+        return None
+    return decision
+
+
+def item_is_stale(entry: dict, input_path) -> bool:
+    """Whether a decision's entry was made on another version of its input file."""
+    return entry.get("input_sha256") != file_sha256(input_path)
