@@ -247,7 +247,7 @@ def find_inputs(sample_dir, *suffixes: str) -> list[Path]:
 _DIGEST_SKIP_DIRS = ("ui", "sample_input", "output", "__pycache__")
 #: Files left out of the digest: the guide, and what a run itself writes into the package
 #: (the schema model saved from ``output_schema.py``).
-_DIGEST_SKIP_FILES = ("README*", "*.pyc", "schemas/*_model.json")
+_DIGEST_SKIP_FILES = ("README*", "*.pyc", "schemas/*_model.json")  # fnmatch: * crosses "/"
 
 
 def file_sha256(path) -> str:
@@ -269,14 +269,13 @@ def package_digest(package_dir) -> str:
         rel = path.relative_to(root)
         if not path.is_file() or path.is_symlink():
             continue
-        if any(part.startswith(".") for part in rel.parts) or rel.parts[0] in _DIGEST_SKIP_DIRS:
-            continue
-        if "__pycache__" in rel.parts:
-            continue
         name = rel.as_posix()
-        if any(fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(rel.name, pat) for pat in _DIGEST_SKIP_FILES[:2]):
-            continue
-        if fnmatch.fnmatch(name, _DIGEST_SKIP_FILES[2]):
+        if (
+            any(part.startswith(".") for part in rel.parts)
+            or rel.parts[0] in _DIGEST_SKIP_DIRS
+            or "__pycache__" in rel.parts
+            or any(fnmatch.fnmatch(name, pattern) for pattern in _DIGEST_SKIP_FILES)
+        ):
             continue
         digest.update(name.encode("utf-8") + b"\0")
         digest.update(path.read_bytes())
