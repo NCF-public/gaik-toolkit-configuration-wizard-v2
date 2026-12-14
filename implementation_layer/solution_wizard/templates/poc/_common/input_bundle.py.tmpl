@@ -31,6 +31,8 @@ BUNDLE_NAMES = ("poc_input_bundle.json", "input_bundle.json", "bundle.json")
 #: Written by the wizard beside the inputs when the user adds a file of their own
 #: to the package: the names of those files, one a line.
 UPLOADED_NAMES_FILE = ".uploaded"
+#: A person's answer to a review step (SKILL.md Phase 10): read by the review step, never an input.
+REVIEW_DECISION_FILE = "review_decision.json"
 
 
 class InputNotFound(FileNotFoundError):
@@ -164,6 +166,7 @@ def find_input(
         for p in sample_dir.rglob("*")
         if p.is_file()
         and p.suffix.lower() in wanted
+        and p.name != REVIEW_DECISION_FILE
         and p.resolve() not in skip
         and p.resolve().is_relative_to(root)
     )
@@ -190,7 +193,7 @@ def find_input(
     present = sorted(
         str(p.relative_to(sample_dir))
         for p in sample_dir.rglob("*")
-        if p.is_file() and p.name != UPLOADED_NAMES_FILE
+        if p.is_file() and p.name not in (UPLOADED_NAMES_FILE, REVIEW_DECISION_FILE)
     )
     if not candidates:
         raise InputNotFound(
