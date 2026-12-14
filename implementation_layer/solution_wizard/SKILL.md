@@ -1014,11 +1014,13 @@ passes with these file names, and no other way:
    with a byte order mark is still a decision.
 
 Say in the README which two commands make the two passes. Say in the handoff message too
-what the first run will look like: it ends without an error and waits for the reviewer,
-nothing is saved or exported yet, and the test is done only after the second run. Tell
-the user what to do then: fill in the template or give the decision in the chat, start
-the run again, and write to you when a run has ended, since a finished run does not reach
-you by itself.
+what the first run can look like: when an input needs the reviewer, the run ends without
+an error and waits; that input is not saved or exported yet, and the test is done only
+after a second run with the decision. An input that needs no review gets its result in
+the first run. Tell the user what to do when something waits: fill in the template or
+give the decision in the chat, then make the second pass (the README's second command;
+in the wizard's web app "Run the test again"). In the wizard's web app, ask them also to
+write to you when a run has ended, since a finished run does not reach you by itself.
 
 A package whose `run_poc.py` is fixed (`template_wired=True`) has no review step as
 generated. When the workflow has one, add it to that `run_poc.py` before the handoff

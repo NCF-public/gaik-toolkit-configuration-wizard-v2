@@ -219,6 +219,7 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
 def test_the_handoff_message_says_what_a_stop_for_review_looks_like() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
 
-    assert "Say in the handoff message too what the first run will look like" in phase_10
-    assert "the test is done only after the second run" in phase_10
-    assert "write to you when a run has ended" in phase_10
+    assert "Say in the handoff message too what the first run can look like" in phase_10
+    assert "that input is not saved or exported yet" in phase_10
+    assert "An input that needs no review gets its result in the first run" in phase_10
+    assert "In the wizard's web app, ask them also to write to you when a run has ended" in phase_10
