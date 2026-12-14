@@ -1276,7 +1276,8 @@ Gate 3, or call a run passed, check its output yourself:
    result with every item of the list; a sample no run has read is `not tested`.
 3. **Check both passes of a review.** With a `human_review` step in a package you wired,
    the test is two runs (a fixed package does not run its review step: report it as
-   `not tested` and say why): the first must stop with `output/pending_review.json` that shows each question and conflict,
+   `not tested` and say why): the first must stop with `output/pending_review.json` that shows each question and conflict
+   (after a change to the package the next run is a first pass again: an earlier decision is stale),
    and the second, with a `review_decision.json`, must show the corrections in the final
    record and the outputs written. Ask the user to fill in
    `output/review_decision.template.json` and save it as
