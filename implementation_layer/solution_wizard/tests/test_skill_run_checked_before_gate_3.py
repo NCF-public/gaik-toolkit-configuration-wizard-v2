@@ -113,6 +113,7 @@ def test_fixed_packages_are_tested_as_their_runs_read_and_get_the_fixed_review_s
     assert "add it to that `run_poc.py` before the handoff message" in phase_10
     assert "a sample no run has read is `not tested`" in check
     assert "also in a package that began as a fixed one" in check
+    assert "the wizard's web app" in check
 
 
 def test_the_run_check_compares_each_value_with_the_test_file() -> None:
@@ -133,4 +134,3 @@ def test_a_flag_file_is_not_a_review_step() -> None:
     assert "a `<name>_review.json`" in phase_10
     assert "never write one in its place" in phase_10
     assert "writes its final result all the same has no review step: that is `not met`" in check
-    assert "the wizard's web app" in check
