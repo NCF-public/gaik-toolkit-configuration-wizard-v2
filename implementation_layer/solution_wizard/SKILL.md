@@ -918,8 +918,8 @@ fixed `run_poc.py`, for that step or for anything else, the package is one you w
 yourself from then on, and every rule here for such a package holds for it: the files come
 from `find_inputs`, every one of them is processed in one run, and the run prints the
 `INPUTS:` line. The fixed RAG package indexes every document in `sample_input/`
-in one run, so all of them are tested together. The fixed audio and document packages read
-one file a run: with several samples, each is tested in a run of
+in one run, so all of them are tested together. The fixed audio and document packages,
+left as generated, read one file a run: with several samples, each is tested in a run of
 its own (`python poc/run_poc.py --input <file>`; in the wizard's web app, a run with that
 file alone in the test data step), and a sample no run has read is `not tested` in
 Phase 11's check, never passed.
@@ -1315,9 +1315,10 @@ Gate 3, or call a run passed, check its output yourself:
    output the solution delivers (`technical_spec.output_types`, integration targets) and
    each exception path the test material covers.
 2. **Check every input.** Read the run's log and its output files. In a package you wired,
-   the `INPUTS:` line must show every test file processed (Phase 10); a fixed audio or
-   document package reads one file a run, so see from the log which one, and a fixed RAG
-   package indexes every document there. For each file a run has read, compare its
+   the `INPUTS:` line must show every test file processed (Phase 10), and so must a fixed
+   package you have changed; a fixed audio or document package left as generated reads
+   one file a run, so see from the log which one, and a fixed RAG package indexes every
+   document there. For each file a run has read, compare its
    result with every item of the list; a sample no run has read is `not tested`.
    Then compare the values with the test file itself, not only with the list: read the
    file itself and check that each value the solution takes from the input (a name, an
