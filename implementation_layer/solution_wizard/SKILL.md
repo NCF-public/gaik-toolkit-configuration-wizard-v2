@@ -897,6 +897,14 @@ document/RAG cases: it shows that the package runs, not what it extracts.
 Audio cannot be synthesised. For an audio use case ask for a recording; if the user has none,
 offer a short script with invented people and details that they can read aloud and record.
 
+**The test run uses every test file.** When the user gives several samples of the same kind
+(three invoices, two orders), each one is a case of its own: the package reads them all
+(`"multiple": true` for that input on a page) and writes one result per input, never only
+the first file or the first row of a list. Near its end the run prints
+`INPUTS: processed <n> of <m>` and, for each file, the result file it led to or why it was
+skipped. A run that processed fewer inputs than it was given has not passed, whatever its
+exit code.
+
 A run that fails or gives a wrong result is fixed and run again in Phase 11.
 
 **A human review step is built one fixed way.** When the workflow has a `human_review` step,
