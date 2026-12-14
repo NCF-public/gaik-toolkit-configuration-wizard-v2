@@ -905,6 +905,13 @@ the first file or the first row of a list. Near its end the run prints
 skipped. A run that processed fewer inputs than it was given has not passed, whatever its
 exit code.
 
+This holds for a package you wire yourself (`template_wired=False`). A package whose
+`run_poc.py` is fixed (`template_wired=True`) reads one file a run and prints no `INPUTS:`
+line: leave its `run_poc.py` as generated. With several samples, each is tested in a run of
+its own (`python poc/run_poc.py --input <file>`; in the wizard's web app, a run with that
+file alone in the test data step), and a sample no run has read is `not tested` in
+Phase 11's check, never passed.
+
 A run that fails or gives a wrong result is fixed and run again in Phase 11.
 
 **A human review step is built one fixed way.** When the workflow has a `human_review` step,
