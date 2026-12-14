@@ -951,6 +951,7 @@ passes with these file names, and no other way:
 2. **The decision** comes as `review_decision.json`:
    `{"package": "<digest>", "items": [{"item": "<same id>",
    "input_sha256": "<hash of the input file>", "proposed": {"<field>": <value>},
+   "questions": [...], "conflicts": [...],
    "decision": "approve" | "correct" | "reject",
    "corrections": {"<field>": <value>}, "answers": {"<question>": "<answer>"},
    "comment": ""}]}`. It is the template with the decisions filled in: `package`, each
@@ -980,7 +981,9 @@ passes with these file names, and no other way:
    the earlier `decision`, `corrections`, `answers` and `comment` only for an item whose
    `proposed` values, `questions`, `conflicts` and `input_sha256` are the same in the new
    template as in the earlier decision (they decided on these very values and questions).
-   Every item that changed keeps `"decision": ""`. Tell them
+   An earlier entry that lacks `proposed`, `questions`, `conflicts` or `input_sha256`
+   cannot be compared and is never carried over. Every item that changed or cannot be
+   compared keeps `"decision": ""`. Tell them
    which decisions you carried over, which items need a new decision and why, and that a
    new run is needed. Without their yes, write nothing: they decide on the new template. Each run works in a new folder, and a model does not
    give the same answer twice, so the second pass takes each item's record from the
