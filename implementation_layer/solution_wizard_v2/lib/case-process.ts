@@ -64,6 +64,8 @@ export type Case = {
   run_id: string | null;
   run_phase?: string;
   run_message: string | null;
+  /** What the run asked a person and the conflicts it found, when it stopped for a decision. */
+  open_points?: string[];
   inputs: { name: string; bytes: number; task?: string | null }[];
   steps_done?: string[];
   input_tasks?: Record<string, string>;
