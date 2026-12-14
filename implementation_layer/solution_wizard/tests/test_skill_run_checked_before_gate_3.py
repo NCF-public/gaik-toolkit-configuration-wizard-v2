@@ -85,11 +85,14 @@ def test_a_decision_is_on_the_values_the_person_saw() -> None:
     assert "a field the schema has and the record left empty can be filled in" in phase_10
 
 
-def test_a_fixed_package_is_tested_one_file_a_run_and_gets_no_review_step() -> None:
+def test_fixed_packages_are_tested_as_their_runs_read_and_get_no_review_step() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
     check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
 
-    assert "reads one file a run and prints no `INPUTS:` line" in phase_10
+    assert "prints no `INPUTS:` line" in phase_10
+    assert "The fixed RAG package indexes every document in `sample_input/` in one run" in phase_10
+    assert "The fixed audio and document packages read one file a run" in phase_10
+    assert "a fixed RAG package indexes every document there" in check
     assert "leave its `run_poc.py` as generated" in phase_10
     assert "does not run its review step, and you do not add one to it" in phase_10
     assert "a sample no run has read is `not tested`" in check

@@ -906,8 +906,10 @@ skipped. A run that processed fewer inputs than it was given has not passed, wha
 exit code.
 
 This holds for a package you wire yourself (`template_wired=False`). A package whose
-`run_poc.py` is fixed (`template_wired=True`) reads one file a run and prints no `INPUTS:`
-line: leave its `run_poc.py` as generated. With several samples, each is tested in a run of
+`run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
+`run_poc.py` as generated. The fixed RAG package indexes every document in `sample_input/`
+in one run, so all of them are tested together. The fixed audio and document packages read
+one file a run: with several samples, each is tested in a run of
 its own (`python poc/run_poc.py --input <file>`; in the wizard's web app, a run with that
 file alone in the test data step), and a sample no run has read is `not tested` in
 Phase 11's check, never passed.
@@ -1268,8 +1270,9 @@ Gate 3, or call a run passed, check its output yourself:
    output the solution delivers (`technical_spec.output_types`, integration targets) and
    each exception path the test material covers.
 2. **Check every input.** Read the run's log and its output files. In a package you wired,
-   the `INPUTS:` line must show every test file processed (Phase 10); a fixed package reads
-   one file a run, so see from the log which one. For each file a run has read, compare its
+   the `INPUTS:` line must show every test file processed (Phase 10); a fixed audio or
+   document package reads one file a run, so see from the log which one, and a fixed RAG
+   package indexes every document there. For each file a run has read, compare its
    result with every item of the list; a sample no run has read is `not tested`.
 3. **Check both passes of a review.** With a `human_review` step in a package you wired,
    the test is two runs (a fixed package does not run its review step: report it as
