@@ -899,6 +899,41 @@ offer a short script with invented people and details that they can read aloud a
 
 A run that fails or gives a wrong result is fixed and run again in Phase 11.
 
+**A human review step is built one fixed way.** When the workflow has a `human_review` step,
+or a step where the solution asks a person something before it goes on (a confirmation, a
+correction, a choice between conflicting values), the package you wire builds it as two
+passes with these file names, and no other way:
+
+1. **First pass, no decision yet.** The run does the steps before the review, then writes
+   `output/pending_review.json` and stops:
+   `{"review_step": "<step id>", "items": [{"item": "<input file or record id>", "proposed":
+   {"<field>": <value>}, "questions": ["..."], "conflicts": ["..."]}]}`. Every question the
+   person must answer and every conflict the run found is listed there: the run never
+   answers its own question. It also writes `output/review_decision.template.json`, the same
+   items with `"decision": ""`, `"corrections": {}` and `"answers": {}` for the person to
+   fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
+   has run: no export, no record to another system, no report marked approved.
+2. **The decision** comes as `review_decision.json`:
+   `{"items": [{"item": "<same id>", "decision": "approve" | "correct" | "reject",
+   "corrections": {"<field>": <value>}, "answers": {"<question>": "<answer>"},
+   "comment": ""}]}`. The run reads it from `sample_input/review_decision.json` or from
+   `--decision <path>`. With a page, add it to the `inputs` of `ui/solution.json` as
+   `"reference": true`, so it goes beside the files. The input loaders never take this file
+   for a case input.
+3. **Second pass, decision given.** For each item: `approve` goes on along the approved
+   branch; `correct` writes every correction and answer into the record first and then goes
+   on as approved; `reject` follows the rejected branch of the blueprint and exports
+   nothing. An item with no entry, or with an empty or unknown `decision`, stays pending:
+   the file being there is never an approval. A correction that names a field the record
+   does not have stops the run with an error that names it. Then the steps after the review
+   run, and every output the blueprint names is written (each of
+   `technical_spec.output_types`, and a file that stands in for each integration target).
+   The run prints `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`.
+
+Say in the README which two commands make the two passes. A package whose `run_poc.py` is
+fixed (`template_wired=True`) does not run its review step: tell the user so in the handoff
+message, and wire the package yourself when the review is part of what they want tested.
+
 **After the scaffolder runs, check its output:**
 
 1. If `pattern` is `audio_to_structured`, `document_to_structured`, or `rag` (template_wired=True):
@@ -1047,11 +1082,13 @@ The page is the same fixed code in every package that has one:
    call. `out_of_scope` is about the interface only; other things the PoC leaves out (a real
    CRM, an ERP submission) go in the assumptions, not there.
 5. The page shows results; it takes no decisions and keeps no state between runs (each run
-   works in a new folder). When the workflow has `human_review` steps, the person decides on
-   the command line as before: the run writes what is pending to `output/` (the page lists
-   the file for download) and stops, the answer comes in a file or an argument the next
-   command-line run reads, and a run that stops at a pending decision exits 0, a successful
-   run for Gate 3's test run. Say so in the README and in `settings.intro`.
+   works in a new folder). When the workflow has `human_review` steps, the person decides
+   the fixed way of Phase 10 ("A human review step is built one fixed way"): the run writes
+   `output/pending_review.json` and the decision template (the page lists both for
+   download) and stops, and the answer comes as `review_decision.json` beside the files or
+   with `--decision` on the command line. A run that stops at a pending decision exits 0,
+   but it is only the first half of Gate 3's test run: the run with the decision is the
+   other half (Phase 11). Say so in the README and in `settings.intro`.
 6. The views read these outputs: synthesis `output/report.md` and `output/sources.json` (a
    list of `{"title", "document", "page"}`) beside any `.pdf` or `.docx`; access
    `query_result.json` or `session_results.json` items with `query`, `answer` and
