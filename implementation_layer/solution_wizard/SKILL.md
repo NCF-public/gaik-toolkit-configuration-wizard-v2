@@ -953,8 +953,9 @@ passes with these file names, and no other way:
    The run prints `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`.
 
 Say in the README which two commands make the two passes. A package whose `run_poc.py` is
-fixed (`template_wired=True`) does not run its review step: tell the user so in the handoff
-message, and wire the package yourself when the review is part of what they want tested.
+fixed (`template_wired=True`) does not run its review step, and you do not add one to it:
+tell the user so in the handoff message, and report the review as `not tested` in Phase 11's
+check.
 
 **After the scaffolder runs, check its output:**
 
