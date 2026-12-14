@@ -9,7 +9,6 @@ second run never finds its decision.
 from pathlib import Path
 
 import pytest
-
 from wizard_api.services import poc_service
 
 TEMPLATE = (
