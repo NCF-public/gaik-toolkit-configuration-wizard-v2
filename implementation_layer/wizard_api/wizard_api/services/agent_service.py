@@ -607,9 +607,9 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   solution takes from the input compared with the test file it came from (in
   the result and in a review item), and both passes of a human review (two
   passes, never a flag file of your own beside a final result). A run that
-  ended without an error is not yet a passed test run. Tell the user what is met, not met and not tested, fix what is not met
-  yourself before you present Gate 3 (Test run), and never stay silent after
-  a run. For the second pass of a human review, the user adds their filled-in
+  ended without an error is not yet a passed test run. Tell the user what is
+  met, not met and not tested, fix what is not met yourself before you present
+  Gate 3 (Test run), and never stay silent after a run. For the second pass of a human review, the user adds their filled-in
   review_decision.json in the PoC tab's test data step; if the step does not
   take the file, ask for their decision in the chat, write it into
   poc/sample_input/review_decision.json yourself, starting from the latest
