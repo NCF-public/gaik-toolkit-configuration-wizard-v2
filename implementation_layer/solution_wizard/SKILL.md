@@ -1366,7 +1366,18 @@ Gate 3, or call a run passed, check its output yourself:
    `poc/sample_input/review_decision.json` (in the wizard's web app: add it in the test data
    step, or give the decision in the chat for you to write into that file); only when they would
    rather not, ask for permission to write a test decision yourself, one that approves one
-   item and corrects one field with an invented value.
+   item and corrects one field with an invented value. A run that ends with
+   `PENDING REVIEW` is the first half of the test, never its end: in the same reply say
+   which items wait and what each one asks, and ask for the decision. When the user has the
+   reviewer's decisions as notes of their own (a text file that is no input of the
+   solution), ask them to paste the notes into the chat and write the decision from them,
+   starting from the latest template; an item the notes say nothing about stays pending,
+   and you say which. Settle the package first: mend what the first pass showed as
+   `not met` before you ask for the decision, because a change after it makes the decision
+   stale; when you do change the package after a decision, follow Phase 10 (a first pass
+   again, then the earlier decisions carried over where the values are the same). While
+   the last run still has an item pending, the second pass is `not tested` for that item:
+   say so when you present Gate 3, never as passed.
 4. **Tell the user the result** in plain language, as a short table: what was agreed, on
    which input, and `met`, `not met` or `not tested` with the reason. Never report a run
    as passed from its exit code alone.
