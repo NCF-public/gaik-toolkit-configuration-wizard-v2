@@ -1318,8 +1318,8 @@ Gate 3, or call a run passed, check its output yourself:
    package indexes every document there. For each file a run has read, compare its
    result with every item of the list; a sample no run has read is `not tested`.
    Then compare the values with the test file itself, not only with the list: read the
-   file itself and check that each value the solution takes from the input (a name, an amount, a date, a
-   number, an identifier, a quoted passage), in the result and in a review item (both
+   file itself and check that each value the solution takes from the input (a name, an
+   amount, a date, a number, an identifier, a quoted passage), in the result and in a review item (both
    values of a conflict, each candidate), stands in the file as written. A value the
    solution works out (a category, a decision, a sum it computes, a summary, an answer) is
    not in the file: judge it against the rule or the content that should produce it, never
@@ -1330,10 +1330,10 @@ Gate 3, or call a run passed, check its output yourself:
    text the run parsed from the file (in the log or an output file) is the run's own
    reading and can carry the very mistake you are looking for: compare with it only when
    you cannot read the file (a recording, a scanned image), and then the values are
-   `not tested` for correctness against the file. Report a difference by its file, its
-   field and its kind (a digit missing, another date, a name cut short); where the file is
-   the user's own, leave the values themselves in the files. Say so, say that they agree or disagree
-   with the run's own reading, and ask the user to check them against the file.
+   `not tested` for correctness against the file: say so, say whether they agree with the
+   run's own reading, and ask the user to check them against the file. Report a
+   difference by its file, its field and its kind (a digit missing, another date, a name
+   cut short); where the file is the user's own, leave the values themselves in the files.
 3. **Check both passes of a review.** With a `human_review` step the test is two runs,
    also in a package that began as a fixed one (Phase 10 adds the step to it; where it
    could not be added, report the review as `not tested` and say why). A run that only
