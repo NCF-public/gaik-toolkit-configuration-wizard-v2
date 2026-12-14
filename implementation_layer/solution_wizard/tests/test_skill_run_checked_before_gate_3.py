@@ -105,7 +105,9 @@ def test_fixed_packages_are_tested_as_their_runs_read_and_get_the_fixed_review_s
     assert "prints no `INPUTS:` line" in phase_10
     assert "Take the files from `find_inputs(sample_dir" in phase_10
     assert "The fixed RAG package indexes every document in `sample_input/` in one run" in phase_10
-    assert "The fixed audio and document packages read one file a run" in phase_10
+    assert "packages, left as generated, read one file a run" in phase_10
+    assert "and so must a fixed package you have changed" in check
+    assert "document package left as generated reads one file a run" in check
     assert "a fixed RAG package indexes every document there" in check
     assert "leave its `run_poc.py` as generated, with one exception, the review step" in phase_10
     assert "the package is one you wire yourself from then on" in phase_10
@@ -120,10 +122,49 @@ def test_the_run_check_compares_each_value_with_the_test_file() -> None:
     check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
 
     assert "compare the values with the test file itself, not only with the list" in check
-    assert "each value a review item shows (both values of a conflict, each candidate)" in check
+    assert "each value the solution takes from the input" in check
+    assert "in a review item (both values of a conflict, each candidate)" in check
     assert "must agree character for character apart from the agreed format" in check
     assert "`125.00` for an invoice that says `1255,00` is `not met`" in check
-    assert "is `not tested` for correctness" in check
+
+
+def test_a_worked_out_value_is_not_looked_for_in_the_file() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "A value the solution works out (a category, a decision, a sum it computes" in check
+    assert "never as `not met` for not being there" in check
+
+
+def test_the_file_is_the_reference_not_the_runs_own_reading() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "read the file itself" in check
+    assert "can carry the very mistake you are looking for" in check
+    assert "compare with it only when you cannot read the file" in check
+    assert "`not tested` for correctness against the file" in check
+
+
+def test_a_difference_is_reported_without_the_users_values() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "Report a difference by its file, its field and its kind" in check
+    assert "leave the values themselves in the files" in check
+
+
+def test_a_regenerated_run_poc_gets_its_review_step_back() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    loop = _section("### 11.3 Refinement loop", "## Phase 12")
+
+    assert "writes the fixed file anew without the step: add it again" in phase_10
+    assert "put back the review step of Phase 10 where the workflow has one" in loop
+
+
+def test_a_fixed_rag_package_reviews_questions_not_documents() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "the documents stay one index" in phase_10
+    assert "never become cases of their own" in phase_10
+    assert "a review item there is one question with its answer" in phase_10
 
 
 def test_a_flag_file_is_not_a_review_step() -> None:
