@@ -437,3 +437,36 @@ def test_a_missing_input_is_not_listed_as_the_review_decision(ib, tmp_path):
         ib.find_input(tmp_path, ".json")
 
     assert ib.REVIEW_DECISION_FILE not in str(error.value)
+
+
+def test_pick_first_never_takes_a_review_decision_or_its_template(ib, tmp_path):
+    order = _write(tmp_path / "zz_order.json", {"lines": []})
+    _write(tmp_path / ib.REVIEW_DECISION_FILE, {"items": []})
+    _write(tmp_path / ib.REVIEW_TEMPLATE_FILE, {"items": []})
+
+    assert ib.find_input(tmp_path, ".json", pick_first=True) == order
+
+
+def test_find_inputs_gives_every_file_of_the_kind(ib, tmp_path):
+    first = _write(tmp_path / "a.json", {})
+    second = _write(tmp_path / "more" / "b.json", {})
+    _write(tmp_path / "notes.txt")
+    _write(tmp_path / ib.REVIEW_DECISION_FILE, {"items": []})
+    _write(tmp_path / ib.REVIEW_TEMPLATE_FILE, {"items": []})
+
+    assert ib.find_inputs(tmp_path, ".json") == [first, second]
+
+
+def test_find_inputs_gives_only_the_users_own_files_when_there_are_any(ib, tmp_path):
+    _write(tmp_path / "example.json", {})
+    mine = _write(tmp_path / "mine.json", {})
+    _write(tmp_path / ib.UPLOADED_NAMES_FILE, "mine.json\n")
+
+    assert ib.find_inputs(tmp_path, ".json") == [mine]
+
+
+def test_find_inputs_says_when_there_is_none(ib, tmp_path):
+    _write(tmp_path / "notes.txt")
+
+    with pytest.raises(ib.InputNotFound):
+        ib.find_inputs(tmp_path, ".json")
