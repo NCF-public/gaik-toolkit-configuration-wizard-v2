@@ -90,6 +90,7 @@ def test_fixed_packages_are_tested_as_their_runs_read_and_get_no_review_step() -
     check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
 
     assert "prints no `INPUTS:` line" in phase_10
+    assert "Take the files from\n`find_inputs(sample_dir" in phase_10
     assert "The fixed RAG package indexes every document in `sample_input/` in one run" in phase_10
     assert "The fixed audio and document packages read one file a run" in phase_10
     assert "a fixed RAG package indexes every document there" in check

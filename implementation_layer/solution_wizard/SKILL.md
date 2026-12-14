@@ -900,7 +900,12 @@ offer a short script with invented people and details that they can read aloud a
 **The test run uses every test file.** When the user gives several samples of the same kind
 (three invoices, two orders), each one is a case of its own: the package reads them all
 (`"multiple": true` for that input on a page) and writes one result per input, never only
-the first file or the first row of a list. Near its end the run prints
+the first file or the first row of a list. Take the files from
+`find_inputs(sample_dir, ".pdf", ...)` in the package's `input_bundle.py`, never from a
+listing of `sample_input/` of your own: it gives the user's own files when they added any
+(so the wizard's example does not run as a case beside them) and leaves out the bundle
+file, `review_decision.json` and its template; `<m>` below is the number of files it
+returns. Near its end the run prints
 `INPUTS: processed <n> of <m>` and, for each file, the result file it led to or why it was
 skipped. A run that processed fewer inputs than it was given has not passed, whatever its
 exit code.
