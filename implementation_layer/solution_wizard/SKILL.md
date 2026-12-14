@@ -975,7 +975,8 @@ passes with these file names, and no other way:
    new first pass, write `review_decision.json` again from the new template, and carry over
    the earlier `decision`, `corrections`, `answers` and `comment` only for an item whose
    `proposed` values, `questions`, `conflicts` and `input_sha256` are the same in the new
-   template as in the earlier decision (they decided on these very values and questions). Every item that changed keeps `"decision": ""`. Tell them
+   template as in the earlier decision (they decided on these very values and questions).
+   Every item that changed keeps `"decision": ""`. Tell them
    which decisions you carried over, which items need a new decision and why, and that a
    new run is needed. Each run works in a new folder, and a model does not
    give the same answer twice, so the second pass takes each item's record from the
