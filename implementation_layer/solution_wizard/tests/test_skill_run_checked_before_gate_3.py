@@ -109,7 +109,8 @@ def test_fixed_packages_are_tested_as_their_runs_read_and_get_the_fixed_review_s
     assert "and so must a fixed package you have changed" in check
     assert "document package left as generated reads one file a run" in check
     assert "a fixed RAG package indexes every document there" in check
-    assert "leave its `run_poc.py` as generated, with one exception, the review step" in phase_10
+    assert "leave its `run_poc.py` as generated, with two exceptions" in phase_10
+    assert "an agreed requirement the fixed run cannot meet" in phase_10
     assert "the package is one you wire yourself from then on" in phase_10
     assert "has no review step as generated" in phase_10
     assert "add it to that `run_poc.py` before the handoff message" in phase_10
@@ -125,7 +126,9 @@ def test_the_run_check_compares_each_value_with_the_test_file() -> None:
     assert "each value the solution takes from the input" in check
     assert "in a review item (both values of a conflict, each candidate)" in check
     assert "must agree character for character apart from the agreed format" in check
-    assert "`125.00` for an invoice that says `1255,00` is `not met`" in check
+    assert "`125.00` for an invoice that says `1 255,00 EUR` is `not met`" in check
+    assert "grouping spaces or dots, a currency sign or code" in check
+    assert "the digits and their order are what must agree" in check
 
 
 def test_a_worked_out_value_is_not_looked_for_in_the_file() -> None:
@@ -165,6 +168,9 @@ def test_a_fixed_rag_package_reviews_questions_not_documents() -> None:
     assert "the documents stay one index" in phase_10
     assert "never become cases of their own" in phase_10
     assert "a review item there is one question with its answer" in phase_10
+    assert "`file_sha256` of every indexed document" in phase_10
+    assert "and then the question's text" in phase_10
+    assert "a decision is stale once a document or the question has changed" in phase_10
 
 
 def test_a_flag_file_is_not_a_review_step() -> None:
