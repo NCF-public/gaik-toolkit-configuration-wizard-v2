@@ -1260,14 +1260,18 @@ Gate 3, or call a run passed, check its output yourself:
    business rule and decision point with its branches, each `human_review` step, each
    output the solution delivers (`technical_spec.output_types`, integration targets) and
    each exception path the test material covers.
-2. **Check every input.** Read the run's log and its output files. The `INPUTS:` line must
-   show every test file processed (Phase 10); for each one, compare its result with every
-   item of the list.
-3. **Check both passes of a review.** With a `human_review` step the test is two runs: the
-   first must stop with `output/pending_review.json` that shows each question and conflict,
+2. **Check every input.** Read the run's log and its output files. In a package you wired,
+   the `INPUTS:` line must show every test file processed (Phase 10); a fixed package reads
+   one file a run, so see from the log which one. For each file a run has read, compare its
+   result with every item of the list; a sample no run has read is `not tested`.
+3. **Check both passes of a review.** With a `human_review` step in a package you wired,
+   the test is two runs (a fixed package does not run its review step: report it as
+   `not tested` and say why): the first must stop with `output/pending_review.json` that shows each question and conflict,
    and the second, with a `review_decision.json`, must show the corrections in the final
    record and the outputs written. Ask the user to fill in
-   `output/review_decision.template.json` and add it as a test file; only when they would
+   `output/review_decision.template.json` and save it as
+   `poc/sample_input/review_decision.json` (in the wizard's web app: add it in the test data
+   step, or give the decision in the chat for you to write into that file); only when they would
    rather not, ask for permission to write a test decision yourself, one that approves one
    item and corrects one field with an invented value.
 4. **Tell the user the result** in plain language, as a short table: what was agreed, on
