@@ -74,3 +74,24 @@ def test_the_run_is_checked_against_what_was_agreed_before_gate_3() -> None:
         assert verdict in check
     assert "Never report a run as passed from its exit code alone." in check
     assert "before you present Gate 3" in check
+
+
+def test_a_decision_is_on_the_values_the_person_saw() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "takes each item's record from the `proposed` values in the decision file" in phase_10
+    assert "An item whose entry has no `proposed` stays pending." in phase_10
+    assert "`lines[1].quantity`" in phase_10
+    assert "a field the schema has and the record left empty can be filled in" in phase_10
+
+
+def test_a_fixed_package_is_tested_one_file_a_run_and_gets_no_review_step() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "reads one file a run and prints no `INPUTS:` line" in phase_10
+    assert "leave its `run_poc.py` as generated" in phase_10
+    assert "does not run its review step, and you do not add one to it" in phase_10
+    assert "a sample no run has read is `not tested`" in check
+    assert "a fixed package does not run its review step: report it as `not tested`" in check
+    assert "the wizard's web app" in check
