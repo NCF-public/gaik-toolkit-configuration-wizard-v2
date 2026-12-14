@@ -607,7 +607,12 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   a human review. A run that ended without an error is not yet a passed test
   run. Tell the user what is met, not met and not tested, fix what is not met
   yourself before you present Gate 3 (Test run), and never stay silent after
-  a run. When the user says what is wrong, decide from
+  a run. For the second pass of a human review, the user adds their filled-in
+  review_decision.json in the PoC tab's test data step; if the step does not
+  take the file, ask for their decision in the chat, write it into
+  poc/sample_input/review_decision.json yourself (their decision, never
+  yours) and tell them to start the run with "Run the test" ("Aja testi").
+  When the user says what is wrong, decide from
   SKILL.md whether it changes what the solution is meant to do (update the
   blueprint first, show the user what changed, then regenerate the affected
   package files) or is an implementation fix (patch the files in poc/

@@ -264,6 +264,8 @@ def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(
     assert "what is met, not met and not tested" in prompt
     assert "fix what is not met yourself before you present Gate 3 (Test run)" in prompt
     assert "never stay silent after a run" in prompt
+    assert "write it into poc/sample_input/review_decision.json yourself" in prompt
+    assert "(their decision, never yours)" in prompt
     # Part of the sandbox rule.
     assert (
         prompt.index("THE POC IS RUN IN THE PANEL'S SANDBOX")
