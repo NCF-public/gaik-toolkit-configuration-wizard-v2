@@ -928,13 +928,16 @@ passes with these file names, and no other way:
 
 1. **First pass, no decision yet.** The run does the steps before the review, then writes
    `output/pending_review.json` and stops:
-   `{"review_step": "<step id>", "package": "<digest>", "items": [{"item": "<input file or record id>", "proposed":
+   `{"review_step": "<step id>", "package": "<digest>", "items": [{"item": "<input file or record id>",
+   "input_sha256": "<hash of the input file>", "proposed":
    {"<field>": <value>}, "questions": ["..."], "conflicts": ["..."]}]}`. Every question the
    person must answer and every conflict the run found is listed there: the run never
    answers its own question. `package` is a SHA-256 the run takes over the package's own
    `run_poc.py`, `config.yaml` and the files in `schemas/` and `prompts/`, so a decision can
-   be told from one made for an earlier version. It also writes
-   `output/review_decision.template.json`, the same `package` and items, each with its `proposed` values and with `"decision": ""`, `"corrections": {}` and
+   be told from one made for an earlier version; `input_sha256` is the SHA-256 of the input
+   file the item came from, so a decision can be told from one made on another version of
+   that file. It also writes
+   `output/review_decision.template.json`, the same `package` and items, each with its `input_sha256` and `proposed` values and with `"decision": ""`, `"corrections": {}` and
    `"answers": {}` for the person to fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
    has run: no export, no record to another system, no report marked approved.
 2. **The decision** comes as `review_decision.json`:
@@ -955,7 +958,10 @@ passes with these file names, and no other way:
    `review_decision.json` in `sample_input/` no longer counts. Each run works in a new folder, and a model does not
    give the same answer twice, so the second pass takes each item's record from the
    `proposed` values in the decision file and does not make it anew: the person's decision
-   is on the values they saw. An item whose entry has no `proposed` stays pending. For each
+   is on the values they saw. An item whose entry has no `proposed` stays pending, and so
+   does one whose input file no longer has the `input_sha256` of its entry (a file replaced
+   under the same name is a new input: the run prints `STALE ITEM: <item>` and makes that
+   item's record anew for a new decision). For each
    item: `approve` goes on along the approved branch; `correct` writes every correction and answer into the record first and then goes
    on as approved; `reject` follows the rejected branch of the blueprint and exports
    nothing. An item with no entry, or with an empty or unknown `decision`, stays pending:

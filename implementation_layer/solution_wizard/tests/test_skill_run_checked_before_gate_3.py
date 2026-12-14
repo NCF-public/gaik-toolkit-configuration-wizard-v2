@@ -80,7 +80,9 @@ def test_a_decision_is_on_the_values_the_person_saw() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
 
     assert "takes each item's record from the `proposed` values in the decision file" in phase_10
-    assert "An item whose entry has no `proposed` stays pending." in phase_10
+    assert "An item whose entry has no `proposed` stays pending" in phase_10
+    assert '"input_sha256": "<hash of the input file>"' in phase_10
+    assert "a file replaced under the same name is a new input" in phase_10
     assert "`lines[1].quantity`" in phase_10
     assert "a field the schema has and the record left empty can be filled in" in phase_10
 
