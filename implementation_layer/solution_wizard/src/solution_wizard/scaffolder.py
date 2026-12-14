@@ -915,12 +915,8 @@ def _build_generic_pipeline_skeleton(blueprint: Blueprint) -> str:
             continue
 
         if step.type == "human_review" or comp == "human_review":
-            lines.append(
-                f"    # ----- Step: {step.id}  (human review, in two runs) -----"
-            )
-            lines.append(
-                "    # Run 1 writes output/pending_review.json and stops; run 2 applies"
-            )
+            lines.append(f"    # ----- Step: {step.id}  (human review, in two runs) -----")
+            lines.append("    # Run 1 writes output/pending_review.json and stops; run 2 applies")
             lines.append(f"    # sample_input/review_decision.json to: {outputs}")
             lines.append("")
             continue
