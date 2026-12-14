@@ -37,7 +37,7 @@ type RunOutput = {
   document?: unknown;
   transcript?: unknown;
   files?: Array<{ name: string; body: string }>;
-  warnings?: string[];
+  warnings?: Array<string | { code?: string; message?: string }>;
 };
 
 async function runOutput(session: WizardSession): Promise<RunOutput | null> {
@@ -168,11 +168,14 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
           {gate >= 3 && (
             <>
               <Section title={s.result}>
-                {output?.warnings?.map((warning) => (
-                  <p key={warning} className="mt-2 text-sm text-warning-text">
-                    {warning}
-                  </p>
-                ))}
+                {output?.warnings?.map((warning, index) => {
+                  const text = typeof warning === "string" ? warning : (warning.message ?? "");
+                  return text ? (
+                    <p key={`${index}-${text}`} className="mt-2 text-sm text-warning-text">
+                      {text}
+                    </p>
+                  ) : null;
+                })}
                 {shownResult ? (
                   <pre className="mt-2 max-h-[30rem] overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-muted p-3 text-xs text-text">
                     {typeof shownResult === "string" ? shownResult : JSON.stringify(shownResult, null, 2)}
