@@ -470,3 +470,11 @@ def test_find_inputs_says_when_there_is_none(ib, tmp_path):
 
     with pytest.raises(ib.InputNotFound):
         ib.find_inputs(tmp_path, ".json")
+
+
+def test_find_inputs_takes_the_files_a_bundle_names(ib, tmp_path):
+    case = _write(tmp_path / "input" / "order.json", {})
+    _write(tmp_path / "input" / "leftover.json", {})
+    _write(tmp_path / "poc_input_bundle.json", {"order": "input/order.json"})
+
+    assert ib.find_inputs(tmp_path, ".json") == [case]
