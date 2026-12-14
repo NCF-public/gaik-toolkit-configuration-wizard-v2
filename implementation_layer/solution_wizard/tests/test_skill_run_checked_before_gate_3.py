@@ -190,6 +190,10 @@ def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
     assert "`proposed` values, `questions`, `conflicts` and `input_sha256` are the same" in phase_10
     assert 'Every item that changed keeps `"decision": ""`' in phase_10
     assert "which decisions you carried over, which items need a new decision" in phase_10
+    assert "the output schema or a step after the review" in phase_10
+    assert "nothing is carried over: every item is decided again" in phase_10
+    assert "show the decisions you would carry over and ask; on the user's yes" in phase_10
+    assert "Without their yes, write nothing" in phase_10
 
 
 def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:

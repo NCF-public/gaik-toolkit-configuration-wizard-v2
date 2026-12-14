@@ -971,14 +971,18 @@ passes with these file names, and no other way:
    returns `None`, so the run makes a first pass. So after you change the package, the next run shows the change, and the
    old `review_decision.json` in `sample_input/` no longer counts; tell them so. When the
    person had already decided, they decide again only on what changed: do not make them
-   start over, and never copy the old file as it is: after the
-   new first pass, write `review_decision.json` again from the new template, and carry over
+   start over, and never copy the old file as it is. When the change touched the output
+   schema or a step after the review (an export, a record saved to another system, a rule
+   that decides what an approval leads to), nothing is carried over: every item is decided
+   again, on a package that now does something else with an approval. Otherwise, after the
+   new first pass, show the decisions you would carry over and ask; on the user's yes,
+   write `review_decision.json` again from the new template, and carry over
    the earlier `decision`, `corrections`, `answers` and `comment` only for an item whose
    `proposed` values, `questions`, `conflicts` and `input_sha256` are the same in the new
    template as in the earlier decision (they decided on these very values and questions).
    Every item that changed keeps `"decision": ""`. Tell them
    which decisions you carried over, which items need a new decision and why, and that a
-   new run is needed. Each run works in a new folder, and a model does not
+   new run is needed. Without their yes, write nothing: they decide on the new template. Each run works in a new folder, and a model does not
    give the same answer twice, so the second pass takes each item's record from the
    `proposed` values in the decision file and does not make it anew: the person's decision
    is on the values they saw. An item whose entry has no `proposed` stays pending, and so
