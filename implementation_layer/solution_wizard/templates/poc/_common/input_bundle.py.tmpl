@@ -245,9 +245,15 @@ def find_inputs(sample_dir, *suffixes: str) -> list[Path]:
 
 #: Folders of the package that say nothing about what a run does.
 _DIGEST_SKIP_DIRS = ("ui", "sample_input", "output", "__pycache__")
-#: Files left out of the digest: the guide, and what a run itself writes into the package
-#: (the schema model saved from ``output_schema.py``).
-_DIGEST_SKIP_FILES = ("README*", "*.pyc", "schemas/*_model.json")  # fnmatch: * crosses "/"
+#: Files left out of the digest: the guide, what a run itself writes into the package (the
+#: schema model saved from ``output_schema.py``), and the AI marker the wizard writes into
+#: each download of the package with the time of that download.
+_DIGEST_SKIP_FILES = (  # fnmatch: * crosses "/"
+    "README*",
+    "*.pyc",
+    "schemas/*_model.json",
+    "AI-GENERATED.json",
+)
 
 
 def file_sha256(path) -> str:
@@ -260,7 +266,8 @@ def package_digest(package_dir) -> str:
 
     Every file's relative path and bytes, in sorted order, except hidden files and
     folders (``.env``), ``README*``, the folders ``ui/``, ``sample_input/``, ``output/``
-    and ``__pycache__/``, and the schema model a run saves. The same before and after a
+    and ``__pycache__/``, the schema model a run saves and the download's AI marker
+    (``AI-GENERATED.json``). The same before and after a
     run, and different after any change to the code, settings, schemas or prompts.
     """
     root = Path(package_dir).resolve()
