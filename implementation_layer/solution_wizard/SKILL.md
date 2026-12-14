@@ -969,13 +969,13 @@ passes with these file names, and no other way:
    package as it is now was made for an earlier version: `load_decision` prints
    `STALE DECISION: made for an earlier version of the package`, leaves it unread and
    returns `None`, so the run makes a first pass. So after you change the package, the next run shows the change, and the
-   person decides again on the new `pending_review.json`; tell them so, and that the old
-   `review_decision.json` in `sample_input/` no longer counts. When the person had already
-   decided, do not make them start over, and never copy the old file as it is: after the
+   old `review_decision.json` in `sample_input/` no longer counts; tell them so. When the
+   person had already decided, they decide again only on what changed: do not make them
+   start over, and never copy the old file as it is: after the
    new first pass, write `review_decision.json` again from the new template, and carry over
    the earlier `decision`, `corrections`, `answers` and `comment` only for an item whose
-   `proposed` values and `input_sha256` are the same as in the earlier decision (they
-   decided on these very values). Every item that changed keeps `"decision": ""`. Tell them
+   `proposed` values, `questions`, `conflicts` and `input_sha256` are the same in the new
+   template as in the earlier decision (they decided on these very values and questions). Every item that changed keeps `"decision": ""`. Tell them
    which decisions you carried over, which items need a new decision and why, and that a
    new run is needed. Each run works in a new folder, and a model does not
    give the same answer twice, so the second pass takes each item's record from the
