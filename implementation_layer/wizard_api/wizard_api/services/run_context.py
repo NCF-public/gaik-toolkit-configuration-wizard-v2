@@ -188,7 +188,8 @@ def line(summary: dict[str, Any]) -> str:
         f"[PoC sandbox run {run_id} {how}. It produced {produced}. Its log (log.txt) "
         f"and output files (output/) are in {RUNS_DIR}/{run_id}/ in the output directory. "
         f"{warned}"
-        "Read them and check the run against what was agreed (SKILL.md Phase 11) before you answer.]"
+        "Read them and check the run against what was agreed (SKILL.md Phase 11) "
+        "before you answer.]"
     )
 
 

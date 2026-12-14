@@ -397,7 +397,8 @@ def test_a_clean_run_reads_as_it_did(tmp_path) -> None:
     assert line == (
         '[PoC sandbox run run-2 succeeded. It produced "answers.json". Its log (log.txt) '
         "and output files (output/) are in runs/run-2/ in the output directory. "
-        "Read them and check the run against what was agreed (SKILL.md Phase 11) before you answer.]"
+        "Read them and check the run against what was agreed (SKILL.md Phase 11) "
+        "before you answer.]"
     )
 
 
