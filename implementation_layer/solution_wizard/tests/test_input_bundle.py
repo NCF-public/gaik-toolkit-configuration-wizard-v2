@@ -508,6 +508,16 @@ def test_the_package_digest_is_the_same_before_and_after_a_run(ib, tmp_path):
     assert ib.package_digest(poc) == before
 
 
+def test_the_package_digest_is_the_same_in_two_downloads_of_one_package(ib, tmp_path):
+    """Each download carries the AI marker with its own time; the sandbox takes one a run."""
+    poc = _package(tmp_path)
+    _write(poc / "AI-GENERATED.json", {"exported_at": "2026-12-14T10:00:00+00:00"})
+    first = ib.package_digest(poc)
+    _write(poc / "AI-GENERATED.json", {"exported_at": "2026-12-14T10:05:00+00:00"})
+
+    assert ib.package_digest(poc) == first
+
+
 @pytest.mark.parametrize(
     "changed", ["run_poc.py", "helpers/rules.py", "config.yaml", "schemas/output_schema.py"]
 )
