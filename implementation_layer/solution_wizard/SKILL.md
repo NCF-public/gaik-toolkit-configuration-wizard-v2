@@ -913,9 +913,10 @@ exit code.
 
 This holds for a package you wire yourself (`template_wired=False`). A package whose
 `run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
-`run_poc.py` as generated, with one exception, the review step below. Once you change a
-fixed `run_poc.py`, for that step or for anything else, the package is one you wire
-yourself from then on, and every rule here for such a package holds for it: the files come
+`run_poc.py` as generated, with two exceptions: the review step below, and an agreed
+requirement the fixed run cannot meet (the user requires every test file in one run, or
+Phase 11 finds something `not met` that only a change to it mends). Once you have changed
+a fixed `run_poc.py`, the package is one you wire yourself from then on, and every rule here for such a package holds for it: the files come
 from `find_inputs`, every one of them is processed in one run, and the run prints the
 `INPUTS:` line. The fixed RAG package indexes every document in `sample_input/`
 in one run, so all of them are tested together. The fixed audio and document packages,
