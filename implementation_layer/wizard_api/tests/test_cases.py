@@ -875,6 +875,19 @@ def test_a_case_with_a_plain_result_is_approved_at_once(out):
     assert approved["status"] == "approved"
 
 
+def test_a_first_pass_read_as_a_result_is_warned_about():
+    asked = _pending(RECORD, questions=["Which urgency?"])
+    result = case_service.parse_run_output(_files_log(("pending_review.json", asked)), SPEC)
+    warnings = case_service.output_warnings(result, SPEC)
+    told = [w for w in warnings if w["code"] == "pending_review"]
+    assert len(told) == 1
+    assert "second run, with the decision, has not been made" in told[0]["message"]
+    assert "Which urgency?" in told[0]["message"]
+
+    plain = case_service.parse_run_output(_log(), SPEC)
+    assert "pending_review" not in [w["code"] for w in case_service.output_warnings(plain, SPEC)]
+
+
 def test_the_pending_review_file_is_never_the_result_itself():
     spec = {"fields": ["items", "total"]}
     log = _files_log(("pending_review.json", _pending({"items": ["a"], "total": 1})))

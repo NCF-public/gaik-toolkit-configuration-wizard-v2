@@ -1657,6 +1657,9 @@ def output_warnings(
       model asks for its input or says it was given none. "No attachments were
       provided" alone is a value about the source and is not told; nor is any
       text of a field the spec gives allowed values or a type other than text.
+    - ``pending_review``: the record is what a run that stopped for a person's
+      decision proposes (``pending_review.json``), with what it asked; no second
+      run has applied a decision.
     - ``answer_blocked``: a record the PoC wrote for a reply the model provider
       blocked or declined (gaik's ``ContentBlockedError``; ``"blocked"`` names
       the reason and the answer is that reason's text). It has no answer, so the
@@ -1678,6 +1681,16 @@ def output_warnings(
         if field is not None:
             warning["field"] = field
         warnings.append(warning)
+
+    if (result or {}).get("pending_review"):
+        points = [p for p in (result or {}).get("open_points") or [] if isinstance(p, str)]
+        asked = f" It asked: {'; '.join(points)}." if points else ""
+        warn(
+            "pending_review",
+            list(range(1, total + 1)),
+            "The run stopped for a person's decision: these are the values it proposes, not "
+            "a final result. The second run, with the decision, has not been made." + asked,
+        )
 
     empty = [i for i, r in enumerate(records, 1) if _is_blank(r)]
     if empty:
