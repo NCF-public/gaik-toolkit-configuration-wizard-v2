@@ -1330,7 +1330,9 @@ Gate 3, or call a run passed, check its output yourself:
    text the run parsed from the file (in the log or an output file) is the run's own
    reading and can carry the very mistake you are looking for: compare with it only when
    you cannot read the file (a recording, a scanned image), and then the values are
-   `not tested` for correctness against the file. Say so, say that they agree or disagree
+   `not tested` for correctness against the file. Report a difference by its file, its
+   field and its kind (a digit missing, another date, a name cut short); where the file is
+   the user's own, leave the values themselves in the files. Say so, say that they agree or disagree
    with the run's own reading, and ask the user to check them against the file.
 3. **Check both passes of a review.** With a `human_review` step the test is two runs,
    also in a package that began as a fixed one (Phase 10 adds the step to it; where it
