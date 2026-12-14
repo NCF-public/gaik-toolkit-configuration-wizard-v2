@@ -610,8 +610,10 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   a run. For the second pass of a human review, the user adds their filled-in
   review_decision.json in the PoC tab's test data step; if the step does not
   take the file, ask for their decision in the chat, write it into
-  poc/sample_input/review_decision.json yourself (their decision, never
-  yours) and tell them to start the run with "Run the test" ("Aja testi").
+  poc/sample_input/review_decision.json yourself (their decision; a test
+  decision of your own only with their permission, as SKILL.md says) and
+  tell them to start the run with "Run the test again" ("Aja testi
+  uudelleen").
   When the user says what is wrong, decide from
   SKILL.md whether it changes what the solution is meant to do (update the
   blueprint first, show the user what changed, then regenerate the affected
