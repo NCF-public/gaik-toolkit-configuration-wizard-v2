@@ -1007,9 +1007,13 @@ file of your own that only flags an input for the person (a `<name>_review.json`
 `needs_review` field in the result) while the run goes on to write the final result is not
 a review step, so never write one in its place, in a new package or when you mend one in
 Phase 11. In the fixed RAG package the documents stay one index, read as generated, and
-never become cases of their own: a review item there is one question with its answer
-(`item` the question's number, `input_sha256` the hash of the questions file), and the
-`INPUTS:` line counts the documents indexed. Generating `run_poc.py` again (the scaffolder, after a blueprint change in
+never become cases of their own: a review item there is one question with its answer.
+Its `item` is the question's file and line (`questions.txt:2`), or its number where the
+questions were piped or given with `--query`. Its `input_sha256` is one SHA-256 over the
+`file_sha256` of every indexed document, in the order of their sorted names, and then the
+question's text, so that a decision is stale once a document or the question has changed:
+compare that hash yourself where the two passes call `item_is_stale`, which hashes one
+file. The `INPUTS:` line counts the documents indexed. Generating `run_poc.py` again (the scaffolder, after a blueprint change in
 Phase 11) writes the fixed file anew without the step: add it again before the next run.
 If the step cannot be added, tell the user so in the handoff message, and report the
 review as `not tested` in Phase 11's check.
