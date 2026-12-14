@@ -262,6 +262,9 @@ def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(
     assert "both passes of a human review" in prompt
     assert "each value the solution takes from the input compared with the test file" in prompt
     assert "never a flag file of your own beside a final result" in prompt
+    assert "A run that ends waiting for the reviewer is half a test" in prompt
+    assert "ask for the decision in the same reply" in prompt
+    assert "carry over the earlier decisions whose proposed values are the same" in prompt
     assert "A run that ended without an error is not yet a passed test run." in prompt
     assert "what is met, not met and not tested" in prompt
     assert "fix what is not met yourself before you present Gate 3 (Test run)" in prompt
