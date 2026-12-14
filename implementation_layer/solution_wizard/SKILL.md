@@ -1317,6 +1317,16 @@ Gate 3, or call a run passed, check its output yourself:
    document package reads one file a run, so see from the log which one, and a fixed RAG
    package indexes every document there. For each file a run has read, compare its
    result with every item of the list; a sample no run has read is `not tested`.
+   Then compare the values with the test file itself, not only with the list: read the
+   file (or the text the run parsed from it, where the log or an output file has it) and
+   check that each value in the result, and each value a review item shows (both values
+   of a conflict, each candidate), stands in the file as written. Amounts, dates, numbers
+   and identifiers must agree character for character apart from the agreed format (a
+   date written `YYYY-MM-DD`, a decimal point for a comma): `125.00` for an invoice that
+   says `1255,00` is `not met`, although the field is filled and of the right kind. A
+   value you could not compare, because you cannot read that kind of file (a recording, a
+   scanned image), is `not tested` for correctness: say so, and ask the user to check
+   those values against the file.
 3. **Check both passes of a review.** With a `human_review` step the test is two runs,
    also in a package that began as a fixed one (Phase 10 adds the step to it; where it
    could not be added, report the review as `not tested` and say why). A run that only
