@@ -796,8 +796,16 @@ def test_a_markdown_only_report_puts_the_case_up_for_review(out):
     assert settled["record"]["sections"][0]["title"] == "Findings"
 
 
-def _pending(*records):
-    items = [{"item": f"file{n}.txt", "proposed": r} for n, r in enumerate(records)]
+def _pending(*records, questions=(), conflicts=()):
+    items = [
+        {
+            "item": f"file{n}.txt",
+            "proposed": r,
+            "questions": list(questions),
+            "conflicts": list(conflicts),
+        }
+        for n, r in enumerate(records)
+    ]
     return json.dumps({"review_step": "review", "package": "abc", "items": items})
 
 
@@ -817,6 +825,54 @@ def test_a_run_that_stops_for_a_review_puts_the_case_up_for_review(out):
     assert settled["status"] == "review"
     assert settled["record"] == RECORD
     assert settled["result"]["pending_review"] is True
+
+
+def _waiting_case(out, review_needed=True):
+    case = _running_case(out)
+    asked = _pending(RECORD, questions=["Which urgency?"], conflicts=["two dates: 01/02 and 03/02"])
+    return case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(("pending_review.json", asked)),
+        message=None,
+        spec=SPEC,
+        review_needed=review_needed,
+    )
+
+
+def test_a_run_that_stops_for_a_review_is_never_complete_without_a_reviewer(out):
+    settled = _waiting_case(out, review_needed=False)
+    assert settled["status"] == "review"
+    assert settled["open_points"] == [
+        "file0.txt: Which urgency?",
+        "file0.txt: two dates: 01/02 and 03/02",
+    ]
+
+
+def test_the_runs_questions_are_said_before_such_a_case_can_be_approved(out):
+    case = _waiting_case(out)
+
+    def approve():
+        return case_service.review(
+            out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+        )
+
+    with pytest.raises(case_service.CaseStateError) as refused:
+        approve()
+    assert "Which urgency?" in str(refused.value)
+    assert "two dates: 01/02 and 03/02" in str(refused.value)
+    assert case_service.get_case(out, case["id"])["status"] == "review"
+    assert approve()["status"] == "approved"
+
+
+def test_a_case_with_a_plain_result_is_approved_at_once(out):
+    case = _running_case(out)
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    approved = case_service.review(
+        out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+    )
+    assert approved["status"] == "approved"
 
 
 def test_the_pending_review_file_is_never_the_result_itself():

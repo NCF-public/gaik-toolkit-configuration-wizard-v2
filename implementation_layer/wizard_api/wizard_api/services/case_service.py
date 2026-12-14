@@ -744,11 +744,16 @@ def finish_run(
             else None
         )
         if result and result.get("record") is not None:
+            # A run that stopped for a person's decision is never complete by itself,
+            # also where the process has no reviewer.
+            waiting = bool(result.get("pending_review"))
             case.update(
-                status="review" if review_needed else "completed",
+                status="review" if review_needed or waiting else "completed",
                 result=result,
                 record=result["record"],
                 run_message=None,
+                open_points=result.get("open_points") or [],
+                open_points_told=False,
             )
             _event(case, "ai", "result")
         else:
@@ -786,6 +791,16 @@ def review(
             raise CaseStateError(f"the case is {case['status']}, not waiting for review")
         comment = comment.strip()
         if action == "approve":
+            if case.get("open_points") and not case.get("open_points_told"):
+                # The review screen shows the values only. Say what the run asked
+                # once, so nobody approves a guess without having seen the question.
+                case["open_points_told"] = True
+                _write(output_dir, case)
+                raise CaseStateError(
+                    "the run stopped with points for a person to settle: "
+                    + "; ".join(case["open_points"])
+                    + ". Check the values against them, correct what is wrong, then approve again"
+                )
             record = record if record is not None else case["record"]
             problems = record_problems(record, spec)
             if problems:
@@ -1330,14 +1345,27 @@ PENDING_REVIEW_FILE = "pending_review.json"
 _REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, "review_decision.template.json"})
 
 
-def _proposed_records(data: Any) -> list[dict[str, Any]]:
-    """The values a stopped run proposes for a person's decision, one per item."""
+def _pending_items(data: Any) -> list[dict[str, Any]]:
+    """The items a stopped run puts to a person, those that propose values."""
     items = data.get("items") if isinstance(data, dict) else None
     return [
-        item["proposed"]
+        item
         for item in items or []
         if isinstance(item, dict) and isinstance(item.get("proposed"), dict) and item["proposed"]
     ]
+
+
+def _open_points(items: list[dict[str, Any]]) -> list[str]:
+    """Each question and conflict the run left for a person, with the item it is about."""
+    points = []
+    for item in items:
+        name = str(item.get("item") or "").strip()
+        for kind in ("questions", "conflicts"):
+            told = item.get(kind)
+            for text in told if isinstance(told, list) else []:
+                if isinstance(text, str) and text.strip():
+                    points.append(f"{name}: {text.strip()}" if name else text.strip())
+    return points
 
 
 def parse_run_output(
@@ -1365,7 +1393,7 @@ def parse_run_output(
     # record and the real one could not be approved.
     candidates: list[tuple[int, int, Any]] = []
     truncated: list[str] = []
-    proposed: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
     printed = sum(len(body.encode("utf-8")) for body in files.values())
     for name, body in files.items():
         body = body.strip()
@@ -1381,7 +1409,7 @@ def parse_run_output(
                 continue
             if name.rsplit("/", 1)[-1] in _REVIEW_FILES:
                 if name.rsplit("/", 1)[-1] == PENDING_REVIEW_FILE:
-                    proposed = _proposed_records(data)
+                    pending = _pending_items(data)
                 continue
             first = data[0] if isinstance(data, list) and data else data
             if not isinstance(first, dict):
@@ -1406,14 +1434,17 @@ def parse_run_output(
         # A report written only as Markdown is still the result: read as the
         # same sections a JSON report has, so review and approval work as usual.
         record = markdown_document(document)
-    pending_review = record is None and bool(proposed)
+    pending_review = record is None and bool(pending)
     if pending_review:
         # The run stopped for a person's decision: what it proposes is the record the
         # case's own review step approves or corrects.
+        proposed = [item["proposed"] for item in pending]
         record = proposed[0] if len(proposed) == 1 else proposed
     return {
         "record": record,
         "pending_review": pending_review,
+        # What the run asked a person and the conflicts it found, for whoever decides.
+        "open_points": _open_points(pending) if pending_review else [],
         "validation": validation,
         "transcript": transcript,
         "document": document,
