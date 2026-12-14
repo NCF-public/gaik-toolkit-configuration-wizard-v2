@@ -98,7 +98,7 @@ def test_a_decision_is_on_the_values_the_person_saw() -> None:
     assert "a field the schema has and the record left empty can be filled in" in phase_10
 
 
-def test_fixed_packages_are_tested_as_their_runs_read_and_get_no_review_step() -> None:
+def test_fixed_packages_are_tested_as_their_runs_read_and_get_the_fixed_review_step() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
     check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
 
@@ -107,8 +107,20 @@ def test_fixed_packages_are_tested_as_their_runs_read_and_get_no_review_step() -
     assert "The fixed RAG package indexes every document in `sample_input/` in one run" in phase_10
     assert "The fixed audio and document packages read one file a run" in phase_10
     assert "a fixed RAG package indexes every document there" in check
-    assert "leave its `run_poc.py` as generated" in phase_10
-    assert "does not run its review step, and you do not add one to it" in phase_10
+    assert "leave its `run_poc.py` as generated, with one exception, the review step" in phase_10
+    assert "the package is one you wire yourself from then on" in phase_10
+    assert "has no review step as generated" in phase_10
+    assert "add it to that `run_poc.py` before the handoff message" in phase_10
     assert "a sample no run has read is `not tested`" in check
-    assert "a fixed package does not run its review step: report it as `not tested`" in check
+    assert "also in a package that began as a fixed one" in check
+
+
+def test_a_flag_file_is_not_a_review_step() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "The review step is those two passes or it is not there" in phase_10
+    assert "a `<name>_review.json`" in phase_10
+    assert "never write one in its place" in phase_10
+    assert "writes its final result all the same has no review step: that is `not met`" in check
     assert "the wizard's web app" in check
