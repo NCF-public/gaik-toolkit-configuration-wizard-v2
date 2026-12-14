@@ -268,7 +268,7 @@ def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(
     assert "decision of your own only with their permission" in prompt
     assert '"Run the test again"' in prompt
     assert "Adding the file starts no run" in prompt
-    assert "starting from the latest\n  run's output/review_decision.template.json" in prompt
+    assert "run's output/review_decision.template.json so that its package and" in prompt
     # Part of the sandbox rule.
     assert (
         prompt.index("THE POC IS RUN IN THE PANEL'S SANDBOX")
