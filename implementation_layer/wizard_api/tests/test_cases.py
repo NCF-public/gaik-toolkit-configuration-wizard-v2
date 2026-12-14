@@ -796,6 +796,50 @@ def test_a_markdown_only_report_puts_the_case_up_for_review(out):
     assert settled["record"]["sections"][0]["title"] == "Findings"
 
 
+def _pending(*records):
+    items = [{"item": f"file{n}.txt", "proposed": r} for n, r in enumerate(records)]
+    return json.dumps({"review_step": "review", "package": "abc", "items": items})
+
+
+def test_a_run_that_stops_for_a_review_puts_the_case_up_for_review(out):
+    case = _running_case(out)
+    settled = case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(
+            ("pending_review.json", _pending(RECORD)),
+            ("review_decision.template.json", _pending(RECORD)),
+        ),
+        message=None,
+        spec=SPEC,
+    )
+    assert settled["status"] == "review"
+    assert settled["record"] == RECORD
+    assert settled["result"]["pending_review"] is True
+
+
+def test_the_pending_review_file_is_never_the_result_itself():
+    spec = {"fields": ["items", "total"]}
+    log = _files_log(("pending_review.json", _pending({"items": ["a"], "total": 1})))
+    assert case_service.parse_run_output(log, spec)["record"] == {"items": ["a"], "total": 1}
+
+    final = {"items": ["a", "b"], "total": 2}
+    both = _files_log(
+        ("pending_review.json", _pending({"items": ["a"], "total": 1})),
+        ("result.json", json.dumps(final)),
+    )
+    result = case_service.parse_run_output(both, spec)
+    assert result["record"] == final
+    assert result["pending_review"] is False
+
+
+def test_several_items_waiting_for_a_review_are_a_list():
+    other = {**RECORD, "location": "Hall 4"}
+    log = _files_log(("pending_review.json", _pending(RECORD, other)))
+    assert case_service.parse_run_output(log, SPEC)["record"] == [RECORD, other]
+
+
 def _cut_log(name="report_ticket.json", size=case_service.OUTPUT_FILE_LIMIT):
     """A result the container cut at its per-file limit: valid JSON up to there."""
     whole = json.dumps({**RECORD, "notes": "n" * size})

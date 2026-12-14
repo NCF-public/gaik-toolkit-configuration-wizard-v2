@@ -1325,6 +1325,21 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
     return files, skipped
 
 
+#: What a PoC's own review step writes (SKILL.md Phase 10); never the result itself.
+PENDING_REVIEW_FILE = "pending_review.json"
+_REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, "review_decision.template.json"})
+
+
+def _proposed_records(data: Any) -> list[dict[str, Any]]:
+    """The values a stopped run proposes for a person's decision, one per item."""
+    items = data.get("items") if isinstance(data, dict) else None
+    return [
+        item["proposed"]
+        for item in items or []
+        if isinstance(item, dict) and isinstance(item.get("proposed"), dict) and item["proposed"]
+    ]
+
+
 def parse_run_output(
     log: str,
     spec: dict[str, Any] | None,
@@ -1350,6 +1365,7 @@ def parse_run_output(
     # record and the real one could not be approved.
     candidates: list[tuple[int, int, Any]] = []
     truncated: list[str] = []
+    proposed: list[dict[str, Any]] = []
     printed = sum(len(body.encode("utf-8")) for body in files.values())
     for name, body in files.items():
         body = body.strip()
@@ -1362,6 +1378,10 @@ def parse_run_output(
                 size = len(body.encode("utf-8"))
                 if size >= OUTPUT_FILE_LIMIT or printed >= OUTPUT_TOTAL_LIMIT:
                     truncated.append(name)
+                continue
+            if name.rsplit("/", 1)[-1] in _REVIEW_FILES:
+                if name.rsplit("/", 1)[-1] == PENDING_REVIEW_FILE:
+                    proposed = _proposed_records(data)
                 continue
             first = data[0] if isinstance(data, list) and data else data
             if not isinstance(first, dict):
@@ -1386,8 +1406,14 @@ def parse_run_output(
         # A report written only as Markdown is still the result: read as the
         # same sections a JSON report has, so review and approval work as usual.
         record = markdown_document(document)
+    pending_review = record is None and bool(proposed)
+    if pending_review:
+        # The run stopped for a person's decision: what it proposes is the record the
+        # case's own review step approves or corrects.
+        record = proposed[0] if len(proposed) == 1 else proposed
     return {
         "record": record,
+        "pending_review": pending_review,
         "validation": validation,
         "transcript": transcript,
         "document": document,
