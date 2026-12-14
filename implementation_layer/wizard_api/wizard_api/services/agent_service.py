@@ -610,7 +610,9 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   a run. For the second pass of a human review, the user adds their filled-in
   review_decision.json in the PoC tab's test data step; if the step does not
   take the file, ask for their decision in the chat, write it into
-  poc/sample_input/review_decision.json yourself (their decision; a test
+  poc/sample_input/review_decision.json yourself, starting from the latest
+  run's output/review_decision.template.json so that its package and
+  input_sha256 values stay as they are (their decision; a test
   decision of your own only with their permission, as SKILL.md says).
   Adding the file starts no run: either way, tell them every time to start
   the second pass with "Run the test again" ("Aja testi uudelleen").

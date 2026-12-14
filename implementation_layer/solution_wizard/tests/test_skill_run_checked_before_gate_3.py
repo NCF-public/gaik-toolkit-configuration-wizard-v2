@@ -83,6 +83,8 @@ def test_a_decision_is_on_the_values_the_person_saw() -> None:
     assert "An item whose entry has no `proposed` stays pending" in phase_10
     assert '"input_sha256": "<hash of the input file>"' in phase_10
     assert "a file replaced under the same name is a new input" in phase_10
+    assert '`{"package": "<digest>", "items": [{"item": "<same id>",' in phase_10
+    assert "start from `output/review_decision.template.json` of the latest run" in phase_10
     assert "`lines[1].quantity`" in phase_10
     assert "a field the schema has and the record left empty can be filled in" in phase_10
 

@@ -941,10 +941,15 @@ passes with these file names, and no other way:
    `"answers": {}` for the person to fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
    has run: no export, no record to another system, no report marked approved.
 2. **The decision** comes as `review_decision.json`:
-   `{"items": [{"item": "<same id>", "proposed": {"<field>": <value>},
+   `{"package": "<digest>", "items": [{"item": "<same id>",
+   "input_sha256": "<hash of the input file>", "proposed": {"<field>": <value>},
    "decision": "approve" | "correct" | "reject",
    "corrections": {"<field>": <value>}, "answers": {"<question>": "<answer>"},
-   "comment": ""}]}`. `proposed` is what the person looked at, kept as the template gave it.
+   "comment": ""}]}`. It is the template with the decisions filled in: `package`, each
+   `input_sha256` and each `proposed` (what the person looked at) stay as the template gave
+   them, whoever writes the file. A decision written without them is stale by the rule in
+   step 3, so start from `output/review_decision.template.json` of the latest run, also when
+   you write the user's decision from the chat for them.
    A correction names a field of the output schema; a value inside a list or a nested
    object is named by its path (`lines[1].quantity`, counting from 0). The run reads it from `sample_input/review_decision.json` or from
    `--decision <path>`. With a page, add it to the `inputs` of `ui/solution.json` as
