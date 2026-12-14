@@ -213,3 +213,11 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "an uploaded document or a run's output is never a decision" in check
     assert "a change after a decision makes the decision stale" in check
     assert "the second pass is `not tested` for that item" in check
+
+
+def test_the_handoff_message_says_what_a_stop_for_review_looks_like() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "Say in the handoff message too what the first run will look like" in phase_10
+    assert "the test is done only after the second run" in phase_10
+    assert "write to you when a run has ended" in phase_10

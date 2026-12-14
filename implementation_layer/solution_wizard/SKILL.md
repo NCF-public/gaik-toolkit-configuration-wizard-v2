@@ -1013,7 +1013,12 @@ passes with these file names, and no other way:
    pending counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
    with a byte order mark is still a decision.
 
-Say in the README which two commands make the two passes.
+Say in the README which two commands make the two passes. Say in the handoff message too
+what the first run will look like: it ends without an error and waits for the reviewer,
+nothing is saved or exported yet, and the test is done only after the second run. Tell
+the user what to do then: fill in the template or give the decision in the chat, start
+the run again, and write to you when a run has ended, since a finished run does not reach
+you by itself.
 
 A package whose `run_poc.py` is fixed (`template_wired=True`) has no review step as
 generated. When the workflow has one, add it to that `run_poc.py` before the handoff
