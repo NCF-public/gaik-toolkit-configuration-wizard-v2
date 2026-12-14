@@ -945,7 +945,7 @@ passes with these file names, and no other way:
    it; do not write a digest of your own. `input_sha256` is `file_sha256(path)` of the input
    file the item came from, so a decision can be told from one made on another version of
    that file. It also writes
-   `output/review_decision.template.json`, the same `package` and items, each with its `input_sha256` and `proposed` values and with `"decision": ""`, `"corrections": {}` and
+   `output/review_decision.template.json`, the same `package` and items, each with its `input_sha256`, `proposed` values, `questions` and `conflicts`, and with `"decision": ""`, `"corrections": {}` and
    `"answers": {}` for the person to fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
    has run: no export, no record to another system, no report marked approved.
 2. **The decision** comes as `review_decision.json`:

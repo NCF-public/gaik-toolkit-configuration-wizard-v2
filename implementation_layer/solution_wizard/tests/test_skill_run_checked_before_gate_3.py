@@ -189,6 +189,7 @@ def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
     assert "do not make them start over, and never copy the old file as it is" in phase_10
     assert "`proposed` values, `questions`, `conflicts` and `input_sha256` are the same" in phase_10
     assert "cannot be compared and is never carried over" in phase_10
+    assert "`proposed` values, `questions` and `conflicts`, and with" in phase_10
     assert 'Every item that changed or cannot be compared keeps `"decision": ""`' in phase_10
     assert "which decisions you carried over, which items need a new decision" in phase_10
     assert "the output schema or a step after the review" in phase_10
