@@ -267,6 +267,7 @@ def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(
     assert "write it into poc/sample_input/review_decision.json yourself" in prompt
     assert "decision of your own only with their permission" in prompt
     assert '"Run the test again"' in prompt
+    assert "Adding the file starts no run" in prompt
     # Part of the sandbox rule.
     assert (
         prompt.index("THE POC IS RUN IN THE PANEL'S SANDBOX")

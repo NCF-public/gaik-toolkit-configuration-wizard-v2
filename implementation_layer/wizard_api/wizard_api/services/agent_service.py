@@ -611,9 +611,9 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   review_decision.json in the PoC tab's test data step; if the step does not
   take the file, ask for their decision in the chat, write it into
   poc/sample_input/review_decision.json yourself (their decision; a test
-  decision of your own only with their permission, as SKILL.md says) and
-  tell them to start the run with "Run the test again" ("Aja testi
-  uudelleen").
+  decision of your own only with their permission, as SKILL.md says).
+  Adding the file starts no run: either way, tell them every time to start
+  the second pass with "Run the test again" ("Aja testi uudelleen").
   When the user says what is wrong, decide from
   SKILL.md whether it changes what the solution is meant to do (update the
   blueprint first, show the user what changed, then regenerate the affected
