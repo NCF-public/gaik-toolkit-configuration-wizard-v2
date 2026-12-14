@@ -419,3 +419,21 @@ def test_a_manifest_name_with_glob_characters_is_found_by_name(dm, tmp_path):
     manifest = dm.DocumentManifest.load(manifest_path)
 
     assert [p.name for p in manifest.documents()] == ["report[2024].pdf"]
+
+
+def test_a_review_decision_is_never_taken_for_an_input(ib, tmp_path):
+    """A person's answer to a review step lies beside the inputs and is JSON like them."""
+    order = _write(tmp_path / "order.json", {"lines": []})
+    _write(tmp_path / ib.REVIEW_DECISION_FILE, {"items": []})
+    _write(tmp_path / ib.UPLOADED_NAMES_FILE, f"order.json\n{ib.REVIEW_DECISION_FILE}\n")
+
+    assert ib.find_input(tmp_path, ".json") == order
+
+
+def test_a_missing_input_is_not_listed_as_the_review_decision(ib, tmp_path):
+    _write(tmp_path / ib.REVIEW_DECISION_FILE, {"items": []})
+
+    with pytest.raises(ib.InputNotFound) as error:
+        ib.find_input(tmp_path, ".json")
+
+    assert ib.REVIEW_DECISION_FILE not in str(error.value)
