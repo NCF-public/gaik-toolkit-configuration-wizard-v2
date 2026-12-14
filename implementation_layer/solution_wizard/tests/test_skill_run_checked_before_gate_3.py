@@ -115,6 +115,16 @@ def test_fixed_packages_are_tested_as_their_runs_read_and_get_the_fixed_review_s
     assert "also in a package that began as a fixed one" in check
 
 
+def test_the_run_check_compares_each_value_with_the_test_file() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "compare the values with the test file itself, not only with the list" in check
+    assert "each value a review item shows (both values of a conflict, each candidate)" in check
+    assert "must agree character for character apart from the agreed format" in check
+    assert "`125.00` for an invoice that says `1255,00` is `not met`" in check
+    assert "is `not tested` for correctness" in check
+
+
 def test_a_flag_file_is_not_a_review_step() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
     check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
