@@ -921,11 +921,13 @@ passes with these file names, and no other way:
 
 1. **First pass, no decision yet.** The run does the steps before the review, then writes
    `output/pending_review.json` and stops:
-   `{"review_step": "<step id>", "items": [{"item": "<input file or record id>", "proposed":
+   `{"review_step": "<step id>", "package": "<digest>", "items": [{"item": "<input file or record id>", "proposed":
    {"<field>": <value>}, "questions": ["..."], "conflicts": ["..."]}]}`. Every question the
    person must answer and every conflict the run found is listed there: the run never
-   answers its own question. It also writes `output/review_decision.template.json`, the same
-   items, each with its `proposed` values and with `"decision": ""`, `"corrections": {}` and
+   answers its own question. `package` is a SHA-256 the run takes over the package's own
+   `run_poc.py`, `config.yaml` and the files in `schemas/` and `prompts/`, so a decision can
+   be told from one made for an earlier version. It also writes
+   `output/review_decision.template.json`, the same `package` and items, each with its `proposed` values and with `"decision": ""`, `"corrections": {}` and
    `"answers": {}` for the person to fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
    has run: no export, no record to another system, no report marked approved.
 2. **The decision** comes as `review_decision.json`:
@@ -938,7 +940,12 @@ passes with these file names, and no other way:
    `--decision <path>`. With a page, add it to the `inputs` of `ui/solution.json` as
    `"reference": true`, so it goes beside the files. The input loaders never take this file
    for a case input.
-3. **Second pass, decision given.** Each run works in a new folder, and a model does not
+3. **Second pass, decision given.** A decision whose `package` is not the digest of the
+   package as it is now was made for an earlier version: the run prints
+   `STALE DECISION: made for an earlier version of the package`, leaves it unread and makes
+   a first pass. So after you change the package, the next run shows the change, and the
+   person decides again on the new `pending_review.json`; tell them so, and that the old
+   `review_decision.json` in `sample_input/` no longer counts. Each run works in a new folder, and a model does not
    give the same answer twice, so the second pass takes each item's record from the
    `proposed` values in the decision file and does not make it anew: the person's decision
    is on the values they saw. An item whose entry has no `proposed` stays pending. For each
