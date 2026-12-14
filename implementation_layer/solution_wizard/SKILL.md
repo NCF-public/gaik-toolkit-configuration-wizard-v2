@@ -913,9 +913,14 @@ exit code.
 
 This holds for a package you wire yourself (`template_wired=False`). A package whose
 `run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
-`run_poc.py` as generated. The fixed RAG package indexes every document in `sample_input/`
-in one run, so all of them are tested together. The fixed audio and document packages read
-one file a run: with several samples, each is tested in a run of
+`run_poc.py` as generated, with two exceptions: the review step below, and an agreed
+requirement the fixed run cannot meet (the user requires every test file in one run, or
+Phase 11 finds something `not met` that only a change to it mends). Once you have changed
+a fixed `run_poc.py`, the package is one you wire yourself from then on, and every rule
+here for such a package holds for it: the files come from `find_inputs`, every one of them is processed in one run, and the run prints the
+`INPUTS:` line. The fixed RAG package indexes every document in `sample_input/`
+in one run, so all of them are tested together. The fixed audio and document packages,
+left as generated, read one file a run: with several samples, each is tested in a run of
 its own (`python poc/run_poc.py --input <file>`; in the wizard's web app, a run with that
 file alone in the test data step), and a sample no run has read is `not tested` in
 Phase 11's check, never passed.
@@ -993,10 +998,26 @@ passes with these file names, and no other way:
    pending counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
    with a byte order mark is still a decision.
 
-Say in the README which two commands make the two passes. A package whose `run_poc.py` is
-fixed (`template_wired=True`) does not run its review step, and you do not add one to it:
-tell the user so in the handoff message, and report the review as `not tested` in Phase 11's
-check.
+Say in the README which two commands make the two passes.
+
+A package whose `run_poc.py` is fixed (`template_wired=True`) has no review step as
+generated. When the workflow has one, add it to that `run_poc.py` before the handoff
+message, the two passes above and nothing else, and treat the package as one you wire
+yourself from then on (above). The review step is those two passes or it is not there: a
+file of your own that only flags an input for the person (a `<name>_review.json`, a
+`needs_review` field in the result) while the run goes on to write the final result is not
+a review step, so never write one in its place, in a new package or when you mend one in
+Phase 11. In the fixed RAG package the documents stay one index, read as generated, and
+never become cases of their own: a review item there is one question with its answer.
+Its `item` is the question's file and line (`questions.txt:2`), or its number where the
+questions were piped or given with `--query`. Its `input_sha256` is one SHA-256 over the
+`file_sha256` of every indexed document, in the order of their sorted names, and then the
+question's text, so that a decision is stale once a document or the question has changed:
+compare that hash yourself where the two passes call `item_is_stale`, which hashes one
+file. The `INPUTS:` line counts the documents indexed. Generating `run_poc.py` again (the scaffolder, after a blueprint change in
+Phase 11) writes the fixed file anew without the step: add it again before the next run.
+If the step cannot be added, tell the user so in the handoff message, and report the
+review as `not tested` in Phase 11's check.
 
 **After the scaffolder runs, check its output:**
 
@@ -1302,13 +1323,35 @@ Gate 3, or call a run passed, check its output yourself:
    output the solution delivers (`technical_spec.output_types`, integration targets) and
    each exception path the test material covers.
 2. **Check every input.** Read the run's log and its output files. In a package you wired,
-   the `INPUTS:` line must show every test file processed (Phase 10); a fixed audio or
-   document package reads one file a run, so see from the log which one, and a fixed RAG
-   package indexes every document there. For each file a run has read, compare its
+   the `INPUTS:` line must show every test file processed (Phase 10), and so must a fixed
+   package you have changed; a fixed audio or document package left as generated reads
+   one file a run, so see from the log which one, and a fixed RAG package indexes every
+   document there. For each file a run has read, compare its
    result with every item of the list; a sample no run has read is `not tested`.
-3. **Check both passes of a review.** With a `human_review` step in a package you wired,
-   the test is two runs (a fixed package does not run its review step: report it as
-   `not tested` and say why): the first must stop with `output/pending_review.json` that shows each question and conflict
+   Then compare the values with the test file itself, not only with the list: read the
+   file itself and check that each value the solution takes from the input (a name, an
+   amount, a date, a number, an identifier, a quoted passage), in the result and in a review item (both
+   values of a conflict, each candidate), stands in the file as written. A value the
+   solution works out (a category, a decision, a sum it computes, a summary, an answer) is
+   not in the file: judge it against the rule or the content that should produce it, never
+   as `not met` for not being there. Amounts, dates, numbers
+   and identifiers must agree character for character apart from the agreed format (a
+   date written `YYYY-MM-DD`, a decimal point for a comma, grouping spaces or dots, a
+   currency sign or code, spaces around the value): the digits and their order are what
+   must agree. `125.00` for an invoice that
+   says `1 255,00 EUR` is `not met`, although the field is filled and of the right kind. The
+   text the run parsed from the file (in the log or an output file) is the run's own
+   reading and can carry the very mistake you are looking for: compare with it only when
+   you cannot read the file (a recording, a scanned image), and then the values are
+   `not tested` for correctness against the file: say so, say whether they agree with the
+   run's own reading, and ask the user to check them against the file. Report a
+   difference by its file, its field and its kind (a digit missing, another date, a name
+   cut short); where the file is the user's own, leave the values themselves in the files.
+3. **Check both passes of a review.** With a `human_review` step the test is two runs,
+   also in a package that began as a fixed one (Phase 10 adds the step to it; where it
+   could not be added, report the review as `not tested` and say why). A run that only
+   flags an input for the person and writes its final result all the same has no review
+   step: that is `not met`, and the fix is the two passes of Phase 10. The first must stop with `output/pending_review.json` that shows each question and conflict
    (after a change to the package the next run is a first pass again: an earlier decision is stale),
    and the second, with a `review_decision.json`, must show the corrections in the final
    record and the outputs written. Ask the user to fill in
@@ -1358,7 +1401,8 @@ Repeat until the user is satisfied or chooses to proceed:
      python scripts/validate_blueprint.py --blueprint <output_dir>/use_case.blueprint.json
      ```
    - Regenerate only the affected PoC files (prompt, schema, `run_poc.py`, diagram --
-     do not re-scaffold everything from scratch).
+     do not re-scaffold everything from scratch). A regenerated `run_poc.py` has lost what
+     you added to it: put back the review step of Phase 10 where the workflow has one.
    - Record the change in `blueprint.change_log`.
 
 5. **For implementation fixes -- PoC direct:**
