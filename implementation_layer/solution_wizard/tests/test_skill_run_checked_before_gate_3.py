@@ -201,5 +201,6 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "in the same reply say which items wait and what each one asks" in check
     assert "paste the notes into the chat and write the decision from them" in check
     assert "an item the notes say nothing about stays pending" in check
+    assert "Show what you wrote, item by item" in check
     assert "Settle the package first" in check
     assert "the second pass is `not tested` for that item" in check

@@ -1372,7 +1372,8 @@ Gate 3, or call a run passed, check its output yourself:
    reviewer's decisions as notes of their own (a text file that is no input of the
    solution), ask them to paste the notes into the chat and write the decision from them,
    starting from the latest template; an item the notes say nothing about stays pending,
-   and you say which. Settle the package first: mend what the first pass showed as
+   and you say which. Show what you wrote, item by item (approved, corrected with which
+   values, rejected), so the user can check it before they start the run. Settle the package first: mend what the first pass showed as
    `not met` before you ask for the decision, because a change after it makes the decision
    stale; when you do change the package after a decision, follow Phase 10 (a first pass
    again, then the earlier decisions carried over where the values are the same). While
