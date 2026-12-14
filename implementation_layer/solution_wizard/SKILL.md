@@ -1296,7 +1296,8 @@ Gate 3, or call a run passed, check its output yourself:
 5. **Fix what is not met** with the refinement loop below and run again, before you present
    Gate 3. What stays `not tested` (no sample reaches that branch, an external service was
    skipped) is said plainly, with the sample that would test it; the user decides whether
-   to approve Gate 3 without it.
+   to approve Gate 3 without it. The same holds for what is still `not met` after two
+   fixes: present Gate 3 with it marked `not met` and the reason, never as passed.
 
 ### 11.3 Refinement loop
 
