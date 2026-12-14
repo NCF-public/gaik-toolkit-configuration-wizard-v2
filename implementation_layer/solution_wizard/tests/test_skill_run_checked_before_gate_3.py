@@ -199,7 +199,8 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
 
     assert "`PENDING REVIEW` is the first half of the test, never its end" in check
     assert "in the same reply say which items wait and what each one asks" in check
-    assert "paste the notes into the chat and write the decision from them" in check
+    assert "in the wizard's web app pasted into the chat" in check
+    assert "write the decision from them, starting from the latest template" in check
     assert "an item the notes say nothing about stays pending" in check
     assert "Show what you wrote, item by item" in check
     assert "Settle the package first" in check

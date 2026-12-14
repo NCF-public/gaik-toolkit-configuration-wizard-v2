@@ -1370,8 +1370,9 @@ Gate 3, or call a run passed, check its output yourself:
    `PENDING REVIEW` is the first half of the test, never its end: in the same reply say
    which items wait and what each one asks, and ask for the decision. When the user has the
    reviewer's decisions as notes of their own (a text file that is no input of the
-   solution), ask them to paste the notes into the chat and write the decision from them,
-   starting from the latest template; an item the notes say nothing about stays pending,
+   solution), ask for the notes (in the wizard's web app pasted into the chat, since its test data step
+   takes only the solution's input types; elsewhere the file's path) and write the decision
+   from them, starting from the latest template; an item the notes say nothing about stays pending,
    and you say which. Show what you wrote, item by item (approved, corrected with which
    values, rejected), so the user can check it before they start the run. Settle the package first: mend what the first pass showed as
    `not met` before you ask for the decision, because a change after it makes the decision
