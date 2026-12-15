@@ -1439,6 +1439,7 @@ def _check_maker_may_approve(asked: dict[str, str]) -> None:
 def request_gate_approval(
     session_id: uuid.UUID,
     gate: int = Path(ge=1, le=4),
+    accept_waiting_items: int | None = Query(default=None, ge=1),
     db: Session = Depends(get_db),
     requester: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
@@ -1459,10 +1460,15 @@ def request_gate_approval(
     status = session.gate_statuses.get(key, "pending")
     if status == "approved" or session.step != GATE_KEY_TO_STEP[key]:
         raise api_error(409, "gate_not_waiting", "The session does not stand on this gate.")
-    _check_gate_readiness(session, SessionUpdate(gate_statuses={key: "approved"}))
+    _check_gate_readiness(
+        session,
+        SessionUpdate(gate_statuses={key: "approved"}, accept_waiting_items=accept_waiting_items),
+    )
     session_service.lock_fresh(db, session)
     asked = {
         "gate": key,
+        # Kept with the request, whose fingerprint names the run it counts.
+        **({"waiting": accept_waiting_items} if accept_waiting_items else {}),
         "at": datetime.now(UTC).isoformat(),
         "fingerprint": gate_approval.fingerprint(db, session),
     }
