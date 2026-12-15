@@ -15,7 +15,7 @@ flowchart TB
   prometheus --> alerts["Alertmanager: hälytykset"]
 ```
 
-Wizard lähettää tietonsa vain collectorille. Collector korvaa käyttäjien ja sessioiden tunnisteet avaimellisilla tiivisteillä ja peittää verkko-osoitteet osittain ennen tallennusta.
+Wizard lähettää tietonsa vain collectorille. Jäljissä ja lokeissa collector korvaa käyttäjien ja sessioiden tunnisteet avaimellisilla tiivisteillä ja peittää verkko-osoitteet osittain ennen tallennusta. Mittarit eivät kulje tämän vaiheen läpi: luotujen sessioiden määrä lasketaan käyttäjittäin sillä tunnisteella, jota wizard käyttää sähköpostiosoitteen sijaan. Sama tunniste näkyy hälytyksessä, joka kertoo monesta sessiosta lyhyessä ajassa.
 
 ## Mitä voi seurata
 
@@ -23,7 +23,8 @@ Wizard lähettää tietonsa vain collectorille. Collector korvaa käyttäjien ja
 |---|---|---|
 | Toimivuus | pyyntöjen määrä, virheet, viive, jumittuneet vastaukset | Grafana |
 | Kapasiteetti | agentit ja sandbox-ajot suhteessa rajoihin, tallennustila, tietokannan koko | Grafana |
-| Kustannus | vastausten, sessioiden ja mallien hinta | Grafana ja MLflow |
+| Kustannus | kokonaiskulutus ja kattoaan lähellä olevat käyttäjät | Grafana |
+| Kustannus tarkemmin | vastausten, sessioiden ja mallien hinta | MLflow |
 | Laatu | valmistuneet sessiot, onnistuneet PoC-ajot, hylätyt gatet | MLflow |
 | Tietoturva | torjutut pyynnöt, gatet, poistot, asetusten muutokset | Audit-merkinnät |
 
@@ -37,8 +38,11 @@ Wizard kysyy jokaisessa sessiossa, saako sen tietoja tallentaa valvontaan.
 |---|---|---|
 | Session jäljet | Tallennetaan | Ei tallenneta |
 | Viestien ja vastausten teksti | Vain jos asennus on ottanut sen käyttöön ja kysymys kertoi siitä | Ei tallenneta |
-| Yleiset mittarit ilman session tunnistetta | Tallennetaan | Tallennetaan |
-| Audit-merkinnät ilman mitään sisältöä | Tallennetaan | Tallennetaan |
+| Mittarit ilman session tunnistetta | Tallennetaan | Tallennetaan |
+| Audit-merkinnät ilman viestejä tai tiedostojen sisältöä | Tallennetaan | Tallennetaan |
+| API:n varoitukset ja virheet, joista tunnisteet ja sähköpostiosoitteet on poistettu | Tallennetaan | Tallennetaan |
+
+Audit-merkintöihin tallentuvat myös muutettujen asetusten uudet arvot ja adminin perustelu gaten ohitukselle sellaisena kuin admin sen kirjoitti.
 
 Admin ei voi ottaa tekstin tallennusta käyttöön asetuksista. Siitä päätetään, kun wizard asennetaan.
 
@@ -51,4 +55,4 @@ Valmiit hälytyssäännöt koskevat vastaamatonta API:a, epäonnistuneita vastau
 - Päättäkää, kuka saa nähdä näkymät, jäljet ja audit-merkinnät.
 - Asettakaa lokien ja audit-merkintöjen säilytysajat.
 - Sovittakaa hälytysrajat omaan käyttöönne ja nimetkää, kuka niihin reagoi.
-- Kun käyttäjä pyytää tietojensa poistoa, poistakaa myös session jäljet.
+- Kun käyttäjä pyytää tietojensa poistoa, poistakaa session jäljet ennen itse sessiota: jäljet löytyvät session tunnisteella. Audit-merkinnät säilyvät säilytysaikansa loppuun.

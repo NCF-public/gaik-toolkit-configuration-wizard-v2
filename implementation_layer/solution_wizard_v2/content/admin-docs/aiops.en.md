@@ -15,7 +15,7 @@ flowchart TB
   prometheus --> alerts["Alertmanager: alerts"]
 ```
 
-The wizard sends its data to the collector only. The collector replaces user and session identifiers with keyed hashes and masks network addresses before the data is stored.
+The wizard sends its data to the collector only. In traces and logs, the collector replaces user and session identifiers with keyed hashes and partly masks network addresses before the data is stored. Metrics do not go through this step: the number of created sessions is counted by user, under the identifier the wizard uses instead of the e-mail address. The same identifier is shown in the alert about many sessions in a short time.
 
 ## What can be followed
 
@@ -23,7 +23,8 @@ The wizard sends its data to the collector only. The collector replaces user and
 |---|---|---|
 | Health | request rate, errors, latency, stuck replies | Grafana |
 | Capacity | agents and sandbox runs against their limits, storage, database size | Grafana |
-| Cost | cost of replies, sessions and models | Grafana and MLflow |
+| Cost | total spend and users near their cap | Grafana |
+| Cost in detail | cost of replies, sessions and models | MLflow |
 | Quality | finished sessions, passed PoC runs, rejected gates | MLflow |
 | Security | refused requests, gates, deletions, changes to settings | Audit records |
 
@@ -37,8 +38,11 @@ The wizard asks in each session whether its data may be stored for monitoring.
 |---|---|---|
 | Traces of the session | Stored | Not stored |
 | Text of messages and replies | Only if the installation has turned it on and the question said so | Not stored |
-| General metrics without a session identifier | Stored | Stored |
-| Audit records, without any content | Stored | Stored |
+| Metrics without a session identifier | Stored | Stored |
+| Audit records, without messages or file contents | Stored | Stored |
+| The API's warnings and errors, with identifiers and e-mail addresses removed | Stored | Stored |
+
+Audit records also hold the new values of changed settings and the reason an admin gives for overriding a gate, as the admin wrote it.
 
 The admin cannot turn the storing of text on in the settings. It is decided when the wizard is installed.
 
@@ -51,4 +55,4 @@ There are ready-made alert rules for an API that does not answer, failed replies
 - Decide who may see the dashboards, the traces and the audit records.
 - Set the retention periods of logs and audit records.
 - Adjust the alert limits to your own use, and name who reacts to them.
-- When a user asks for their data to be removed, remove the session's traces as well.
+- When a user asks for their data to be removed, remove the session's traces before the session itself: the traces are found by the session's identifier. Audit records are kept until their retention period ends.

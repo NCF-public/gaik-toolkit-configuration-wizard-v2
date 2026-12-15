@@ -7,6 +7,7 @@ Solution Wizard vie käyttäjän tarpeen kuvauksesta testattuun kokeiluversioon 
 ```mermaid
 flowchart TB
   user["Käyttäjän selain"] --> web["Web-sovellus"]
+  user --> signin["Kirjautumispalvelu"]
   web --> api["Wizardin API"]
   api --> db[("Tietokanta")]
   api --> files[("Sessioiden tiedostot")]
@@ -15,11 +16,12 @@ flowchart TB
   api --> sandbox["Sandbox"]
   sandbox --> model
   api -.-> aiops["AIOps-valvonta"]
+  sandbox -.-> aiops
 ```
 
 | Osa | Tehtävä |
 |---|---|
-| Web-sovellus | Käyttöliittymä ja kirjautuminen. Selain on yhteydessä vain web-sovellukseen, joka kutsuu API:a palvelimelta. |
+| Web-sovellus | Käyttöliittymä ja kirjautuminen. Selain on yhteydessä web-sovellukseen ja kirjautumisen aikana kirjautumispalveluun. Selain ei koskaan kutsu API:a, vaan web-sovellus tekee sen palvelimelta. |
 | Wizardin API | Sessiot, hyväksynnät, käyttörajat, asetukset ja tiedostot. API päättää, kuka saa tehdä mitä; web-sovellus vain näyttää sen. |
 | Wizardin agentti | Käy keskustelun, valitsee GAIK-komponentit ja kirjoittaa suunnitelman (blueprint) ja PoC-paketin. Sillä on käytössään rajattu joukko työkaluja. |
 | Sandbox | Ajaa tuotetun PoC:n muusta erillään, jokaisen ajon omassa ympäristössään. |
@@ -35,9 +37,9 @@ flowchart TB
 3. **Gate 2:** käyttäjä hyväksyy ratkaisun ja sen komponentit.
 4. Agentti rakentaa PoC-paketin, ja se ajetaan sandboxissa.
 5. **Gate 3:** käyttäjä hyväksyy PoC:n.
-6. **Gate 4:** käyttäjä hyväksyy dokumentaation, ja sessio on valmis.
+6. **Gate 4:** käyttäjä hyväksyy luovutuksen eli dokumentaation ja käyttöönottopaketin, ja sessio on valmis.
 
-Muutos jo hyväksyttyyn sisältöön avaa sen gaten uudelleen. Admin päättää, tarvitaanko gaten hyväksyntään toinen henkilö.
+Käyttäjä tai agentti voi avata hyväksytyn gaten uudelleen. Kun Gate 3 on hyväksytty, muutos ratkaisuun tai pakettiin avaa sen gaten itsestään. Admin päättää, tarvitaanko gaten hyväksyntään toinen henkilö.
 
 ## Kielimallit
 
