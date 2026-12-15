@@ -3685,6 +3685,7 @@ async def upload_poc_input(
             raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
     audit.input_stored(audit.POC_INPUT_STORED, session, caller, kind=kind, size=len(data))
+    aiops_files.sent_safely(aiops_files.record_file, session, "input", name, data)
     return {
         "name": name,
         "bytes": len(data),
