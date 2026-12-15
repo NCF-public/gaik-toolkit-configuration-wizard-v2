@@ -340,20 +340,30 @@ not the provider's bill, which keeps its own cap as the hard limit.
 | Variable | Default | What it limits |
 |---|---|---|
 | `WIZARD_SESSION_MAX_COST_USD` | `5.4` (about 5 €) | what one session may spend in all, across agent restarts |
-| `WIZARD_USER_MAX_COST_USD` | `10.8` (about 10 €) | what one user may spend across all their sessions |
+| `WIZARD_USER_MAX_COST_USD` | `10.8` (about 10 €) | what one user may spend across all their sessions in one period (`WIZARD_CAP_RESET`) |
 | `WIZARD_DEPLOYMENT_MAX_COST_USD` | `2000` | what the deployment may spend in one calendar month (UTC) |
 | `WIZARD_MAX_SESSIONS_PER_USER` | `3` | sessions one user may have in progress at a time; one with all four gates approved is done and holds no place |
 | `WIZARD_ADVANCED_SESSION_MAX_COST_USD` | `21.6` (about 20 €) | `WIZARD_SESSION_MAX_COST_USD` for the Advanced tier |
 | `WIZARD_ADVANCED_USER_MAX_COST_USD` | `54` (about 50 €) | `WIZARD_USER_MAX_COST_USD` for the Advanced tier |
+| `WIZARD_CAP_RESET` | `monthly` | how often the users' spend starts again from zero: `weekly`, `monthly`, `quarterly` or `never` |
+| `WIZARD_CAP_RESET_WEEKDAY` | `1` (Monday) | the day of a weekly reset, `1` to `7` |
+| `WIZARD_CAP_RESET_DAY` | `1` | the day of the month of a monthly or quarterly reset, `1` to `28`; a quarter starts in January, April, July and October |
 | `WIZARD_COST_WARN_RATIO` | `0.8` | share of a session's or user's cap after which the chat says so, once; kept between 0 and 1, so `0` gives the default |
 
 - After each chat turn its cost is added to the session (`metadata.usage_cost_usd`,
   which only the server writes), to the user's and to the month's row of
   `usage_totals`. Finishing a session (all four gates approved) or removing it gives
   back its place, not its spend. The
-  user's spend never resets; the month's starts again each calendar month. To
-  start a user or the deployment again (between two events, say), delete their
-  rows from `usage_totals`, by `scope` and `key`.
+  user's spend starts again from zero each period, at 00:00 UTC on the reset day
+  (`WIZARD_CAP_RESET` and the two after it; an admin can change them in the
+  interface). Nothing runs on that day: the row keeps the period its spend is of
+  (`period_start`), and spend of an earlier period counts as nothing. The
+  deployment's starts again each calendar month whatever the setting, and a
+  session's never does. Changing the setting starts users again at once when the
+  new period began after the one their spend is of (monthly to weekly, say).
+  Revision 009 counts all earlier spend for the month it is applied in. To
+  start a user or the deployment again before that (between two events, say),
+  delete their rows from `usage_totals`, by `scope` and `key`.
 - A resumed agent's CLI goes on from the cost in its transcript, so what the
   conversation cost before is taken off what it reports (`transcript_cost`): it was
   charged already.

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from wizard_api import audit, config
 from wizard_api.db import get_db
 from wizard_api.errors import api_error
-from wizard_api.models import UsageTotal, WizardSession, WizardUser
+from wizard_api.models import WizardSession, WizardUser
 from wizard_api.owner_id import is_address, is_owner_id
 from wizard_api.services import org_settings, session_service, usage_caps, user_tiers
 from wizard_api.services.user_tiers import require_admin
@@ -91,18 +91,10 @@ def _user(row: WizardUser, spent: float) -> dict[str, Any]:
     }
 
 
-def _spent(db: Session) -> dict[str, float]:
-    return dict(
-        db.execute(
-            select(UsageTotal.key, UsageTotal.cost_usd).where(UsageTotal.scope == usage_caps.USER)
-        ).all()
-    )
-
-
 @router.get("/users")
 def list_users(_: str = Depends(require_admin), db: Session = Depends(get_db)) -> dict[str, Any]:
     org_settings.refresh(db)
-    spent = _spent(db)
+    spent = usage_caps.users_spent(db)
     rows = sorted(user_tiers.all_rows(db).values(), key=lambda r: (r.email or "~", r.owner_id))
     return {
         "users": [_user(row, spent.get(row.owner_id, 0.0)) for row in rows],
@@ -168,7 +160,7 @@ def change_user(
     db.commit()
     if changes:
         audit.write_org(audit.USER_CHANGE, admin, **{"gaik.target.id": owner_id, **changes})
-    return _user(user_tiers.user_row(db, owner_id), _spent(db).get(owner_id, 0.0))
+    return _user(user_tiers.user_row(db, owner_id), usage_caps.user_spent(db, owner_id))
 
 
 @router.delete("/users/{owner_id}", status_code=204)
@@ -250,7 +242,7 @@ def usage(_: str = Depends(require_admin), db: Session = Depends(get_db)) -> dic
     """Amounts only: the deployment's month, every user, and the latest sessions by name."""
     org_settings.refresh(db)
     rows = user_tiers.all_rows(db)
-    spent = _spent(db)
+    spent = usage_caps.users_spent(db)
 
     def share(used: float, cap: float | None) -> float:
         return used / cap if cap else 0.0
@@ -292,6 +284,7 @@ def usage(_: str = Depends(require_admin), db: Session = Depends(get_db)) -> dic
         "deployment_cap_usd": config.deployment_max_cost_usd(),
         "warn_ratio": config.cost_warn_ratio(),
         "usd_eur_rate": config.usd_eur_rate(),
+        "cap_resets_on": usage_caps.next_reset(),
         "users": users,
         "sessions": sessions,
         "more_sessions": len(latest) > MAX_USAGE_SESSIONS,

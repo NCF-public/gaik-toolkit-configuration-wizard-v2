@@ -5,6 +5,7 @@ import { fillTemplate } from "@/lib/chat-template";
 import { getI18n } from "@/lib/i18n";
 import { formatEur, usdToEur } from "@/lib/money";
 import { getAdminProfile } from "@/lib/profile";
+import { resetText } from "@/lib/reset-date";
 import { TIER_STRINGS } from "@/lib/tier-strings";
 import { apiUsage } from "@/lib/wizard-api-client";
 
@@ -40,7 +41,7 @@ export default async function UsagePage() {
           <Row
             key={user.owner_id}
             label={<span className="break-words">{user.email ?? s.users.unknown}</span>}
-            hint={s.tiers[user.tier]}
+            hint={`${s.tiers[user.tier]} · ${resetText(usage.cap_resets_on, s.mine, locale)}`}
           >
             {meter(user.used_usd, user.cap_usd, user.email ?? s.users.unknown)}
           </Row>

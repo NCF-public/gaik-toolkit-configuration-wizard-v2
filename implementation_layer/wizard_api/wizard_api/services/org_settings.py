@@ -189,6 +189,27 @@ SETTINGS: dict[str, Setting] = {
             bounded=True,
         ),
         _setting(
+            "cap_reset",
+            "WIZARD_CAP_RESET",
+            config.cap_reset,
+            "choice",
+            choices=config.CAP_RESETS,
+        ),
+        _setting(
+            "cap_reset_weekday",
+            "WIZARD_CAP_RESET_WEEKDAY",
+            config.cap_reset_weekday,
+            "choice",
+            choices=config.CAP_RESET_WEEKDAYS,
+        ),
+        _setting(
+            "cap_reset_day",
+            "WIZARD_CAP_RESET_DAY",
+            config.cap_reset_day,
+            "choice",
+            choices=config.CAP_RESET_DAYS,
+        ),
+        _setting(
             "agent_budget_usd",
             "WIZARD_AGENT_MAX_BUDGET_USD",
             config.agent_max_budget_usd,

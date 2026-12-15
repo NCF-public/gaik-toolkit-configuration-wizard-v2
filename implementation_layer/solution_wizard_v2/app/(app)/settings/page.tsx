@@ -6,6 +6,7 @@ import { fillTemplate } from "@/lib/chat-template";
 import { getI18n } from "@/lib/i18n";
 import { formatEur, usdToEur } from "@/lib/money";
 import { getProfile } from "@/lib/profile";
+import { resetText } from "@/lib/reset-date";
 import { TIER_STRINGS } from "@/lib/tier-strings";
 import { apiMyUsage, getAgentHarnesses } from "@/lib/wizard-api-client";
 import { getCurrentUser } from "@/lib/current-user";
@@ -79,7 +80,7 @@ export default async function MySettingsPage() {
 
       <div className="mt-8">
         <Group title={s.mine.usage} testId="my-usage">
-          <Row label={s.mine.capUser}>{meter(profile.used_usd, profile.caps.user_usd, s.mine.usage)}</Row>
+          <Row label={s.mine.capUser} hint={resetText(profile.cap_resets_on, s.mine, locale)}>{meter(profile.used_usd, profile.caps.user_usd, s.mine.usage)}</Row>
           {usage.sessions.map((session) => (
             <Row
               key={session.id}
