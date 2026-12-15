@@ -898,6 +898,7 @@ def _save_package_file(db: Session, session, poc: str, path: str, payload: PocFi
     # The session's own id, not the request's; the audit record in the web app
     # names the path.
     logger.info("session %s: the user saved a package file in the editor", session.id)
+    aiops_files.sent_safely(aiops_files.record_package, session, poc)
     return {
         **saved,
         "package_digest": _approved_package_digest(poc),
@@ -1123,6 +1124,7 @@ def generate_poc(
             target_output_spec=spec,
             force=force,
         )
+        aiops_files.sent_safely(aiops_files.record_package, session, _poc_dir(session.output_dir))
         return {**result, "model": ai_marking.model(session)}
     except poc_service.PlaceholderBlueprintError as exc:
         # Written for the user: nothing has been designed yet.
@@ -2948,6 +2950,8 @@ def _sync_artifacts_and_advance(db: Session, session) -> None:
     draft = artifact_sync.read_draft_blueprint(session.output_dir)
     if draft is not None:
         artifact_sync.sync_blueprint_from_draft(db, session, draft)
+    # The agent may have written the package this turn: sent when it changed.
+    aiops_files.sent_safely(aiops_files.record_package, session, _poc_dir(session.output_dir))
     if _reopen_if_approved_content_changed(db, session):
         # The session now waits on the reopened gate; the step is not moved on.
         return
