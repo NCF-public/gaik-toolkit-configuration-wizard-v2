@@ -16,3 +16,12 @@ def test_saved_records_are_written_where_the_page_lists_them() -> None:
 
 def test_a_question_file_with_no_answer_is_not_processed() -> None:
     assert "counts as processed only when at least one of them got a result" in SKILL
+
+
+def test_a_reference_list_reaches_the_model_with_every_column() -> None:
+    assert "gives the model every column of every row" in SKILL
+    assert "Do not write your own description of a category" in SKILL
+
+
+def test_a_matched_line_takes_its_code_from_the_list() -> None:
+    assert "takes its code, name and unit from that row, in every output" in SKILL

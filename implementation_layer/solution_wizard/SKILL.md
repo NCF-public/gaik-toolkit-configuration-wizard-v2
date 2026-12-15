@@ -918,6 +918,14 @@ and the file that stands in for another system (`output/simulated_crm.json`) hav
 of their own: the test page lists and shows only the files directly in `output/`, so a record
 saved in `output/crm/` looks like nothing was saved.
 
+**A list the user supplies is used whole.** When a step chooses from a reference list (a
+routing list, a catalogue, a price list, a policy table), the run reads the list from the
+file and gives the model every column of every row, never only the names it returns: a column
+such as `typical_requests` or `description` is the user's own rule for choosing. Do not write
+your own description of a category or a code into the schema or the prompt, and do not copy
+the list's values there: the list changes, and your wording would overrule it. An input line
+matched to a row takes its code, name and unit from that row, in every output.
+
 This holds for a package you wire yourself (`template_wired=False`). A package whose
 `run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
 `run_poc.py` as generated, with two exceptions: the review step below, and an agreed
