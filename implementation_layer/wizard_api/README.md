@@ -361,6 +361,8 @@ not the provider's bill, which keeps its own cap as the hard limit.
   deployment's starts again each calendar month whatever the setting, and a
   session's never does. Changing the setting starts users again at once when the
   new period began after the one their spend is of (monthly to weekly, say).
+  Under `never` a new user's row names no period, so a later change to a period
+  starts that user again, also in the same month.
   Revision 009 counts all earlier spend for the month it is applied in. To
   start a user or the deployment again before that (between two events, say),
   delete their rows from `usage_totals`, by `scope` and `key`.
@@ -593,7 +595,7 @@ uses it at once, another within ten seconds.
 
 | Variable | Default | Setting |
 |---|---|---|
-| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users |
+| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users, `provider` locks its key and resource too, and `cap_reset` its days |
 | `WIZARD_DEFAULT_TIER` | `normal` | not in the interface |
 | `WIZARD_ALLOWED_MODELS` | the agent's own model | the models an admin may allow, separated by commas; unset, an admin may name any |
 | `WIZARD_NORMAL_MODELS` | the agent's own model | the Normal tier's list |

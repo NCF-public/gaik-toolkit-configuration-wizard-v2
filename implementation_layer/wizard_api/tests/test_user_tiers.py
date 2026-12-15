@@ -660,5 +660,22 @@ def test_an_admin_sets_how_often_caps_reset_and_on_which_day(
 
 def test_a_locked_reset_stays_the_deployments(client, monkeypatch) -> None:
     monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "cap_reset")
-    assert put(client, cap_reset="never").status_code == 409
-    assert config.cap_reset() == "monthly"
+    for change in ({"cap_reset": "never"}, {"cap_reset_weekday": "3"}, {"cap_reset_day": "15"}):
+        assert put(client, **change).status_code == 409, change
+    assert (config.cap_reset(), config.cap_reset_weekday(), config.cap_reset_day()) == (
+        "monthly",
+        "1",
+        "1",
+    )
+    shown = client.get("/admin/settings", headers=ADMIN).json()["settings"]
+    assert {s["name"] for s in shown if s["locked"]} == {
+        "cap_reset",
+        "cap_reset_weekday",
+        "cap_reset_day",
+    }
+
+
+def test_a_locked_reset_day_leaves_the_interval_open(client, monkeypatch) -> None:
+    monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "cap_reset_day")
+    assert put(client, cap_reset_day="15").status_code == 409
+    assert put(client, cap_reset="weekly", cap_reset_weekday="3").status_code == 200

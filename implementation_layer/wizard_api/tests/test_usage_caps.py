@@ -880,8 +880,8 @@ def test_the_period_and_its_next_reset(resets, every, on, today, start, followin
 
 def test_every_day_is_in_the_period_it_is_given(resets) -> None:
     for every in ("weekly", "monthly", "quarterly"):
-        for day in ("1", "7", "28"):
-            resets(every, weekday=min(day, "7"), day=day)
+        for weekday, day in (("1", "1"), ("4", "7"), ("7", "28")):
+            resets(every, weekday=weekday, day=day)
             for offset in range(800):
                 now = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=offset)
                 start, following = usage_caps.period_start(now), usage_caps.next_reset(now)
