@@ -1,0 +1,106 @@
+# Model gateway for the PoC test runs: Azure OpenAI-style API in, Bedrock out.
+# Credentials come from the EC2 instance role; the runs only hold the gateway key.
+# deploy.sh keeps only the model_list entry that POC_MODEL names, so that key reaches one model.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: wizard-litellm}
+data:
+  config.yaml: |
+    model_list:
+      - model_name: claude-sonnet
+        litellm_params:
+          model: bedrock/eu.anthropic.claude-sonnet-5-5
+          aws_region_name: eu-north-1
+          # Prompt caching: the system message (the PoC's fixed instructions) is cached by Bedrock,
+          # so a run that repeats it pays the cache-read price for it.
+          cache_control_injection_points: [{location: message, role: system}]
+          # The 5.5 models answer 400 to a sampling setting; gaik's extractors send temperature=0.
+          additional_drop_params: [temperature, top_p, top_k]
+      - model_name: claude-haiku
+        litellm_params:
+          model: bedrock/eu.anthropic.claude-haiku-5-5
+          aws_region_name: eu-north-1
+          # Prompt caching: the system message (the PoC's fixed instructions) is cached by Bedrock,
+          # so a run that repeats it pays the cache-read price for it.
+          cache_control_injection_points: [{location: message, role: system}]
+          # The 5.5 models answer 400 to a sampling setting; gaik's extractors send temperature=0.
+          additional_drop_params: [temperature, top_p, top_k]
+    litellm_settings:
+      drop_params: true
+    # Bedrock guardrail on every call (aws/guardrail.json): checked on the request before the model
+    # and on the answer after it. deploy.sh keeps these lines when BEDROCK_GUARDRAIL_ID is set and
+    # drops them otherwise.
+#GR guardrails:
+#GR   - guardrail_name: bedrock-request
+#GR     litellm_params:
+#GR       guardrail: bedrock
+#GR       mode: pre_call
+#GR       guardrailIdentifier: __GR_ID__
+#GR       guardrailVersion: "__GR_VERSION__"
+#GR       default_on: true
+#GR   - guardrail_name: bedrock-answer
+#GR     litellm_params:
+#GR       guardrail: bedrock
+#GR       mode: post_call
+#GR       guardrailIdentifier: __GR_ID__
+#GR       guardrailVersion: "__GR_VERSION__"
+#GR       default_on: true
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: wizard-litellm, labels: {app: wizard-litellm}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: wizard-litellm}}
+  template:
+    metadata: {labels: {app: wizard-litellm}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: litellm
+          # LiteLLM's non-root image (uid 65534), pinned by version and digest: this pod holds the
+          # instance role's credentials and carries every PoC model call.
+          image: ghcr.io/berriai/litellm-non_root:v1.83.14-stable@sha256:5bb1d45eefe9b8bdc8d1b34617b8112d03bfc78fc247bea62d7ebd89918c875c
+          args: ["--config", "/etc/litellm/config.yaml", "--port", "4000"]
+          env:
+            - name: LITELLM_MASTER_KEY
+              valueFrom: {secretKeyRef: {name: wizard-litellm, key: master-key}}
+            - {name: AWS_REGION, value: eu-north-1}
+            - {name: LITELLM_LOCAL_MODEL_COST_MAP, value: "True"}
+          ports: [{containerPort: 4000}]
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {cpu: "1", memory: 2Gi}
+          readinessProbe:
+            httpGet: {path: /health/liveliness, port: 4000}
+            initialDelaySeconds: 40
+            periodSeconds: 10
+          volumeMounts: [{name: config, mountPath: /etc/litellm}]
+      volumes: [{name: config, configMap: {name: wizard-litellm}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: wizard-litellm}
+spec:
+  selector: {app: wizard-litellm}
+  ports: [{port: 4000, targetPort: 4000}]
+---
+# Adds one destination to the PoC runs' egress (policies are additive):
+# the gateway on 4000. The run policy itself is unchanged.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: wizard-v2-poc-run-gateway}
+spec:
+  podSelector:
+    matchLabels: {app: wizard-v2-poc-run, wizard-v2/instance: wizard-v2}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: wizard-litellm}}}]
+      ports: [{protocol: TCP, port: 4000}]

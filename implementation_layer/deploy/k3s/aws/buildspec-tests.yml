@@ -1,0 +1,21 @@
+# CodeBuild: the wizard API's unit tests on AWS, as the solution-wizard-v2 workflow runs them on
+# GitHub (Python 3.11, a throwaway Postgres 15). The project needs privileged mode for Docker.
+version: 0.2
+env:
+  variables:
+    WIZARD_DATABASE_URL: postgresql+psycopg://wizard:wizard@localhost:5432/wizard_test
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=wizard -e POSTGRES_PASSWORD=wizard -e POSTGRES_DB=wizard_test public.ecr.aws/docker/library/postgres:15-alpine
+      - cd $CODEBUILD_SRC_DIR/implementation_layer/wizard_api && pip install -q -e ".[dev]"
+      - for i in $(seq 1 30); do docker exec pg pg_isready -U wizard && break; sleep 2; done
+  build:
+    commands:
+      - cd $CODEBUILD_SRC_DIR/implementation_layer/wizard_api && pytest -q --junitxml=$CODEBUILD_SRC_DIR/junit-wizard-api.xml
+reports:
+  wizard-api-tests:
+    files: [junit-wizard-api.xml]
+    file-format: JUNITXML

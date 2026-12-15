@@ -1,0 +1,205 @@
+{
+ "widgets": [
+  {
+   "type": "text",
+   "x": 0,
+   "y": 0,
+   "width": 24,
+   "height": 2,
+   "properties": {
+    "markdown": "## GAIK wizard on k3s\nModel use on Bedrock (agent and PoC runs), the instance, and the wizard's logs. Costs: AWS Budgets `gaik-wizard-monthly`."
+   }
+  },
+  {
+   "type": "metric",
+   "x": 0,
+   "y": 2,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Input tokens per model (hourly)",
+    "region": "eu-north-1",
+    "view": "timeSeries",
+    "stacked": true,
+    "period": 3600,
+    "metrics": [
+     [
+      {
+       "expression": "SEARCH('{AWS/Bedrock,ModelId} MetricName=\"InputTokenCount\"', 'Sum', 3600)",
+       "id": "e0",
+       "label": ""
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 12,
+   "y": 2,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Output tokens per model (hourly)",
+    "region": "eu-north-1",
+    "view": "timeSeries",
+    "stacked": true,
+    "period": 3600,
+    "metrics": [
+     [
+      {
+       "expression": "SEARCH('{AWS/Bedrock,ModelId} MetricName=\"OutputTokenCount\"', 'Sum', 3600)",
+       "id": "e0",
+       "label": ""
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 0,
+   "y": 8,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Model calls per model",
+    "region": "eu-north-1",
+    "view": "timeSeries",
+    "stacked": false,
+    "period": 300,
+    "metrics": [
+     [
+      {
+       "expression": "SEARCH('{AWS/Bedrock,ModelId} MetricName=\"Invocations\"', 'Sum', 300)",
+       "id": "e0",
+       "label": ""
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 12,
+   "y": 8,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Refused and throttled calls",
+    "region": "eu-north-1",
+    "view": "timeSeries",
+    "stacked": false,
+    "period": 300,
+    "metrics": [
+     [
+      {
+       "expression": "SEARCH('{AWS/Bedrock,ModelId} MetricName=\"InvocationClientErrors\"', 'Sum', 300)",
+       "id": "e0",
+       "label": ""
+      }
+     ],
+     [
+      {
+       "expression": "SEARCH('{AWS/Bedrock,ModelId} MetricName=\"InvocationThrottles\"', 'Sum', 300)",
+       "id": "e1",
+       "label": ""
+      }
+     ],
+     [
+      {
+       "expression": "SEARCH('{AWS/Bedrock,ModelId} MetricName=\"InvocationServerErrors\"', 'Sum', 300)",
+       "id": "e2",
+       "label": ""
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 0,
+   "y": 14,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Model latency p90 (ms)",
+    "region": "eu-north-1",
+    "view": "timeSeries",
+    "stacked": false,
+    "period": 300,
+    "metrics": [
+     [
+      {
+       "expression": "SEARCH('{AWS/Bedrock,ModelId} MetricName=\"InvocationLatency\"', 'p90', 300)",
+       "id": "e0",
+       "label": ""
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "x": 12,
+   "y": 14,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "title": "Instance: CPU, memory, disk, swap (%)",
+    "region": "eu-north-1",
+    "view": "timeSeries",
+    "period": 300,
+    "metrics": [
+     [
+      {
+       "expression": "SEARCH('{AWS/EC2,InstanceId} MetricName=\"CPUUtilization\"', 'Average', 300)",
+       "id": "c",
+       "label": ""
+      }
+     ],
+     [
+      {
+       "expression": "SEARCH('{GAIK/Wizard,InstanceId} MetricName=\"mem_used_percent\"', 'Average', 300)",
+       "id": "mm",
+       "label": ""
+      }
+     ],
+     [
+      {
+       "expression": "SEARCH('{GAIK/Wizard,InstanceId,path,device,fstype} MetricName=\"disk_used_percent\"', 'Average', 300)",
+       "id": "d",
+       "label": ""
+      }
+     ],
+     [
+      {
+       "expression": "SEARCH('{GAIK/Wizard,InstanceId} MetricName=\"swap_used_percent\"', 'Average', 300)",
+       "id": "sw",
+       "label": ""
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "min": 0,
+      "max": 100
+     }
+    }
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 20,
+   "width": 24,
+   "height": 6,
+   "properties": {
+    "title": "Wizard errors and warnings (logs)",
+    "region": "eu-north-1",
+    "view": "table",
+    "query": "SOURCE '/gaik/wizard/k3s' | fields @timestamp, @logStream, @message | filter @message like /(?i)(error|exception|traceback|warning)/ | sort @timestamp desc | limit 50"
+   }
+  }
+ ]
+}
