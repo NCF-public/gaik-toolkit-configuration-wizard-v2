@@ -88,6 +88,15 @@ export function gate3Waits(
   return tab.stale || (!tab.packageRead && pageSaysChanged);
 }
 
+/**
+ * How many items of the last successful run wait for a person's decision, for
+ * Gate 3's approval. The PoC tab reads it after every run and reply; null
+ * while the tab has not (another tab is open), and the page's reading stands.
+ */
+export function reviewWaitingNow(tab: number | null, page: number): number {
+  return tab ?? page;
+}
+
 export type RunWarning = {
   code: string;
   message: string;
@@ -169,7 +178,21 @@ export function handoverState(input: {
 const staleBySession = new Map<string, boolean>();
 const packageReadBySession = new Map<string, boolean>();
 const warningsBySession = new Map<string, boolean>();
+const reviewWaitingBySession = new Map<string, number>();
 const listeners = new Set<() => void>();
+
+/** The PoC tab's word on how many items wait for a decision; null when it has none to give. */
+export function publishReviewWaiting(sessionId: string, waiting: number | null): void {
+  if ((reviewWaitingBySession.get(sessionId) ?? null) === waiting) return;
+  if (waiting === null) reviewWaitingBySession.delete(sessionId);
+  else reviewWaitingBySession.set(sessionId, waiting);
+  for (const listener of listeners) listener();
+}
+
+/** The PoC tab's count, or null; told through subscribeResultStale. */
+export function reviewWaitingFor(sessionId: string): number | null {
+  return reviewWaitingBySession.get(sessionId) ?? null;
+}
 
 /**
  * The workspace's word on the run it shows: it succeeded and its output answer

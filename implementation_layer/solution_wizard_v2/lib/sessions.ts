@@ -183,6 +183,7 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
           ...(detail.pending_turn.attachments?.length ? { attachments: detail.pending_turn.attachments } : {}),
         }
       : null,
+    reviewWaiting: detail.review_waiting ?? 0,
     agentLive: typeof detail.agent_live === "boolean" ? detail.agent_live : null,
     approval: detail.approval ?? null,
     recording: recordingState(detail.aiops_recording),

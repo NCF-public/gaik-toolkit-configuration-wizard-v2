@@ -39,6 +39,8 @@ export type PocPackageState = {
   packageDigest: string | null;
   /** That digest as it was for the run recorded as successful (the session's `last_successful_run_package`). */
   testedPackage: string | null;
+  /** How many items that run left waiting for a person's decision; null where the answer does not say. */
+  reviewWaiting: number | null;
   /** Whether the package ships app.py + ui/solution.json so the opt-in Next.js starter can be bundled. */
   supportsFrontend: boolean;
 };
@@ -54,6 +56,7 @@ export const NO_POC_PACKAGE: PocPackageState = {
   version: null,
   packageDigest: null,
   testedPackage: null,
+  reviewWaiting: null,
   supportsFrontend: false,
 };
 
@@ -71,13 +74,15 @@ export function pocPackageState(raw: unknown): PocPackageState {
     version?: unknown;
     package_digest?: unknown;
     testedPackage?: unknown;
+    reviewWaiting?: unknown;
   };
   const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
   const recordedRun = text(d.recordedRun);
   const version = text(d.version);
   const testedPackage = text(d.testedPackage);
+  const reviewWaiting = typeof d.reviewWaiting === "number" ? d.reviewWaiting : null;
   const generated = Boolean(d.generated);
-  if (!generated) return { ...NO_POC_PACKAGE, recordedRun, testedPackage };
+  if (!generated) return { ...NO_POC_PACKAGE, recordedRun, testedPackage, reviewWaiting };
   const strings = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
   const files = strings(d.files);
@@ -118,6 +123,7 @@ export function pocPackageState(raw: unknown): PocPackageState {
     version,
     packageDigest: text(d.package_digest),
     testedPackage,
+    reviewWaiting,
     supportsFrontend,
   };
 }
@@ -131,6 +137,7 @@ export function samePocPackage(a: PocPackageState, b: PocPackageState): boolean 
     a.version === b.version &&
     a.packageDigest === b.packageDigest &&
     a.testedPackage === b.testedPackage &&
+    a.reviewWaiting === b.reviewWaiting &&
     a.supportsFrontend === b.supportsFrontend &&
     a.problems.length === b.problems.length &&
     a.problems.every((p, i) => p === b.problems[i]) &&

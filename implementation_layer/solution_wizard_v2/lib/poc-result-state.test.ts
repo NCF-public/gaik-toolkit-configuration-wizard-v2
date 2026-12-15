@@ -9,7 +9,10 @@ import {
   publishResultStale,
   publishRunWarnings,
   resultIsStale,
+  publishReviewWaiting,
   resultStaleFor,
+  reviewWaitingFor,
+  reviewWaitingNow,
   runNeedsReview,
   runWarnings,
   runWarningsFor,
@@ -98,6 +101,23 @@ describe("gate3Waits", () => {
   it("waits whenever the PoC tab says the result is stale", () => {
     expect(gate3Waits({ stale: true, packageRead: true }, false)).toBe(true);
     expect(gate3Waits({ stale: true, packageRead: false }, false)).toBe(true);
+  });
+});
+
+describe("items waiting for a decision", () => {
+  it("goes by the PoC tab once it has read them, else by the page", () => {
+    expect(reviewWaitingNow(null, 2)).toBe(2);
+    expect(reviewWaitingNow(0, 2)).toBe(0);
+    expect(reviewWaitingNow(3, 0)).toBe(3);
+  });
+
+  it("keeps each session's count and forgets it when the tab goes away", () => {
+    publishReviewWaiting("s1", 2);
+    expect([reviewWaitingFor("s1"), reviewWaitingFor("s2")]).toEqual([2, null]);
+    publishReviewWaiting("s1", 0);
+    expect(reviewWaitingFor("s1")).toBe(0);
+    publishReviewWaiting("s1", null);
+    expect(reviewWaitingFor("s1")).toBeNull();
   });
 });
 
