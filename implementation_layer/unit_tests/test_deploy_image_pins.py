@@ -170,6 +170,20 @@ def test_pin_keeps_the_stack_on_the_images_its_pods_run(tmp_path: Path) -> None:
     ]
 
 
+def test_pin_gives_the_sandbox_gate_the_same_runner_image(tmp_path: Path) -> None:
+    """The gate makes the Jobs, so its runner image is the one that runs."""
+    state = s4_project()
+    api = state["deployments"]["wizard-v2-s4-api"]
+    api["containers"]["sandbox-gate"] = image("wizard-v2-s4-api", "latest")
+
+    result, calls = run_deploy(tmp_path, state, "pin")
+
+    assert result.returncode == 0, result.stderr
+    runner = f"WIZARD_POC_RUNNER_IMAGE={image('wizard-v2-s4-poc-runner', 'sha256:r1')}"
+    given = [c[c.index("-c") + 1] for c in calls if c[:2] == ["set", "env"] and runner in c]
+    assert given == ["wizard-v2-s4-api", "sandbox-gate"]
+
+
 def test_pin_to_a_tag_moves_the_api_and_web_to_that_build(tmp_path: Path) -> None:
     result, calls = run_deploy(tmp_path, s4_project(), "pin", "pre-0.5.2")
     assert result.returncode == 0, result.stderr
@@ -260,7 +274,7 @@ def test_applying_the_manifests_keeps_the_digests_the_live_stack_names(tmp_path:
         spec = by_name[("Deployment", name)]["spec"]["template"]["spec"]
         return [c["image"] for c in spec["containers"]]
 
-    assert images("wizard-v2-s4-api") == [pinned_api, pinned_api]
+    assert images("wizard-v2-s4-api") == [pinned_api] * 3  # the api, the agent, the gate
     assert images("wizard-v2-s4-scanner") == [pinned_scanner]
     # The web app still names :latest live, so its manifest is applied as it is.
     assert images("wizard-v2-s4-web") == [image("wizard-v2-s4-web", "latest")]
@@ -274,4 +288,4 @@ def test_applying_the_manifests_keeps_the_digests_the_live_stack_names(tmp_path:
         for e in c.get("env", [])
         if e["name"] == "WIZARD_POC_RUNNER_IMAGE"
     ]
-    assert runner_env == [pinned_runner]
+    assert runner_env == [pinned_runner] * 2  # the api and the sandbox gate

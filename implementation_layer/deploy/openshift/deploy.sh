@@ -285,6 +285,11 @@ pinnable() {  # <deployment> <repository> <digest>
         || { echo -e "${RED}Error: $2@$3 is not in project $PROJECT${NC}" >&2; return 1; }
 }
 
+has_container() {  # <deployment> <container>
+    [ -n "$(oc get "deployment/$1" -n "$PROJECT" \
+        -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$2\")].name}" 2>/dev/null || true)" ]
+}
+
 # Points every container of a Deployment at one digest and waits for the
 # rollout. A digest it already runs changes nothing. The api's
 # WIZARD_POC_RUNNER_IMAGE can be pinned in the same rollout (one restart).
@@ -298,7 +303,9 @@ pin_deployment() {  # <deployment> <repository> <digest> [runner image ref]
     trap 'oc rollout resume "deployment/'"$d"'" -n "'"$PROJECT"'" >/dev/null 2>&1; exit 130' INT TERM
     if ! { oc set image "deployment/$d" -n "$PROJECT" "*=$ref" >/dev/null \
         && { [ -z "$runner" ] || oc set env "deployment/$d" -n "$PROJECT" -c "$d" \
-            "WIZARD_POC_RUNNER_IMAGE=$runner" >/dev/null; }; }; then
+            "WIZARD_POC_RUNNER_IMAGE=$runner" >/dev/null; } \
+        && { [ -z "$runner" ] || ! has_container "$d" sandbox-gate || oc set env "deployment/$d" \
+            -n "$PROJECT" -c sandbox-gate "WIZARD_POC_RUNNER_IMAGE=$runner" >/dev/null; }; }; then
         oc rollout resume "deployment/$d" -n "$PROJECT" >/dev/null
         trap - INT TERM
         echo -e "${RED}Error: could not pin deployment/$d${NC}" >&2

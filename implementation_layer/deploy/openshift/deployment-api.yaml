@@ -32,8 +32,8 @@ spec:
     spec:
       # The ServiceAccount from rbac.yaml: Jobs, pods and pod logs, nothing else.
       serviceAccountName: NAME_PLACEHOLDER-api
-      # Not mounted into every container: the api gets its token through the
-      # cluster-token volume below, and the agent container gets none.
+      # Not mounted into every container: the sandbox gate gets its token through
+      # the cluster-token volume below, and the api and the agent get none.
       automountServiceAccountToken: false
       # Neither container may run as root. OpenShift gives the pod an arbitrary
       # non-root uid; the image names no user of its own, so a cluster that does
@@ -164,6 +164,10 @@ spec:
             # through this socket (wizard_api/agent_bridge.py).
             - name: WIZARD_AGENT_BRIDGE_SOCKET
               value: /run/wizard-agent/agent.sock
+            # Sandbox runs go through the gate container below, which holds the
+            # cluster token (wizard_api/sandbox_gate.py).
+            - name: WIZARD_SANDBOX_GATE_URL
+              value: http://127.0.0.1:8101
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
@@ -174,10 +178,6 @@ spec:
               mountPath: /data/sessions
             - name: agent-socket
               mountPath: /run/wizard-agent
-            # Where the Kubernetes client looks for the in-cluster credentials.
-            - name: cluster-token
-              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
-              readOnly: true
           resources:
             requests:
               cpu: 250m
@@ -284,6 +284,55 @@ spec:
             limits:
               cpu: "3"
               memory: 6656Mi
+        # The cluster token's only holder (wizard_api/sandbox_gate.py, SANDBOX.md).
+        # Same image. It takes a run from the api, makes the Job from the reviewed
+        # manifest and answers on the pod's loopback address, to the service token
+        # only. Variables that decide what a run
+        # is (WIZARD_POC_RUNNER_*, WIZARD_MAX_ACTIVE_RUNS*, WIZARD_POC_OTLP_*) are
+        # read here: `oc set env` without `-c` sets them in every container.
+        - name: sandbox-gate
+          image: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-api:latest
+          command:
+            ["uvicorn", "wizard_api.sandbox_gate:app", "--host", "127.0.0.1", "--port", "8101"]
+          # The pod takes requests once the gate listens, so no run is refused at a
+          # rollout. A command, as the kubelet cannot reach loopback itself; only at
+          # the start, as a gate that dies later ends its process and is started again.
+          startupProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import socket; socket.create_connection(('127.0.0.1', 8101), 2)"
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 60
+          env:
+            - name: WIZARD_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: NAME_PLACEHOLDER-token
+                  key: WIZARD_API_TOKEN
+            - name: WIZARD_INSTANCE_NAME
+              value: NAME_PLACEHOLDER
+            - name: WIZARD_POC_RUNNER_IMAGE
+              value: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-poc-runner:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            # Where the Kubernetes client looks for the in-cluster credentials.
+            - name: cluster-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
       volumes:
         - name: session-output
           persistentVolumeClaim:
@@ -292,7 +341,7 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
-        # The ServiceAccount token, CA and namespace, for the api container only.
+        # The ServiceAccount token, CA and namespace, for the sandbox gate only.
         - name: cluster-token
           projected:
             sources:

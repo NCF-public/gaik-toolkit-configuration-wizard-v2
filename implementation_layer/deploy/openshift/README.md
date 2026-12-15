@@ -191,8 +191,8 @@ Secret in the project.
 
 ## The agent's own container (deployment-api.yaml)
 
-The api pod has two containers. The api keeps the database address, the service
-token and the cluster token. The `agent` container runs the wizard's agent CLI
+The api pod has three containers. The api keeps the database address and the
+service token; the cluster token is in the sandbox gate (below). The `agent` container runs the wizard's agent CLI
 and every command the agent runs; it has the model settings and the sessions
 volume, and nothing else. The api's SDK starts `wizard-agent-cli`, which asks
 `wizard-agent-bridge` in the agent container over a socket on a shared
@@ -202,8 +202,8 @@ run in the api. Without `WIZARD_AGENT_BRIDGE_SOCKET` the api starts the CLI
 itself, as before, which is how local development runs.
 
 The ServiceAccount token is no longer mounted into every container
-(`automountServiceAccountToken: false`); the api container gets it through the
-`cluster-token` volume at the path the Kubernetes client reads.
+(`automountServiceAccountToken: false`); the `sandbox-gate` container gets it through
+the `cluster-token` volume at the path the Kubernetes client reads.
 
 A live Deployment is not given the manifest (see Deploy). Patch it instead:
 `scripts/agent-container-patch.py` prints a strategic-merge patch that adds the
@@ -218,6 +218,31 @@ oc patch deployment/wizard-v2-s4-api -n "$PROJECT" --type=strategic --patch-file
 Memory moves with the agent: the api container is limited to 1.5 GiB and the
 agent container to 3 GiB, where each live session's CLI now runs. Check both on
 s4 with several sessions open before staging.
+
+## The sandbox gate (deployment-api.yaml)
+
+The `sandbox-gate` container is the only one that holds the cluster token. The api
+asks it for runs on `127.0.0.1:8101` (`WIZARD_SANDBOX_GATE_URL`) with the service
+token, and it makes the Jobs itself: see "Who may start a run" in `SANDBOX.md`.
+
+The gate reads the settings that decide what a run is: `WIZARD_POC_RUNNER_IMAGE`,
+`WIZARD_POC_RUNNER_SECRET`, `WIZARD_MAX_ACTIVE_RUNS`, `WIZARD_MAX_ACTIVE_RUNS_PER_USER`,
+`WIZARD_POC_OTLP_ENDPOINT` and `WIZARD_POC_OTLP_SECRET`. The api reads some of them too,
+so set them in both: `oc set env` without `-c` does.
+
+A live Deployment gets the gate by a patch, once its api image has it. The patch
+copies the settings above from the live api, so none is lost:
+
+```bash
+oc get deployment/wizard-v2-s4-api -n "$PROJECT" -o json \
+  | INSTANCE=s4 PROJECT="$PROJECT" python3 scripts/sandbox-gate-patch.py > gate-patch.json
+oc patch deployment/wizard-v2-s4-api -n "$PROJECT" --type=strategic --patch-file gate-patch.json
+PROJECT="$PROJECT" INSTANCE=s4 ./deploy.sh render rbac.yaml | oc apply -n "$PROJECT" -f -
+```
+
+Then check that a preflight, a test run and a case run complete, with the log shown
+while they run, and that a session's runs go when the session is removed. To go back,
+`oc rollout undo` the Deployment; the narrower Role serves the old layout as well.
 
 ## What a sandbox run may reach (networkpolicy-sandbox.yaml)
 

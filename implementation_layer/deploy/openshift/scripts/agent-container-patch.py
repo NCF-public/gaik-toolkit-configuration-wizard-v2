@@ -29,7 +29,15 @@ text = (
     MANIFEST.read_text().replace("NAME_PLACEHOLDER", name).replace("PROJECT_PLACEHOLDER", project)
 )
 pod = yaml.safe_load(text)["spec"]["template"]["spec"]
-api, agent = pod["containers"]
+containers = {c["name"]: c for c in pod["containers"]}
+api, agent = containers[f"{name}-api"], containers["agent"]
+# In the manifest the sandbox gate holds the token. A Deployment without the gate
+# still needs it in the api container, until sandbox-gate-patch.py moves it.
+token_mount = {
+    "name": "cluster-token",
+    "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+    "readOnly": True,
+}
 
 patch = {
     "spec": {
@@ -41,9 +49,8 @@ patch = {
                         "name": api["name"],
                         "env": [e for e in api["env"] if e["name"] == "WIZARD_AGENT_BRIDGE_SOCKET"],
                         "volumeMounts": [
-                            m
-                            for m in api["volumeMounts"]
-                            if m["name"] in ("agent-socket", "cluster-token")
+                            *(m for m in api["volumeMounts"] if m["name"] == "agent-socket"),
+                            token_mount,
                         ],
                         "resources": api["resources"],
                     },

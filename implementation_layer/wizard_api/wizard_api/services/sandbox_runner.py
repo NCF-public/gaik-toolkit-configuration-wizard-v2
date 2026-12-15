@@ -32,15 +32,16 @@ from typing import Any
 try:  # pragma: no cover - exercised only where the cluster client is installed
     from kubernetes import client as k8s_client
     from kubernetes import config as k8s_config
-    from kubernetes import watch as k8s_watch
 
     _K8S_AVAILABLE = True
 except ImportError:  # pragma: no cover - the common case in unit tests
-    k8s_client = k8s_config = k8s_watch = None  # type: ignore[assignment]
+    k8s_client = k8s_config = None  # type: ignore[assignment]
     _K8S_AVAILABLE = False
 
+import httpx
 import yaml
 
+from wizard_api.config import get_service_token
 from wizard_api.telemetry import run_ref
 
 _HERE = Path(__file__).resolve()
@@ -163,6 +164,89 @@ class RunNotFoundError(LookupError):
     One error for both, like the 404 for a session that is not the caller's:
     a caller must not be able to tell a stranger's run from a missing one.
     """
+
+
+#: The sidecar that holds the cluster token (``wizard_api.sandbox_gate``), on the
+#: pod's loopback address. Unset: this process talks to the cluster itself.
+GATE_URL_ENV = "WIZARD_SANDBOX_GATE_URL"
+GATE_TOKEN_HEADER = "X-Wizard-Service-Token"
+#: How the gate says which of the runner's errors it met. The api raises the same
+#: one, so a route answers alike with and without a gate.
+GATE_STATUS: dict[type[Exception], int] = {
+    RunNotFoundError: 404,
+    ValueError: 409,
+    RunLimitError: 429,
+    SandboxNotConfiguredError: 503,
+}
+#: Longer than the cluster calls behind one answer (``CREATE_TIMEOUT_S``), and
+#: under ``case_service.CLAIM_MAX_AGE``: the api must not give up on a Job that is
+#: still being made, nor hold a case past its claim.
+GATE_TIMEOUT_S = 100
+#: A log stream may be silent for as long as its run works: the waits for the pod
+#: and its container, then the run's own ten minutes.
+GATE_STREAM_TIMEOUT_S = 1200
+
+
+class SandboxGateError(RuntimeError):
+    """The gate answered something that is none of the runner's own errors."""
+
+
+class _Gate:
+    """The api's side of ``wizard_api.sandbox_gate``."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url.rstrip("/")
+
+    def _client(self, timeout: float) -> httpx.Client:
+        return httpx.Client(
+            base_url=self._url,
+            headers={GATE_TOKEN_HEADER: get_service_token() or ""},
+            timeout=httpx.Timeout(timeout, connect=5),
+            trust_env=False,  # the service token never goes through a proxy
+        )
+
+    @staticmethod
+    def _raise_for(response: httpx.Response, *, names_run: bool = False) -> None:
+        if response.status_code == 200:
+            return
+        try:
+            detail = str(response.json()["detail"])
+        except (ValueError, KeyError, TypeError):
+            detail = ""
+        for error, status in GATE_STATUS.items():
+            if response.status_code == status:
+                raise error(detail)
+        if response.status_code == 422:
+            # An id of another shape than a run's or a session's. A run id comes
+            # from the caller's address, and one that names no run is not found.
+            raise (
+                RunNotFoundError("not a run")
+                if names_run
+                else ValueError("the sandbox gate refused the request's values")
+            )
+        raise SandboxGateError(f"the sandbox gate answered {response.status_code}")
+
+    def ask(self, what: str, **fields: Any) -> Any:
+        try:
+            with self._client(GATE_TIMEOUT_S) as client:
+                response = client.post(f"/{what}", json=fields)
+        except httpx.ConnectError as exc:
+            raise SandboxNotConfiguredError("the sandbox gate does not answer") from exc
+        self._raise_for(response, names_run="run_id" in fields and what != "create_run")
+        return response.json()["result"]
+
+    def lines(self, what: str, **fields: Any) -> Iterator[str]:
+        try:
+            with (
+                self._client(GATE_STREAM_TIMEOUT_S) as client,
+                client.stream("POST", f"/{what}", json=fields) as response,
+            ):
+                if response.status_code != 200:
+                    response.read()
+                self._raise_for(response, names_run=True)
+                yield from _lines(response.iter_bytes())
+        except httpx.ConnectError as exc:
+            raise SandboxNotConfiguredError("the sandbox gate does not answer") from exc
 
 
 def kubernetes_available() -> bool:
@@ -762,7 +846,8 @@ class SandboxRunner:
     """Creates sandbox Jobs and follows their output.
 
     `client` is injectable so the tests can drive the whole lifecycle without a
-    cluster; in production it is built from the in-cluster service account.
+    cluster; in production it is built from the in-cluster service account, in the
+    sandbox gate. The api's own runner asks that gate instead (``GATE_URL_ENV``).
     """
 
     def __init__(
@@ -774,7 +859,12 @@ class SandboxRunner:
         core: Any = None,
         template: Path | None = None,
         version: Any = None,
+        gate_url: str | None = None,
     ) -> None:
+        # A runner given clients of its own talks to those.
+        if gate_url is None and batch is None and core is None:
+            gate_url = os.getenv(GATE_URL_ENV, "").strip()
+        self._gate = _Gate(gate_url) if gate_url else None
         self.namespace = namespace or sandbox_namespace()
         self.image = image or runner_image()
         self.template = template
@@ -900,6 +990,18 @@ class SandboxRunner:
         Raises ``RunLimitError`` when this stack or this user already has
         ``max_active_runs`` / ``max_active_runs_per_user`` runs unfinished.
         """
+        if self._gate:
+            return self._gate.ask(
+                "create_run",
+                session_id=session_id,
+                run_id=run_id,
+                kind=kind,
+                case_id=case_id,
+                user_id=user_id,
+                version=version,
+                monitored=monitored,
+                blueprint_version=blueprint_version,
+            )
         self._require_config()
         self._load_clients()
         rid = run_id or new_run_id()
@@ -953,6 +1055,10 @@ class SandboxRunner:
         and each would hold one of the user's run slots for up to
         ``CHECK_DEADLINE_SECONDS``.
         """
+        if self._gate:
+            return self._gate.ask(
+                "start_check", session_id=session_id, version=version, user_id=user_id
+            )
         with _CREATE_LOCK:
             existing = self.reusable_check(session_id, version)
             if existing is not None:
@@ -995,6 +1101,8 @@ class SandboxRunner:
 
     def active_jobs(self) -> int:
         """How many of this stack's Jobs are unfinished, preflights included."""
+        if self._gate:
+            return self._gate.ask("active_jobs")
         self._require_config()
         self._load_clients()
         return sum(1 for j in self._jobs() if _unfinished(j))
@@ -1082,6 +1190,8 @@ class SandboxRunner:
 
     def status(self, run_id: str, *, session_id: str | None = None) -> RunStatus:
         """Where a run got to. With ``session_id``, only if that session started it."""
+        if self._gate:
+            return RunStatus(**self._gate.ask("status", run_id=run_id, session_id=session_id))
         self._require_config()
         self._load_clients()
         job = self._read_job(run_id)
@@ -1122,6 +1232,8 @@ class SandboxRunner:
 
     def run_kind(self, run_id: str) -> str | None:
         """``check`` for a preflight, ``case`` for a case run, None for a run of the package."""
+        if self._gate:
+            return self._gate.ask("run_kind", run_id=run_id)
         self._require_config()
         self._load_clients()
         metadata = getattr(self._read_job(run_id), "metadata", None)
@@ -1129,6 +1241,8 @@ class SandboxRunner:
 
     def check_version(self, run_id: str) -> str | None:
         """The package version a preflight looked at, which may no longer be the current one."""
+        if self._gate:
+            return self._gate.ask("check_version", run_id=run_id)
         self._require_config()
         self._load_clients()
         metadata = getattr(self._read_job(run_id), "metadata", None)
@@ -1166,6 +1280,9 @@ class SandboxRunner:
         Job is done. A pod takes a moment to be scheduled, so the wait for one
         is part of the stream instead of an error.
         """
+        if self._gate:
+            yield from self._gate.lines("stream_logs", run_id=run_id)
+            return
         self._require_config()
         self._load_clients()
 
@@ -1230,6 +1347,8 @@ class SandboxRunner:
         Both reads give up after ``RELAY_NOTES_TIMEOUT_S``: they sit on the
         paths that settle a case and delete a run, which must not wait on them.
         """
+        if self._gate:
+            return self._gate.ask("relay_notes", run_id=run_id)
         self._require_config()
         self._load_clients()
         try:
@@ -1289,6 +1408,8 @@ class SandboxRunner:
         the output markers. Read while the Job still exists (it is reaped an hour
         after it ends), which the case UI does as soon as the run settles.
         """
+        if self._gate:
+            return self._gate.ask("read_log", run_id=run_id)
         self._require_config()
         self._load_clients()
         pod = self._run_pod(run_id)
@@ -1302,8 +1423,24 @@ class SandboxRunner:
         data = getattr(response, "data", response)
         return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data)
 
+    def session_run_ids(self, session_id: str) -> list[str]:
+        """The run ids of every Job of a session, running or finished."""
+        if self._gate:
+            return self._gate.ask("session_run_ids", session_id=session_id)
+        self._require_config()
+        self._load_clients()
+        return [
+            str(job.metadata.name).removeprefix(JOB_NAME_PREFIX)
+            for job in self._jobs(**{SESSION_LABEL: session_id})
+        ]
+
     def delete_session_runs(self, session_id: str) -> None:
         """Remove every Job of a session, running or finished, with its pods and logs."""
+        if self._gate:
+            for run_id in self.session_run_ids(session_id):
+                self.log_relay_notes(run_id)
+            self._gate.ask("delete_session_runs", session_id=session_id)
+            return
         self._require_config()
         self._load_clients()
         for job in self._jobs(**{SESSION_LABEL: session_id}):
@@ -1325,6 +1462,10 @@ class SandboxRunner:
         What the run's relay said is put into the api's log first: the relay's
         own log goes with the pod.
         """
+        if self._gate:
+            self.log_relay_notes(run_id)
+            self._gate.ask("delete_run", run_id=run_id)
+            return
         self._require_config()
         self._load_clients()
         self.log_relay_notes(run_id)
