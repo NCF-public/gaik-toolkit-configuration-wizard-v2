@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from wizard_api import config
 from wizard_api.db import get_db
 from wizard_api.errors import api_error
-from wizard_api.models import UsageTotal, WizardUser
+from wizard_api.models import WizardUser
 from wizard_api.owner_id import is_owner_id
 from wizard_api.services import (
     agent_service,
@@ -50,7 +50,6 @@ def _profile(db: Session, row: WizardUser, admin: bool) -> dict[str, Any]:
     saved = row.preferences or {}
     model = saved.get("model") if saved.get("model") in user_tiers.models_for(tier) else None
     effort = saved.get("effort") if saved.get("effort") in config.AGENT_EFFORTS else None
-    used = db.get(UsageTotal, (usage_caps.USER, row.owner_id))
     return {
         "tier": tier,
         "admin": admin,
@@ -70,7 +69,9 @@ def _profile(db: Session, row: WizardUser, admin: bool) -> dict[str, Any]:
             "given_usd": user_tiers.given_cap(row),
             "own_usd": row.own_cap_usd if tier != "lite" else None,
         },
-        "used_usd": used.cost_usd if used is not None else 0.0,
+        "used_usd": usage_caps.user_spent(db, row.owner_id),
+        # The day (UTC) ``used_usd`` starts again from zero; null is never.
+        "cap_resets_on": usage_caps.next_reset(),
         "warn_ratio": config.cost_warn_ratio(),
         "usd_eur_rate": config.usd_eur_rate(),
         "gate_approval": config.gate_approval(),

@@ -939,6 +939,8 @@ export type ApiProfile = {
     own_usd: number | null;
   };
   used_usd: number;
+  /** The day (UTC, YYYY-MM-DD) `used_usd` starts again from zero; null is never. */
+  cap_resets_on: string | null;
   warn_ratio: number;
   usd_eur_rate: number | null;
   gate_approval: GateApprovalMode;
@@ -1058,6 +1060,8 @@ export type ApiUsage = {
   deployment_cap_usd: number | null;
   warn_ratio: number;
   usd_eur_rate: number | null;
+  /** The day (UTC, YYYY-MM-DD) the users' amounts start again from zero; null is never. */
+  cap_resets_on: string | null;
   users: Array<{
     owner_id: string;
     email: string | null;

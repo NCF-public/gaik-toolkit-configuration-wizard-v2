@@ -1,6 +1,7 @@
 // The texts of usage tiers, the settings pages and a second person's approval,
 // apart from lib/i18n.ts as the cases page's are (lib/case-strings.ts).
 
+import type { AdminDoc } from "@/lib/admin-docs";
 import type { UsageTier } from "@/lib/wizard-api-client";
 
 type Field = { label: string; hint?: string };
@@ -10,7 +11,8 @@ export type TierStrings = {
   admin: string;
   approver: string;
   settings: string;
-  tabs: { mine: string; organisation: string; users: string; usage: string };
+  tabs: { mine: string; organisation: string; users: string; usage: string; documentation: string };
+  documentation: { choose: string; docs: Record<AdminDoc, string> };
   save: string;
   saving: string;
   saved: string;
@@ -38,6 +40,9 @@ export type TierStrings = {
     usedOnly: string;
     nearCap: string;
     capFull: string;
+    /** When the user's usage starts again from zero. */
+    resetsOn: string;
+    resetsNever: string;
     sessions: string;
     noSessions: string;
     agents: string;
@@ -54,6 +59,7 @@ export type TierStrings = {
     groups: Record<"gate" | "provider" | "models" | "tiers" | "caps" | "rates" | "security", string>;
     intro: string;
     fields: Record<string, Field>;
+    capResets: Record<"weekly" | "monthly" | "quarterly" | "never", string>;
     gateModes: Record<"self" | "second" | "poc", string>;
     fewApprovers: Record<"0" | "1", string>;
     markApprovers: string;
@@ -160,7 +166,11 @@ const fi: TierStrings = {
   admin: "Admin",
   approver: "Hyväksyjä",
   settings: "Asetukset",
-  tabs: { mine: "Omat", organisation: "Organisaatio", users: "Käyttäjät", usage: "Käyttö" },
+  tabs: { mine: "Omat", organisation: "Organisaatio", users: "Käyttäjät", usage: "Käyttö", documentation: "Dokumentaatio" },
+  documentation: {
+    choose: "Valitse dokumentti",
+    docs: { architecture: "Arkkitehtuuri", security: "Tietoturva", aiops: "AIOps-valvonta" },
+  },
   save: "Tallenna",
   saving: "Tallennetaan…",
   saved: "Tallennettu.",
@@ -199,6 +209,8 @@ const fi: TierStrings = {
     usedOnly: "{used}",
     nearCap: "lähellä kattoa",
     capFull: "katto täynnä",
+    resetsOn: "nollautuu {date}",
+    resetsNever: "ei nollaudu",
     sessions: "Keskeneräiset sessiot",
     noSessions: "Ei keskeneräisiä sessioita.",
     agents: "Käynnissä olevat wizardit",
@@ -234,6 +246,12 @@ const fi: TierStrings = {
       session_cap_usd: { label: "Normal ja Lite, sessio" },
       advanced_user_cap_usd: { label: "Advanced, käyttäjä" },
       advanced_session_cap_usd: { label: "Advanced, sessio" },
+      cap_reset: {
+        label: "Käyttäjien käyttö nollautuu",
+        hint: "Klo 00.00 UTC-aikaa. Jakson vaihtaminen voi nollata käytön heti.",
+      },
+      cap_reset_weekday: { label: "Nollauspäivä" },
+      cap_reset_day: { label: "Nollauspäivä kuukaudessa" },
       deployment_cap_usd: { label: "Koko asennus kuukaudessa" },
       agent_budget_usd: { label: "Yksi wizardin käynnistys" },
       cost_warn_ratio: { label: "Varoitus, kun katosta on käytetty" },
@@ -242,6 +260,12 @@ const fi: TierStrings = {
       sessions_per_user: { label: "Keskeneräisiä sessioita" },
       live_agents_per_user: { label: "Käynnissä olevia wizardeja" },
       session_input_mb: { label: "Session tiedostojen enimmäiskoko" },
+    },
+    capResets: {
+      weekly: "Viikoittain",
+      monthly: "Kuukausittain",
+      quarterly: "Neljännesvuosittain (tammi, huhti, heinä, loka)",
+      never: "Ei koskaan",
     },
     gateModes: {
       self: "Tekijä hyväksyy",
@@ -381,7 +405,11 @@ const en: TierStrings = {
   admin: "Admin",
   approver: "Approver",
   settings: "Settings",
-  tabs: { mine: "My settings", organisation: "Organisation", users: "Users", usage: "Usage" },
+  tabs: { mine: "My settings", organisation: "Organisation", users: "Users", usage: "Usage", documentation: "Documentation" },
+  documentation: {
+    choose: "Choose a document",
+    docs: { architecture: "Architecture", security: "Security", aiops: "AIOps monitoring" },
+  },
   save: "Save",
   saving: "Saving…",
   saved: "Saved.",
@@ -420,6 +448,8 @@ const en: TierStrings = {
     usedOnly: "{used}",
     nearCap: "close to the cap",
     capFull: "the cap is full",
+    resetsOn: "resets on {date}",
+    resetsNever: "never resets",
     sessions: "Sessions in progress",
     noSessions: "No sessions in progress.",
     agents: "Running wizards",
@@ -455,6 +485,12 @@ const en: TierStrings = {
       session_cap_usd: { label: "Normal and Lite, session" },
       advanced_user_cap_usd: { label: "Advanced, user" },
       advanced_session_cap_usd: { label: "Advanced, session" },
+      cap_reset: {
+        label: "Users' usage resets",
+        hint: "At 00:00 UTC. Changing the period can reset usage at once.",
+      },
+      cap_reset_weekday: { label: "Reset day" },
+      cap_reset_day: { label: "Reset day of the month" },
       deployment_cap_usd: { label: "Whole installation per month" },
       agent_budget_usd: { label: "One start of the wizard" },
       cost_warn_ratio: { label: "Warning when this much of a cap is used" },
@@ -463,6 +499,12 @@ const en: TierStrings = {
       sessions_per_user: { label: "Sessions in progress" },
       live_agents_per_user: { label: "Running wizards" },
       session_input_mb: { label: "Largest size of a session's files" },
+    },
+    capResets: {
+      weekly: "Weekly",
+      monthly: "Monthly",
+      quarterly: "Quarterly (January, April, July, October)",
+      never: "Never",
     },
     gateModes: {
       self: "The maker approves",

@@ -131,6 +131,11 @@ tai Lite). Se päättää, mitä aloitusnäkymässä voi valita ja mitkä katot 
 hallitsee käyttäjiä, organisaation asetuksia ja käyttömääriä. Rajat tarkistaa
 wizard_api, ei sivu: sen README, "Usage tiers and settings".
 
+Adminin **Dokumentaatio**-välilehti näyttää arkkitehtuurin, tietoturvan ja AIOps-valvonnan
+kuvaukset (`content/admin-docs/<nimi>.<kieli>.md`). Ne pätevät mihin tahansa asennukseen:
+niihin ei kirjoiteta alustaa, osoitteita eikä projektin tilannetta, minkä tarkistaa
+`lib/admin-docs.test.ts`. Muuta aina molemmat kielet.
+
 Adminin kertoo kirjautuminen (`lib/admin.ts`): Keycloakissa ryhmä `wizard-admin`,
 dev-kirjautumisessa ja Supabasessa `WIZARD_ADMIN_EMAILS`. Paikallisessa
 `next dev` -ajossa kirjautunut käyttäjä on admin, jos muuttujaa ei ole asetettu.

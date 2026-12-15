@@ -819,6 +819,11 @@ body {
 .doc-md-body hr {
   margin: 1.25rem 0;
 }
+/* The settings' documentation: its tables hold sentences, which wrap. */
+.admin-doc td {
+  white-space: normal;
+  vertical-align: top;
+}
 
 /* The chat as a bottom sheet on a phone (chat-dock): it rises into place. */
 @utility sheet-in {
@@ -1001,6 +1006,13 @@ form [data-testid="chat-ai-notice"] {
   max-width: none;
   height: auto;
   margin: 0 auto;
+}
+/* In the settings' documentation the whole diagram shows, at the page's width. */
+.admin-doc .chat-diagram-picture {
+  max-height: none;
+}
+.admin-doc .chat-diagram-picture svg {
+  max-width: 100%;
 }
 /* A cut-off picture fades out above its bar, so it reads as "there is more". */
 .chat-diagram.is-clipped .chat-diagram-bar::before {
