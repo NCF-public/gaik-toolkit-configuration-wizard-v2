@@ -1407,6 +1407,9 @@ export function WorkspacePanel({
   }, [pocActive]);
 
   // When the PoC tab is open, load the generated file list. Re-runs after a
+  // What Gate 3 goes by, as last read here; null before the first read.
+  const gateReadRef = useRef<string | null>(null);
+
   // simulated run, when a sandbox run ends, and on the poll below, so a package
   // the agent finishes while the tab is open appears without a reload.
   useEffect(() => {
@@ -1424,6 +1427,11 @@ export function WorkspacePanel({
         setTestedDigest(state.testedPackage);
         setReview(state.review);
         if (packageRef.current && samePocPackage(packageRef.current, state)) return;
+        // The page's own line above the tabs is drawn by the server: it goes by
+        // the same run, so a run that changed what waits has it drawn again.
+        const gateRead = JSON.stringify([state.testedPackage, state.review]);
+        if (gateReadRef.current !== null && gateReadRef.current !== gateRead) router.refresh();
+        gateReadRef.current = gateRead;
         packageRef.current = state;
         setPocGenerated(state.generated);
         setPocReady(state.ready);
