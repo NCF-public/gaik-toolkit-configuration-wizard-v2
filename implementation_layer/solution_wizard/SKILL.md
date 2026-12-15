@@ -949,8 +949,11 @@ passes with these file names, and no other way:
    `"answers": {}` for the person to fill in. It prints `PENDING REVIEW: <n> item(s)` and exits 0. No step after the review
    has run for a pending item: no export, no record to another system, no report marked
    approved. When the blueprint sends only some inputs to the review, an input that needs
-   none goes to its end in this pass and its outputs are written; an output that covers
-   every input together is left to the second pass.
+   none goes to its end in this pass and its outputs are written. In either pass an output
+   that covers several inputs together leaves out the pending and the rejected items and
+   names the pending ones. When no input needs the review, the run is complete in this one
+   pass: every output is written, and no `pending_review.json`, template or
+   `PENDING REVIEW` line.
 2. **The decision** comes as `review_decision.json`:
    `{"package": "<digest>", "items": [{"item": "<same id>",
    "input_sha256": "<hash of the input file>", "proposed": {"<field>": <value>},
@@ -987,7 +990,7 @@ passes with these file names, and no other way:
    template as in the earlier decision (they decided on these very values and questions).
    An earlier entry that lacks `proposed`, `questions`, `conflicts` or `input_sha256`
    cannot be compared and is never carried over, and neither is a test decision you wrote
-   yourself: it was never the person's. Every item that changed or cannot be
+   yourself (its `comment` says `TEST DECISION`): it was never the person's. Every item that changed or cannot be
    compared keeps `"decision": ""`. Tell them
    which decisions you carried over, which items need a new decision and why, and that a
    new run is needed. Without their yes, write nothing: they decide on the new template. Each run works in a new folder, and a model does not
@@ -1000,10 +1003,14 @@ passes with these file names, and no other way:
    item's record anew for a new decision). For each
    item: `approve` goes on along the approved branch; `correct` writes every correction and answer into the record first and then goes
    on as approved; `reject` follows the rejected branch of the blueprint and exports
-   nothing. An input that needs no review runs to its end again, so the new folder holds
-   every result; a record it saves to another system replaces the one the first pass
-   saved, never a second one. An item that needs the review and has no entry, or with an empty or unknown `decision`, stays pending:
-   the file being there is never an approval. A correction that names a field or a path the
+   nothing. An item listed in the decision file needed the review and still does: this
+   pass never decides that anew. With an empty or unknown `decision` it stays pending:
+   the file being there is never an approval. An input with no entry goes by the blueprint's
+   rule: when it needs the review it stays pending, and when it needs none it runs to its
+   end again, so the new folder holds every result. A record saved to another system is
+   keyed by the item id and its `input_sha256`, never by a value the run extracted, so a
+   later pass replaces it and never adds a second one; what cannot be replaced (a sent
+   message) is only written to a file in the PoC. A correction that names a field or a path the
    output schema does not have stops the run with an error that names it; a field the
    schema has and the record left empty can be filled in. Then the steps after the review
    run, and every output the blueprint names is written (each of
@@ -1388,12 +1395,14 @@ Gate 3, or call a run passed, check its output yourself:
    `poc/sample_input/review_decision.json` (in the wizard's web app: add it in the test data
    step, or give the decision in the chat for you to write into that file); only when they would
    rather not, ask for permission to write a test decision yourself, one that approves one
-   item and corrects one field with an invented value. A run that ends with
+   item and corrects one field with an invented value. Write `TEST DECISION` in the `comment`
+   of each entry you decide yourself, and before the person decides, set those entries back to
+   `"decision": ""` with no corrections, answers or comment, also in a template a run wrote from them. A run that ends with
    `PENDING REVIEW` is the first half of the test, never its end: in the same reply say
    which items wait and what each one asks. When that first pass is as agreed, ask for the
    decision there and then; when something in it is `not met`, mend the package and have
    it run again first (in the wizard's web app the new run starts by itself on the user's
-   own sample, so ask for one only when there is none), and ask for the decision after a
+   own sample while the PoC tab is open; when none starts, they press "Run the test again"), and ask for the decision after a
    first pass that is as agreed. What is still `not met` after two fixes, or can only be
    `not tested`, does not hold the decision back: say so and ask for it, since a correction
    may be what the review is for. When the user has the

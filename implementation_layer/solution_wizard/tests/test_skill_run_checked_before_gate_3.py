@@ -208,7 +208,7 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "in the same reply say which items wait and what each one asks" in check
     assert "When that first pass is as agreed, ask for the decision there and then" in check
     assert "mend the package and have it run again first" in check
-    assert "the new run starts by itself on the user's own sample" in check
+    assert "the new run starts by itself on the user's own sample while the PoC tab" in check
     assert "does not hold the decision back: say so and ask for it" in check
     assert "pasted into the chat or attached to it" in check
     assert "in the wizard's web app never through the test data step" in check
@@ -228,9 +228,26 @@ def test_an_input_that_needs_no_review_is_finished_in_both_passes() -> None:
 
     assert "No step after the review has run for a pending item" in phase_10
     assert "an input that needs none goes to its end in this pass" in phase_10
-    assert "an output that covers every input together is left to the second pass" in phase_10
-    assert "An input that needs no review runs to its end again" in phase_10
-    assert "An item that needs the review and has no entry" in phase_10
+    assert "leaves out the pending and the rejected items and names the pending ones" in phase_10
+    assert "When no input needs the review, the run is complete in this one pass" in phase_10
+    assert "when it needs none it runs to its end again" in phase_10
+    assert "keyed by the item id and its `input_sha256`, never by a value the run" in phase_10
+
+
+def test_an_item_that_waited_for_the_review_is_never_let_past_it() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "An item listed in the decision file needed the review and still does" in phase_10
+    assert "this pass never decides that anew" in phase_10
+    assert "With an empty or unknown `decision` it stays pending" in phase_10
+    assert "when it needs the review it stays pending" in phase_10
+
+
+def test_a_test_decision_is_marked_and_never_becomes_the_persons() -> None:
+    check = _section("### 11.2", "### 11.3")
+
+    assert "Write `TEST DECISION` in the `comment` of each entry you decide yourself" in check
+    assert 'before the person decides, set those entries back to `"decision": ""`' in check
 
 
 def test_the_handoff_message_says_what_a_stop_for_review_looks_like() -> None:
