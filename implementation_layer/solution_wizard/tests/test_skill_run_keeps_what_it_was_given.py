@@ -39,3 +39,7 @@ def test_a_summary_names_the_numbers_it_is_about() -> None:
 def test_a_test_decision_never_overrules_a_right_result() -> None:
     assert "Never overrule a result that is right" in SKILL
     assert "corrects one field with an invented value" not in SKILL
+
+
+def test_a_choice_is_checked_against_the_list_itself() -> None:
+    assert "a result another row describes better is `not met`" in SKILL

@@ -1396,7 +1396,9 @@ Gate 3, or call a run passed, check its output yourself:
    values of a conflict, each candidate), stands in the file as written. A value the
    solution works out (a category, a decision, a sum it computes, a summary, an answer) is
    not in the file: judge it against the rule or the content that should produce it, never
-   as `not met` for not being there. Amounts, dates, numbers
+   as `not met` for not being there. For a choice from a list the user supplied, open the list
+   and read every column of the chosen row and of the nearest other row: a result another row
+   describes better is `not met`, however well its name seems to fit. Amounts, dates, numbers
    and identifiers must agree character for character apart from the agreed format (a
    date written `YYYY-MM-DD`, a decimal point for a comma, grouping spaces or dots, a
    currency sign or code, spaces around the value): the digits and their order are what
