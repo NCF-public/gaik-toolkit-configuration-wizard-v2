@@ -619,6 +619,10 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   decision of your own only with their permission, as SKILL.md says).
   Adding the file starts no run: either way, tell them every time to start
   the second pass with "Run the test again" ("Aja testi uudelleen").
+  While items wait for that decision, or the package has changed since the run
+  that passed, the page keeps Gate 3's Approve button disabled; a bracketed
+  line that starts "Gate 3 cannot be approved yet" says so. Never ask for the
+  approval then, whatever the user has said: do what the line says.
   A run that ends waiting for the reviewer is half a test: say which items
   wait and, when the pass is as agreed, ask for the decision in the same
   reply; when something is not met, mend the package first, and the new run
