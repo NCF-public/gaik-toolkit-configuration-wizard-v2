@@ -91,7 +91,12 @@ def save(
                 fh.write(body.strip() + "\n")
 
     phase = getattr(status, "phase", "unknown")
-    unprocessed = case_service.inputs_not_processed(log) if phase == "succeeded" else 0
+    unprocessed = 0
+    if phase == "succeeded":
+        wrote = {*downloads, *files, *(str(s["name"]) for s in skipped)}
+        unprocessed = case_service.inputs_not_processed(log) or case_service.left_no_result(
+            log, files, wrote
+        )
     if unprocessed:
         # It exited without an error and tested nothing: not a passed test.
         phase = "failed"

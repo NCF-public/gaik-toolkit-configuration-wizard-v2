@@ -26,6 +26,7 @@ import re
 import shutil
 import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1280,9 +1281,43 @@ def inputs_not_processed(log: str) -> int:
     return given if processed == 0 else 0
 
 
+#: A line a package prints for an input, or a question in one, it could not handle.
+_GAVE_UP_LINE = re.compile(r"^(?:ERROR|SKIPPED)\b", re.MULTILINE)
+_REVIEW_APPLIED_LINE = re.compile(
+    r"^REVIEW APPLIED: (\d+) approved, (\d+) corrected, (\d+) rejected", re.MULTILINE
+)
+
+
+def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int:
+    """How many inputs a run read when it left no result for any of them, else 0.
+
+    A package can read every file and fail on every question in them: it counted
+    "INPUTS: processed 5 of 5", answered 0 of 4 questions and left only a decision
+    template with no items, and Gate 3 opened (16 Dec 2026, the HR policy case).
+    Only such a run counts: its log says what it gave up on, and the empty template
+    is all it wrote. One whose reviewer rejected every item left nothing on purpose.
+    ``files`` are the texts the run printed, ``names`` every file it wrote.
+    """
+    if set(names) != {REVIEW_TEMPLATE_FILE}:
+        return 0
+    try:
+        template = json.loads(files.get(REVIEW_TEMPLATE_FILE, ""))
+    except ValueError:
+        return 0
+    if not isinstance(template, dict) or template.get("items") != []:
+        return 0
+    said = log.split(OUTPUT_BEGIN, 1)[0]
+    applied = _REVIEW_APPLIED_LINE.findall(said)
+    if not _GAVE_UP_LINE.search(said) or (applied and any(int(n) for n in applied[-1])):
+        return 0
+    found = _INPUTS_LINE.findall(said)
+    return max(1, int(found[-1][1])) if found else 1
+
+
 def nothing_processed_message(given: int, log: str) -> str:
     """Why a run that processed none of its inputs is told as failed."""
-    skipped = next((ln for ln in log.splitlines() if ln.startswith("SKIPPED ")), "")
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    skipped = next((ln for ln in said if ln.startswith(("SKIPPED ", "ERROR "))), "")
     why = f" {without_internal_paths(_shorten(skipped))}" if skipped else ""
     return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
 
@@ -1371,7 +1406,8 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
 
 #: What a PoC's own review step writes (SKILL.md Phase 10); never the result itself.
 PENDING_REVIEW_FILE = "pending_review.json"
-_REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, "review_decision.template.json"})
+REVIEW_TEMPLATE_FILE = "review_decision.template.json"
+_REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, REVIEW_TEMPLATE_FILE})
 
 
 #: How many of a run's questions and conflicts are kept, and how long each may be.
