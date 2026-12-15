@@ -275,3 +275,42 @@ def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) ->
         session, "run_output", sorted(downloads.items()), run_id=run_id, blueprint_version=version
     )
     return [item for item in sent if item is not None]
+
+
+#: Folders of the package that are not the package: test data (sent as ``input``),
+#: a run's output (sent as ``run_output``) and caches.
+_NOT_PACKAGE = frozenset({"sample_input", "output", "__pycache__", ".venv", "venv"})
+#: The package each session sent last, by its digest, so an unchanged package is
+#: not sent again after every chat turn. Per process: after a restart it goes once more.
+_last_package: dict[str, str] = {}
+_LAST_PACKAGE_MAX = 10_000
+
+
+def record_package(session: Any, poc_dir: str) -> list[SentFile]:
+    """Send the package's files, each with its name, size and hash and its text where
+    allowed, when they changed since this process last sent them. Never a file that
+    would hold keys (``poc_service.package_files``)."""
+    from wizard_api.services import poc_service
+
+    if not session_stored(session) or not poc_dir or not os.path.isdir(poc_dir):
+        return []
+    files: list[tuple[str, bytes]] = []
+    for relative in poc_service.package_files(poc_dir):
+        if _NOT_PACKAGE.intersection(relative.split(os.sep)):
+            continue
+        with open(os.path.join(poc_dir, relative), "rb") as fh:
+            files.append((relative, fh.read()))
+    digest = hashlib.sha256()
+    for name, data in files:
+        digest.update(f"{name}\0{hashlib.sha256(data).hexdigest()}\0".encode())
+    key = str(getattr(session, "id", ""))
+    if _last_package.get(key) == digest.hexdigest():
+        return []
+    sent = record_files(
+        session, "package", files, blueprint_version=getattr(session, "active_version", None)
+    )
+    _last_package.pop(key, None)
+    _last_package[key] = digest.hexdigest()
+    while len(_last_package) > _LAST_PACKAGE_MAX:
+        _last_package.pop(next(iter(_last_package)))
+    return sent
