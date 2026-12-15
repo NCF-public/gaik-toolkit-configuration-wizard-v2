@@ -40,7 +40,7 @@ Wizard kysyy jokaisessa sessiossa, saako sen tietoja tallentaa valvontaan.
 | Viestien ja vastausten teksti | Vain jos asennus on ottanut sen käyttöön ja kysymys kertoi siitä | Ei tallenneta |
 | Mittarit ilman session tunnistetta | Tallennetaan | Tallennetaan |
 | Audit-merkinnät ilman viestejä tai tiedostojen sisältöä | Tallennetaan | Tallennetaan |
-| API:n varoitukset ja virheet, joista tunnisteet ja osoitteet on poistettu | Tallennetaan | Tallennetaan |
+| API:n varoitukset ja virheet, joista tunnisteet ja sähköpostiosoitteet on poistettu | Tallennetaan | Tallennetaan |
 
 Audit-merkintöihin tallentuvat myös muutettujen asetusten uudet arvot ja adminin perustelu gaten ohitukselle sellaisena kuin admin sen kirjoitti.
 

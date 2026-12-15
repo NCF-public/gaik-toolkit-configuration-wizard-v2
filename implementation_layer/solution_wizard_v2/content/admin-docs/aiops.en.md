@@ -40,7 +40,7 @@ The wizard asks in each session whether its data may be stored for monitoring.
 | Text of messages and replies | Only if the installation has turned it on and the question said so | Not stored |
 | Metrics without a session identifier | Stored | Stored |
 | Audit records, without messages or file contents | Stored | Stored |
-| The API's warnings and errors, with identifiers and addresses removed | Stored | Stored |
+| The API's warnings and errors, with identifiers and e-mail addresses removed | Stored | Stored |
 
 Audit records also hold the new values of changed settings and the reason an admin gives for overriding a gate, as the admin wrote it.
 
