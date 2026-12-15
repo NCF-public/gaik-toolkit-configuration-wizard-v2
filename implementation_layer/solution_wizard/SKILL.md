@@ -1420,8 +1420,11 @@ Gate 3, or call a run passed, check its output yourself:
    `output/review_decision.template.json` and save it as
    `poc/sample_input/review_decision.json` (in the wizard's web app: add it in the test data
    step, or give the decision in the chat for you to write into that file); only when they would
-   rather not, ask for permission to write a test decision yourself, one that approves one
-   item and corrects one field with an invented value. Write `TEST DECISION` in the `comment`
+   rather not, ask for permission to write a test decision yourself, one that follows
+   the agreed rules for every item. Approve what is as agreed, and correct only a value that is
+   missing or wrong; when nothing is, try the correction on the wording of a free-text field.
+   Never overrule a result that is right (a category, a flag, an amount) to try the correction:
+   the test's last output is what the user sees. Write `TEST DECISION` in the `comment`
    of each entry you decide yourself, and before the person decides, set those entries back to
    `"decision": ""` with no corrections, answers or comment, also in a template a run wrote from them. A run that ends with
    `PENDING REVIEW` is the first half of the test, never its end: in the same reply say

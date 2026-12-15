@@ -34,3 +34,8 @@ def test_a_settled_question_stays_on_the_record() -> None:
 
 def test_a_summary_names_the_numbers_it_is_about() -> None:
     assert "A summary keeps the identifiers." in SKILL
+
+
+def test_a_test_decision_never_overrules_a_right_result() -> None:
+    assert "Never overrule a result that is right" in SKILL
+    assert "corrects one field with an invented value" not in SKILL
