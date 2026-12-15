@@ -157,6 +157,25 @@ test.describe("usage tiers and approvals (stack)", () => {
       .toBe("Lite · Hyväksyjä");
   });
 
+  test("an admin reads the documentation, which a user does not see", async ({ browser }) => {
+    const admin = await signedIn(browser, DEV_USERS.primary);
+    await admin.goto("/settings");
+    await admin.getByRole("link", { name: "Dokumentaatio" }).click();
+    const doc = admin.getByTestId("admin-doc");
+    await expect(doc.getByRole("heading", { name: "Arkkitehtuuri" })).toBeVisible(AFTER_ACTION);
+    await expect(doc.locator("svg[role]").first()).toBeVisible(AFTER_ACTION);
+    for (const name of ["Tietoturva", "AIOps-valvonta"]) {
+      await admin.getByRole("navigation", { name: "Valitse dokumentti" }).getByRole("link", { name }).click();
+      await expect(doc.getByRole("heading", { name, level: 3 })).toBeVisible(AFTER_ACTION);
+    }
+
+    const user = await signedIn(browser, DEV_USERS.secondary);
+    await user.goto("/settings/documentation");
+    await expect(user.getByTestId("admin-doc")).toHaveCount(0);
+    await user.goto("/settings");
+    await expect(user.getByRole("link", { name: "Dokumentaatio" })).toHaveCount(0);
+  });
+
   test("an admin sets how often the users' usage resets and on which day", async ({ browser, request }) => {
     const admin = await signedIn(browser, DEV_USERS.primary);
     const stored = async () => {
