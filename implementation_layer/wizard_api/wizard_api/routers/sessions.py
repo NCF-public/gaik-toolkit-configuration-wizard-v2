@@ -3386,17 +3386,21 @@ def get_poc_run(session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db
             "exit_code": summary.get("exit_code"),
             "message": summary.get("failure_reason"),
             "reason": summary.get("failure_reason"),
+            "nothing_processed": summary.get("nothing_processed") or 0,
             "finished": True,
         }
     # A finished run is saved with the failure reason read from its log, which
     # says more than the Job's own message ("BackoffLimitExceeded").
     summary = _saved_run(session, run_id) if status.finished else None
+    unprocessed = (summary or {}).get("nothing_processed") or 0
     return {
         "run_id": status.run_id,
-        "phase": status.phase,
+        # The Job of a run that processed none of its inputs still says succeeded.
+        "phase": "failed" if unprocessed else status.phase,
         "exit_code": status.exit_code,
         "message": public_run_message(status),
         "reason": (summary or {}).get("failure_reason"),
+        "nothing_processed": unprocessed,
         "finished": status.finished,
     }
 
@@ -3604,6 +3608,8 @@ async def stream_poc_run(
         # them would push out of the tail (a provider block, _count_provider_block).
         errors: collections.deque[str] = collections.deque(maxlen=50)
         in_output = False
+        # Its INPUTS: lines, which say whether it processed any of its inputs.
+        inputs: collections.deque[str] = collections.deque(maxlen=50)
 
         def pump() -> None:
             nonlocal in_output
@@ -3614,6 +3620,8 @@ async def stream_poc_run(
                         in_output = True
                     elif not in_output and case_service.is_failure_line(line):
                         errors.append(line.strip())
+                    if not in_output and line.startswith(("INPUTS:", "SKIPPED ")):
+                        inputs.append(line.rstrip())
                     queue.put_nowait(("log", line))
             except Exception as exc:  # noqa: BLE001 - reported to the client below
                 queue.put_nowait(("error", exc))
@@ -3652,21 +3660,34 @@ async def stream_poc_run(
             if status is None:
                 status = await asyncio.to_thread(runner.final_status, run_id)
             kind = await asyncio.to_thread(runner.run_kind, run_id)
+            # A run of the package that processed none of its inputs exits 0 and
+            # tested nothing: it is told, counted and kept as a failed one.
+            unprocessed = (
+                case_service.inputs_not_processed("\n".join(inputs))
+                if status.phase == "succeeded" and kind is None
+                else 0
+            )
+            phase = "failed" if unprocessed else status.phase
+            why_failed = (
+                case_service.nothing_processed_message(unprocessed, "\n".join(inputs))
+                if unprocessed
+                else None
+            )
             with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
                 span.set_attributes(
                     {
                         "gaik.session.id": str(session_id),
                         "gaik.sandbox.run_id": telemetry.run_ref(run_id),
                         "gaik.sandbox.kind": kind or "run",
-                        "gaik.sandbox.phase": status.phase,
+                        "gaik.sandbox.phase": phase,
                     }
                 )
                 if status.exit_code is not None:
                     span.set_attribute("gaik.sandbox.exit_code", status.exit_code)
-                if status.phase != "succeeded":
+                if phase != "succeeded":
                     span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
-            ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": status.phase})
-            _count_provider_block(run_id, kind, status.phase, errors)
+            ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": phase})
+            _count_provider_block(run_id, kind, phase, errors)
             saved = False
             if status.finished and kind is None and session.output_dir:
                 # For the same reason the run's log and files are saved for the
@@ -3676,9 +3697,16 @@ async def stream_poc_run(
                 saved = await asyncio.to_thread(
                     _save_run_for_agent, runner, session.output_dir, run_id, status, spec
                 )
+                if saved and not unprocessed and phase == "succeeded":
+                    # The stream can break before the INPUTS: line; the saved run
+                    # was read from the whole log.
+                    kept = await asyncio.to_thread(_saved_run, session, run_id) or {}
+                    unprocessed = kept.get("nothing_processed") or 0
+                    if unprocessed:
+                        phase, why_failed = "failed", kept.get("failure_reason")
             # Only a run of the package itself: a preflight calls no model, and a
             # case run ran on one case's inputs, so neither proves the package.
-            if status.phase == "succeeded" and kind is None:
+            if phase == "succeeded" and kind is None:
                 # Recorded rather than re-queried later: a finished Job is
                 # reaped an hour after it ends (ttlSecondsAfterFinished), and
                 # the deployable download must still know the run happened.
@@ -3697,18 +3725,21 @@ async def stream_poc_run(
                 # user of the project can read, has nothing left to give.
                 await asyncio.to_thread(_remove_run_quietly, runner, run_id)
             public = public_run_message(status)
-            done: dict[str, Any] = {"done": True, "phase": status.phase, "message": public}
-            if status.phase != "succeeded":
+            done: dict[str, Any] = {"done": True, "phase": phase, "message": public}
+            if unprocessed:
+                done["reason"] = why_failed
+                done["nothing_processed"] = unprocessed
+            elif phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
-                done["reason"] = case_service.run_failure_message(
-                    status.phase, "\n".join(tail), public
-                )
-                if status.phase == "failed" and kind in (None, "run") and _provider_refused(errors):
-                    # The model provider's content rules stopped a call: the
-                    # package did not crash, and trying again with the same
-                    # input fails the same way, so the tab says so plainly.
-                    done["provider_refused"] = True
+                done["reason"] = case_service.run_failure_message(phase, "\n".join(tail), public)
+            # What a run skipped its inputs for is told on their SKIPPED lines.
+            said = [*errors, *inputs] if unprocessed else errors
+            if phase == "failed" and kind in (None, "run") and _provider_refused(said):
+                # The model provider's content rules stopped a call: the
+                # package did not crash, and trying again with the same
+                # input fails the same way, so the tab says so plainly.
+                done["provider_refused"] = True
             yield agent_service.sse(done)
         finally:
             task.cancel()

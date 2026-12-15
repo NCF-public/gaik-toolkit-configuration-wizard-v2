@@ -91,11 +91,15 @@ def save(
                 fh.write(body.strip() + "\n")
 
     phase = getattr(status, "phase", "unknown")
-    reason = (
-        None
-        if phase == "succeeded"
-        else case_service.run_failure_message(phase, log, public_run_message(status))
-    )
+    unprocessed = case_service.inputs_not_processed(log) if phase == "succeeded" else 0
+    if unprocessed:
+        # It exited without an error and tested nothing: not a passed test.
+        phase = "failed"
+        reason = case_service.nothing_processed_message(unprocessed, log)
+    elif phase == "succeeded":
+        reason = None
+    else:
+        reason = case_service.run_failure_message(phase, log, public_run_message(status))
     result = case_service.parse_run_output(log, spec, run_id=run_id, files=files)
     summary = {
         "run_id": run_id,
@@ -108,6 +112,8 @@ def save(
         # (``pending_review.json``): Gate 3 stays closed while there are any.
         "pending_items": int(result.get("pending_items") or 0),
         "warnings": case_service.output_warnings(result, spec),
+        # How many inputs a run had that processed none of them; 0 for any other.
+        "nothing_processed": unprocessed,
     }
     with open(os.path.join(dest, "run.json"), "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=2)

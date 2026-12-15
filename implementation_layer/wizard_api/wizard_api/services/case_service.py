@@ -1259,6 +1259,34 @@ def without_internal_paths(text: str) -> str:
     return _ABSOLUTE_PATH.sub(lambda m: m.group(1) or "/", text)
 
 
+#: What a package prints near its end (SKILL.md Phase 10), one line a run.
+_INPUTS_LINE = re.compile(r"^INPUTS: processed (\d+) of (\d+)\b", re.MULTILINE)
+
+
+def inputs_not_processed(log: str) -> int:
+    """How many inputs a run was given when it processed none of them, else 0.
+
+    A package skips an input it cannot process and goes on, so a run whose every
+    model call failed ends with exit code 0 and an empty result. Seen in 2 of the
+    273 runs of the maintainers' nine cases (14 Dec 2026: "INPUTS: processed 0 of
+    4", each blocked by the provider): the run was recorded as passed and opened
+    Gate 3. The last such line before the output counts; a package that prints
+    none, as the fixed ones do, is never judged by this.
+    """
+    found = _INPUTS_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    if not found:
+        return 0
+    processed, given = int(found[-1][0]), int(found[-1][1])
+    return given if processed == 0 else 0
+
+
+def nothing_processed_message(given: int, log: str) -> str:
+    """Why a run that processed none of its inputs is told as failed."""
+    skipped = next((ln for ln in log.splitlines() if ln.startswith("SKIPPED ")), "")
+    why = f" {without_internal_paths(_shorten(skipped))}" if skipped else ""
+    return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
+
+
 def run_failure_message(phase: str, log: str | None, message: str | None) -> str:
     """What to tell about a run that did not succeed.
 
