@@ -926,6 +926,17 @@ your own description of a category or a code into the schema or the prompt, and 
 the list's values there: the list changes, and your wording would overrule it. An input line
 matched to a row takes its code, name and unit from that row, in every output.
 
+**What was open stays on the record after it is settled.** The first result is made from the
+input alone, and each gap, conflict and request the solution cannot meet is raised there as a
+question, also when a file in the same run answers it (a customer's reply, agreed details, a
+clarification). The answer is then applied, and the final record keeps a `resolved_issues`
+list: the question, the value as first given, the value now, and what settled it. Such a file
+is never a case of its own; tell it from the inputs by what it contains, not only by its name.
+
+**A summary keeps the identifiers.** A summary the solution writes names the numbers,
+amounts, dates and names the matter is about (the invoice number, the sum), as written in
+the input; say so in the field's description.
+
 This holds for a package you wire yourself (`template_wired=False`). A package whose
 `run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
 `run_poc.py` as generated, with two exceptions: the review step below, and an agreed

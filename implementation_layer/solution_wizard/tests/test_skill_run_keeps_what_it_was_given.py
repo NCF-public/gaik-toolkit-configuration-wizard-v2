@@ -25,3 +25,12 @@ def test_a_reference_list_reaches_the_model_with_every_column() -> None:
 
 def test_a_matched_line_takes_its_code_from_the_list() -> None:
     assert "takes its code, name and unit from that row, in every output" in SKILL
+
+
+def test_a_settled_question_stays_on_the_record() -> None:
+    assert "also when a file in the same run answers it" in SKILL
+    assert "the final record keeps a `resolved_issues` list" in SKILL
+
+
+def test_a_summary_names_the_numbers_it_is_about() -> None:
+    assert "A summary keeps the identifiers." in SKILL
