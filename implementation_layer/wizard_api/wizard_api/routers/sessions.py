@@ -7,9 +7,10 @@ import posixpath
 import tempfile
 import uuid
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from typing import Any, Literal
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -28,7 +29,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError
 from starlette.background import BackgroundTask
 
-from wizard_api import config, ops_metrics, telemetry
+from wizard_api import audit, config, ops_metrics, telemetry
 from wizard_api.db import get_db
 from wizard_api.errors import (
     api_error,
@@ -37,6 +38,8 @@ from wizard_api.errors import (
     public_run_message,
     stream_error,
 )
+from wizard_api.models.wizard_session import WizardSession
+from wizard_api.own_key import OwnAccount, own_key
 from wizard_api.owner_id import is_owner_id
 from wizard_api.ownership import (
     requesting_user,
@@ -56,11 +59,16 @@ from wizard_api.services import (
     artifact_sync,
     blueprint_ops,
     blueprint_service,
+    chat_attachments,
+    gate_approval,
+    org_settings,
     session_service,
     usage_caps,
+    user_tiers,
 )
 from wizard_api.services import blueprint_edit_service as edits
 from wizard_api.session_state import (
+    GATE_KEY_TO_STEP,
     GATE_KEYS,
     NOTICE_WITHOUT_TEXT,
     RECORDING_STORED,
@@ -105,6 +113,13 @@ class ChatRequest(BaseModel):
     #: What the user wrote, when the web app put lines of its own in front of it
     #: in ``message``. It decides one thing: the text recorded on the turn's spans.
     written: str | None = Field(default=None, max_length=config.max_chat_message_chars())
+    #: The message tells the agent of this gate, which another person approved
+    #: (``approval.wake`` of the session). It is taken once.
+    wake: int | None = Field(default=None, ge=1, le=4)
+    #: Files attached to this message (``POST /attachments``), by their stored names.
+    attachments: list[Annotated[str, Field(max_length=255)]] = Field(
+        default_factory=list, max_length=chat_attachments.MAX_PER_MESSAGE
+    )
 
 
 def _written_by_user(message: str, written: str | None) -> str:
@@ -154,6 +169,7 @@ def patch_blueprint(
     session_id: uuid.UUID,
     payload: BlueprintPatch,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Save the reduced blueprint the Blueprint form or the flow view edited.
 
@@ -207,6 +223,7 @@ def patch_blueprint(
                 base_version=payload.base_version,
                 operations_for=operations_for,
                 note=payload.note,
+                writer=writer,
             )
         return session_service.session_detail(db, session)
     blueprint_service.add_version(
@@ -214,6 +231,8 @@ def patch_blueprint(
         session,
         note=payload.note,
         content=payload.content,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
@@ -294,7 +313,7 @@ def _session_bpmn_view(
 ) -> tuple[str, dict[str, Any]]:
     """The session's diagram, drawn now, and with ``with_mapping`` its element →
     blueprint mapping (else ``{}``)."""
-    from wizard_api.services import bpmn_service
+    from wizard_api.services import ai_marking, bpmn_service
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -305,6 +324,7 @@ def _session_bpmn_view(
         "agent_draft": artifact_sync.read_draft_blueprint(session.output_dir),
         "include_data_objects": bool(data_objects),
         "extra_lane_ids": artifact_sync.user_lanes(session.session_metadata),
+        "model": ai_marking.model(session),
     }
     try:
         if with_mapping:
@@ -317,7 +337,10 @@ def _session_bpmn_view(
             # Where the user placed the shapes of this drawing mode; the mapping
             # has element ids only, which the layout does not change.
             xml = bpmn_service.with_session_layout(
-                xml, session.session_metadata, include_data_objects=bool(data_objects)
+                xml,
+                session.session_metadata,
+                include_data_objects=bool(data_objects),
+                model=drawing["model"],
             )
             mapping = {}
     except bpmn_service.BpmnGenerationError as exc:
@@ -339,7 +362,10 @@ def get_session_bpmn(
     return Response(
         content=xml,
         media_type="application/xml; charset=utf-8",
-        headers={"Cache-Control": "no-store", **ai_marking.headers()},
+        headers={
+            "Cache-Control": "no-store",
+            **ai_marking.headers(session_service.get_session(db, session_id)),
+        },
     )
 
 
@@ -376,6 +402,7 @@ def sync_session_bpmn(
     payload: BpmnSyncRequest,
     data_objects: int = _DATA_OBJECTS_QUERY,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Save the diagram edited on the canvas.
 
@@ -402,7 +429,7 @@ def sync_session_bpmn(
         if _canvas_task_count(payload.xml) > edits.MAX_EDIT_STEPS:
             raise edits.too_many_steps()
         return _sync_bpmn_into_draft(
-            db, session, payload.xml, bool(data_objects), payload.base_version
+            db, session, payload.xml, bool(data_objects), payload.base_version, writer
         )
     detail = session_service.session_detail(db, session)
     current = detail.blueprint.model_dump()
@@ -420,6 +447,8 @@ def sync_session_bpmn(
         session,
         note="BPMN canvas sync",
         content=synced,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
@@ -488,7 +517,12 @@ def _canvas_task_count(xml: str) -> int:
 
 
 def _sync_bpmn_into_draft(
-    db: Session, session, xml: str, include_data_objects: bool, base_version: int
+    db: Session,
+    session,
+    xml: str,
+    include_data_objects: bool,
+    base_version: int,
+    writer: str | None = None,
 ) -> SessionDetailResponse:
     from wizard_api.services import bpmn_service
 
@@ -532,6 +566,7 @@ def _sync_bpmn_into_draft(
         base_version=base_version,
         operations_for=operations_for,
         note="BPMN canvas sync",
+        writer=writer,
     )
     return session_service.session_detail(db, session)
 
@@ -570,6 +605,20 @@ def _canvas_step_changes(
         {**after, "steps": steps(after, new=True)},
         unsupported,
     )
+
+
+def _run_monitoring(session: Any) -> dict[str, Any]:
+    """Whether a test run of this session sends gaik's spans, and its blueprint version.
+
+    Only for a session whose user allowed storing its data, as for the session's
+    own traces. gaik's spans hold names, models, tokens and cost and no text; a
+    run's code can send spans of its own, and what keeps text out of the stack
+    then is the stack's way in, not the relay beside the run (``_send_spans``).
+    """
+    return {
+        "monitored": session.aiops_recording == RECORDING_STORED,
+        "blueprint_version": str(session.active_version),
+    }
 
 
 def _busy(exc: Exception) -> HTTPException:
@@ -983,7 +1032,7 @@ def download_poc(
         headers={
             "Content-Disposition": f'attachment; filename="poc-{session_id}.zip"',
             "Cache-Control": "no-store",
-            **ai_marking.headers(),
+            **ai_marking.headers(session),
         },
     )
 
@@ -1073,7 +1122,7 @@ def generate_poc(
             target_output_spec=spec,
             force=force,
         )
-        return {**result, "model": ai_marking.model()}
+        return {**result, "model": ai_marking.model(session)}
     except poc_service.PlaceholderBlueprintError as exc:
         # Written for the user: nothing has been designed yet.
         raise api_error(422, "blueprint_placeholder", str(exc)) from exc
@@ -1124,11 +1173,27 @@ def create_session(
         session_service.check_metadata_patch(payload.metadata)
     except session_service.ServerOwnedMetadataError as exc:
         raise api_error(422, "server_owned_metadata", str(exc), keys=exc.keys) from exc
+    org_settings.refresh(db)
+    try:
+        user_tiers.check_choice(
+            user_tiers.tier_of(user_tiers.user_row(db, payload.user_id)),
+            payload.agent_model,
+            payload.agent_effort,
+        )
+    except user_tiers.ChoiceNotAllowedError as exc:
+        raise api_error(403, "choice_not_allowed", str(exc)) from exc
     try:
         # Room is made before the session exists, under a lock that creating
         # it commits: a refused one leaves nothing behind.
         usage_caps.claim_session(db, payload.user_id)
     except usage_caps.SessionLimitError as exc:
+        audit.write_account(
+            audit.SESSION_CREATE,
+            None,
+            audit.from_request(user_id),
+            outcome="denied",
+            code="session_limit",
+        )
         raise api_error(429, "session_limit", str(exc)) from exc
     try:
         session = session_service.create_session(db, payload)
@@ -1138,6 +1203,7 @@ def create_session(
     ops_metrics.sessions_created.add(
         1, {"owner": session.user_id if is_owner_id(session.user_id) else "legacy"}
     )
+    audit.write_account(audit.SESSION_CREATE, session, audit.from_request(user_id))
     return session_service.session_detail(db, session)
 
 
@@ -1225,7 +1291,7 @@ def export_session(session_id: uuid.UUID, db: Session = Depends(get_db)) -> File
         target.name,
         media_type="application/zip",
         filename=f"session-{session_id}.zip",
-        headers={"Cache-Control": "no-store", **ai_marking.headers()},
+        headers={"Cache-Control": "no-store", **ai_marking.headers(session)},
         background=BackgroundTask(os.unlink, target.name),
     )
 
@@ -1251,6 +1317,9 @@ async def delete_session(
     if agent_service.is_busy(str(session_id)):
         raise api_error(409, "session_busy", "The wizard is still responding. Try again soon.")
     await agent_service.end_session(str(session_id))
+    # Read now: once removed, the row cannot say whether its user was told.
+    removed = audit.ref(session)
+    by = audit.deleted_by(requester, reason)
     try:
         await asyncio.to_thread(session_removal.remove, db, session)
     except session_removal.ProtectedSessionError as exc:
@@ -1258,12 +1327,16 @@ async def delete_session(
     except Exception as exc:  # noqa: BLE001 - what is left stays listed and can be removed again
         db.rollback()
         ops_metrics.session_deletes.add(1, {"reason": reason, "outcome": "failed"})
+        audit.write_account(
+            audit.SESSION_DELETE, removed, by, outcome="error", **{"gaik.audit.reason": reason}
+        )
         raise internal_error(
             503, "session_delete_failed", "The session could not be deleted. Try again.", exc
         ) from exc
     # Warning level: the deployed API drops info lines, and this record must stay.
     logger.warning("session.delete session=%s reason=%s", session_id, reason)
     ops_metrics.session_deletes.add(1, {"reason": reason, "outcome": "deleted"})
+    audit.write_account(audit.SESSION_DELETE, removed, by, **{"gaik.audit.reason": reason})
     return Response(status_code=204)
 
 
@@ -1272,6 +1345,7 @@ def update_session(
     session_id: uuid.UUID,
     payload: SessionUpdate,
     db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -1281,32 +1355,129 @@ def update_session(
             session_service.check_metadata_patch(payload.metadata)
         except session_service.ServerOwnedMetadataError as exc:
             raise api_error(422, "server_owned_metadata", str(exc), keys=exc.keys) from exc
-    approves_gate_3 = (payload.gate_statuses or {}).get(
-        "gate_3"
-    ) == "approved" and session.gate_statuses.get("gate_3") != "approved"
-    with _gate_span(session, payload):
-        _check_gate_readiness(session, payload)
-        try:
-            updated = session_service.update_session(db, session, payload)
-        except GateNotApprovedError as exc:
-            # 409, not 422: the request is well-formed, the session is simply not in
-            # a state where it may be granted. The caller (the UI or the agent) is
-            # expected to show the gate rather than retry.
+    return decide_gates(db, session, payload, requester, by_maker=True)
+
+
+def decide_gates(
+    db: Session,
+    session: Any,
+    payload: SessionUpdate,
+    requester: str | None,
+    *,
+    by_maker: bool,
+    content: dict[str, Any] | None = None,
+) -> SessionDetailResponse:
+    """Apply a session update with the checks and the records of its gate decisions.
+
+    ``by_maker``: the request came as the session's own. A gate that needs a
+    second person's approval is refused then; that person decides it through
+    ``POST /approvals``, which has checked who they are. ``content`` is the
+    approved content (``session_service.approved_content``) as that person saw it.
+    """
+    caller = audit.from_request(requester)
+    if payload.gate_statuses:
+        # Every check below is of the row as it is written: a gate reopened by
+        # another request meanwhile is asked for again, not taken as approved.
+        session_service.lock_fresh(db, session)
+    asked = {
+        key: value
+        for key, value in (payload.gate_statuses or {}).items()
+        if session.gate_statuses.get(key, "pending") != value
+    }
+    try:
+        with _gate_span(session, payload, named_user=requester is not None):
+            if by_maker:
+                _check_maker_may_approve(asked)
+            _check_gate_readiness(session, payload)
+            if asked.get("gate_3") == "approved":
+                # What is accepted, to tell a later change by: read before the
+                # approval and stored with it, so a file saved at the same moment
+                # shows as a change and is not taken for approved.
+                content = content or _approved_content(session)
+                if content is not None:
+                    metadata = {
+                        **(payload.metadata or {}),
+                        session_service.APPROVED_CONTENT_KEY: content,
+                    }
+                    payload = payload.model_copy(update={"metadata": metadata})
+            try:
+                updated = session_service.update_session(db, session, payload, caller=caller)
+            except GateNotApprovedError as exc:
+                # 409, not 422: the request is well-formed, the session is simply not in
+                # a state where it may be granted. The caller (the UI or the agent) is
+                # expected to show the gate rather than retry.
+                raise api_error(
+                    409,
+                    "gate_not_approved",
+                    str(exc),
+                    gate=exc.gate_key,
+                    gate_step=exc.gate_step,
+                    status=exc.status,
+                ) from exc
+    except HTTPException as exc:
+        # A gate decision that was refused is recorded too, with the refusal's code.
+        for key, value in asked.items():
+            audit.gate_refused(session, caller, key, value, exc)
+        db.rollback()  # the lock
+        raise
+    return session_service.session_detail(db, updated)
+
+
+def _check_maker_may_approve(asked: dict[str, str]) -> None:
+    """Refuse the maker's own approval of a gate the organisation wants a second person for."""
+    for key, value in asked.items():
+        if value == "approved" and gate_approval.needs_second(key):
             raise api_error(
-                409,
-                "gate_not_approved",
-                str(exc),
-                gate=exc.gate_key,
-                gate_step=exc.gate_step,
-                status=exc.status,
-            ) from exc
-    if approves_gate_3:
-        # What the user has now accepted, to tell a later change by.
-        content = _approved_content(updated)
-        if content is not None:
-            updated = session_service.update_session(
-                db, updated, SessionUpdate(metadata={session_service.APPROVED_CONTENT_KEY: content})
+                403,
+                "second_approver_required",
+                "This gate needs a second person's approval. Send it for approval.",
+                gate=key,
             )
+
+
+@router.post("/{session_id}/gates/{gate}/request-approval", response_model=SessionDetailResponse)
+def request_gate_approval(
+    session_id: uuid.UUID,
+    gate: int = Path(ge=1, le=4),
+    db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
+) -> SessionDetailResponse:
+    """Send the gate the session stands on to the organisation's approvers.
+
+    Only where the gate needs a second person, and only when it could be
+    approved: the same readiness is asked as of an approval. From then on the
+    approvers see the session, read only, until the gate is decided or its
+    content changes (services/gate_approval.py).
+    """
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    key = f"gate_{gate}"
+    caller = audit.from_request(requester)
+    if not gate_approval.needs_second(key):
+        raise api_error(409, "no_second_approver", "The maker approves this gate.", gate=key)
+    status = session.gate_statuses.get(key, "pending")
+    if status == "approved" or session.step != GATE_KEY_TO_STEP[key]:
+        raise api_error(409, "gate_not_waiting", "The session does not stand on this gate.")
+    _check_gate_readiness(session, SessionUpdate(gate_statuses={key: "approved"}))
+    session_service.lock_fresh(db, session)
+    asked = {
+        "gate": key,
+        "at": datetime.now(UTC).isoformat(),
+        "fingerprint": gate_approval.fingerprint(db, session),
+    }
+    entry = gate_approval.history_entry(key, "requested", session.user_id)
+    updated = session_service.update_session(
+        db,
+        session,
+        SessionUpdate(
+            metadata={
+                gate_approval.REQUEST_KEY: asked,
+                gate_approval.HISTORY_KEY: gate_approval.with_history(session, entry),
+            }
+        ),
+    )
+    audit.write(audit.GATE_REQUEST, updated, caller, **{"gaik.gate": key})
     return session_service.session_detail(db, updated)
 
 
@@ -1314,14 +1485,22 @@ def _turn_failed(frame: str) -> bool:
     """Whether a chat frame the user saw says the turn failed.
 
     Stopping at the turn limit carries ``error: true`` for the UI, but it is the
-    agent working as configured, not a failure.
+    agent working as configured, not a failure; so is Anthropic refusing the
+    user's own key, which is theirs to fix.
     """
-    return agent_service.frame_is_error(frame) and not agent_service.frame_is_turn_limit(frame)
+    return (
+        agent_service.frame_is_error(frame)
+        and not agent_service.frame_is_turn_limit(frame)
+        and not agent_service.frame_is_own_key_refusal(frame)
+    )
 
 
 @contextmanager
-def _gate_span(session, payload: SessionUpdate) -> Iterator[None]:
-    """A ``wizard.gate`` span around a request that changes a gate, with the refusal if any."""
+def _gate_span(session, payload: SessionUpdate, named_user: bool = False) -> Iterator[None]:
+    """A ``wizard.gate`` span around a request that changes a gate, with the refusal if any.
+
+    The request is named after the gate change only when it named its user, like
+    every other request (``session_belongs_to_requester``)."""
     changes = {
         key: (session.gate_statuses.get(key, "pending"), value)
         for key, value in (payload.gate_statuses or {}).items()
@@ -1330,6 +1509,10 @@ def _gate_span(session, payload: SessionUpdate) -> Iterator[None]:
     if not changes:
         yield
         return
+    # The request's name says it sets a gate, in place of the route's own name.
+    name = telemetry.gate_request_name(changes) if named_user else None
+    if name is not None:
+        telemetry.record_on_request({telemetry.REQUEST_NAME: name})
     # A refused approval is an answer, not a failure of the API: no error status.
     with telemetry.tracer.start_as_current_span(
         "wizard.gate", record_exception=False, set_status_on_exception=False
@@ -1345,6 +1528,9 @@ def _gate_span(session, payload: SessionUpdate) -> Iterator[None]:
             telemetry.record_failure(span, exc)
             raise
         ops_metrics.record_gate_changes(session, changes)
+    # Only now is the approval known to have gone through.
+    if name == telemetry.STEP_APPROVAL_REQUESTED:
+        telemetry.record_on_request({telemetry.REQUEST_NAME: telemetry.STEP_APPROVED})
 
 
 def _gate_reopened_by_turn(db: Session, session) -> str | None:
@@ -1368,6 +1554,7 @@ def reopen_gate(
     gate: int = Path(ge=1, le=4),
     payload: GateReopen | None = None,
     db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     """Take back the approval of a gate, and of the gates after it, for a change.
 
@@ -1379,18 +1566,28 @@ def reopen_gate(
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    if agent_service.is_busy(str(session_id)):
-        raise api_error(
-            409, "agent_busy", "The wizard is still working on this step; wait for its reply."
-        )
+    caller = audit.from_request(requester)
     try:
-        updated = session_service.reopen_gate(
-            db, session, f"gate_{gate}", reason=payload.reason if payload else "", by="user"
-        )
-    except session_service.GateNotReopenableError as exc:
-        raise api_error(
-            409, "gate_not_approved", str(exc), gate=exc.gate_key, status=exc.status
-        ) from exc
+        if agent_service.is_busy(str(session_id)):
+            raise api_error(
+                409, "agent_busy", "The wizard is still working on this step; wait for its reply."
+            )
+        try:
+            updated = session_service.reopen_gate(
+                db,
+                session,
+                f"gate_{gate}",
+                reason=payload.reason if payload else "",
+                by="user",
+                caller=caller,
+            )
+        except session_service.GateNotReopenableError as exc:
+            raise api_error(
+                409, "gate_not_approved", str(exc), gate=exc.gate_key, status=exc.status
+            ) from exc
+    except HTTPException as exc:
+        audit.gate_refused(session, caller, f"gate_{gate}", "pending", exc)
+        raise
     logger.info("session %s: gate_%s reopened from the panel", session_id, gate)
     return session_service.session_detail(db, updated)
 
@@ -1681,19 +1878,76 @@ async def chat(
     payload: ChatRequest,
     request: Request,
     requester: str | None = Depends(requesting_user),
+    user_key: OwnAccount | None = Depends(own_key),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Send a user message to the live V1 wizard agent and stream its reply as
     SSE (UI chat contract). On turn end the exchange is persisted to the
     session's ``metadata["messages"]`` so a reload shows the full transcript.
 
+    The agent runs on the session's model and reasoning level, as far as its
+    maker's tier allows them now (services/user_tiers.py). A message with the
+    user's own provider and key (``wizard_api.own_key``) is answered on that key,
+    on Claude Code or OpenCode, when the user's tier has an own key; its model
+    goes before the session's. The user's and the session's usage caps neither
+    refuse it nor count its cost; the deployment's cap still refuses it, as the
+    wizard's own scripts bill the deployment.
+
     The turn runs as its own task (``agent_service.Turn``), not inside this
     response: a page that reloads or closes mid-reply does not stop it, and
     ``GET /chat/stream`` joins it again.
     """
+    if payload.wake is None:
+        return await _answer(session_id, payload, request, requester, user_key, db)
+    if not await asyncio.to_thread(_claim_wake, db, session_id, payload.wake):
+        # Another page has told the agent, or the user's own message has.
+        raise api_error(410, "wake_done", "The wizard has been told of this gate.")
+    try:
+        return await _answer(session_id, payload, request, requester, user_key, db)
+    except BaseException:
+        # Not delivered (the agent is busy, a cap is reached): still to be told.
+        await asyncio.to_thread(_give_wake_back, db, session_id, payload.wake)
+        raise
+
+
+def _claim_wake(db: Session, session_id: uuid.UUID, gate: int) -> bool:
+    """Take the wake-up for ``gate``; False when it is no longer there to take."""
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
+    session_service.lock_fresh(db, session)
+    if session.session_metadata.get(gate_approval.WAKE_KEY) != gate:
+        db.rollback()
+        return False
+    session_service.update_session(
+        db, session, SessionUpdate(metadata={gate_approval.WAKE_KEY: None})
+    )
+    return True
+
+
+def _give_wake_back(db: Session, session_id: uuid.UUID, gate: int) -> None:
+    db.rollback()
+    session = session_service.get_session(db, session_id)
+    if session is not None and session.gate_statuses.get(f"gate_{gate}") == "approved":
+        session_service.update_session(
+            db, session, SessionUpdate(metadata={gate_approval.WAKE_KEY: gate})
+        )
+
+
+async def _answer(
+    session_id: uuid.UUID,
+    payload: ChatRequest,
+    request: Request,
+    requester: str | None,
+    own_account: OwnAccount | None,
+    db: Session,
+) -> StreamingResponse:
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    # Before anything is counted or started: a message that names a file the
+    # session does not hold is refused, so the agent is never told of one.
+    attached = _attachments(session.output_dir, payload.attachments)
 
     # Limits count per session owner: the ownership dependency has already
     # checked that the requesting user (X-Wizard-User-Id) is this owner.
@@ -1703,12 +1957,19 @@ async def chat(
         agent_service.check_chat_rate(owner)
     except agent_service.ChatRateLimitError as exc:
         raise _chat_rate_limited(exc) from exc
+    user_key, choice = await asyncio.to_thread(_runs_on, db, session, own_account)
     try:
         # A reached usage cap refuses the message before an agent is woken,
         # and an agent started for it gets what the caps have left as its budget,
-        # held against the user's cap until the reply is charged.
-        caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
-        reservation = usage_caps.reserve(owner, caps)
+        # held against the user's cap until the reply is charged. On the user's
+        # own key nothing is held: WIZARD_AGENT_MAX_BUDGET_USD alone bounds the agent,
+        # and only the deployment's cap is checked, as its scripts still bill it.
+        if user_key:
+            await asyncio.to_thread(usage_caps.check_deployment_cap, db, session)
+            reservation = usage_caps.Reservation(owner, 0.0, None)
+        else:
+            caps = await asyncio.to_thread(usage_caps.caps_left, db, session)
+            reservation = usage_caps.reserve(owner, caps)
     except usage_caps.UsageCapError as exc:
         raise _usage_cap(exc) from exc
     except usage_caps.UsageReservedError as exc:
@@ -1740,11 +2001,17 @@ async def chat(
                 transcript=metadata.get("messages"),
                 user_id=owner,
                 budget_usd=budget,
+                own_key=user_key,
+                choice=choice,
             )
+        except agent_service.AgentKeyBusyError as exc:
+            raise HTTPException(status_code=409, detail="The wizard is still responding.") from exc
         except agent_service.AgentUserLimitError as exc:
             raise _agent_busy(exc) from exc
         except agent_service.AgentCapacityError as exc:
             raise api_error(503, "agent_capacity", str(exc)) from exc
+        except agent_service.OwnKeyHarnessError as exc:
+            raise api_error(503, "own_key_unavailable", str(exc)) from exc
         except agent_service.AgentNotConfiguredError as exc:
             raise internal_error(
                 503, "agent_unavailable", "The wizard is not available right now.", exc
@@ -1752,10 +2019,15 @@ async def chat(
 
         if agent["lock"].locked() or agent_service.running_turn(str(session_id)) is not None:
             raise HTTPException(status_code=409, detail="The wizard is still responding.")
+        # Again where nothing awaits until the turn holds the files: one taken
+        # off in another tab while the agent started is not told of. The
+        # removal runs on this loop too (``delete_chat_attachment``).
+        attached = _attachments(session.output_dir, payload.attachments)
         agent_service.record_chat_turn(owner)
         # Registered before the next await, so a second message that arrives while
         # this one is being prepared is refused instead of starting beside it.
         turn = agent_service.begin_turn(str(session_id), payload.message)
+        turn.attachments = [item.name for item in attached]
     except BaseException:
         # Refused before its turn began: the budget goes back.
         reservation.release()
@@ -1775,6 +2047,14 @@ async def chat(
         # The agent was started above, which takes a while: a gate reopened or
         # approved in the panel meanwhile is what this turn is told.
         await asyncio.to_thread(db.refresh, session)
+        if session.session_metadata.get(gate_approval.WAKE_KEY) is not None:
+            # The agent hears of the gate another person approved with this message.
+            await asyncio.to_thread(
+                session_service.update_session,
+                db,
+                session,
+                SessionUpdate(metadata={gate_approval.WAKE_KEY: None}),
+            )
         user_message = payload.message
         # The agent gets the UI's gate state with every message; the transcript
         # keeps what the user wrote (#173).
@@ -1827,6 +2107,7 @@ async def chat(
                 blueprint_edits_note,
                 view_note,
                 blueprint_note,
+                chat_attachments.note(attached),
             )
             if note
         ]
@@ -1845,6 +2126,9 @@ async def chat(
                 f"{key}={value}" for key, value in sorted(session.gate_statuses.items())
             ),
             telemetry.BLUEPRINT_VERSION: session.active_version,
+            # On the user's own account: the turn's cost is not this deployment's.
+            "gaik.own_key": bool(user_key),
+            "gaik.agent.harness": agent.get("harness") or "claude-code",
         }
         # What the user wrote and the reply are recorded too, only where the
         # deployment switched it on and this session's user allowed storing under
@@ -1861,6 +2145,9 @@ async def chat(
             said = telemetry.message_attributes(_written_by_user(user_message, payload.written))
             turn_attributes.update(said)
             telemetry.record_on_request(said)
+        elif requester is not None:
+            # No text on this turn: its row in MLflow says so instead of being blank.
+            telemetry.record_on_request({telemetry.REQUEST_NAME: telemetry.CHAT_WITHOUT_TEXT})
         # This request's own database session is not needed while the reply
         # streams: ending its transaction gives its connection back to the
         # pool. Before the turn's task exists, which opens a session of its own.
@@ -1891,6 +2178,8 @@ async def chat(
         stopped: dict | None = None
         # The agent's reply ended whole (not stopped, not cut at a limit).
         whole = False
+        # Anthropic refused the user's own key (agent_service.OWN_KEY_REFUSED_FRAME).
+        refused = False
         async for frame in agent_service.stream_turn_for(agent, agent_message, parts):
             if (
                 agent.get("resumed") == "sdk"
@@ -1898,7 +2187,11 @@ async def chat(
                 and not replied
                 and agent_service.frame_is_error(frame)
                 and not agent_service.frame_is_turn_limit(frame)
+                and not agent_service.frame_is_own_key_refusal(frame)
+                and not agent_service.frame_is_provider_refusal(frame)
             ):
+                # A declined message is not a missing session: sent again, it
+                # would be declined again.
                 # The resumed CLI session was not there after all (its file is
                 # gone): drop the id, start again from the stored transcript,
                 # say so, and give this message a second go (#174). A session
@@ -1913,12 +2206,17 @@ async def chat(
                         transcript=metadata.get("messages") or [],
                         user_id=owner,
                         budget_usd=budget,
+                        own_key=user_key,
+                        choice=choice,
                     )
-                except agent_service.AgentUserLimitError as exc:
+                except (agent_service.AgentKeyBusyError, agent_service.AgentUserLimitError) as exc:
                     yield agent_service.sse(stream_error("agent_busy", str(exc)))
                     return
                 except agent_service.AgentCapacityError as exc:
                     yield agent_service.sse(stream_error("agent_capacity", str(exc)))
+                    return
+                except agent_service.OwnKeyHarnessError as exc:
+                    yield agent_service.sse(stream_error("own_key_unavailable", str(exc)))
                     return
                 except agent_service.AgentNotConfiguredError as exc:
                     log_cause("agent_unavailable", exc)
@@ -1935,12 +2233,14 @@ async def chat(
                     # one is interrupted as soon as it has the message.
                     agent["stop_requested"] = True
                 async for retry_frame in agent_service.stream_turn_for(agent, agent_message, parts):
+                    refused = refused or agent_service.frame_is_own_key_refusal(retry_frame)
                     stopped = stopped or agent_service.frame_stopped(retry_frame)
                     whole = whole or agent_service.frame_is_whole_reply(retry_frame)
                     yield retry_frame
                 break
             if '"delta"' in frame:
                 replied = True
+            refused = refused or agent_service.frame_is_own_key_refusal(frame)
             stopped = stopped or agent_service.frame_stopped(frame)
             whole = whole or agent_service.frame_is_whole_reply(frame)
             yield frame
@@ -1956,8 +2256,26 @@ async def chat(
             except Exception:  # noqa: BLE001 - the reply is whole; the cause is in the log
                 logger.warning("the review state of a turn could not be saved", exc_info=True)
                 await asyncio.to_thread(turn_db.rollback)
-        sdk_id = agent.get("sdk_session_id")
-        if sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
+        # A turn on a refused key leaves a CLI session that may hold no more than
+        # its refused setup: the next message starts from the one stored before.
+        sdk_id = None if refused else agent.get("sdk_session_id")
+        if agent.get("provider_refused") or (
+            agent.get("harness") == "opencode"
+            and not refused
+            and metadata.get("agent_sdk_session_id")
+        ):
+            # The CLI's conversation holds the declined message: forgotten, so
+            # the next message starts from the stored transcript, which does not.
+            # Or the conversation went on outside the stored Claude Code session:
+            # resumed later, that one would not know of it. A later agent on
+            # Claude Code starts from the stored transcript instead.
+            await asyncio.to_thread(
+                session_service.update_session,
+                turn_db,
+                turn_session,
+                SessionUpdate(metadata={"agent_sdk_session_id": None}),
+            )
+        elif sdk_id and sdk_id != metadata.get("agent_sdk_session_id"):
             # Remembered so the next process can resume this CLI session. A
             # server write: update_session, not the PATCH route that refuses it.
             # Every id the session had is kept too: removing the session removes
@@ -2002,7 +2320,9 @@ async def chat(
             answered = telemetry.reply_attributes(assistant_text)
             turn_attributes.update(answered)
             telemetry.record_on_request(answered)
-        if assistant_text:
+        if assistant_text and not refused:
+            # A refused key's turn never reached the agent: nothing of it is kept,
+            # not even the restart notice, and what the agent was to be told stays.
             stored.append(True)
             # Persist off the event loop (sync SQLAlchemy commit).
             await asyncio.to_thread(
@@ -2012,6 +2332,8 @@ async def chat(
                 user_message,
                 assistant_text,
                 stopped=mark,
+                attachments=[item.name for item in attached],
+                model=agent_service.model_run(user_key, choice),
             )
             if seen_run:
                 # Told once: the next message does not repeat the same run.
@@ -2092,7 +2414,8 @@ async def chat(
         Its own, so a turn that failed half-way through a write of its database
         session still has its spend counted. Returns the caps to tell the user of.
         """
-        if not turn_cost:
+        if not turn_cost or user_key:
+            # Nothing spent, or spent on the user's own Anthropic account.
             return []
         usage = open_db()
         try:
@@ -2118,7 +2441,7 @@ async def chat(
                     frames(turn_db, turn_session),
                     turn_attributes,
                     turn_agents,
-                    agent_service._model(),
+                    agent_service.model_run(user_key, choice),
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,
@@ -2192,6 +2515,26 @@ async def chat(
         media_type="text/event-stream",
         headers=agent_service.sse_headers(),
     )
+
+
+def _runs_on(
+    db: Session, session: Any, own_account: OwnAccount | None
+) -> tuple[OwnAccount | None, agent_service.AgentChoice]:
+    """The user's own account, if the message runs on one, and what the agent runs on.
+
+    The web app keeps the own key and sends it with each message
+    (``wizard_api.own_key``); the user's tier decides whether they may use one.
+    """
+    if own_account is not None and not user_tiers.own_key_allowed(db, session.user_id):
+        raise api_error(403, "own_key_not_allowed", "Your usage tier has no key of its own.")
+    model, effort = user_tiers.session_choice(db, session)
+    try:
+        provider = None if own_account else org_settings.provider(db)
+    except org_settings.ProviderKeyError as exc:
+        raise internal_error(
+            503, "agent_unavailable", "The wizard is not available right now.", exc
+        ) from exc
+    return own_account, agent_service.AgentChoice(model, effort, provider)
 
 
 def _append_usage_notice(open_db, session_id: uuid.UUID, text: str) -> None:
@@ -2415,6 +2758,8 @@ def _latest_run_note(session) -> tuple[str | None, str | None]:
         status = runner.status(run_id, session_id=str(session.id))
         if not status.finished:
             return run_context.running_line(run_id), None
+        # A run whose stream nobody followed to its end is read here first.
+        _note_relay(runner, run_id)
         log = runner.read_log(run_id)
         spec = _run_output_spec(session.id)
         return run_context.collect(session.output_dir, run_id, status, log, spec), run_id
@@ -2628,6 +2973,7 @@ def create_blueprint_version(
     session_id: uuid.UUID,
     payload: VersionCreate,
     db: Session = Depends(get_db),
+    writer: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -2637,6 +2983,8 @@ def create_blueprint_version(
         session,
         note=payload.note or f"Vaihe {session.step}",
         content=payload.content,
+        author=blueprint_service.AUTHOR_USER,
+        writer=writer,
     )
     db.commit()
     db.refresh(session)
@@ -2714,6 +3062,20 @@ def _save_check_for_agent(runner: Any, output_dir: str, run_id: str, status: Any
         logger.warning("preflight %s could not be saved for the agent", run_id, exc_info=True)
         return False
     return True
+
+
+def _note_relay(runner: Any, run_id: str) -> None:
+    """Copy what a monitored run's relay said into the api's log, before the pod goes.
+
+    The relay's lines are fixed words with a status code or an exception's name
+    (``sandbox_runner.relay_notes``); they are the only record of spans that
+    were not delivered. Once for a run, wherever it is read first
+    (``SandboxRunner.log_relay_notes``).
+    """
+    try:
+        runner.log_relay_notes(run_id)
+    except Exception:  # noqa: BLE001 - monitoring never changes what the run's stream says
+        return
 
 
 def _remove_run_quietly(runner: Any, run_id: str) -> None:
@@ -2821,7 +3183,9 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
     try:
         runner = sandbox_runner.SandboxRunner()
-        run_id = runner.create_run(str(session_id), user_id=session.user_id)
+        run_id = runner.create_run(
+            str(session_id), user_id=session.user_id, **_run_monitoring(session)
+        )
     except sandbox_runner.RunLimitError as exc:
         raise _busy(exc) from exc
     except sandbox_runner.SandboxNotConfiguredError as exc:
@@ -3069,6 +3433,30 @@ def _saved_run_output(session: Any, run_id: str) -> tuple[dict[str, str], dict[s
         return None
 
 
+def _count_provider_block(run_id: str, kind: str | None, phase: str, lines: Iterable[str]) -> None:
+    """Count a PoC run that failed because the model provider blocked a call.
+
+    Only a failed run of the package is read (a preflight calls no model; case
+    runs settle in routers/cases.py), and only its exception and ``ERROR:``
+    lines from before its output markers, once per run.
+    """
+    if phase != "failed" or kind not in (None, "run"):
+        return
+    try:
+        ops_metrics.provider_block_of_run(run_id, "poc_run", list(lines))
+    except Exception:  # noqa: BLE001 - a metric never breaks the run's result
+        logger.warning("could not read a run's log for a provider block", exc_info=True)
+
+
+def _provider_refused(lines: Iterable[str]) -> bool:
+    """Whether a failed run's error lines name a provider's content block."""
+    try:
+        return ops_metrics.provider_block_in("\n".join(lines)) is not None
+    except Exception:  # noqa: BLE001 - the flag never breaks the run's result
+        logger.warning("could not read a run's log for a provider block", exc_info=True)
+        return False
+
+
 @router.get("/{session_id}/runs/{run_id}/stream")
 async def stream_poc_run(
     session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db)
@@ -3084,7 +3472,7 @@ async def stream_poc_run(
     answers — so the heartbeat is what keeps the connection from being dropped
     by a proxy in between.
     """
-    from wizard_api.services import agent_service, sandbox_runner
+    from wizard_api.services import agent_service, case_service, sandbox_runner
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3114,11 +3502,20 @@ async def stream_poc_run(
         queue: asyncio.Queue = asyncio.Queue()
         # The log's tail, for the reason a failed run gives in its last lines.
         tail: collections.deque[str] = collections.deque(maxlen=400)
+        # Its error lines before the output markers, which a long output after
+        # them would push out of the tail (a provider block, _count_provider_block).
+        errors: collections.deque[str] = collections.deque(maxlen=50)
+        in_output = False
 
         def pump() -> None:
+            nonlocal in_output
             try:
                 for line in runner.stream_logs(run_id):
                     tail.append(line)
+                    if line.startswith(case_service.OUTPUT_BEGIN):
+                        in_output = True
+                    elif not in_output and case_service.is_failure_line(line):
+                        errors.append(line.strip())
                     queue.put_nowait(("log", line))
             except Exception as exc:  # noqa: BLE001 - reported to the client below
                 queue.put_nowait(("error", exc))
@@ -3161,7 +3558,7 @@ async def stream_poc_run(
                 span.set_attributes(
                     {
                         "gaik.session.id": str(session_id),
-                        "gaik.sandbox.run_id": run_id,
+                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
                         "gaik.sandbox.kind": kind or "run",
                         "gaik.sandbox.phase": status.phase,
                     }
@@ -3171,6 +3568,7 @@ async def stream_poc_run(
                 if status.phase != "succeeded":
                     span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
             ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": status.phase})
+            _count_provider_block(run_id, kind, status.phase, errors)
             # Only a run of the package itself: a preflight calls no model, and a
             # case run ran on one case's inputs, so neither proves the package.
             if status.phase == "succeeded" and kind is None:
@@ -3191,6 +3589,8 @@ async def stream_poc_run(
                 saved = await asyncio.to_thread(
                     _save_check_for_agent, runner, session.output_dir, run_id, status
                 )
+            if status.finished and kind != sandbox_runner.CHECK_KIND:
+                await asyncio.to_thread(_note_relay, runner, run_id)
             if saved:
                 # The session now holds the result; the Job's log, which every
                 # user of the project can read, has nothing left to give.
@@ -3200,11 +3600,14 @@ async def stream_poc_run(
             if status.phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
-                from wizard_api.services import case_service
-
                 done["reason"] = case_service.run_failure_message(
                     status.phase, "\n".join(tail), public
                 )
+                if status.phase == "failed" and kind in (None, "run") and _provider_refused(errors):
+                    # The model provider's content rules stopped a call: the
+                    # package did not crash, and trying again with the same
+                    # input fails the same way, so the tab says so plainly.
+                    done["provider_refused"] = True
             yield agent_service.sse(done)
         finally:
             task.cancel()
@@ -3224,6 +3627,7 @@ async def upload_poc_input(
     session_id: uuid.UUID,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    requester: str | None = Depends(requesting_user),
 ) -> dict:
     """Add one sample input file to this session's PoC package.
 
@@ -3241,40 +3645,43 @@ async def upload_poc_input(
     session = session_service.get_session(db, session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
-    poc = _poc_dir(session.output_dir)
-    if not poc or not os.path.isdir(poc):
-        raise HTTPException(status_code=409, detail="generate the PoC package first")
+    caller = audit.from_request(requester)
+    with audit.refusals(audit.POC_INPUT_STORED, session, caller):
+        poc = _poc_dir(session.output_dir)
+        if not poc or not os.path.isdir(poc):
+            raise HTTPException(status_code=409, detail="generate the PoC package first")
 
-    try:
-        data = await poc_service.read_upload(file)
-        # Same check as a case input: what the file is, from its bytes, and
-        # only the types the session's input contract asks for.
-        allowed = input_content.allowed_kinds(read_draft_blueprint(session.output_dir))
-        kind = await input_content.check_in_pool(file.filename or "", data, allowed)
-        # Then the malware check; a file it reports, or one it could not
-        # check, is never written.
-        await malware_scan.check_upload(data)
-        # An image is stored without the text its file carries besides the
-        # pixels, so neither the agent nor the PoC's model reads that text.
-        # Before the limits below, so they count the bytes that are stored.
-        data, removed = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
-        # Within the limits a case's input has, and counted with the cases'. Off the
-        # event loop: it waits for the session's input lock and writes the file.
-        name = await asyncio.to_thread(
-            case_service.save_sample_input, session.output_dir, poc, file.filename or "", data
-        )
-    # Both name the user's own file and the limit it broke.
-    except poc_service.InputTooLargeError as exc:
-        raise api_error(413, "input_too_large", str(exc)) from exc
-    except input_content.UnsupportedInputError as exc:
-        raise api_error(415, "input_type_not_accepted", str(exc)) from exc
-    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
-        raise api_error(422, "input_unsafe", str(exc)) from exc
-    except malware_scan.ScannerUnavailableError as exc:
-        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
-    except poc_service.InputRejectedError as exc:
-        raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
+        try:
+            data = await poc_service.read_upload(file)
+            # Same check as a case input: what the file is, from its bytes, and
+            # only the types the session's input contract asks for.
+            allowed = input_content.allowed_kinds(read_draft_blueprint(session.output_dir))
+            kind = await input_content.check_in_pool(file.filename or "", data, allowed)
+            # Then the malware check; a file it reports, or one it could not
+            # check, is never written.
+            await malware_scan.check_upload(data)
+            # An image is stored without the text its file carries besides the
+            # pixels, so neither the agent nor the PoC's model reads that text.
+            # Before the limits below, so they count the bytes that are stored.
+            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+            # Within the limits a case's input has, and counted with the cases'. Off the
+            # event loop: it waits for the session's input lock and writes the file.
+            name = await asyncio.to_thread(
+                case_service.save_sample_input, session.output_dir, poc, file.filename or "", data
+            )
+        # Both name the user's own file and the limit it broke.
+        except poc_service.InputTooLargeError as exc:
+            raise api_error(413, "input_too_large", str(exc)) from exc
+        except input_content.UnsupportedInputError as exc:
+            raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
+            raise api_error(422, "input_unsafe", str(exc)) from exc
+        except malware_scan.ScannerUnavailableError as exc:
+            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+        except poc_service.InputRejectedError as exc:
+            raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
+    audit.input_stored(audit.POC_INPUT_STORED, session, caller, kind=kind, size=len(data))
     return {
         "name": name,
         "bytes": len(data),
@@ -3364,6 +3771,117 @@ def delete_poc_input(
 
 
 # ---------------------------------------------------------------------------
+# Files attached to a chat message
+# ---------------------------------------------------------------------------
+
+
+@router.post("/{session_id}/attachments", status_code=201)
+async def upload_chat_attachment(
+    session_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Keep one file for the next chat message, which names it (``chat_attachments``).
+
+    Checked as a case input is before it is written: the name, the type from its
+    bytes (only the types the agent can read), the malware scan, and an image's
+    metadata. Nothing reaches the agent here; a message that names the file does.
+    """
+    from wizard_api.services import input_content, malware_scan, poc_service
+
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if not session.output_dir:
+        raise HTTPException(status_code=409, detail="the session has no folder yet")
+
+    try:
+        await asyncio.to_thread(chat_attachments.check_room, session.output_dir)
+        data = await poc_service.read_upload(file, chat_attachments.MAX_BYTES)
+        kind = await input_content.check_in_pool(file.filename or "", data, chat_attachments.KINDS)
+        # A file the scanner reports, or one it could not check, is never written.
+        await malware_scan.check_upload(data)
+        # The agent sees the picture, not the text its file carries besides it.
+        data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+        name = await asyncio.to_thread(
+            chat_attachments.save, session.output_dir, file.filename or "", data, kind
+        )
+    except poc_service.InputTooLargeError as exc:
+        raise api_error(413, "input_too_large", str(exc)) from exc
+    except input_content.UnsupportedInputError as exc:
+        raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+    except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
+        raise api_error(422, "input_unsafe", str(exc)) from exc
+    except malware_scan.ScannerUnavailableError as exc:
+        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+    except poc_service.InputRejectedError as exc:
+        raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
+
+    return {"name": name, "bytes": len(data), "kind": kind, "metadata_removed": list(removed)}
+
+
+def _attachments(output_dir: str | None, names: list[str]) -> list[chat_attachments.Attached]:
+    """The files a message names, each one the session holds; 422 otherwise."""
+    if not names:
+        return []
+    try:
+        if not output_dir:
+            raise chat_attachments.AttachmentNotFoundError(names[0])
+        return chat_attachments.resolve(output_dir, names)
+    except chat_attachments.AttachmentNotFoundError as exc:
+        raise api_error(
+            422,
+            "attachment_not_found",
+            "an attached file is no longer in this session; attach it again",
+        ) from exc
+
+
+def _sent_attachments(session: WizardSession) -> set[str]:
+    """The attachments a message took: stored, or in the turn that runs."""
+    turn = agent_service.running_turn(str(session.id))
+    messages = (session.session_metadata or {}).get("messages") or []
+    return chat_attachments.sent(messages, turn.attachments if turn is not None else ())
+
+
+@router.get("/{session_id}/attachments")
+def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+    """The attached files no message took yet: the next message's, after a reload."""
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if not session.output_dir:
+        return {"files": []}
+    return {"files": chat_attachments.drafts(session.output_dir, _sent_attachments(session))}
+
+
+class AttachmentRemoval(BaseModel):
+    #: In the body, not the path: a request's path is logged, and a file's name
+    #: can carry personal data.
+    name: str = Field(min_length=1, max_length=255)
+
+
+@router.delete("/{session_id}/attachments", status_code=204)
+async def delete_chat_attachment(
+    session_id: uuid.UUID, payload: AttachmentRemoval, db: Session = Depends(get_db)
+) -> Response:
+    """Remove an attached file that was not sent (the user took it off the message).
+
+    A file a message took stays (409): the transcript names it, and a later file
+    could otherwise be kept under its name. On the event loop and with no await,
+    so a message's turn takes its files (``chat``) wholly before or after this;
+    the removal waits on no upload (``chat_attachments.remove``).
+    """
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if payload.name in _sent_attachments(session):
+        raise api_error(409, "attachment_sent", "the file went with a message and stays with it")
+    if not session.output_dir or not chat_attachments.remove(session.output_dir, payload.name):
+        raise HTTPException(status_code=404, detail="no such attachment")
+    return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------
 # Gate 3 refinement (#96)
 # ---------------------------------------------------------------------------
 
@@ -3447,6 +3965,7 @@ def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]
             session_id=str(session.id),
             agent_draft=artifact_sync.read_draft_blueprint(session.output_dir),
             extra_lane_ids=artifact_sync.user_lanes(session.session_metadata),
+            model=ai_marking.model(session),
         )
         return xml, {"made_from": "blueprint", "blueprint_version": session.active_version}
     except Exception:  # noqa: BLE001 - the package goes out with the diagram the session kept
@@ -3456,7 +3975,7 @@ def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]
         return None, {}
     path, source = stored
     with open(path, encoding="utf-8", errors="replace") as fh:
-        return ai_marking.mark_xml(fh.read()), {"made_from": source}
+        return ai_marking.mark_xml(fh.read(), ai_marking.model(session)), {"made_from": source}
 
 
 def _solution_made_from(
@@ -3651,6 +4170,6 @@ def download_deployable_poc(
             # What the zip carries beside the package, for the web app's audit line.
             **({"X-Wizard-Frontend": "included"} if frontend_added else {}),
             "Cache-Control": "no-store",
-            **ai_marking.headers(),
+            **ai_marking.headers(session),
         },
     )

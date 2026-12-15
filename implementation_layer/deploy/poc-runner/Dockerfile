@@ -20,7 +20,10 @@ FROM python:3.11-slim
 # user as "the PoC is broken". No build toolchain: every extra below must resolve
 # to a wheel, and a missing wheel should fail this build loudly rather than be
 # papered over with gcc.
+# The base image's own packages are brought up to their patched versions, and
+# pip's setuptools and wheel with them (setuptools vendors wheel and jaraco.context).
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends curl ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
@@ -35,7 +38,7 @@ RUN apt-get update \
 # against solution_wizard/gaik_validated_version.txt, and a test keeps this pin
 # equal to it: on 0.8.2 a PoC written to that guidance failed on
 # RunSettings(citations=...), which arrived in 0.8.3.
-ARG GAIK_VERSION=0.12.0
+ARG GAIK_VERSION=0.14.0
 
 # Only the extras the customer's five use cases actually import. `gaik[all-cpu]`
 # was the obvious choice and the wrong one: it pulls classifier/RAG/Finnish-NLP
@@ -61,7 +64,11 @@ ARG GAIK_VERSION=0.12.0
 # over a spreadsheet or CSV: without it every run of such a PoC ended in
 # "TabularAgent requires 'duckdb'" and Gate 3 could not be passed. It adds
 # duckdb and sqlglot (openpyxl is already here), no torch.
-ARG GAIK_EXTRAS="extract,transcriber,enhance-transcript,audio-to-structured-data,llm-judge,vision-extract,multimodal-parser,documents-to-structured-data-cpu,evaluators,report-writer,vector-store,source-tracing,fields-to-docx,tabular-agent"
+# otel is gaik's tracing (0.14 and later): a monitored test run sends its spans
+# to the monitoring stack's toolkit way in (sandbox_runner._send_spans). It adds
+# only the OpenTelemetry API, SDK and OTLP/HTTP exporter, which the api already
+# installs; without an address in the environment it sends nothing.
+ARG GAIK_EXTRAS="extract,transcriber,enhance-transcript,audio-to-structured-data,llm-judge,vision-extract,multimodal-parser,documents-to-structured-data-cpu,evaluators,report-writer,vector-store,source-tracing,fields-to-docx,tabular-agent,otel"
 
 # pyyaml is the scaffolded run_poc.py's own import (`import yaml`) and is not a
 # gaik dependency; pydantic and python-dotenv arrive with gaik core. reportlab is
@@ -75,6 +82,7 @@ ARG GAIK_EXTRAS="extract,transcriber,enhance-transcript,audio-to-structured-data
 # Each is pinned to one exact version, the same as in the api image, so the api's
 # package check looks a PoC's imports up against what the run uses. A test
 # (test_deploy_instances) keeps the two lists and their versions equal.
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=84.2.1" "wheel>=0.46.3"
 RUN pip install --no-cache-dir "gaik[${GAIK_EXTRAS}]==${GAIK_VERSION}" "pyyaml==6.0.3" "reportlab==5.1.0" "pandas==3.1.1"
 
 # Fail the build, not the run, if the image cannot import what the five use

@@ -56,3 +56,13 @@ groups:
           severity: critical
         annotations:
           summary: The collector fails to deliver log and audit records to storage
+
+      # Spans dropped after retries ran out: MLflow did not take them, so the traces it shows have
+      # holes. The exporter names the application whose traces they were.
+      - alert: TraceDeliveryFailing
+        expr: sum by (exporter) (rate(otelcol_exporter_send_failed_spans_total[5m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.exporter }}: the collector fails to deliver spans, so traces are incomplete"

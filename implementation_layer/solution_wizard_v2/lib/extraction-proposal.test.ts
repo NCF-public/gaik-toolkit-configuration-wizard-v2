@@ -149,6 +149,89 @@ describe("buildReadableFields", () => {
     expect(rows[1].description).not.toContain("null");
   });
 
+  it("never takes a type or requirement note after the field key as its label", () => {
+    const fields: FieldSpec[] = [
+      { name: "vendor_name", type: "text", required: true, missingBehavior: "empty", rule: "" },
+      { name: "invoice_number", type: "text", required: true, missingBehavior: "empty", rule: "" },
+      { name: "is_paid", type: "boolean", required: false, missingBehavior: "empty", rule: "" },
+      { name: "equipment_id", type: "text", required: true, missingBehavior: "empty", rule: "" },
+      { name: "supplier", type: "text", required: true, missingBehavior: "empty", rule: "" },
+      { name: "due_date", type: "date", required: true, missingBehavior: "empty", rule: "" },
+      { name: "buyer", type: "text", required: false, missingBehavior: "empty", rule: "" },
+      { name: "site", type: "text", required: false, missingBehavior: "empty", rule: "" },
+    ];
+    const prompt = [
+      "- **vendor_name** (text, required): Supplier name.",
+      "- `invoice_number` (teksti / pakollinen): Laskun numero.",
+      "- is_paid (boolean, optional): Onko maksettu.",
+      "- **equipment_id** (Laitteen tunnus): Laitteen nimi.",
+      "- **supplier** (Toimittajan nimi, pakollinen): Toimittaja.",
+      "- **due_date** (date required): Eräpäivä.",
+      "- **buyer** (text, pakollinen, esim. ACME Oy): Ostaja.",
+      "- **site** (Kohde / työmaa): Missä työ tehtiin.",
+    ].join("\n");
+    const labels = buildReadableFields(fields, null, prompt, fiLabels).map((r) => r.label);
+    const unlabelled = buildReadableFields(fields, null, "", fiLabels).map((r) => r.label);
+    // A type note gives no label: the field keeps the one it has without a prompt.
+    for (const i of [0, 1, 2, 5, 6]) expect(labels[i], fields[i].name).toBe(unlabelled[i]);
+    expect(unlabelled[0]).not.toMatch(/text|required/i);
+    expect(labels[3]).toBe("Laitteen tunnus");
+    // The requirement after a label is not part of it.
+    expect(labels[4]).toBe("Toimittajan nimi");
+    expect(labels[7]).toBe("Kohde / työmaa");
+  });
+
+  it("keeps a label that only begins with a type word's letters", () => {
+    const fields: FieldSpec[] = [
+      { name: "strategy", type: "text", required: false, missingBehavior: "empty", rule: "" },
+      { name: "integration", type: "text", required: false, missingBehavior: "empty", rule: "" },
+      { name: "list_price", type: "number", required: false, missingBehavior: "empty", rule: "" },
+      { name: "code", type: "text", required: false, missingBehavior: "empty", rule: "" },
+    ];
+    const prompt = [
+      "- **strategy** (Strategia): Valittu strategia.",
+      "- **integration** (Integraatio): Kohdejärjestelmä.",
+      "- **list_price** (Listahinta): Hinta ennen alennusta.",
+      "- **code** (str max 20): Tunniste.",
+    ].join("\n");
+    const labels = buildReadableFields(fields, null, prompt, fiLabels).map((r) => r.label);
+    expect(labels.slice(0, 3)).toEqual(["Strategia", "Integraatio", "Listahinta"]);
+    // A note that starts with a whole type word is still no label.
+    expect(labels[3]).toBe(buildReadableFields(fields, null, "", fiLabels)[3].label);
+  });
+
+  it("takes no example and no type-first note as a label, and keeps the label before them", () => {
+    const label = (note: string) =>
+      buildReadableFields(
+        [{ name: "field_x", type: "text", required: false, missingBehavior: "empty", rule: "" }],
+        null,
+        `- **field_x** ${note}: Kuvaus.`,
+        fiLabels,
+      )[0].label;
+    const fallback = label("");
+    // An example's own commas separate examples, not a label from them.
+    for (const note of [
+      "(esim. Pumppu-04, IV-kone 2)",
+      "(e.g., Building B, 2nd floor)",
+      "(example: Building B)",
+      "(text, pakollinen, esim. ACME Oy, Beta Oy)",
+      // A type first, then its format, unit or limit.
+      "(date, YYYY-MM-DD)",
+      "(str, max 20)",
+      "(number, EUR)",
+      "(text max 20)",
+      "(teksti max 20)",
+      "(enum: low / high)",
+    ]) {
+      expect(label(note), note).toBe(fallback);
+    }
+    expect(label("(Hankkeen nimi, pakollinen, esim. GAIK)")).toBe("Hankkeen nimi");
+    expect(label("(Esimerkkiyritys)")).toBe("Esimerkkiyritys");
+    // A word that only begins with a type word's letters, also past ASCII.
+    expect(label("(Strömmen nimi)")).toBe("Strömmen nimi");
+    expect(label("(Numero tilaukselle)")).toBe("Numero tilaukselle");
+  });
+
   it("maps leave_empty policy to plain missing text", () => {
     expect(missingPolicyText({ missingBehavior: "default" }, "leave_empty", fiLabels)).toBe(fiLabels.leftEmpty);
   });

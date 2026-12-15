@@ -22,6 +22,7 @@ import {
   isList,
   isStructured,
   isTable,
+  packageNotMade,
   parseInput,
   problemCount,
   reusablePocInputsForTask,
@@ -642,8 +643,14 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
       {head}
 
       {!model.package_ready && (
-        <p className="rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-sm text-warning-text">
-          {s.notReady} {model.package_problems.join("; ")}
+        <p
+          className="rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-sm text-warning-text"
+          data-testid="case-not-ready"
+        >
+          {packageNotMade(model.package_problems) ? s.notReady : s.notReadyFix}{" "}
+          <Link href={`/sessions/${sessionId}`} className="underline">
+            {s.notReadyLink}
+          </Link>
         </p>
       )}
       {error && (
@@ -741,11 +748,11 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
               await loadCases();
             }}
           />
-        ) : (
+        ) : cases.length > 0 || model.package_ready ? (
           <div className="rounded-lg border border-dashed border-border-strong p-8 text-center text-sm text-text-muted">
             {cases.length > 0 ? s.pickCase : s.noCases}
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );
@@ -1409,6 +1416,19 @@ function ReviewView(p: ViewProps & { onReviewed: (action: ReviewAction) => void 
   return (
     <div className="flex flex-col gap-4" data-testid="case-review">
       <h4 className="font-semibold text-text">{p.shaped.reviewTask?.name ?? s.reviewTitle}</h4>
+      {c.open_points?.length ? (
+        <div
+          className="rounded-md border-l-4 border-warning-border bg-warning-bg px-3 py-2 text-sm"
+          data-testid="case-open-points"
+        >
+          <p className="font-medium text-text">{s.openPoints}</p>
+          <ul className="mt-1 list-disc pl-5 [overflow-wrap:anywhere]">
+            {c.open_points.map((point, i) => (
+              <li key={`${i}-${point}`}>{point}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {p.shaped.inputTasks
         .filter((n) => c.notes?.[n.id] || (n === p.shaped.inputTasks.at(-1) && c.note && !c.notes?.[n.id]))
         .map((n) => (
@@ -1875,6 +1895,7 @@ function SourceView(p: ViewProps & { files: Case["inputs"]; eventsOnly?: boolean
           page: s.page,
           ok: s.groundingOk,
           bad: s.groundingBad,
+          notRead: s.groundingNotRead,
           checkThese: s.groundingCheckThese,
           checkResult: s.groundingCheckResult,
         }}

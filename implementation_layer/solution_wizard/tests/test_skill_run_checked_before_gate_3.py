@@ -1,0 +1,183 @@
+"""What SKILL.md says about a PoC's answers: a human review step is built one fixed way,
+the test run uses every test file, and the run is checked against what was agreed before
+Gate 3.
+
+These tests check the skill's text, not what an agent does with it."""
+
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+
+
+def _section(start: str, end: str) -> str:
+    text = SKILL.read_text(encoding="utf-8")
+    return " ".join(text[text.index(start) : text.index(end, text.index(start))].split())
+
+
+def test_a_human_review_step_has_one_fixed_file_contract() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "A human review step is built one fixed way." in phase_10
+    for name in (
+        "output/pending_review.json",
+        "output/review_decision.template.json",
+        "sample_input/review_decision.json",
+        "--decision <path>",
+    ):
+        assert name in phase_10
+    for decision in ('"approve"', '"correct"', '"reject"'):
+        assert decision in phase_10
+    assert "PENDING REVIEW: <n> item(s)" in phase_10
+    assert "REVIEW APPLIED:" in phase_10
+
+
+def test_a_decision_file_alone_is_never_an_approval() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "the file being there is never an approval" in phase_10
+    assert "the run never answers its own question" in phase_10
+    assert "No step after the review has run" in phase_10
+    assert "writes every correction and answer into the record first" in phase_10
+    assert "every output the blueprint names is written" in phase_10
+
+
+def test_a_pending_run_is_only_half_of_gate_3s_test_run() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "it is only the first half of Gate 3's test run" in phase_10
+    assert "a successful run for Gate 3's test run" not in phase_10
+
+
+def test_the_test_run_uses_every_test_file() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "The test run uses every test file." in phase_10
+    assert "never only the first file or the first row of a list" in phase_10
+    assert "INPUTS: processed <n> of <m>" in phase_10
+    assert "has not passed, whatever its exit code" in phase_10
+
+
+def test_the_run_is_checked_against_what_was_agreed_before_gate_3() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "A run that ended without an error shows only that the package runs." in check
+    for agreed in (
+        "each field of the target output",
+        "each business rule and decision point",
+        "each `human_review` step",
+        "each output the solution delivers",
+    ):
+        assert agreed in check
+    assert "must show every test file processed" in check
+    assert "the test is two runs" in check
+    for verdict in ("`met`", "`not met`", "`not tested`"):
+        assert verdict in check
+    assert "Never report a run as passed from its exit code alone." in check
+    assert "before you present Gate 3" in check
+
+
+def test_a_decision_is_on_the_values_the_person_saw() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "takes each item's record from the `proposed` values in the decision file" in phase_10
+    assert "An item whose entry has no `proposed` stays pending" in phase_10
+    assert '"input_sha256": "<hash of the input file>"' in phase_10
+    assert "a file replaced under the same name is a new input" in phase_10
+    assert '`{"package": "<digest>", "items": [{"item": "<same id>",' in phase_10
+    assert "start from `output/review_decision.template.json` of the latest run" in phase_10
+    for helper in (
+        "package_digest(poc_dir)",
+        "file_sha256(path)",
+        "load_decision(",
+        "item_is_stale(",
+    ):
+        assert helper in phase_10
+    assert "do not write a digest of your own" in phase_10
+    assert "loses no decision already made" in phase_10
+    assert "`lines[1].quantity`" in phase_10
+    assert "a field the schema has and the record left empty can be filled in" in phase_10
+
+
+def test_fixed_packages_are_tested_as_their_runs_read_and_get_the_fixed_review_step() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "prints no `INPUTS:` line" in phase_10
+    assert "Take the files from `find_inputs(sample_dir" in phase_10
+    assert "The fixed RAG package indexes every document in `sample_input/` in one run" in phase_10
+    assert "packages, left as generated, read one file a run" in phase_10
+    assert "and so must a fixed package you have changed" in check
+    assert "document package left as generated reads one file a run" in check
+    assert "a fixed RAG package indexes every document there" in check
+    assert "leave its `run_poc.py` as generated, with two exceptions" in phase_10
+    assert "an agreed requirement the fixed run cannot meet" in phase_10
+    assert "the package is one you wire yourself from then on" in phase_10
+    assert "has no review step as generated" in phase_10
+    assert "add it to that `run_poc.py` before the handoff message" in phase_10
+    assert "a sample no run has read is `not tested`" in check
+    assert "also in a package that began as a fixed one" in check
+    assert "the wizard's web app" in check
+
+
+def test_the_run_check_compares_each_value_with_the_test_file() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "compare the values with the test file itself, not only with the list" in check
+    assert "each value the solution takes from the input" in check
+    assert "in a review item (both values of a conflict, each candidate)" in check
+    assert "must agree character for character apart from the agreed format" in check
+    assert "`125.00` for an invoice that says `1 255,00 EUR` is `not met`" in check
+    assert "grouping spaces or dots, a currency sign or code" in check
+    assert "the digits and their order are what must agree" in check
+
+
+def test_a_worked_out_value_is_not_looked_for_in_the_file() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "A value the solution works out (a category, a decision, a sum it computes" in check
+    assert "never as `not met` for not being there" in check
+
+
+def test_the_file_is_the_reference_not_the_runs_own_reading() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "read the file itself" in check
+    assert "can carry the very mistake you are looking for" in check
+    assert "compare with it only when you cannot read the file" in check
+    assert "`not tested` for correctness against the file" in check
+
+
+def test_a_difference_is_reported_without_the_users_values() -> None:
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "Report a difference by its file, its field and its kind" in check
+    assert "leave the values themselves in the files" in check
+
+
+def test_a_regenerated_run_poc_gets_its_review_step_back() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    loop = _section("### 11.3 Refinement loop", "## Phase 12")
+
+    assert "writes the fixed file anew without the step: add it again" in phase_10
+    assert "put back the review step of Phase 10 where the workflow has one" in loop
+
+
+def test_a_fixed_rag_package_reviews_questions_not_documents() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "the documents stay one index" in phase_10
+    assert "never become cases of their own" in phase_10
+    assert "a review item there is one question with its answer" in phase_10
+    assert "`file_sha256` of every indexed document" in phase_10
+    assert "and then the question's text" in phase_10
+    assert "a decision is stale once a document or the question has changed" in phase_10
+
+
+def test_a_flag_file_is_not_a_review_step() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+
+    assert "The review step is those two passes or it is not there" in phase_10
+    assert "a `<name>_review.json`" in phase_10
+    assert "never write one in its place" in phase_10
+    assert "writes its final result all the same has no review step: that is `not met`" in check

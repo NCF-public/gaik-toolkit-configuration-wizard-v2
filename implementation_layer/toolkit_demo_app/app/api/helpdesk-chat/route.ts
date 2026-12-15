@@ -5,13 +5,19 @@ import {
   helpdeskConfigured,
 } from "@/lib/helpdesk-chatbot/agent";
 import { getHelpdeskExample } from "@/lib/helpdesk-chatbot/examples";
+import { conversationFromBrowser } from "@/lib/helpdesk-chatbot/messages";
 import {
   OWN_ID,
   parseOwnKnowledge,
 } from "@/lib/helpdesk-chatbot/own-knowledge";
 import { clientIp } from "@/lib/client-ip";
-import { checkRateLimit, ratelimit } from "@/lib/rate-limit";
-import { getAccessState } from "@/lib/supabase/proxy";
+import { checkRequestLimits } from "@/lib/rate-limit";
+import { ADMIN_COOKIE_NAME, isModelStaff } from "@/lib/model-tier";
+import {
+  type AccessState,
+  getAccessState,
+  withSessionCookies,
+} from "@/lib/supabase/proxy";
 import { accessRefusal } from "@/lib/api-access";
 import { takeTrialRun } from "@/lib/trial";
 
@@ -19,7 +25,7 @@ import { takeTrialRun } from "@/lib/trial";
  * Helpdesk Chatbot demo. The only demo whose model runs in Next.js rather than
  * the FastAPI backend, so proxy.ts leaves it to this handler, which applies the
  * same rules: a signed-in, approved user (or a pending one within the trial
- * allowance) and the per-IP rate limit.
+ * allowance) and the rate limit.
  */
 export const maxDuration = 60;
 
@@ -29,25 +35,30 @@ const MAX_MESSAGES = 40;
 const MAX_BODY_BYTES = 400_000;
 
 export async function POST(request: NextRequest) {
-  // The per-IP limit comes before the trial run, so a refused request spends
+  // The rate limit comes before the trial run, so a refused request spends
   // none. While the configured Redis does not answer, it refuses (503).
-  const limited = await checkRateLimit(
-    ratelimit,
-    `helpdesk:${clientIp(request.headers)}`,
+  let access: AccessState | undefined;
+  const accessState = async () => (access ??= await getAccessState(request));
+  const limited = await checkRequestLimits(
+    clientIp(request.headers),
+    async () => (await accessState()).userId,
     "Too many requests. Try again in a minute.",
     "[helpdesk-chat]",
+    "helpdesk:",
   );
   if (limited) {
-    return NextResponse.json(
-      { error: limited.error },
-      { status: limited.status, headers: limited.headers },
+    // Reading the user may have refreshed the session: the browser keeps it.
+    return withSessionCookies(
+      NextResponse.json(
+        { error: limited.error },
+        { status: limited.status, headers: limited.headers },
+      ),
+      access,
     );
   }
 
-  const refusal = await accessRefusal(
-    await getAccessState(request),
-    takeTrialRun,
-  );
+  const state = await accessState();
+  const refusal = await accessRefusal(state, takeTrialRun);
   if (refusal) {
     return NextResponse.json(
       { error: refusal.error },
@@ -96,6 +107,12 @@ export async function POST(request: NextRequest) {
       { status: 413 },
     );
   }
+  // Only the user's and the assistant's turns, with the parts the chat writes:
+  // what steers the assistant is set here, not in the request.
+  const conversation = conversationFromBrowser(messages);
+  if (!conversation) {
+    return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+  }
 
   return createAgentUIStreamResponse({
     // Whatever this returns reaches the browser: log the provider error here
@@ -104,8 +121,15 @@ export async function POST(request: NextRequest) {
       console.error("[helpdesk-chat]", error);
       return "The assistant could not answer. Please try again.";
     },
-    agent: createHelpdeskAgent(knowledge),
-    uiMessages: messages,
+    agent: createHelpdeskAgent(
+      knowledge,
+      isModelStaff(
+        state.email,
+        request.cookies.get(ADMIN_COOKIE_NAME)?.value,
+        state.approved,
+      ),
+    ),
+    uiMessages: conversation,
     abortSignal: request.signal,
     // Rahti does not enforce maxDuration, so bound the call here.
     timeout: { totalMs: maxDuration * 1000, toolMs: 10_000 },

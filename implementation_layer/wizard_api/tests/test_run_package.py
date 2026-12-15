@@ -278,7 +278,7 @@ class _Starts:
     def __init__(self, *args, **kwargs):
         pass
 
-    def create_run(self, session_id, user_id=None):
+    def create_run(self, session_id, user_id=None, **_monitoring):
         run_id = f"run-{len(self.runs) + 1}"
         self.runs.append(run_id)
         return run_id

@@ -64,6 +64,8 @@ export type Case = {
   run_id: string | null;
   run_phase?: string;
   run_message: string | null;
+  /** What the run asked a person and the conflicts it found, when it stopped for a decision. */
+  open_points?: string[];
   inputs: { name: string; bytes: number; task?: string | null }[];
   steps_done?: string[];
   input_tasks?: Record<string, string>;
@@ -90,6 +92,16 @@ const YES = APPROVE_FLOW;
 export const isHumanTask = (n?: ProcessNode) =>
   !!n && (n.kind === "userTask" || n.kind === "manualTask");
 export const isTask = (n?: ProcessNode) => !!n && /Task$|^task$/.test(n.kind);
+
+/**
+ * Whether the session has made no package yet, from the api's `package_problems`
+ * (wizard_api routers/cases.py, poc_service.package_problems): no package folder,
+ * or one with no entrypoint (test files can be added before the package is
+ * made). A package with other problems was made and has something to fix.
+ */
+export function packageNotMade(problems: string[]): boolean {
+  return problems.some((p) => p === "no PoC package" || p === "run_poc.py is missing");
+}
 
 /**
  * The parts of the process the UI needs: the steps in order (following the

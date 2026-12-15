@@ -17,6 +17,7 @@ import {
   apiPostMessages,
   apiReopenGate,
   WizardApiError,
+  type AgentChoice,
   type ApiSessionDetail,
   type SessionRecording,
   type ApiSessionSummary,
@@ -37,6 +38,7 @@ import {
   FIRST_RECORDING_NOTICE,
   UNKNOWN_NOTICE,
   noticeVersion,
+  offeredNotice,
   type StandingNotice,
 } from "@/lib/recording-notice";
 
@@ -175,10 +177,16 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
       : null,
     lastSuccessfulRunPackage: metadataDigest(detail, "last_successful_run_package"),
     pendingTurn: detail.pending_turn
-      ? { userMessage: detail.pending_turn.user_message, startedAt: detail.pending_turn.started_at }
+      ? {
+          userMessage: detail.pending_turn.user_message,
+          startedAt: detail.pending_turn.started_at,
+          ...(detail.pending_turn.attachments?.length ? { attachments: detail.pending_turn.attachments } : {}),
+        }
       : null,
     agentLive: typeof detail.agent_live === "boolean" ? detail.agent_live : null,
+    approval: detail.approval ?? null,
     recording: recordingState(detail.aiops_recording),
+    recordingNoticeOffered: offeredNotice(detail.aiops_notice_offered),
     gateReopened: gateReopenedIn(detail),
     // wizard_api's reading of the wizard's files (artifact_sync.step_reached).
     reachedStep: typeof detail.metadata.agent_step === "number" ? detail.metadata.agent_step : null,
@@ -279,6 +287,8 @@ export type CreateSessionOptions = {
    * reads it; the live API starts every session that way.
    */
   chatLed?: boolean;
+  /** What the session runs on; left out, the organisation's default. */
+  choice?: AgentChoice;
 };
 
 /** A new session owned by the signed-in user; `email` is their address. */
@@ -290,7 +300,9 @@ export async function createSession(
   if (!wizardApiEnabled()) {
     return options ? mock.createSession(email, title, options) : mock.createSession(email, title);
   }
-  const detail = await apiCreateSession(ownerId(email), title);
+  const detail = await (options?.choice
+    ? apiCreateSession(ownerId(email), title, options.choice)
+    : apiCreateSession(ownerId(email), title));
   return detailToWizardSession(detail);
 }
 

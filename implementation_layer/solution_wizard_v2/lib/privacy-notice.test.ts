@@ -37,6 +37,15 @@ describe("privacy notice", () => {
     }
   });
 
+  it("says where an own key's calls go, with what, and what stays with the service", () => {
+    expect(text("en")).toContain("outside the service's data processing agreement");
+    expect(text("en")).toContain("the session's earlier messages");
+    expect(text("en")).toContain("Schema generation and the PoC's test runs still use");
+    expect(text("fi")).toContain("palvelun tietojenkäsittelysopimuksen ulkopuolella");
+    expect(text("fi")).toContain("session aiemmat viestit");
+    expect(text("fi")).toContain("Skeeman luonti ja PoC:n testiajot käyttävät edelleen");
+  });
+
   it("has the same sections in both languages", () => {
     const shape = (locale: "fi" | "en") =>
       privacyNotice(locale, {}).sections.map((s) => [Boolean(s.text), s.items?.length ?? 0]);

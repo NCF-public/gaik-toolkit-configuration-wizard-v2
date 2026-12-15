@@ -441,7 +441,9 @@ def test_a_key_the_draft_has_no_place_for_is_refused(client, db_session, not_bus
 def _legacy_version(db_session, sid: str, content: dict) -> None:
     """A version the form saved before the saves went into the draft."""
     session = session_service.get_session(db_session, uuid.UUID(sid))
-    blueprint_service.add_version(db_session, session, note="Blueprint päivitetty", content=content)
+    blueprint_service.add_version(
+        db_session, session, note="Blueprint päivitetty", content=content, author="user"
+    )
     db_session.commit()
 
 

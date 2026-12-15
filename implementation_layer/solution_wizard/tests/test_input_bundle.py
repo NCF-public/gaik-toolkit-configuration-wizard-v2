@@ -419,3 +419,148 @@ def test_a_manifest_name_with_glob_characters_is_found_by_name(dm, tmp_path):
     manifest = dm.DocumentManifest.load(manifest_path)
 
     assert [p.name for p in manifest.documents()] == ["report[2024].pdf"]
+
+
+def test_a_review_decision_is_never_taken_for_an_input(ib, tmp_path):
+    """A person's answer to a review step lies beside the inputs and is JSON like them."""
+    order = _write(tmp_path / "order.json", {"lines": []})
+    _write(tmp_path / ib.REVIEW_DECISION_FILE, {"items": []})
+    _write(tmp_path / ib.UPLOADED_NAMES_FILE, f"order.json\n{ib.REVIEW_DECISION_FILE}\n")
+
+    assert ib.find_input(tmp_path, ".json") == order
+
+
+def test_a_missing_input_is_not_listed_as_the_review_decision(ib, tmp_path):
+    _write(tmp_path / ib.REVIEW_DECISION_FILE, {"items": []})
+
+    with pytest.raises(ib.InputNotFound) as error:
+        ib.find_input(tmp_path, ".json")
+
+    assert ib.REVIEW_DECISION_FILE not in str(error.value)
+
+
+def test_pick_first_never_takes_a_review_decision_or_its_template(ib, tmp_path):
+    order = _write(tmp_path / "zz_order.json", {"lines": []})
+    _write(tmp_path / ib.REVIEW_DECISION_FILE, {"items": []})
+    _write(tmp_path / ib.REVIEW_TEMPLATE_FILE, {"items": []})
+
+    assert ib.find_input(tmp_path, ".json", pick_first=True) == order
+
+
+def test_find_inputs_gives_every_file_of_the_kind(ib, tmp_path):
+    first = _write(tmp_path / "a.json", {})
+    second = _write(tmp_path / "more" / "b.json", {})
+    _write(tmp_path / "notes.txt")
+    _write(tmp_path / ib.REVIEW_DECISION_FILE, {"items": []})
+    _write(tmp_path / ib.REVIEW_TEMPLATE_FILE, {"items": []})
+
+    assert ib.find_inputs(tmp_path, ".json") == [first, second]
+
+
+def test_find_inputs_gives_only_the_users_own_files_when_there_are_any(ib, tmp_path):
+    _write(tmp_path / "example.json", {})
+    mine = _write(tmp_path / "mine.json", {})
+    _write(tmp_path / ib.UPLOADED_NAMES_FILE, "mine.json\n")
+
+    assert ib.find_inputs(tmp_path, ".json") == [mine]
+
+
+def test_find_inputs_says_when_there_is_none(ib, tmp_path):
+    _write(tmp_path / "notes.txt")
+
+    with pytest.raises(ib.InputNotFound):
+        ib.find_inputs(tmp_path, ".json")
+
+
+def test_find_inputs_takes_the_files_a_bundle_names(ib, tmp_path):
+    case = _write(tmp_path / "input" / "order.json", {})
+    _write(tmp_path / "input" / "leftover.json", {})
+    _write(tmp_path / "poc_input_bundle.json", {"order": "input/order.json"})
+
+    assert ib.find_inputs(tmp_path, ".json") == [case]
+
+
+def _package(tmp_path):
+    poc = tmp_path / "poc"
+    _write(poc / "run_poc.py", "print(1)")
+    _write(poc / "helpers" / "rules.py", "LIMIT = 1")
+    _write(poc / "config.yaml", "model: x")
+    _write(poc / "schemas" / "output_schema.py", "class A: ...")
+    _write(poc / "README.md", "read me")
+    _write(poc / ".env", "KEY=1")
+    _write(poc / "ui" / "solution.json", {})
+    _write(poc / "sample_input" / "a.txt", "one")
+    return poc
+
+
+def test_the_package_digest_is_the_same_before_and_after_a_run(ib, tmp_path):
+    poc = _package(tmp_path)
+    before = ib.package_digest(poc)
+
+    _write(poc / "schemas" / "output_schema_model.json", {"saved": "by the run"})
+    _write(poc / "output" / "result.json", {})
+    _write(poc / "__pycache__" / "run_poc.cpython-312.pyc", "x")
+    _write(poc / "helpers" / "__pycache__" / "rules.cpython-312.pyc", "x")
+    _write(poc / "sample_input" / "b.txt", "two")
+    _write(poc / "README.md", "changed")
+    _write(poc / ".env", "KEY=2")
+
+    assert ib.package_digest(poc) == before
+
+
+def test_the_package_digest_is_the_same_in_two_downloads_of_one_package(ib, tmp_path):
+    """Each download carries the AI marker with its own time; the sandbox takes one a run."""
+    poc = _package(tmp_path)
+    _write(poc / "AI-GENERATED.json", {"exported_at": "2026-12-14T10:00:00+00:00"})
+    first = ib.package_digest(poc)
+    _write(poc / "AI-GENERATED.json", {"exported_at": "2026-12-14T10:05:00+00:00"})
+
+    assert ib.package_digest(poc) == first
+
+
+@pytest.mark.parametrize(
+    "changed", ["run_poc.py", "helpers/rules.py", "config.yaml", "schemas/output_schema.py"]
+)
+def test_the_package_digest_changes_with_any_file_that_decides_a_run(ib, tmp_path, changed):
+    poc = _package(tmp_path)
+    before = ib.package_digest(poc)
+    _write(poc / changed, "something else")
+    assert ib.package_digest(poc) != before
+
+
+def test_a_decision_for_this_package_is_read_also_with_a_byte_order_mark(ib, tmp_path):
+    poc = _package(tmp_path)
+    decision = {"package": ib.package_digest(poc), "items": [{"item": "a.txt"}]}
+    path = poc / "sample_input" / ib.REVIEW_DECISION_FILE
+    path.write_text(json.dumps(decision), encoding="utf-8-sig")
+
+    assert ib.load_decision(poc / "sample_input", poc) == decision
+
+
+def test_a_decision_for_an_earlier_package_is_left_unread(ib, tmp_path, capsys):
+    poc = _package(tmp_path)
+    decision = {"package": ib.package_digest(poc), "items": []}
+    _write(poc / "sample_input" / ib.REVIEW_DECISION_FILE, decision)
+    _write(poc / "helpers" / "rules.py", "LIMIT = 2")
+
+    assert ib.load_decision(poc / "sample_input", poc) is None
+    assert "STALE DECISION" in capsys.readouterr().out
+
+
+def test_a_decision_without_a_package_is_stale_and_a_broken_one_is_an_error(ib, tmp_path):
+    poc = _package(tmp_path)
+    path = _write(poc / "sample_input" / ib.REVIEW_DECISION_FILE, {"items": []})
+    assert ib.load_decision(poc / "sample_input", poc) is None
+    assert ib.load_decision(poc / "sample_input", poc, path=tmp_path / "none.json") is None
+
+    path.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ValueError, match="list of"):
+        ib.load_decision(poc / "sample_input", poc)
+
+
+def test_an_entry_for_a_replaced_input_is_stale(ib, tmp_path):
+    invoice = _write(tmp_path / "invoice.txt", "120")
+    entry = {"item": "invoice.txt", "input_sha256": ib.file_sha256(invoice)}
+    assert not ib.item_is_stale(entry, invoice)
+    invoice.write_text("999", encoding="utf-8")
+    assert ib.item_is_stale(entry, invoice)

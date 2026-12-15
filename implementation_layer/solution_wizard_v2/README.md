@@ -123,6 +123,37 @@ Laskurit ovat muistissa: web-sovellus ajetaan yhtenä replikana. Ne nollautuvat
 uudelleenkäynnistyksessä eivätkä ole yhteisiä prosessien kesken; useampi
 replika tarvitsisi jaetun tallennuksen (esim. Redis tai Postgres).
 
+## Käyttötasot, asetukset ja hyväksyjät
+
+Kun wizard_api on käytössä, jokaisella käyttäjällä on käyttötaso (Advanced, Normal
+tai Lite). Se päättää, mitä aloitusnäkymässä voi valita ja mitkä katot ovat voimassa.
+**Asetukset**-sivulla (tilivalikko) käyttäjä näkee oman tasonsa ja käyttönsä, ja admin
+hallitsee käyttäjiä, organisaation asetuksia ja käyttömääriä. Rajat tarkistaa
+wizard_api, ei sivu: sen README, "Usage tiers and settings".
+
+Adminin **Dokumentaatio**-välilehti näyttää arkkitehtuurin, tietoturvan ja AIOps-valvonnan
+kuvaukset (`content/admin-docs/<nimi>.<kieli>.md`). Ne pätevät mihin tahansa asennukseen:
+niihin ei kirjoiteta alustaa, osoitteita eikä projektin tilannetta, minkä tarkistaa
+`lib/admin-docs.test.ts`. Muuta aina molemmat kielet.
+
+Adminin kertoo kirjautuminen (`lib/admin.ts`): Keycloakissa ryhmä `wizard-admin`,
+dev-kirjautumisessa ja Supabasessa `WIZARD_ADMIN_EMAILS`. Paikallisessa
+`next dev` -ajossa kirjautunut käyttäjä on admin, jos muuttujaa ei ole asetettu.
+
+Jos gate vaatii toisen hyväksyjän, tekijä lähettää sen hyväksyttäväksi ja hyväksyjä
+lukee session sivulla `/approvals/[id]`. Ilman wizard_api:a (mock-data) näitä ei ole.
+
+## Huoltokatko
+
+`WIZARD_MAINTENANCE=on` sulkee palvelun huollon ajaksi: jokainen sivu näyttää
+huoltosivun (suomi ensin, englanti alla) ja jokainen API-kutsu saa `503`:n ja
+`Retry-After`-otsakkeen. `planned` ei estä mitään vaan näyttää bannerin tulevasta
+katkosta. Kirjautumissivut ja `/privacy` pysyvät auki, ja
+`WIZARD_MAINTENANCE_ALLOW`-listan osoitteet pääsevät sisään tarkistamaan
+palvelun. Ehto tarkistetaan `proxy.ts`:ssä ja niissä upload-reiteissä, joita
+proxy ei näe (`lib/maintenance.ts`). Muuttujat ja Rahtin ohje:
+`../deploy/openshift/README.md`, "Maintenance break".
+
 ## Rakenne
 
 ```

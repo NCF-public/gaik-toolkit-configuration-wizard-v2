@@ -1,0 +1,124 @@
+{
+ "Comment": "Agent chain from a ticket to a pull request, no person in between: spec, implementation, machine gates, review, test deployment. A person approves the pull request and the release after it. Agent steps are placeholders until the agents run on Bedrock AgentCore.",
+ "StartAt": "Init",
+ "States": {
+  "Init": {
+   "Type": "Pass",
+   "Parameters": {
+    "ticket.$": "$.ticket",
+    "simulate.$": "$.simulate",
+    "attempt": 1
+   },
+   "Next": "Spec"
+  },
+  "Spec": {
+   "Type": "Pass",
+   "Comment": "Placeholder for the spec agent (Bedrock AgentCore Runtime call once model access is in place).",
+   "Parameters": {
+    "agent": "spec",
+    "result": "spec written from the ticket",
+    "attempt.$": "$.attempt"
+   },
+   "ResultPath": "$.spec",
+   "Next": "Implement"
+  },
+  "Implement": {
+   "Type": "Pass",
+   "Comment": "Placeholder for the implementation agent (Bedrock AgentCore Runtime call once model access is in place).",
+   "Parameters": {
+    "agent": "implementation",
+    "result": "code and tests on a work branch",
+    "attempt.$": "$.attempt"
+   },
+   "ResultPath": "$.change",
+   "Next": "Gates"
+  },
+  "Gates": {
+   "Type": "Pass",
+   "Comment": "Placeholder for CodeBuild: tests, security scans and evaluations. A real run takes the build's result.",
+   "Parameters": {
+    "passed.$": "$.simulate.gates_pass"
+   },
+   "ResultPath": "$.gates",
+   "Next": "GatesPassed"
+  },
+  "GatesPassed": {
+   "Type": "Choice",
+   "Choices": [
+    {
+     "Variable": "$.gates.passed",
+     "BooleanEquals": true,
+     "Next": "Review"
+    },
+    {
+     "Variable": "$.attempt",
+     "NumericLessThan": 3,
+     "Next": "NextAttempt"
+    }
+   ],
+   "Default": "NeedsAPerson"
+  },
+  "NextAttempt": {
+   "Type": "Pass",
+   "Parameters": {
+    "ticket.$": "$.ticket",
+    "simulate": {
+     "gates_pass": true,
+     "review_pass.$": "$.simulate.review_pass"
+    },
+    "attempt.$": "States.MathAdd($.attempt, 1)"
+   },
+   "Next": "Implement"
+  },
+  "Review": {
+   "Type": "Pass",
+   "Comment": "Placeholder for the review agent (Bedrock AgentCore Runtime call once model access is in place).",
+   "Parameters": {
+    "agent": "review",
+    "result": "review of the code alone, without the implementer's reasoning",
+    "attempt.$": "$.attempt"
+   },
+   "ResultPath": "$.review",
+   "Next": "ReviewPassed"
+  },
+  "ReviewPassed": {
+   "Type": "Choice",
+   "Choices": [
+    {
+     "Variable": "$.simulate.review_pass",
+     "BooleanEquals": true,
+     "Next": "DeployTest"
+    },
+    {
+     "Variable": "$.attempt",
+     "NumericLessThan": 3,
+     "Next": "NextAttempt"
+    }
+   ],
+   "Default": "NeedsAPerson"
+  },
+  "DeployTest": {
+   "Type": "Pass",
+   "Comment": "Placeholder for the CodeBuild images build and the k3s rollout of the work branch.",
+   "Result": "deployed to the test install",
+   "ResultPath": "$.test_deploy",
+   "Next": "OpenPullRequest"
+  },
+  "OpenPullRequest": {
+   "Type": "Pass",
+   "Comment": "Placeholder: the chain opens the pull request with what ran and what did not.",
+   "Result": "pull request opened",
+   "ResultPath": "$.pull_request",
+   "Next": "ReadyForApproval"
+  },
+  "ReadyForApproval": {
+   "Type": "Succeed",
+   "Comment": "A person reads the diff, approves the pull request and the release."
+  },
+  "NeedsAPerson": {
+   "Type": "Fail",
+   "Error": "NeedsAPerson",
+   "Cause": "Three attempts did not pass the gates or the review: a person takes the ticket."
+  }
+ }
+}

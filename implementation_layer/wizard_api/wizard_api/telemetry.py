@@ -7,7 +7,8 @@ statuses and the session id, and never who the user is (no e-mail address, no
 ``enduser.id``). What the user wrote in a chat message and what the wizard
 answered is on a turn's spans only where the deployment switched it on and the
 session's user allowed storing under the notice that names the text
-(``text_recorded``); nothing else anyone wrote is recorded.
+(``text_recorded``); nothing else anyone wrote is recorded. A request's span also
+carries a fixed name of what the request did (``REQUEST_NAME``), chosen by its route.
 
 Without an endpoint ``setup()`` installs nothing and every span is a no-op, so
 tests and deployments that have not been pointed at a collector behave as before.
@@ -18,6 +19,7 @@ The ``gaik.*`` attribute names are a draft until the WP5 event schema v1.
 import asyncio
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -176,6 +178,35 @@ def session_in_path(path: str) -> tuple[str, str] | None:
     return session_id, path[: match.start(1)] + SESSION_ID_IN_PATH + path[match.end(1) :]
 
 
+UNMATCHED_PATH = "{unmatched}"
+
+
+def route_template(scope: Any) -> str:
+    """The template of the route a request's path matches, never the path itself.
+
+    The route the router chose; for a request answered before routing, the app's
+    route that matches it; for a path no route matches, a fixed placeholder after
+    the session's part, as the path's own segments can be a file's name."""
+    route = getattr(scope.get("route"), "path_format", None)
+    if route:
+        return str(route)
+    from starlette.routing import Match
+
+    for candidate in getattr(scope.get("app"), "routes", None) or ():
+        try:
+            match, _ = candidate.matches(scope)
+        except Exception:  # noqa: BLE001 - a route that cannot say is not this one
+            continue
+        if match == Match.FULL and getattr(candidate, "path_format", None):
+            return str(candidate.path_format)
+    found = session_in_path(str(scope.get("path") or ""))
+    if found:
+        _, without_id = found
+        head = without_id[: without_id.index(SESSION_ID_IN_PATH) + len(SESSION_ID_IN_PATH)]
+        return f"{head}/{UNMATCHED_PATH}"
+    return f"/{UNMATCHED_PATH}"
+
+
 def query_names_only(query_string: bytes | str) -> str:
     """A query string with its values taken out: ``path=&user_id=``.
 
@@ -196,9 +227,11 @@ class SessionPathMiddleware:
     anywhere else. Paths and queries also carry file names (``/poc/input/{filename}``,
     ``?path=``), which the privacy notice does not promise to send.
 
-    So ``url.path`` becomes the matched route's template (``http.route``), and a
-    path that matched no route keeps its shape with ``{session_id}`` where the
-    id was. ``url.query`` keeps its parameter names only. The recording guard is
+    So ``url.path`` becomes the matched route's template (``http.route``), also
+    for a request another middleware answered before it was routed. A path that
+    matches no route becomes ``/sessions/{session_id}/{unmatched}`` when it names
+    a session and ``/{unmatched}`` otherwise: its own segments can be a file's
+    name. ``url.query`` keeps its parameter names only. The recording guard is
     told which session the request names, so it still keeps a session that is
     not stored in the pod (``Recording.name_in_path``).
 
@@ -226,9 +259,8 @@ class SessionPathMiddleware:
             # ends the span when the response's last body is sent: set the path
             # when the response starts.
             def name_route() -> None:
-                route = getattr(scope.get("route"), "path_format", None)
-                if route and span.is_recording():
-                    span.set_attribute("url.path", str(route))
+                if span.is_recording():
+                    span.set_attribute("url.path", route_template(scope))
 
             async def send_with_route(message: Any) -> None:
                 if message.get("type") == "http.response.start":
@@ -416,19 +448,34 @@ _UUID = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+#: A sandbox run id: its start time and a tail (``sandbox_runner.new_run_id``).
+#: Runs started before the tail was random end in the last characters of their
+#: session's id, and they stay in the sessions that have them.
+_RUN_ID = re.compile(r"\b\d{14}-[a-z0-9]{1,8}(?:-chk)?\b")
+
+
+def run_ref(run_id: str) -> str:
+    """What a span says of a sandbox run: a digest of its id.
+
+    The same run gives the same value on every span, so a run's start and its
+    result still match up, and no run id leaves the pod, also not one of a run
+    whose id still carries part of its session's id.
+    """
+    return "run-" + hashlib.sha256(run_id.encode()).hexdigest()[:16]
 
 
 def exportable_record(record: logging.LogRecord) -> logging.LogRecord:
     """A copy of ``record`` fit to leave the pod.
 
     The collector pseudonymises session ids in attributes, not inside a message,
-    so ids (session, run, case: all UUIDs) and any e-mail address in the text are
-    replaced. The record keeps its trace id, which leads to the pseudonymised
-    session. A traceback stays in the pod's own log: it can hold paths and
-    values; the exported record names only the exception type.
+    so ids (session and case UUIDs, and sandbox run ids) and any e-mail address in
+    the text are replaced. The record keeps its trace id, which leads to the
+    pseudonymised session. A traceback stays in the pod's own log: it can hold
+    paths and values; the exported record names only the exception type.
     """
     copy = logging.makeLogRecord(record.__dict__)
-    text = _ADDRESS.sub("<address>", _UUID.sub("<id>", record.getMessage()))
+    text = _UUID.sub("<id>", record.getMessage())
+    text = _ADDRESS.sub("<address>", _RUN_ID.sub("<run>", text))
     if record.exc_info and record.exc_info[0] is not None:
         text = f"{text} ({record.exc_info[0].__name__})"
     copy.msg, copy.args = text, None
@@ -481,6 +528,17 @@ def configure_logging(stream: Any = None) -> None:
     tree.addHandler(handler)
 
 
+#: The audit records' logger (``wizard_api.audit``), exported at INFO whatever the level.
+AUDIT_LOGGER = f"{API_LOGGER}.audit"
+
+
+class _NotAudit(logging.Filter):
+    """Leave the audit records to their own export handler, so each goes once."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.name != AUDIT_LOGGER
+
+
 class _NotOwnExporter(logging.Filter):
     """Keep the exporter's own complaints out of the records it exports."""
 
@@ -489,7 +547,8 @@ class _NotOwnExporter(logging.Filter):
 
 
 def _setup_logs(resource: Any) -> None:
-    """Send log records at ``WIZARD_OTEL_LOG_LEVEL`` (WARNING unless set) and above.
+    """Send log records at ``WIZARD_OTEL_LOG_LEVEL`` (WARNING unless set) and above,
+    and every audit record (``AUDIT_LOGGER``, INFO).
 
     The pod's own output is not collected in a shared project, so the API sends
     its records to the collector itself; the collector's privacy step runs on
@@ -516,11 +575,56 @@ def _setup_logs(resource: Any) -> None:
 
     handler = _ExportHandler(level=level, logger_provider=provider)
     handler.addFilter(_NotOwnExporter())
+    handler.addFilter(_NotAudit())
     logging.getLogger().addHandler(handler)
+    # The audit records (``wizard_api.audit``) are INFO and go to the collector
+    # whatever WIZARD_OTEL_LOG_LEVEL is: the pod's own output is not collected.
+    audit_handler = _ExportHandler(level=logging.INFO, logger_provider=provider)
+    audit_logger = logging.getLogger(AUDIT_LOGGER)
+    audit_logger.setLevel(logging.INFO)
+    audit_logger.addHandler(audit_handler)
     # WIZARD_OTEL_LOG_LEVEL=INFO must reach the API's INFO lines even where the
     # pod prints only warnings; the pod's handler keeps WIZARD_LOG_LEVEL.
     _let_through(level)
     _log_provider = provider
+
+
+class _AuditPrinter(logging.StreamHandler):
+    """Prints the audit records where the handler of ``configure_logging`` does not."""
+
+
+def setup_for_command(stream: Any = None) -> None:
+    """Give an operator command the audit trail the API process has. Idempotent.
+
+    A command is its own process (``python -m wizard_api.session_admin``): without
+    this its audit records have no handler and are dropped. They are printed to
+    stderr (``stream`` in tests) whatever ``WIZARD_LOG_LEVEL`` is, and sent to the
+    collector when an OTLP endpoint for logs is set, as the API's are. Only the
+    log export is set up: a command serves no requests, and a second sender of
+    the API's metrics would count them twice. An export that cannot be set up is
+    a warning in the command's own output; the command goes on. Call
+    ``shutdown()`` before the command exits, so the record is sent before it does.
+    """
+    configure_logging(stream)
+    audit_logger = logging.getLogger(AUDIT_LOGGER)
+    audit_logger.setLevel(logging.INFO)
+    tree, root = logging.getLogger(API_LOGGER), logging.getLogger()
+    printed = any(
+        isinstance(h, logging.StreamHandler) and h.level <= logging.INFO
+        for h in audit_logger.handlers + tree.handlers + root.handlers
+    )
+    if not printed:
+        printer = _AuditPrinter(stream)
+        printer.setLevel(logging.INFO)
+        printer.setFormatter(logging.Formatter(_LOG_FORMAT))
+        audit_logger.addHandler(printer)
+    if os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        try:
+            from opentelemetry.sdk.resources import Resource
+
+            _setup_logs(Resource.create(resource_attributes()))
+        except Exception:  # noqa: BLE001 - the command's own work must not fail for this
+            logger.warning("the log export could not be set up", exc_info=True)
 
 
 def shutdown() -> None:
@@ -728,6 +832,107 @@ def record_on_request(attributes: dict) -> None:
         span.set_attributes(attributes)
 
 
+#: A short fixed name for what a request did ("Test file uploaded"), on the
+#: request's own span. Only a chat turn has text, so MLflow's list of a session's
+#: requests shows every other one blank; the collector shows this name there
+#: instead. Never anything a person wrote: a value is one of ``REQUEST_NAMES`` or of
+#: the constants below, chosen by the request's method and route, or by which
+#: gate status it set.
+REQUEST_NAME = "gaik.request.name"
+#: The shape the collector accepts as a request's name, so the shape of every name
+#: here: letters, spaces and commas, at most 60 characters.
+REQUEST_NAME_SHAPE = re.compile(r"[A-Za-z][A-Za-z ,]{1,59}")
+#: A request that approves a gate is named for the approval it asks for, and
+#: renamed ``STEP_APPROVED`` once the approval has gone through: a refused one
+#: (Gate 3 without a successful run, 409) keeps the first name.
+STEP_APPROVAL_REQUESTED = "Step approval requested"
+STEP_APPROVED = "Step approved"
+STEP_STATUS_CHANGED = "Step status changed"
+#: A chat turn whose text is not recorded (``text_recorded``), so its row says why
+#: it has none.
+CHAT_WITHOUT_TEXT = "Chat message, text not stored"
+
+_SESSION = "/sessions/{session_id}"
+_CASE = _SESSION + "/cases/{case_id}"
+_RUN = _SESSION + "/runs/{run_id}"
+#: The name of each request that is made for one session, by method and route.
+#: ``tests/test_telemetry.py`` fails when a route under ``/sessions/{session_id}``
+#: has none.
+REQUEST_NAMES: dict[tuple[str, str], str] = {
+    ("GET", _SESSION): "Session opened",
+    ("PATCH", _SESSION): "Session details saved",
+    ("DELETE", _SESSION): "Session deleted",
+    ("POST", _SESSION + "/recording"): "Storing choice answered",
+    ("GET", _SESSION + "/export"): "Session export downloaded",
+    ("POST", _SESSION + "/gates/{gate}/reopen"): "Approved step reopened",
+    ("POST", _SESSION + "/gates/{gate}/request-approval"): "Step sent for approval",
+    ("POST", _SESSION + "/messages"): "Messages added to the transcript",
+    ("POST", _SESSION + "/chat"): "Chat message",
+    ("POST", _SESSION + "/chat/stop"): "Reply stopped",
+    ("GET", _SESSION + "/chat/stream"): "Reply in progress joined",
+    ("POST", _SESSION + "/agent/end"): "Agent released",
+    ("POST", _SESSION + "/versions"): "Blueprint version saved",
+    ("PATCH", _SESSION + "/blueprint"): "Blueprint edited in the form",
+    ("POST", _SESSION + "/blueprint/operations"): "Blueprint edited",
+    ("POST", _SESSION + "/blueprint/undo"): "Blueprint edit undone",
+    ("GET", _SESSION + "/blueprint/full"): "Full blueprint opened",
+    ("PUT", _SESSION + "/blueprint/full"): "Full blueprint replaced",
+    ("GET", _SESSION + "/bpmn"): "Process diagram opened",
+    ("GET", _SESSION + "/bpmn/mapping"): "Process diagram mapping read",
+    ("POST", _SESSION + "/bpmn/sync"): "Process diagram saved",
+    ("PUT", _SESSION + "/bpmn/layout"): "Process diagram layout saved",
+    ("POST", _SESSION + "/poc/generate"): "Package generated",
+    ("GET", _SESSION + "/poc"): "Package downloaded",
+    ("GET", _SESSION + "/poc/deployable"): "Deployable package downloaded",
+    ("GET", _SESSION + "/poc/files"): "Package files listed",
+    ("GET", _SESSION + "/poc/file"): "Package file opened",
+    ("PUT", _SESSION + "/poc/file"): "Package file edited",
+    ("GET", _SESSION + "/solution/file"): "Solution file opened",
+    ("POST", _SESSION + "/poc/input"): "Test file uploaded",
+    ("GET", _SESSION + "/poc/input"): "Test files listed",
+    ("POST", _SESSION + "/poc/input/sample"): "Sample test file created",
+    ("DELETE", _SESSION + "/poc/input/{filename}"): "Test file removed",
+    ("POST", _SESSION + "/attachments"): "File attached to the chat",
+    ("GET", _SESSION + "/attachments"): "Chat attachments listed",
+    ("DELETE", _SESSION + "/attachments"): "Chat attachment removed",
+    ("POST", _SESSION + "/poc/check"): "Package check started",
+    ("POST", _SESSION + "/runs"): "Test run started",
+    ("GET", _RUN): "Test run status read",
+    ("GET", _RUN + "/stream"): "Test run followed live",
+    ("GET", _RUN + "/output"): "Test run output read",
+    ("GET", _RUN + "/files/{name}"): "Test run file downloaded",
+    ("POST", _RUN + "/feedback"): "Feedback on a test run given",
+    ("GET", _SESSION + "/refinements"): "Refinements listed",
+    ("GET", _SESSION + "/cases/model"): "Case form read",
+    ("GET", _SESSION + "/cases"): "Cases listed",
+    ("POST", _SESSION + "/cases"): "Case created",
+    ("GET", _CASE): "Case opened",
+    ("DELETE", _CASE): "Case removed",
+    ("POST", _CASE + "/inputs"): "Case file uploaded",
+    ("POST", _CASE + "/inputs/from-poc"): "Test file copied into a case",
+    ("GET", _CASE + "/inputs/{filename}"): "Case file opened",
+    ("DELETE", _CASE + "/inputs/{filename}"): "Case file removed",
+    ("POST", _CASE + "/submit"): "Case sent for processing",
+    ("POST", _CASE + "/step"): "Case input step completed",
+    ("POST", _CASE + "/review"): "Case reviewed",
+}
+
+
+def name_request(method: str, route: str | None) -> None:
+    """Put the name of what this request does on its own span, by its method and
+    route template. A request with no name in ``REQUEST_NAMES`` gets none."""
+    label = REQUEST_NAMES.get((method.upper(), route or ""))
+    if label is not None:
+        record_on_request({REQUEST_NAME: label})
+
+
+def gate_request_name(changes: dict[str, tuple[str, str]]) -> str:
+    """The name of a request that sets gate statuses (gate -> (before, after)),
+    before it is known whether an approval among them goes through."""
+    approves = any(after == "approved" for _, after in changes.values())
+    return STEP_APPROVAL_REQUESTED if approves else STEP_STATUS_CHANGED
+
+
 def gate_attributes(session_id: Any, changes: dict[str, tuple[str, str]]) -> dict:
     """What a ``wizard.gate`` span says of ``changes`` (gate -> (status before, after))."""
     return {
@@ -782,7 +987,7 @@ def sandbox_start_span(kind: str):
                     record_failure(span, exc)
                     raise
                 if isinstance(started, dict) and started.get("run_id"):
-                    span.set_attribute("gaik.sandbox.run_id", started["run_id"])
+                    span.set_attribute("gaik.sandbox.run_id", run_ref(started["run_id"]))
                 return started
 
         return traced
@@ -904,7 +1109,8 @@ def record_turn_usage(
     attributes = {
         "gaik.event.class": "llm_call",
         "gen_ai.operation.name": "chat",
-        "gen_ai.system": "anthropic",
+        # An agent on OpenCode names its model "<provider>/<model>".
+        "gen_ai.system": model.split("/", 1)[0] if "/" in model else "anthropic",
         "gen_ai.request.model": model,
         "gen_ai.response.model": _response_model(result),
         "gen_ai.usage.input_tokens": sum(parts) if parts else None,

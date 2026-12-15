@@ -17,6 +17,7 @@ alerts and nothing is configured by hand.
 | Monitoring | Service health | Prometheus | Requests per second, failed request share, p50/p95 latency, error logs, log volume by event class, active alerts, collector throughput and delivery failures. Filter by service. |
 | Monitoring | Wizard operations | Prometheus | Solution Wizard API: live agents and sandbox runs against their limits, refusals by code, turn outcomes and length, agent failures by kind, sandbox runs by phase, sessions volume and database size, sessions overdue for removal, deletions, requests for other users' sessions, busiest owners, active alerts. |
 | Monitoring | Hackathon live | Prometheus | Event view: active sessions, capacity, refusals, first-reply time, progress (sessions started, requirements and solution approved, successful PoC runs, PoC approved, documented), components in approved solutions, spend this month of the cap and spend today (since midnight; the dashboard runs on Helsinki time). Filter by environment. |
+| Monitoring | Toolkit modules | Prometheus | Runs of the GAIK toolkit's software modules, from the spans that come in by the toolkit's own way in (service `gaik-toolkit`): runs, failed runs and model calls by module in the time range and per hour, and the average run length. Model calls of a component used by itself show as "outside a module". Filter by environment. |
 | Security (own organisation) | Audit trail | Postgres (read-only role) | Denied and failed events over time, events by name and outcome, latest events with pseudonymised actor and masked address. |
 
 Dashboards are read-only in the UI (`allowUiUpdates: false`); changes go through the JSON files.
@@ -33,6 +34,7 @@ by the WP5 instrumentation side on top of the same Grafana and datasources.
 | CollectorDown | critical | Collector not reachable (or never scraped) for 2 min |
 | EventDeliveryBacklog | warning | Records queue up because storage does not accept them, for 2 min |
 | EventDeliveryFailing | critical | Records dropped after retries ran out |
+| TraceDeliveryFailing | warning | Spans for MLflow dropped after retries ran out, for 2 min; names the application's exporter |
 | AIOpsTestAlert | info | Only when fired on purpose with `send-test-alert.sh` (see [Test alert](#test-alert)) |
 
 ### Solution Wizard API
@@ -51,6 +53,7 @@ the api) and its request spans.
 | WizardTurnStuck | warning | A chat turn running longer than 50 min; its session is locked |
 | WizardTurnFailures | warning | More than 20 % of at least 5 chat turns failed in 15 min |
 | WizardModelProviderErrors | warning | More than 3 agent failures from rate limits, overload, server errors or timeouts in 10 min |
+| WizardProviderBlocks | warning | More than 2 model calls on one path in 30 min that the model provider's safeguard or content filter blocked. `agent`: a reply the provider declined, on every provider (its stop reason). `schema`, `poc_run`, `poc_case`: read from the failed run's own error lines, which the run writes itself; with gaik 0.12 only Azure's content-filter errors are recognised, and gaik 0.13's `ContentBlockedError` adds the other providers after the bump. Counted once per run |
 | WizardSandboxFailures | warning | More than 50 % of at least 3 sandbox runs failed in 30 min |
 | WizardSessionsVolumeFilling | warning | Sessions volume above 80 % for 10 min |
 | WizardSessionsVolumeFull | critical | Sessions volume above 90 % for 5 min |

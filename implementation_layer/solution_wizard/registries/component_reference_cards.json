@@ -259,9 +259,9 @@
     "import": "from gaik.software_components.extractor import SchemaGenerator",
     "construct": "schema_gen = SchemaGenerator(config=get_stage_config(config, 'extraction'))",
     "call": "schema, requirements = _load_output_schema(schema_dir)\n    if schema is None:\n        schema = schema_gen.generate_schema(user_requirements=user_requirements)\n        requirements = schema_gen.item_requirements\n        schema_dir.mkdir(parents=True, exist_ok=True)\n        _save_output_schema(schema_gen, schema, requirements, schema_dir)",
-    "returns": "Pydantic model class; .item_requirements = ExtractionRequirements or CompositeExtractionRequirements for parent-with-repeated-record schemas. Since gaik 0.12.0 each ChildRequirements has nullable (default False): a collection the task lets be null is list[Row] | None",
+    "returns": "Pydantic model class; .item_requirements = ExtractionRequirements or CompositeExtractionRequirements for parent-with-repeated-record schemas. Since gaik 0.12.0 each ChildRequirements has nullable (default False): a collection the task lets be null is list[Row] | None. Since gaik 0.13.0 field keys come from field_key(name): ASCII, accents folded (\"päivämäärä\" -> \"paivamaara\"), camelCase split (\"dueDate\" -> \"due_date\"); two names with one key are refused with ValueError.",
     "install_extra": "extract",
-    "note": "Use _load_output_schema() first -- the wizard pre-generates the schema; only call generate_schema() when _load_output_schema() returns None. Schema files are always named output_schema.* regardless of the class name. When the user changes the requirements after approving a schema, keep the approved requirements and structure before regenerating (the template's _load_output_schema drops them once the requirements hash changes): read output_schema_requirements.json, call generate_schema_with_usage(user_requirements, approved_requirements=<its requirements dict>, approved_structure=<the approved StructureAnalysis or its model_dump() dict when kept, else 'flat' or 'nested_list'>), and show result.diff (structure, fields added, removed, changed; wording apart; notes) for approval before saving. With 'nested_list' the diff notes that a renamed list container cannot be seen, so result.diff.is_empty stays false. A wrong approved_structure raises ValueError before any model call.",
+    "note": "Use _load_output_schema() first -- the wizard pre-generates the schema; only call generate_schema() when _load_output_schema() returns None. Schema files are always named output_schema.* regardless of the class name. When the user changes the requirements after approving a schema, keep the approved requirements and structure before regenerating (the template's _load_output_schema drops them once the requirements hash changes): read output_schema_requirements.json, call generate_schema_with_usage(user_requirements, approved_requirements=<its requirements dict>, approved_structure=<the approved StructureAnalysis or its model_dump() dict when kept, else 'flat' or 'nested_list'>), and show result.diff (structure, fields added, removed, changed; wording apart; notes) for approval before saving. With 'nested_list' the diff notes that a renamed list container cannot be seen, so result.diff.is_empty stays false. A wrong approved_structure raises ValueError before any model call. Since gaik 0.13.0 a date field gets the format written in its own line or clause of user_requirements, else one given for all dates (\"Use DD.MM.YYYY for all dates\"); a rule to keep dates as written (\"Keep all dates as written\", \"Preserve original wording, dimensions, dates, and labels\") makes the date fields without a format of their own str, unless the task names ISO 8601 anywhere, asks to convert dates or gives a format for all dates, or scopes the rule to one part of the document. After an upgrade to gaik 0.13.0, regenerating with approved_requirements saved by an older gaik shows its non-ASCII and camelCase field names as removed plus added (\"p_iv_m_r\" removed, \"paivamaara\" added): their keys changed, so approve the new names or keep the saved schema.",
     "options": [
       {
         "name": "temperature",
@@ -275,7 +275,7 @@
         "name": "reasoning_effort",
         "type": "str | None",
         "default": null,
-        "effect": "Model-specific reasoning setting, not a universal provider option. GPT-6 supports low/medium/high/xhigh/max, plus none on Sol/Luna (not Astra or gpt-6.x). Left unset with a temperature, the requirements parses send 'none' to GPT-6 Sol/Luna and GPT-5.6 Sol/Luna/Terra themselves; an effort in the constructor or in config['reasoning_effort'] is sent as given to every call. Other models get no effort, which uses the model default, not a promise of no reasoning. For OpenAI-compatible GPT-6/GPT-5.6 calls, sampling options are removed while reasoning is enabled. Native Google/Anthropic settings must follow their adapter's documented options.",
+        "effect": "Model-specific reasoning setting, not a universal provider option. GPT-6 supports low/medium/high/xhigh/max, plus none on Sol/Luna (not Astra or gpt-6.x). Left unset with a temperature, the requirements parses send 'none' to GPT-6 Sol/Luna and GPT-5.6 Sol/Luna/Terra themselves; an effort in the constructor or in config['reasoning_effort'] is sent as given to every call, except to OpenAI GPT-4.x and GPT-3.5, which reject it. Other models get no effort, which uses the model default, not a promise of no reasoning. For OpenAI-compatible GPT-6/GPT-5.6 calls, sampling options are removed while reasoning is enabled. Native Google/Anthropic settings must follow their adapter's documented options.",
         "selection_relevant": true,
         "infer_from": "Leave omitted unless the use case needs a reasoning model to reason while designing the schema; then choose a supported effort for the exact model with temperature=None."
       },
@@ -301,7 +301,7 @@
     "import": "from gaik.software_components.extractor import DataExtractor",
     "construct": "extractor = DataExtractor(config=get_stage_config(config, 'extraction'))",
     "call": "extracted_fields = extractor.extract(extraction_model=schema, requirements=requirements, user_requirements=user_requirements, documents=[source_text])",
-    "returns": "list[dict] (one dict per document)",
+    "returns": "list[dict] (one dict per document), keyed by the schema's field keys (field_key(name) since gaik 0.13.0: \"dueDate\" is \"due_date\")",
     "install_extra": "extract",
     "options": [
       {
@@ -358,7 +358,7 @@
     "import": "from gaik.software_components.vision_extractor import VisionExtractor",
     "construct": "extractor = VisionExtractor(api_config=get_stage_config(config, 'extraction'), include_verification=False)",
     "call": "schema, requirements = _load_output_schema(schema_dir)\n    vr = extractor.extract(file_paths=[input_path], user_requirements=user_requirements, extraction_model=schema, requirements=requirements)\n    extracted_fields = vr.data",
-    "returns": "VisionExtractionResult(.data dict, .model, .documents_processed). With include_verification=True each scalar field in .data (also inside list rows) is {\"value\": ..., \"confidence_score\": float, \"confidence_reason\": str, \"found_in_text\": bool or None, \"page\": int or None, \"file\": str or None}, not the bare value: read field[\"value\"] before comparing or validating it",
+    "returns": "VisionExtractionResult(.data dict, .model, .documents_processed). .data is keyed by the schema's field keys (field_key(name) since gaik 0.13.0). With include_verification=True each scalar field in .data (also inside list rows) is {\"value\": ..., \"confidence_score\": float, \"confidence_reason\": str, \"found_in_text\": bool or None, \"page\": int or None, \"file\": str or None}, not the bare value: read field[\"value\"] before comparing or validating it",
     "install_extra": "vision-extract",
     "options": [
       {
@@ -423,7 +423,7 @@
           "high"
         ],
         "default": "medium",
-        "effect": "Legacy constructor setting accepts low/medium/high. On the shared api_config path, put the supported reasoning setting in api_config['reasoning_effort']; the legacy constructor default does not force reasoning on a shared provider. Do not send OpenAI reasoning names blindly to native Google or Anthropic.",
+        "effect": "Legacy constructor setting accepts low/medium/high. It is not sent to OpenAI GPT-4.x or GPT-3.5, which reject it. On the shared api_config path, put the supported reasoning setting in api_config['reasoning_effort']; the legacy constructor default does not force reasoning on a shared provider. Do not send OpenAI reasoning names blindly to native Google or Anthropic.",
         "selection_relevant": true,
         "infer_from": "For GPT-6 use the exact family rules in Phase 6; otherwise use the selected adapter/model options."
       },
@@ -451,7 +451,8 @@
         "selection_relevant": false,
         "infer_from": "leave unset; the defaults fit ordinary files. Only when one call can carry more than 500 pages or very large page images: InputLimits(<field>=None) or a larger value, and tell the user which limit was raised"
       }
-    ]
+    ],
+    "note": "Since gaik 0.13.0 an image file is sent without the text it carries besides its pixels (EXIF, XMP and IPTC fields, comments, PNG text chunks, data after the image; the orientation is kept). A GIF, TIFF or BMP needs Pillow for this, which the vision-extract extra installs since 0.13.0. An image that cannot be cleaned (a damaged file, or one of those types without Pillow) is refused with UnreadableImageError (gaik.software_components.image_metadata; a ValueError whose message says when Pillow is missing) before it is sent."
   },
   "MultimodalParser": {
     "import": "from gaik.software_components.parsers import MultimodalParser",
@@ -490,7 +491,7 @@
           "high"
         ],
         "default": "low",
-        "effect": "Legacy constructor setting accepts low/medium/high. On the shared api_config path, put the supported reasoning setting in api_config['reasoning_effort']; the legacy constructor default does not force reasoning on a shared provider. Do not send OpenAI reasoning names blindly to native Google or Anthropic.",
+        "effect": "Legacy constructor setting accepts low/medium/high. It is not sent to OpenAI GPT-4.x or GPT-3.5, which reject it. On the shared api_config path, put the supported reasoning setting in api_config['reasoning_effort']; the legacy constructor default does not force reasoning on a shared provider. Do not send OpenAI reasoning names blindly to native Google or Anthropic.",
         "selection_relevant": true,
         "infer_from": "For GPT-6 use the exact family rules in Phase 6; otherwise use the selected adapter/model options."
       },
@@ -557,7 +558,7 @@
     "import": "from gaik.software_components.parsers import VisionParser",
     "construct": "parser = VisionParser(openai_config=get_stage_config(config, 'parser'))",
     "call": "pages = parser.convert_pdf(str(input_path), clean_output=True)\n    parsed_text = '\\n\\n'.join(pages)",
-    "call_page_citations": "pages = parser.convert_pdf(str(input_path), clean_output=False)\n    # DO NOT join -- each list index is one page, needed for file_name|page_number citations\n    file_name = input_path.name\n    cited_pages = [(file_name, page_num, page_text) for page_num, page_text in enumerate(pages, start=1)]",
+    "call_page_citations": "pages = parser.convert_pdf(str(input_path), clean_output=False)\n    # DO NOT join -- each list index is one page, needed for file_name|page_number citations\n    file_name = input_path.name\n    cited_pages = [(file_name, page_num, page_text) for page_num, page_text in enumerate(pages, start=1)]\n    # for AnswerGenerator(citations=True): Document(page_content=text, metadata={'document_name': name, 'page_number': page}) per (name, page, text)",
     "returns": "list[str] (markdown pages). With clean_output=True and >1 page, this is a ONE-ELEMENT list containing the merged/cleaned markdown for the whole document -- NOT one element per page; if the cleanup reply stops at max_tokens, the per-page list is returned instead (a warning is logged), so do not assume one element. Page-level attribution requires clean_output=False.",
     "install_extra": "parser",
     "options": [
@@ -634,13 +635,13 @@
         "infer_from": "leave unset; the defaults fit ordinary files. Only when documents can have more than 500 pages: InputLimits(<field>=None) or a larger value, and tell the user which limit was raised"
       }
     ],
-    "note": "The file's type is read from the start of its content, not from its name: a file whose content is not the type its extension says (convert_pdf: another known type than PDF; convert_image: content that is not a PNG, JPEG, GIF, WebP, TIFF or BMP image; an image under another image extension, or a file without a suffix, is sent with the image type its content has) is refused with FileTypeMismatchError (gaik.software_components.file_type; a ValueError naming the file, its extension and the detected type) before it is read or sent to a model."
+    "note": "The file's type is read from the start of its content, not from its name: a file whose content is not the type its extension says (convert_pdf: another known type than PDF; convert_image: content that is not a PNG, JPEG, GIF, WebP, TIFF or BMP image; an image under another image extension, or a file without a suffix, is sent with the image type its content has) is refused with FileTypeMismatchError (gaik.software_components.file_type; a ValueError naming the file, its extension and the detected type) before it is read or sent to a model. Since gaik 0.13.0 convert_image sends the image without the text its file carries besides its pixels (EXIF, XMP and IPTC fields, comments, PNG text chunks, data after the image); a GIF, TIFF or BMP needs Pillow for this (the parser extra installs it through Docling), and an image that cannot be cleaned is refused with UnreadableImageError (gaik.software_components.image_metadata; a ValueError) before it is sent."
   },
   "PyMuPDFParser": {
     "import": "from gaik.software_components.parsers import PyMuPDFParser",
     "construct": "parser = PyMuPDFParser()",
     "call": "res = parser.parse_document(str(input_path), use_markdown=True)\n    parsed_text = res['text_content']",
-    "call_page_citations": "res = parser.parse_document(str(input_path), use_markdown=False)\n    # text_content now contains '=== PAGE N ===' markers -- split on them to recover per-page text\n    import re\n    file_name = input_path.name\n    raw_pages = re.split(r'=== PAGE (\\d+) ===', res['text_content'])[1:]\n    cited_pages = [(file_name, int(raw_pages[i]), raw_pages[i + 1]) for i in range(0, len(raw_pages), 2)]",
+    "call_page_citations": "res = parser.parse_document(str(input_path), use_markdown=False)\n    # text_content now contains '=== PAGE N ===' markers -- split on them to recover per-page text\n    import re\n    file_name = input_path.name\n    raw_pages = re.split(r'=== PAGE (\\d+) ===', res['text_content'])[1:]\n    cited_pages = [(file_name, int(raw_pages[i]), raw_pages[i + 1]) for i in range(0, len(raw_pages), 2)]\n    # for AnswerGenerator(citations=True): Document(page_content=text, metadata={'document_name': name, 'page_number': page}) per (name, page, text)",
     "returns": "dict(.text_content, .word_count, .content_length). With use_markdown=True (default), .text_content is one flat string, pages concatenated with no marker -- no page-level provenance. With use_markdown=False, .text_content contains '=== PAGE N ===' markers per page plus per-line [x:,y:] bounding-box tags -- this is the only way this parser supports file_name|page_number citations, and it is opt-in, not the default.",
     "install_extra": "parser-cpu",
     "options": [
@@ -1071,7 +1072,7 @@
         "name": "citations",
         "type": "bool",
         "default": false,
-        "effect": "Include source citations in the answer, built from the retrieved chunks: each chunk gets a reference number, the model cites by it, and each numbered reference becomes [document_name, page X] from that chunk's metadata. The citations list (generate_with_citations() -> CitedAnswer.citations) holds only retrieved chunks; a [name, page X] no chunk has is removed. A number that is not a chunk's reference, code, and sources in other forms are left as written. A string context has no chunks: the model is asked for [document_name, page X] citations and the answer is returned as written, with an empty citations list.",
+        "effect": "Include source citations in the answer, built from the retrieved chunks: each chunk gets a reference number, the model cites by it, and each numbered reference becomes [document_name, page X] from that chunk's metadata: the name is read from metadata['document_name'] and the page from metadata['page_number'], with no other keys tried. When building Documents by hand, store the document's name (file name or stem) under exactly 'document_name' and its 1-based page number under exactly 'page_number'. A page under any other key, such as 'page', gives a citation with the name only, [document_name]; a name under any other key, such as 'file_name' (what PyMuPDFParser returns), leaves the bare reference [N]. gaik's own RAG parsers already write these keys, and 'Unknown' as the page of a chunk that has none. The citations list (generate_with_citations() -> CitedAnswer.citations) holds only retrieved chunks; a [name, page X] no chunk has is removed. A number that is not a chunk's reference, code, and sources in other forms are left as written. A string context has no chunks: the model is asked for [document_name, page X] citations and the answer is returned as written, with an empty citations list.",
         "selection_relevant": true,
         "infer_from": "traceability / citation requirement"
       },
@@ -1190,7 +1191,7 @@
         "name": "use_vertexai",
         "type": "bool",
         "default": true,
-        "effect": "NOTE THE NAME -- it is use_vertexai here, but vertex_ai on VisionExtractor; they are not interchangeable. Only meaningful when model_provider='google'. True routes via Vertex AI and requires GOOGLE_VERTEXAI_PROJECT (plus GOOGLE_APPLICATION_CREDENTIALS, and optionally GOOGLE_VERTEXAI_LOCATION, used as is when set, with no fallback. Unset, the judge calls the EU multi-region 'eu' and retries once on 'global' when 'eu' does not serve the model or does not answer (gaik 0.9.1 and earlier called 'global'). Set the location explicitly when data residency matters). False uses the Gemini Developer API and requires GOOGLE_GEMINI_API_KEY or GOOGLE_API_KEY. Since model_provider defaults to 'google', this path is the DEFAULT for LLMJudge -- a PoC that never sets model_provider still needs Google credentials.",
+        "effect": "NOTE THE NAME -- it is use_vertexai here, but vertex_ai on VisionExtractor; they are not interchangeable. Only meaningful when model_provider='google'. True routes via Vertex AI and requires GOOGLE_VERTEXAI_PROJECT (plus GOOGLE_APPLICATION_CREDENTIALS, and optionally GOOGLE_VERTEXAI_LOCATION, used as is when set, with no fallback. Unset, the judge calls the EU multi-region 'eu' and stays there: a model 'eu' does not serve, or an 'eu' that does not answer, is an error unless GOOGLE_CLOUD_LOCATION_FALLBACK names a fallback such as 'global' (gaik 0.12.0 and earlier retried on 'global' by themselves; 0.9.1 and earlier called 'global').) False uses the Gemini Developer API and requires GOOGLE_GEMINI_API_KEY or GOOGLE_API_KEY. Since model_provider defaults to 'google', this path is the DEFAULT for LLMJudge -- a PoC that never sets model_provider still needs Google credentials.",
         "selection_relevant": true,
         "infer_from": "model_provider='google' (the default) AND which Google credentials the deployment has; emit the matching env vars into the PoC template"
       },
@@ -1202,7 +1203,8 @@
         "selection_relevant": true,
         "infer_from": "Choose this stage from blueprint.models; credentials are read from that provider's environment at runtime."
       }
-    ]
+    ],
+    "note": "Since gaik 0.13.0 validate(source_pages=...) sends the page images without the text their files carry besides the pixels (EXIF, XMP and IPTC fields, comments, PNG text chunks, data after the image). Every page is sent labelled as PNG, so pass PNG page images: render PDF pages and convert other image formats to PNG first. A PNG, JPEG, WebP, GIF, TIFF or BMP that cannot be cleaned (a damaged file, or a GIF, TIFF or BMP without Pillow, which the llm-judge extra does not install) raises UnreadableImageError (gaik.software_components.image_metadata; a ValueError) before the model is called; other bytes, an empty page included, are sent unchecked."
   },
   "LLMJudgePanel": {
     "import": "from gaik.software_components.validators.llm_judge import LLMJudgePanel",
@@ -1219,7 +1221,8 @@
         "selection_relevant": true,
         "infer_from": "high-stakes validation that warrants more than one judge"
       }
-    ]
+    ],
+    "note": "Each judge cleans source_pages as the LLMJudge card's note says (since gaik 0.13.0), so pass PNG page images here too: a PNG, JPEG, WebP, GIF, TIFF or BMP that cannot be cleaned raises UnreadableImageError (gaik.software_components.image_metadata; a ValueError) before any judge is called, while other bytes are sent unchecked."
   },
   "TextToSpeech": {
     "import": "from gaik.software_components.text_to_speech import TextToSpeech",
@@ -1238,9 +1241,9 @@
       },
       {
         "name": "voice",
-        "type": "str",
-        "default": "marin",
-        "effect": "TTS voice name (provider-specific). The default 'marin' is a Finnish-optimised voice. Change when a different persona or language accent is required.",
+        "type": "str | None",
+        "default": null,
+        "effect": "TTS voice name (provider-specific). Since gaik 0.13.0, None picks one the model takes: 'marin' (DEFAULT_VOICE, a gpt-4o-mini-tts voice) only where the instructions go (a name that contains 'gpt', or send_instructions=True), and 'alloy', which every speech model takes, for any other model, since the tts-1 family (tts, tts-hd, tts-1, tts-1-hd, or a deployment of it named otherwise) refuses 'marin'. Azure's tts-1 voices are alloy, echo, fable, onyx, nova and shimmer. Change when a different persona or language accent is required.",
         "selection_relevant": true,
         "infer_from": "persona, brand voice, or language accent requirement is stated"
       },
@@ -1504,7 +1507,7 @@
     "import": "from gaik.software_modules.audio_to_structured_data import AudioToStructuredData",
     "construct": "pipeline = AudioToStructuredData(transcription_config=get_stage_config(config, 'transcription'), extraction_config=get_stage_config(config, 'extraction'))",
     "call": "result = pipeline.run(file_path=input_path, user_requirements=user_requirements, schema=schema, requirements=requirements)\n    extracted_fields = result.extracted_fields\n    source_text = result.transcription.enhanced_transcript or result.transcription.raw_transcript",
-    "returns": "PipelineResult(.transcription, .extracted_fields, .schema, .requirements); .requirements preserves ExtractionRequirements or CompositeExtractionRequirements",
+    "returns": "PipelineResult(.transcription, .extracted_fields, .schema, .requirements, .transcription_attempts, .empty_fields); .requirements preserves ExtractionRequirements or CompositeExtractionRequirements; .transcription_attempts counts the transcriptions made (failed retries included); .empty_fields lists the retry_when_empty fields still empty in the result returned, for the PoC to report as missing",
     "install_extra": "audio-to-structured-data",
     "subsumes": [
       "Transcriber",
@@ -1569,6 +1572,22 @@
         "effect": "The flat or parent-with-repeated-record requirements matching schema. Always pass both schema and requirements; load_schema preserves the CompositeExtractionRequirements discriminator for parent/child schemas.",
         "selection_relevant": true,
         "infer_from": "always pass alongside schema"
+      },
+      {
+        "name": "retry_when_empty",
+        "type": "list[str] | None",
+        "default": null,
+        "effect": "run() keyword: names of fields the audio is expected to state (e.g. ['reporter_name', 'asset_identifier']). When one comes back empty, the same audio is transcribed and extracted again with the same schema, because Azure transcription sometimes drops a passage (often the opening sentences) in a random call. The run with the fewest empty named fields is returned. For a parent with child collections the names are the parent's own fields; for a nested-list schema they are the items' fields, and a field counts as empty only when no item has it. A name the schema lacks raises ValueError before the audio is transcribed (a generated schema is generated first). None never retries. Each retry costs one more transcription and extraction call (and the enhancer's passes when enhanced_transcript is on).",
+        "selection_relevant": true,
+        "infer_from": "the facts a dropped passage would lose and the use case needs from every recording (who reports, which asset, where), taken from target_output_spec; not fields that are often empty for good reason"
+      },
+      {
+        "name": "transcription_retries",
+        "type": "int",
+        "default": 2,
+        "effect": "run() keyword: the most retries for retry_when_empty. A retry that fails on a rate limit, a timeout or a server error uses up that try and the next is made; any other error ends the retries; the best result so far is returned either way. 0 turns retrying off.",
+        "selection_relevant": false,
+        "infer_from": "keep the default 2 when retry_when_empty is set"
       },
       {
         "name": "transcription_config",
@@ -1926,7 +1945,7 @@
         "name": "chunk_overlap_seconds",
         "type": "float",
         "default": 15.0,
-        "effect": "TranscriptionConfig field. Seconds of audio duplicated between adjacent chunk boundaries so a word or sentence spoken across a cut is not lost. Larger overlap improves boundary accuracy at the cost of slightly more audio processed (and, for GPT4O_DIARIZE, more tokens billed) per chunk.",
+        "effect": "TranscriptionConfig field. Seconds of audio duplicated between adjacent chunk boundaries so a word or sentence spoken across a cut is not lost. Larger overlap improves boundary accuracy at the cost of slightly more audio processed (and, for GPT4O_DIARIZE, more tokens billed) per chunk. 0 or more: since gaik 0.13.0 a negative value raises ValueError.",
         "selection_relevant": false,
         "infer_from": "leave default unless boundary-accuracy issues are observed (raise) or cost is tight and chunks are long (lower)"
       },

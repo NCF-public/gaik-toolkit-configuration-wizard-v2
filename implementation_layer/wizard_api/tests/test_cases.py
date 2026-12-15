@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shutil
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -795,6 +796,159 @@ def test_a_markdown_only_report_puts_the_case_up_for_review(out):
     assert settled["record"]["sections"][0]["title"] == "Findings"
 
 
+def _pending(*records, questions=(), conflicts=()):
+    items = [
+        {
+            "item": f"file{n}.txt",
+            "proposed": r,
+            "questions": list(questions),
+            "conflicts": list(conflicts),
+        }
+        for n, r in enumerate(records)
+    ]
+    return json.dumps({"review_step": "review", "package": "abc", "items": items})
+
+
+def test_a_run_that_stops_for_a_review_puts_the_case_up_for_review(out):
+    case = _running_case(out)
+    settled = case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(
+            ("pending_review.json", _pending(RECORD)),
+            ("review_decision.template.json", _pending(RECORD)),
+        ),
+        message=None,
+        spec=SPEC,
+    )
+    assert settled["status"] == "review"
+    assert settled["record"] == RECORD
+    assert settled["result"]["pending_review"] is True
+
+
+def _waiting_case(out, review_needed=True):
+    case = _running_case(out)
+    asked = _pending(RECORD, questions=["Which urgency?"], conflicts=["two dates: 01/02 and 03/02"])
+    return case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(("pending_review.json", asked)),
+        message=None,
+        spec=SPEC,
+        review_needed=review_needed,
+    )
+
+
+def test_a_run_that_waits_for_a_person_fails_a_case_with_no_reviewer(out):
+    """Nobody could answer it from the case, and it must not stick in review (#296)."""
+    settled = _waiting_case(out, review_needed=False)
+    assert settled["status"] == "failed"
+    assert "1 item(s) waiting for a person's decision" in settled["run_message"]
+    assert "no review step" in settled["run_message"]
+    assert "Which urgency?" in settled["run_message"]
+
+
+def test_the_runs_questions_go_with_the_case_for_the_review_screen(out):
+    case = _waiting_case(out)
+    assert case["status"] == "review"
+    assert case["open_points"] == [
+        "file0.txt: Which urgency?",
+        "file0.txt: two dates: 01/02 and 03/02",
+    ]
+    approved = case_service.review(
+        out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+    )
+    assert approved["status"] == "approved"
+
+
+def test_a_partly_decided_run_is_told_and_does_not_complete_unreviewed(out):
+    still = json.dumps({"items": [{"item": "c.txt", "questions": ["Which supplier?"]}]})
+    log = _files_log(("report_ticket.json", json.dumps([RECORD])), ("pending_review.json", still))
+    result = case_service.parse_run_output(log, SPEC)
+    assert result["record"] == RECORD
+    assert result["pending_review"] is False
+    assert result["pending_items"] == 1
+    told = [w for w in case_service.output_warnings(result, SPEC) if w["code"] == "pending_review"]
+    assert "1 item(s) of the run still wait" in told[0]["message"]
+    assert "Which supplier?" in told[0]["message"]
+
+    case = _running_case(out)
+    settled = case_service.finish_run(
+        out, case["id"], phase="succeeded", log=log, message=None, spec=SPEC, review_needed=False
+    )
+    assert settled["status"] == "failed"
+
+
+def test_a_stopped_run_that_proposes_nothing_says_so(out):
+    case = _running_case(out)
+    empty = json.dumps({"items": [{"item": "a.txt", "questions": ["What is it?"]}]})
+    settled = case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(("pending_review.json", empty)),
+        message=None,
+        spec=SPEC,
+    )
+    assert settled["status"] == "failed"
+    assert "proposed no values to review" in settled["run_message"]
+
+
+def test_the_runs_open_points_are_limited():
+    many = _pending(RECORD, questions=["q" * 1000] * 50)
+    points = case_service.parse_run_output(_files_log(("pending_review.json", many)), SPEC)[
+        "open_points"
+    ]
+    assert len(points) == case_service.MAX_OPEN_POINTS + 1
+    assert points[-1] == "and 30 more"
+    assert all(len(p) <= case_service.MAX_OPEN_POINT_CHARS for p in points)
+
+
+def test_a_case_with_a_plain_result_is_approved_at_once(out):
+    case = _running_case(out)
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    approved = case_service.review(
+        out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+    )
+    assert approved["status"] == "approved"
+
+
+def test_a_first_pass_read_as_a_result_is_warned_about():
+    asked = _pending(RECORD, questions=["Which urgency?"])
+    result = case_service.parse_run_output(_files_log(("pending_review.json", asked)), SPEC)
+    warnings = case_service.output_warnings(result, SPEC)
+    told = [w for w in warnings if w["code"] == "pending_review"]
+    assert len(told) == 1
+    assert "second run, with the decision, has not been made" in told[0]["message"]
+    assert "Which urgency?" in told[0]["message"]
+
+    plain = case_service.parse_run_output(_log(), SPEC)
+    assert "pending_review" not in [w["code"] for w in case_service.output_warnings(plain, SPEC)]
+
+
+def test_the_pending_review_file_is_never_the_result_itself():
+    spec = {"fields": ["items", "total"]}
+    log = _files_log(("pending_review.json", _pending({"items": ["a"], "total": 1})))
+    assert case_service.parse_run_output(log, spec)["record"] == {"items": ["a"], "total": 1}
+
+    final = {"items": ["a", "b"], "total": 2}
+    both = _files_log(
+        ("pending_review.json", _pending({"items": ["a"], "total": 1})),
+        ("result.json", json.dumps(final)),
+    )
+    result = case_service.parse_run_output(both, spec)
+    assert result["record"] == final
+    assert result["pending_review"] is False
+
+
+def test_several_items_waiting_for_a_review_are_a_list():
+    other = {**RECORD, "location": "Hall 4"}
+    log = _files_log(("pending_review.json", _pending(RECORD, other)))
+    assert case_service.parse_run_output(log, SPEC)["record"] == [RECORD, other]
+
+
 def _cut_log(name="report_ticket.json", size=case_service.OUTPUT_FILE_LIMIT):
     """A result the container cut at its per-file limit: valid JSON up to there."""
     whole = json.dumps({**RECORD, "notes": "n" * size})
@@ -1381,6 +1535,23 @@ def test_the_model_carries_the_process_and_the_output_fields(client, db_session)
 
 
 @requires_postgres
+def test_the_model_names_a_package_not_made_in_the_words_the_cases_page_reads(client, db_session):
+    # The cases page tells "no package yet" from "something to fix in it" by these
+    # two problems, word for word (solution_wizard_v2 lib/case-process.ts packageNotMade).
+    sid = _session_with_package(client, db_session)
+    poc = os.path.join(session_service.get_session(db_session, uuid.UUID(sid)).output_dir, "poc")
+
+    def problems() -> list[str]:
+        return client.get(f"/sessions/{sid}/cases/model").json()["package_problems"]
+
+    os.remove(os.path.join(poc, "run_poc.py"))
+    assert "run_poc.py is missing" in problems()
+
+    shutil.rmtree(poc)
+    assert problems() == ["no PoC package"]
+
+
+@requires_postgres
 def test_the_model_is_the_diagram_the_user_sees_not_the_agents_own(client, db_session):
     sid = _session_with_package(client, db_session)
 
@@ -1453,6 +1624,74 @@ def test_a_running_case_is_settled_even_when_the_bpmn_no_longer_parses(
 
 
 @requires_postgres
+def test_settling_a_cases_run_copies_what_its_relay_said_before_the_job_goes(
+    client, db_session, monkeypatch
+):
+    """A case's run has no stream that ends, and the relay's log goes with the Job."""
+    from wizard_api.services.sandbox_runner import RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={"file": ("report.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    monkeypatch.setattr(SandboxRunner, "create_run", lambda self, *a, **k: "run-9")
+    assert client.post(f"/sessions/{sid}/cases/{case['id']}/submit", json={}).status_code == 200
+    monkeypatch.setattr(
+        SandboxRunner,
+        "status",
+        lambda self, run_id, **k: RunStatus(run_id, "succeeded", exit_code=0),
+    )
+    monkeypatch.setattr(SandboxRunner, "read_log", lambda self, run_id: _log())
+    events: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        SandboxRunner, "log_relay_notes", lambda self, run_id: events.append(("notes", run_id))
+    )
+    monkeypatch.setattr(
+        SandboxRunner, "delete_run", lambda self, run_id: events.append(("delete", run_id))
+    )
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}")
+
+    assert settled.status_code == 200
+    assert events == [("notes", "run-9"), ("delete", "run-9")]
+
+
+@requires_postgres
+def test_a_relay_that_cannot_be_read_does_not_change_how_a_case_settles(
+    client, db_session, monkeypatch
+):
+    from wizard_api.services.sandbox_runner import RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = client.post(f"/sessions/{sid}/cases").json()
+    client.post(
+        f"/sessions/{sid}/cases/{case['id']}/inputs",
+        files={"file": ("report.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    monkeypatch.setattr(SandboxRunner, "create_run", lambda self, *a, **k: "run-9")
+    assert client.post(f"/sessions/{sid}/cases/{case['id']}/submit", json={}).status_code == 200
+    monkeypatch.setattr(
+        SandboxRunner,
+        "status",
+        lambda self, run_id, **k: RunStatus(run_id, "succeeded", exit_code=0),
+    )
+    monkeypatch.setattr(SandboxRunner, "read_log", lambda self, run_id: _log())
+    monkeypatch.setattr(SandboxRunner, "delete_run", lambda self, run_id: None)
+
+    def broken(self, run_id):
+        raise RuntimeError("the cluster is away")
+
+    monkeypatch.setattr(SandboxRunner, "log_relay_notes", broken)
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}")
+
+    assert settled.status_code == 200
+    assert settled.json()["status"] != "running"
+
+
+@requires_postgres
 def test_a_run_under_a_process_without_a_start_event_goes_to_review(
     client, db_session, monkeypatch
 ):
@@ -1518,8 +1757,24 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     )
     started = {}
 
-    def create_run(self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None):
-        started.update(session_id=session_id, case_id=case_id, user_id=user_id)
+    def create_run(
+        self,
+        session_id,
+        *,
+        run_id=None,
+        kind=None,
+        case_id=None,
+        user_id=None,
+        monitored=False,
+        blueprint_version=None,
+    ):
+        started.update(
+            session_id=session_id,
+            case_id=case_id,
+            user_id=user_id,
+            monitored=monitored,
+            blueprint_version=blueprint_version,
+        )
         return "run-9"
 
     monkeypatch.setattr(SandboxRunner, "create_run", create_run)
@@ -1530,6 +1785,9 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     assert res.json()["status"] == "running"
     assert started["session_id"] == sid and started["case_id"] == case["id"]
     assert started["user_id"]  # the run fetches the package as the session's owner
+    # The session was not asked whether its data may be stored: the run sends nothing.
+    assert started["monitored"] is False
+    assert started["blueprint_version"] == "1"
 
 
 @requires_postgres
@@ -1596,7 +1854,9 @@ def test_a_job_made_after_its_claim_went_stale_is_removed(client, db_session, mo
     out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
     deleted = []
 
-    def slow_create(self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None):
+    def slow_create(
+        self, session_id, *, run_id=None, kind=None, case_id=None, user_id=None, **_monitoring
+    ):
         # Meanwhile the claim goes stale and another submit takes the case.
         case_service.release_submission(out, case_id)
         case_service.claim_submission(out, case_id)

@@ -1,7 +1,7 @@
 """Which model names a route runs on the server's own credentials.
 
 A request that names a model gets it only when the route offers that model, and a
-model the server catalogue marks team-only (``server_models``) only for the GAIK
+chat model that is not open (``model_settings.open_models``) only for the GAIK
 team. The team tier comes from the signed-in user's session: the Next proxy reads
 it there and sends ``x-gaik-model-tier`` on the requests it forwards; it never
 forwards a browser's own copy of that header. A request on the user's own key
@@ -16,18 +16,15 @@ from collections.abc import Iterable
 from fastapi import HTTPException
 
 from .model_settings import (
-    _DEFAULT_MODELS,
+    is_open_model,
     request_is_staff,
     request_model_settings,
     server_models,
 )
 
-# Speech-to-text models the report demos may name: the Report Writer offers the
-# first two, and "whisper" is the toolkit's own default.
-_TRANSCRIPTION_DEFAULT = "gpt-4o-transcribe,gpt-4o-mini-transcribe,whisper-1,whisper"
-# Further chat deployments the report demos may name beside the server catalogue:
-# the Report Writer page's writer and review defaults.
-_EXTRA_CHAT_DEFAULT = "gpt-6-luna,gpt-5.5-deployment"
+# A further chat deployment the report demos may name beside the server catalogue:
+# the Report Writer page's writer default.
+_EXTRA_CHAT_DEFAULT = "gpt-6-luna"
 
 
 def _env_list(name: str, default: str) -> list[str]:
@@ -43,20 +40,17 @@ def _server_config() -> dict:
         return {}
 
 
-def team_only_models() -> set[str]:
-    """Model names kept for the GAIK team, whatever credentials the server has.
+def is_team_only(model: str) -> bool:
+    """Whether ``model`` is kept for the GAIK team, whatever credentials the server has.
 
-    A ``DEMO_SERVER_MODELS`` entry decides for the model it names (``:staff`` or
-    not); any other model keeps the flag of the built-in list. The server's own
-    model is open to everyone: it already runs for anyone who picks nothing.
+    Every chat model is, except the open ones (``model_settings.is_open_model``).
+    Speech-to-text models are not limited, and the model a request without a choice
+    runs on is open to that request: it runs anyway (``config.server_api_config``
+    makes it an open one outside the team where the provider has one).
     """
-    flags = {model: staff for _family, model, staff in _DEFAULT_MODELS}
-    for item in os.getenv("DEMO_SERVER_MODELS", "").split(","):
-        parts = [p.strip() for p in item.split(":")]
-        if len(parts) >= 2 and parts[0] and parts[1]:
-            flags[parts[1]] = parts[2:3] == ["staff"]
-    flags.pop(str(_server_config().get("model") or ""), None)
-    return {model for model, staff in flags.items() if staff}
+    if is_open_model(model) or model in transcription_models():
+        return False
+    return model != str(_server_config().get("model") or "")
 
 
 def chat_models() -> list[str]:
@@ -72,27 +66,47 @@ def chat_models() -> list[str]:
 
 
 def transcription_models() -> list[str]:
-    """Speech-to-text models the report demos may name (``DEMO_TRANSCRIPTION_MODELS``)."""
-    models = _env_list("DEMO_TRANSCRIPTION_MODELS", _TRANSCRIPTION_DEFAULT)
+    """Speech-to-text models the report demos may name: those of
+    ``DEMO_TRANSCRIPTION_MODELS`` (by default all) and the server's own that gaik's
+    Transcriber runs (``transcriber_names``), which every report demo passes it to."""
+    runnable = transcriber_names()
+    models = _env_list("DEMO_TRANSCRIPTION_MODELS", ",".join(sorted(runnable)))
     configured = _server_config().get("transcription_model")
     if configured:
         models.append(str(configured))
-    return list(dict.fromkeys(models))
+    return [m for m in dict.fromkeys(models) if m in runnable]
+
+
+def transcriber_names() -> frozenset[str]:
+    """The names gaik's Transcriber takes as ``transcription_model``
+    (``ALLOWED_TRANSCRIPTION_MODELS``), less ``whisper_local``, which needs an endpoint
+    and key the report runs do not pass, and ``whisper``, its alias that runs as
+    ``whisper-1`` does (on Azure both run the configured deployment), so one name stands
+    for it. The Transcriber refuses any other name, a deployment name too, but only once
+    it transcribes. Empty where gaik's transcriber cannot be imported, so that nothing
+    named is taken while the model list still loads.
+    """
+    try:
+        from gaik.software_components.transcriber.transcriber import (
+            ALLOWED_TRANSCRIPTION_MODELS,
+        )
+    except ImportError:
+        return frozenset()
+    return frozenset(ALLOWED_TRANSCRIPTION_MODELS) - {"whisper_local", "whisper"}
 
 
 def offered_to(models: Iterable[str]) -> list[str]:
     """``models`` without the team-only ones, unless the request is from the team."""
     if request_is_staff():
         return list(models)
-    team_only = team_only_models()
-    return [m for m in models if m not in team_only]
+    return [m for m in models if not is_team_only(m)]
 
 
 def check_team_tier(model: str | None) -> None:
     """Refuse a team-only model outside the team (not for a user's own key)."""
     if not model or request_model_settings() is not None:
         return
-    if not request_is_staff() and model in team_only_models():
+    if not request_is_staff() and is_team_only(model):
         raise HTTPException(
             403, f"{model} is for the GAIK project team. Pick another model in the model menu."
         )
@@ -115,3 +129,18 @@ def check_model(model: str | None, offered: Iterable[str], field: str = "model")
             f"for the server's model, or use one of: {choices}.",
         )
     check_team_tier(model)
+
+
+def check_transcription_model(model: str | None) -> None:
+    """``check_model`` for a report run's transcription model, which must be one gaik's
+    Transcriber runs (``transcriber_names``) on the user's own key too, where
+    ``check_model`` does not limit it."""
+    check_model(model, transcription_models(), "transcription model")
+    runnable = transcriber_names()
+    if model is not None and model not in runnable:
+        raise HTTPException(
+            422,
+            f"The report demos do not run the transcription model '{model}'. Leave the "
+            f"field empty for the server's model, or use one of: "
+            f"{', '.join(sorted(runnable))}.",
+        )
