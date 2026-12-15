@@ -715,7 +715,8 @@ _SERVER_LINE = re.compile(
     r"^([^\S\n]*\[(?:Session state:|PoC sandbox run|Package check|Preflight of"
     r"|The diagram the user sees|The user changed the blueprint|This time the server could not"
     r"|The user changed the solution|Reopened gate|Attached files, in"
-    r"|Gate 1 cannot be approved|The diagram cannot draw|The user edited"
+    r"|Gate 1 cannot be approved|Gate 3 (?:cannot be|was) approved"
+    r"|The diagram cannot draw|The user edited"
     r"|The user stopped your previous reply|The user attached these files))",
     re.MULTILINE | re.IGNORECASE,
 )

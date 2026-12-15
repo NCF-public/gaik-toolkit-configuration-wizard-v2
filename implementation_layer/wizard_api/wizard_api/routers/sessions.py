@@ -2115,6 +2115,7 @@ async def _answer(
         lang = (payload.locale or "fi").split("-")[0].lower()
         reopened_note = _reopened_gate_note(session, lang)
         gate1_note = await asyncio.to_thread(_gate1_missing_note, session)
+        gate3_note = await asyncio.to_thread(_gate3_waiting_note, session)
         references_note = await asyncio.to_thread(_process_references_note, session)
         edits_note, seen_edit = _user_edits_note(session)
         notes = [
@@ -2125,6 +2126,7 @@ async def _answer(
                 gate1_note,
                 references_note,
                 run_note,
+                gate3_note,
                 package_note,
                 edits_note,
                 blueprint_edits_note,
@@ -2858,6 +2860,63 @@ def _gate1_missing_note(session) -> str | None:
         "has answered it, write the answer there; if you infer it, write it and record "
         "a clearly labelled assumption; otherwise ask the user for it. Do not ask the "
         "user to approve Gate 1 until it is filled in.]"
+    )
+
+
+def _gate3_waiting_note(session) -> str | None:
+    """The line saying what Gate 3's approval waits for, while it waits.
+
+    The agent cannot see the panel. In the rerun of the maintainers' nine cases
+    (15 Dec 2026) it kept telling the user to press Approve while the API
+    refused the approval, and 16 of 27 sessions stood still at Gate 3. Told with
+    every message while it holds, like Gate 1's line. Once Gate 3 is approved
+    with items left undecided, the line says that instead, so the handover does
+    not call the review tested.
+    """
+    from wizard_api.services import sandbox_runner
+
+    metadata = session.session_metadata or {}
+    run_id = metadata.get("last_successful_run")
+    if not run_id or not session.output_dir or not _gate_readiness_enforced():
+        return None
+    try:
+        if not (sandbox_runner.kubernetes_available() and sandbox_runner.runner_image()):
+            return None
+        waiting = session_service.review_waiting(session)
+        if session.gate_statuses.get("gate_3") == "approved":
+            if not waiting or session.gate_statuses.get("gate_4") == "approved":
+                return None
+            return (
+                f"[Gate 3 was approved with {waiting} item(s) of the last test run left without "
+                "a decision. The second pass of the review is not tested for them: say so in "
+                "the documents and at Gate 4, never that the whole test passed.]"
+            )
+        changed = _successful_run_is_of_another_package(session)
+    except Exception:  # noqa: BLE001 - best-effort, like the package's line
+        logger.warning("Gate 3's state could not be read for the agent", exc_info=True)
+        return None
+    if changed:
+        return (
+            "[Gate 3 cannot be approved yet: the package changed after the test run that passed, "
+            "and the page keeps its Approve button disabled. Do not ask the user to approve. "
+            'Tell them a new test run is needed ("Run the test again" / "Aja testi uudelleen" in '
+            "the PoC tab when none starts by itself). A review decision made before the change is "
+            "stale: follow SKILL.md Phase 10's carry-over rule.]"
+        )
+    if not waiting:
+        return None
+    return (
+        f"[Gate 3 cannot be approved yet: {waiting} item(s) of the last test run ({run_id}) wait "
+        "for a person's decision, and the page keeps its Approve button disabled. Do not ask the "
+        "user to approve Gate 3. Say what waits and ask ONE question they can answer in a word: "
+        "take the proposed values as they are, or what to correct or reject. When this message "
+        "answers it, write poc/sample_input/review_decision.json now from that run's "
+        "output/review_decision.template.json. When the answer leaves the choice to you "
+        '("go on", "you decide", "make assumptions"), that is their permission for a test '
+        "decision: write it, with TEST DECISION in each comment, and say so. Then tell them the "
+        'one next step: press "Run the test again" ("Aja testi uudelleen") in the PoC tab. If '
+        "the decisions for this package are already in that file, ask for that run and nothing "
+        "else. They may also leave the items undecided: the page has its own button for that.]"
     )
 
 
