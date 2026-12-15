@@ -134,3 +134,60 @@ def test_any_other_run_is_recorded_as_before(client, monkeypatch, last: str) -> 
     assert done["phase"] == "succeeded"
     assert "nothing_processed" not in done
     assert _recorded(client, sid) == "run-1"
+
+
+TEMPLATE = "review_decision.template.json"
+
+
+def _unanswered(items: str = "[]", last: str = "", more: str = "") -> list[str]:
+    """The HR policy case, 16 Dec 2026: every file read, no question answered."""
+    return [
+        "  leave-policy.pdf: 1 page(s) read",
+        "ERROR on employee-questions.txt:1: NotImplementedError: no embeddings",
+        "INPUTS: processed 5 of 5",
+        "Questions processed: 0 of 4",
+        *([last] if last else []),
+        f"{case_service.OUTPUT_BEGIN} run-1",
+        f"--- output/{TEMPLATE} --- run-1",
+        f'{{"package": "x", "items": {items}}}',
+        *([f"--- output/{more} --- run-1", "{}"] if more else []),
+        f"{case_service.OUTPUT_END} run-1",
+    ]
+
+
+def _saved(tmp_path, lines: list[str]) -> dict:
+    status = SimpleNamespace(phase="succeeded", exit_code=0, message=None)
+    return run_context.save(str(tmp_path), "run-1", status, "\n".join(lines))
+
+
+def test_a_run_that_read_its_files_and_answered_nothing_is_failed(tmp_path) -> None:
+    summary = _saved(tmp_path, _unanswered())
+
+    assert (summary["phase"], summary["nothing_processed"]) == ("failed", 5)
+    assert "no embeddings" in summary["failure_reason"]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # It wrote a result beside the template, or left an item to decide.
+        _unanswered(more="answers.json"),
+        _unanswered(items='[{"item": "a"}]'),
+        # The reviewer rejected everything: nothing is exported, as agreed.
+        _unanswered(last="REVIEW APPLIED: 0 approved, 0 corrected, 2 rejected, 0 pending"),
+        # It gave up on nothing it was asked.
+        [ln for ln in _unanswered() if not ln.startswith("ERROR")],
+    ],
+)
+def test_a_run_with_a_result_or_nothing_to_give_is_not(tmp_path, lines: list[str]) -> None:
+    summary = _saved(tmp_path, lines)
+
+    assert (summary["phase"], summary["nothing_processed"]) == ("succeeded", 0)
+
+
+@requires_postgres
+def test_the_unanswered_run_does_not_prove_the_package(client, monkeypatch) -> None:
+    sid, done = _run(client, monkeypatch, lines=_unanswered())
+
+    assert (done["phase"], done["nothing_processed"]) == ("failed", 5)
+    assert _recorded(client, sid) is None
