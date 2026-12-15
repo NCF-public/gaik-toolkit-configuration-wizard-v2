@@ -6,13 +6,13 @@ How the wizard protects users, their data and the environment it runs in, and wh
 
 - Every user signs in. The web app calls the API with a shared service secret, and the API refuses calls without it when the secret is set.
 - A session belongs to its user. Another user's session looks the same as one that does not exist.
-- The sign-in service names the admins. Admins manage users, settings and usage. The usage page shows amounts and session names, never messages.
+- The sign-in service names the admins. Admins manage users, settings and usage. The usage page shows amounts and session names, not conversations. A session's name is taken from the start of the user's first message, unless the user renames it.
 - If a gate needs a second approver, a user with the approver mark may read that session while it waits for approval.
 
 ## Files that users upload
 
 - The file's type is checked from its content, not only from its name.
-- Documents with macros or active content are refused.
+- Office documents with macros or ActiveX controls and PDF files with scripts, launch actions or rich media are refused.
 - With the malware scanner on, every file is scanned. If the scanner does not answer, the file is refused.
 
 ## The agent and generated code
@@ -31,17 +31,20 @@ How the wizard protects users, their data and the environment it runs in, and wh
 | User's identity in sessions | An identifier instead of the e-mail address |
 
 - A user can export and delete their own sessions. A protected session is not deleted.
-- The default retention period is 90 days from a session's last change. The removal is run by the installation.
+- The default retention period is 90 days from a session's last change. The removal is a job of its own that the installation turns on; without it nothing is removed automatically.
 - Deleting a session does not reach backups, or monitoring data already stored.
 
 ## Usage limits
 
-Cost caps apply to a session, a user and the whole installation. There are also limits on simultaneous agents, test runs and files. An admin can lower the installation's limits but not raise them.
+Cost caps apply to a session, a user and the whole installation. There are also limits on simultaneous agents, test runs and files. An admin can lower the installation's limits but not raise them. An admin can give one user a higher cap than their tier has, up to the highest user cap of the installation.
+
+When a user works with their own API key, the session's and the user's caps do not apply to the agent's replies. The installation's cap still does.
 
 ## The organisation's own tasks
 
 - Decide who gets an account, who is an admin and who approves gates.
 - Keep the encryption keys safe outside the installation as well: without them the stored data cannot be read.
+- Turn on the removal of old sessions, and check that it runs.
 - Take backups and test that they can be restored.
 - Tell users what data may be entered, and agree on data processing with the model provider.
 - Keep the installation up to date.

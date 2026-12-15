@@ -7,6 +7,7 @@ The Solution Wizard takes a user from a description of a need to a tested proof 
 ```mermaid
 flowchart TB
   user["User's browser"] --> web["Web app"]
+  user --> signin["Sign-in service"]
   web --> api["Wizard API"]
   api --> db[("Database")]
   api --> files[("Session files")]
@@ -15,11 +16,12 @@ flowchart TB
   api --> sandbox["Sandbox"]
   sandbox --> model
   api -.-> aiops["AIOps monitoring"]
+  sandbox -.-> aiops
 ```
 
 | Part | What it does |
 |---|---|
-| Web app | The user interface and the sign-in. The browser talks only to the web app, which calls the API from the server. |
+| Web app | The user interface and the sign-in. The browser talks to the web app and, when signing in, to the sign-in service. It never calls the API: the web app does that from the server. |
 | Wizard API | Sessions, gates, usage limits, settings and files. It decides who may do what; the web app only shows it. |
 | Wizard agent | Holds the conversation, chooses GAIK components and writes the blueprint and the PoC package. It works with a limited set of tools. |
 | Sandbox | Runs the generated PoC apart from the rest, each run in an environment of its own. |
@@ -35,9 +37,9 @@ flowchart TB
 3. **Gate 2:** the user approves the solution and its components.
 4. The agent builds the PoC package and it is run in the sandbox.
 5. **Gate 3:** the user approves the PoC.
-6. **Gate 4:** the user approves the documentation, and the session is finished.
+6. **Gate 4:** the user approves the handover, which is the documentation and the deployment package, and the session is finished.
 
-A change to something already approved opens its gate again. The admin decides whether a gate needs a second person's approval.
+The user or the agent can open an approved gate again. Once Gate 3 is approved, a change to the solution or the package opens its gate again by itself. The admin decides whether a gate needs a second person's approval.
 
 ## Language models
 
