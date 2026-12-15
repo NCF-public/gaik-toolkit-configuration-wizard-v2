@@ -3588,6 +3588,10 @@ async def stream_poc_run(
                 saved = await asyncio.to_thread(
                     _save_run_for_agent, runner, session.output_dir, run_id, status, spec
                 )
+                if saved:
+                    await asyncio.to_thread(
+                        aiops_files.sent_safely, aiops_files.record_run, session, run_id, spec
+                    )
             if status.finished and kind == sandbox_runner.CHECK_KIND and session.output_dir:
                 saved = await asyncio.to_thread(
                     _save_check_for_agent, runner, session.output_dir, run_id, status
