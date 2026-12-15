@@ -3091,6 +3091,7 @@ export function WorkspacePanel({
               ...resultLabels,
               ok: t.pocResultChecksOk,
               bad: t.pocResultChecksBad,
+              notRead: t.pocResultChecksNotRead,
               checkThese: t.pocResultChecksThese,
               checkResult: t.pocResultChecksResult,
             }}
