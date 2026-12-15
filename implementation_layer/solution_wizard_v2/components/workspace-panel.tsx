@@ -101,6 +101,7 @@ import {
   nestedNumber,
   recordRows,
   restoredRun,
+  nothingProcessed,
   runEndMessage,
   BROKEN_STREAM_POLLS,
   BROKEN_STREAM_POLL_MS,
@@ -1062,6 +1063,8 @@ export function WorkspacePanel({
   const [runMessage, setRunMessage] = useState<string | null>(null);
   // The run's done frame said the model provider declined a call (provider_refused).
   const [runProviderRefused, setRunProviderRefused] = useState(false);
+  // How many inputs the run had when it processed none of them, else 0.
+  const [runNothingProcessed, setRunNothingProcessed] = useState(0);
   // True once the Job exists: an error after that is "following the run was
   // interrupted", not "the run could not be started".
   const [runStarted, setRunStarted] = useState(false);
@@ -1691,6 +1694,7 @@ export function WorkspacePanel({
     setRunPhase("pending");
     setRunMessage(null);
     setRunProviderRefused(false);
+    setRunNothingProcessed(0);
     setRunStarted(false);
     setRunLogs([]);
     setRunOutput(null);
@@ -1817,6 +1821,7 @@ export function WorkspacePanel({
           if (evt.done) {
             ended = true;
             setRunProviderRefused(evt.provider_refused === true);
+            setRunNothingProcessed(nothingProcessed(evt));
             showFinishedRun(runId, (evt.phase as RunPhase) ?? "failed", runEndMessage(evt));
           }
         }
@@ -1872,6 +1877,7 @@ export function WorkspacePanel({
         // stream gives its whole log and that frame at once.
         if ((await readRunStream(runId, true, true)) === "ended") return true;
         if (activeRunRef.current !== runId) return true;
+        setRunNothingProcessed(outcome.nothingProcessed ?? 0);
         showFinishedRun(runId, outcome.phase, outcome.message);
         return true;
       }
@@ -1913,6 +1919,7 @@ export function WorkspacePanel({
         setRunStarted(true);
         setRunPhase(run.phase);
         setRunMessage(run.message);
+        setRunNothingProcessed(run.nothingProcessed ?? 0);
         if (!run.finished) {
           await followRun(runId, true);
           return;
@@ -2248,6 +2255,7 @@ export function WorkspacePanel({
     setRunLogs([]);
     setRunMessage(null);
     setRunProviderRefused(false);
+    setRunNothingProcessed(0);
     setRunOutput(null);
     setRunWarningList([]);
     setRunStartedAt(null);
@@ -3083,6 +3091,19 @@ export function WorkspacePanel({
         const inputHint = explainRunInputError(runMessage, t);
         return (
           <div className="flex flex-col gap-2 border-t border-border px-4 py-2.5" role="alert" data-testid="poc-run-message">
+            {runNothingProcessed > 0 && (
+              <p
+                className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-text"
+                data-testid="poc-run-nothing-processed"
+              >
+                <Icon name="circleAlert" size={14} className="mt-0.5 shrink-0" />
+                <span>
+                  {t.pocRunNothingProcessed.replace("{n}", String(runNothingProcessed))}
+                  {/* The provider's note below says what helps when it declined the input. */}
+                  {!runProviderRefused && ` ${t.pocRunNothingProcessedNext}`}
+                </span>
+              </p>
+            )}
             {runProviderRefused && (
               <p
                 className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-text"

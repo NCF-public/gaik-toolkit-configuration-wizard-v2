@@ -723,6 +723,9 @@ export type Dict = {
   pocRunInterrupted: string;
   /** A run failed because the model provider's content rules declined one of its model calls (#438's case for the PoC run). */
   pocRunProviderRefused: string;
+  /** A run that processed none of its {n} inputs: it ended without an error and tested nothing. */
+  pocRunNothingProcessed: string;
+  pocRunNothingProcessedNext: string;
   pocRunBusy: string;
   pocRunAgain: string;
   pocRefineHint: string;
@@ -1872,6 +1875,10 @@ const fi: Dict = {
   pocPhaseTimeout: "Ajo keskeytettiin 10 minuutin rajaan",
   pocRunError: "Ajoa ei voitu käynnistää",
   pocRunInterrupted: "Ajon seuranta keskeytyi",
+  pocRunNothingProcessed:
+    "Testi ei käsitellyt yhtään tiedostoa ({n} jäi käsittelemättä), joten mitään ei testattu eikä tätä lasketa onnistuneeksi testiksi.",
+  pocRunNothingProcessedNext:
+    "Aja testi uudelleen. Jos sama toistuu, kerro siitä wizardille chatissa.",
   pocRunProviderRefused:
     "Mallipalvelun sisältösäännöt hylkäsivät yhden ajon mallikutsuista. Paketti ei kaatunut: syy on syötteessä, esimerkiksi tiedoston tekstissä, jonka palvelu tulkitsi kielletyksi tai ohjeeksi. Sama syöte hylätään uudelleen, joten kokeile toisella tiedostolla tai poista kohta tiedostosta.",
   pocRunBusy: "Sandbox on varattu: käynnissä on jo niin monta ajoa kuin sallitaan. Yritä uudelleen hetken päästä.",
@@ -3073,6 +3080,10 @@ const en: Dict = {
   pocPhaseTimeout: "Run stopped at the 10-minute limit",
   pocRunError: "The run could not be started",
   pocRunInterrupted: "Following the run was interrupted",
+  pocRunNothingProcessed:
+    "The test handled none of its files ({n} left out), so nothing was tested and this does not count as a passed test.",
+  pocRunNothingProcessedNext:
+    "Run the test again. If it happens again, tell the wizard in the chat.",
   pocRunProviderRefused:
     "The model service's content rules declined one of the run's model calls. The package did not crash: the cause is in the input, for example text in a file that the service read as not allowed or as an instruction. The same input is declined again, so try another file or remove that part of the file.",
   pocRunBusy: "The sandbox is busy: as many runs are going as it allows. Try again in a moment.",
