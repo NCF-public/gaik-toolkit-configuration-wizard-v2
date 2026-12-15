@@ -3660,6 +3660,16 @@ async def upload_poc_input(
     from wizard_api.services.artifact_sync import read_draft_blueprint
 
     session = session_service.get_session(db, session_id)
+            # Only a run of the package itself: a preflight calls no model, and a
+            # case run ran on one case's inputs, so neither proves the package.
+            if status.phase == "succeeded" and kind is None:
+                # Recorded rather than re-queried later: a finished Job is
+                # reaped an hour after it ends (ttlSecondsAfterFinished), and
+                # the deployable download must still know the run happened.
+                # After the save above: Gate 3 reads from the saved run how many
+                # items wait for a decision (session_service.review_waiting), and
+                # a run recorded first had none for that moment.
+                await asyncio.to_thread(_record_successful_run, session_id, run_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
     caller = audit.from_request(requester)
