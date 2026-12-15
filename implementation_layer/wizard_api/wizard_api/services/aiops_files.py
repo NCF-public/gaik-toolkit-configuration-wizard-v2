@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -127,12 +128,14 @@ def record_file(
     run_id: str | None = None,
     blueprint_version: int | None = None,
     content_budget: int = CONTENT_MAX_CHARS,
+    counts: dict[str, int] | None = None,
 ) -> SentFile | None:
     """Send one of ``session``'s files as a ``wizard.file`` span.
 
     ``kind`` is one of ``KINDS``; ``run_id`` names the test run a log or output
     file came from; ``blueprint_version`` the version a plan or package belongs to.
-    ``content_budget`` is the most text this file may still send. Returns what was
+    ``content_budget`` is the most text this file may still send; ``counts`` are
+    numbers to put on the span beside it (``gaik.*`` names). Returns what was
     sent, or None when the session's user did not allow storing.
     """
     if kind not in KINDS:
@@ -168,6 +171,9 @@ def record_file(
         attributes[telemetry.FILE_CONTENT_TRUNCATED] = True
     if run_id:
         attributes["gaik.sandbox.run_id"] = telemetry.run_ref(run_id)
+    for key, count in (counts or {}).items():
+        if key.startswith("gaik.") and isinstance(count, int):
+            attributes[key] = count
     with telemetry.tracer.start_as_current_span(telemetry.FILE_SPAN) as span:
         span.set_attributes(attributes)
         telemetry.name_blueprint_version(blueprint_version, span)
@@ -234,3 +240,38 @@ def record_approved_plan(session: Any) -> SentFile | None:
     return record_file(
         session, "plan", f"blueprint-v{version}.json", data, blueprint_version=version
     )
+
+
+#: On a run's log span: how many items of the run wait for a person's decision.
+RUN_PENDING_ITEMS = "gaik.run.pending_items"
+
+
+def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) -> list[SentFile]:
+    """Send a finished test run as the session saved it (``run_context.save``): its
+    log, with how many items wait for a reviewer, and each of its output files."""
+    from wizard_api.services import case_service, run_context
+
+    if not session_stored(session) or run_context.saved(session.output_dir, run_id) is None:
+        return []
+    with open(os.path.join(run_context.run_dir(session.output_dir, run_id), "log.txt"), "rb") as fh:
+        log = fh.read()
+    texts, downloads = run_context.saved_output(session.output_dir, run_id) or ({}, {})
+    parsed = case_service.parse_run_output(
+        log.decode("utf-8", "replace"), spec, run_id=run_id, files=texts
+    )
+    version = getattr(session, "active_version", None)
+    sent = [
+        record_file(
+            session,
+            "run_log",
+            "log.txt",
+            log,
+            run_id=run_id,
+            blueprint_version=version,
+            counts={RUN_PENDING_ITEMS: int(parsed.get("pending_items") or 0)},
+        )
+    ]
+    sent += record_files(
+        session, "run_output", sorted(downloads.items()), run_id=run_id, blueprint_version=version
+    )
+    return [item for item in sent if item is not None]
