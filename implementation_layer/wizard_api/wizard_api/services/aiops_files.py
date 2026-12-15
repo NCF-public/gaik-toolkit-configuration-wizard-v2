@@ -141,9 +141,10 @@ def record_file(
         return None
     session_id = str(getattr(session, "id", None) or getattr(session, "session_id", ""))
     text = _as_text(data)
-    allowed = text is not None and content_allowed(session)
+    may_show = content_allowed(session)
+    allowed = text is not None and may_show
     with_content = allowed and content_budget > 0
-    shown = _shown_name(kind, name, allowed)
+    shown = _shown_name(kind, name, may_show)
     # A file past the call's budget sends no text, and says it was cut.
     content, truncated = ("", allowed and bool(text) and not with_content)
     if with_content:
