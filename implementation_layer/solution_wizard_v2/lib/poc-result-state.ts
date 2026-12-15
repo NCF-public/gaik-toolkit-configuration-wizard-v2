@@ -90,7 +90,12 @@ export function gate3Waits(
 
 /** The last successful run's items that wait for a person, and how many of them
  *  have a decision saved since, which the next run applies. */
-export type ReviewWaiting = { waiting: number; decided: number };
+export type ReviewWaiting = {
+  waiting: number;
+  decided: number;
+  /** A test run is going in the PoC tab: its result is what counts next. */
+  running?: boolean;
+};
 
 export const NO_REVIEW: ReviewWaiting = { waiting: 0, decided: 0 };
 
@@ -189,7 +194,9 @@ const listeners = new Set<() => void>();
 /** The PoC tab's word on the items that wait for a decision; null when it has none to give. */
 export function publishReviewWaiting(sessionId: string, review: ReviewWaiting | null): void {
   const now = reviewWaitingBySession.get(sessionId) ?? null;
-  if (now?.waiting === review?.waiting && now?.decided === review?.decided) return;
+  if (now?.waiting === review?.waiting && now?.decided === review?.decided && now?.running === review?.running) {
+    return;
+  }
   if (review === null) reviewWaitingBySession.delete(sessionId);
   else reviewWaitingBySession.set(sessionId, review);
   for (const listener of listeners) listener();

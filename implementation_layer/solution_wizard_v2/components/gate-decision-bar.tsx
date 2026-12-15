@@ -120,6 +120,7 @@ export function GateDecisionBar({
   // A changed package needs a new run first, which asks for its own decisions.
   const waiting = gate === 3 && !stale ? reviewNow.waiting : 0;
   const decided = Math.min(reviewNow.decided, waiting);
+  const running = Boolean(reviewNow.running);
   const waitingId = useId();
   // The wizard's reply at a gate ends with "approve it in the panel". The
   // approve button draws the eye once as the bar appears, and again each time
@@ -224,15 +225,17 @@ export function GateDecisionBar({
           <p id={waitingId} className="flex items-start gap-2 font-medium">
             <Icon name="circleAlert" size={16} className="mt-0.5 shrink-0" />
             <span>
-              {decided > 0
+              {running
+                ? labels.waiting.running
+                : decided > 0
                 ? fillTemplate(labels.waiting.saved, { d: String(decided), n: String(waiting) })
                 : waiting === 1
                   ? labels.waiting.one
                   : fillTemplate(labels.waiting.many, { n: String(waiting) })}
             </span>
           </p>
-          <p className="mt-1 pl-6">{decided > 0 ? labels.waiting.savedSteps : labels.waiting.steps}</p>
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 pl-6">
+          <p className="mt-1 pl-6">{running ? labels.waiting.runningSteps : decided > 0 ? labels.waiting.savedSteps : labels.waiting.steps}</p>
+          {!running && <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 pl-6">
             {decided > 0 && (
               <ShowInWorkspaceButton place="run-test" label={labels.waiting.rerun} className="btn-brand" />
             )}
@@ -262,7 +265,7 @@ export function GateDecisionBar({
                 />
               </form>
             )}
-          </div>
+          </div>}
         </div>
       )}
 

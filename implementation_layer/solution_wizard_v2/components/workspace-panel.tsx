@@ -1355,7 +1355,8 @@ export function WorkspacePanel({
       if (pocLockedRef.current) return;
       setTab("poc");
       setRunFocus((n) => n + 1);
-      if (place === "run-test") setRunAsked(true);
+      // A run already going is the answer to the press, not one more after it.
+      if (place === "run-test" && !runInFlightRef.current) setRunAsked(true);
     };
     window.addEventListener(WORKSPACE_SHOW_EVENT, onShow);
     return () => window.removeEventListener(WORKSPACE_SHOW_EVENT, onShow);
@@ -1406,10 +1407,10 @@ export function WorkspacePanel({
     return () => observer.disconnect();
   }, [pocActive]);
 
-  // When the PoC tab is open, load the generated file list. Re-runs after a
   // What Gate 3 goes by, as last read here; null before the first read.
   const gateReadRef = useRef<string | null>(null);
 
+  // When the PoC tab is open, load the generated file list. Re-runs after a
   // simulated run, when a sandbox run ends, and on the poll below, so a package
   // the agent finishes while the tab is open appears without a reload.
   useEffect(() => {
@@ -1426,12 +1427,12 @@ export function WorkspacePanel({
         setPackageDigest(state.packageDigest);
         setTestedDigest(state.testedPackage);
         setReview(state.review);
-        if (packageRef.current && samePocPackage(packageRef.current, state)) return;
         // The page's own line above the tabs is drawn by the server: it goes by
         // the same run, so a run that changed what waits has it drawn again.
         const gateRead = JSON.stringify([state.testedPackage, state.review]);
         if (gateReadRef.current !== null && gateReadRef.current !== gateRead) router.refresh();
         gateReadRef.current = gateRead;
+        if (packageRef.current && samePocPackage(packageRef.current, state)) return;
         packageRef.current = state;
         setPocGenerated(state.generated);
         setPocReady(state.ready);
@@ -2193,8 +2194,8 @@ export function WorkspacePanel({
   useEffect(() => () => publishResultStale(sessionId, false), [sessionId]);
   // Gate 3 waits for the decisions a run asked for (the decision bar says so).
   useEffect(() => {
-    publishReviewWaiting(sessionId, pocActive && !packageStale ? review : null);
-  }, [sessionId, pocActive, packageStale, review]);
+    publishReviewWaiting(sessionId, pocActive && !packageStale && review ? { ...review, running: runActive } : null);
+  }, [sessionId, pocActive, packageStale, review, runActive]);
   useEffect(() => () => publishReviewWaiting(sessionId, null), [sessionId]);
   const hasRunWarnings = runNeedsReview(runWarningList, runOutput?.validation);
   // The run in view succeeded and said what to check: the last step and the
