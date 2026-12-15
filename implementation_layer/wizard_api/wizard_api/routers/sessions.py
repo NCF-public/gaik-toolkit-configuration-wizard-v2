@@ -1836,6 +1836,7 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
                     "gate": key,
                     "missing": "a test run that applied the reviewer's decisions",
                     "reason": "review_pending",
+                    "waiting": waiting,
                     "message": (
                         f"The last test run left {waiting} item(s) waiting for a person's "
                         "decision. Give the decisions in the chat and run the test again, or "
@@ -1843,7 +1844,6 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
                     ),
                 },
             )
-                    "waiting": waiting,
 
 
 def _successful_run_package(session) -> Any:
@@ -3651,13 +3651,6 @@ async def stream_poc_run(
                     span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
             ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": status.phase})
             _count_provider_block(run_id, kind, status.phase, errors)
-            # Only a run of the package itself: a preflight calls no model, and a
-            # case run ran on one case's inputs, so neither proves the package.
-            if status.phase == "succeeded" and kind is None:
-                # Recorded rather than re-queried later: a finished Job is
-                # reaped an hour after it ends (ttlSecondsAfterFinished), and
-                # the deployable download must still know the run happened.
-                await asyncio.to_thread(_record_successful_run, session_id, run_id)
             saved = False
             if status.finished and kind is None and session.output_dir:
                 # For the same reason the run's log and files are saved for the
@@ -3667,6 +3660,16 @@ async def stream_poc_run(
                 saved = await asyncio.to_thread(
                     _save_run_for_agent, runner, session.output_dir, run_id, status, spec
                 )
+            # Only a run of the package itself: a preflight calls no model, and a
+            # case run ran on one case's inputs, so neither proves the package.
+            if status.phase == "succeeded" and kind is None:
+                # Recorded rather than re-queried later: a finished Job is
+                # reaped an hour after it ends (ttlSecondsAfterFinished), and
+                # the deployable download must still know the run happened.
+                # After the save above: Gate 3 reads from the saved run how many
+                # items wait for a decision (session_service.review_waiting), and
+                # a run recorded first had none for that moment.
+                await asyncio.to_thread(_record_successful_run, session_id, run_id)
             if status.finished and kind == sandbox_runner.CHECK_KIND and session.output_dir:
                 saved = await asyncio.to_thread(
                     _save_check_for_agent, runner, session.output_dir, run_id, status
@@ -3725,16 +3728,6 @@ async def upload_poc_input(
     from wizard_api.services.artifact_sync import read_draft_blueprint
 
     session = session_service.get_session(db, session_id)
-            # Only a run of the package itself: a preflight calls no model, and a
-            # case run ran on one case's inputs, so neither proves the package.
-            if status.phase == "succeeded" and kind is None:
-                # Recorded rather than re-queried later: a finished Job is
-                # reaped an hour after it ends (ttlSecondsAfterFinished), and
-                # the deployable download must still know the run happened.
-                # After the save above: Gate 3 reads from the saved run how many
-                # items wait for a decision (session_service.review_waiting), and
-                # a run recorded first had none for that moment.
-                await asyncio.to_thread(_record_successful_run, session_id, run_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
     caller = audit.from_request(requester)
