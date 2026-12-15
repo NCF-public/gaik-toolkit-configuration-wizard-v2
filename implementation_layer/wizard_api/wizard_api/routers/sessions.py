@@ -1821,7 +1821,8 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
                     ),
                 },
             )
-        if key == "gate_3" and sandbox and _successful_run_left_review_pending(session):
+        waiting = session_service.review_waiting(session) if key == "gate_3" and sandbox else 0
+        if waiting and payload.accept_waiting_items != waiting:
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -1830,34 +1831,13 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
                     "missing": "a test run that applied the reviewer's decisions",
                     "reason": "review_pending",
                     "message": (
-                        "The last test run stopped for a person's decision. "
-                        "Give the decisions in the chat and run the test again, then approve."
+                        f"The last test run left {waiting} item(s) waiting for a person's "
+                        "decision. Give the decisions in the chat and run the test again, or "
+                        "approve with those items left undecided."
                     ),
                 },
             )
-
-
-def _successful_run_left_review_pending(session) -> bool:
-    """Whether the run that passed stopped for a person's decision.
-
-    A PoC with a human review step runs twice: the first run proposes and stops
-    (it exits 0, so it is recorded as successful), the second applies the
-    reviewer's decisions and writes the result. Gate 3 could be approved on the
-    first run alone, with nothing saved or exported (Umair's nine cases,
-    15 Dec 2026: 9 of 15 sessions ended that way). The count is kept with the
-    run when it ends (``run_context.save``).
-
-    False for a run that was not saved or was saved before the count was kept:
-    the gate opens as it did.
-    """
-    from wizard_api.services import run_context
-
-    run_id = session.session_metadata.get("last_successful_run")
-    if not run_id or not session.output_dir:
-        return False
-    summary = run_context.saved(session.output_dir, run_id)
-    pending = (summary or {}).get("pending_items")
-    return isinstance(pending, int) and not isinstance(pending, bool) and pending > 0
+                    "waiting": waiting,
 
 
 def _successful_run_package(session) -> Any:
