@@ -318,6 +318,59 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     expect(chat.sent).toEqual([]);
   });
 
+  test("a saved decision needs only one press: the bar starts the second run", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      testedPackage: "d1",
+      packageDigest: "d1",
+      reviewWaiting: 2,
+      reviewDecided: 2,
+    });
+    const review = { waiting: 2, decided: 2 };
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+          reviewWaiting: review.waiting,
+          reviewDecided: review.decided,
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "review_decision.json", bytes: 10 }] } }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    let started = 0;
+    await page.route(`**/api/sessions/${SESSION}/runs`, (route) => {
+      started += 1;
+      // The run that applies the decision leaves nothing waiting.
+      review.waiting = 0;
+      review.decided = 0;
+      return route.fulfill({ status: 503, json: { detail: "no sandbox" } });
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    // From another tab of the workspace: the press opens the PoC tab and runs.
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    const box = page.getByTestId("gate-review-waiting");
+    await expect(box).toContainText("Päätös on tallennettu (2/2 kohtaa).");
+    await expect(box.getByRole("button", { name: "Kerro päätöksesi" })).toHaveCount(0);
+    await box.getByRole("button", { name: "Aja testi uudelleen" }).click();
+    await expect.poll(() => started, AFTER_ACTION).toBe(1);
+    await expect(page.getByRole("tab", { name: "PoC" })).toHaveAttribute("aria-selected", "true");
+    // Pressed once, started once.
+    await page.waitForTimeout(1500);
+    expect(started).toBe(1);
+  });
+
   test("the user can go on without a decision", async ({ page, request, baseURL }) => {
     await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", { reviewWaiting: 2 });
     await loginAsDev(page);
