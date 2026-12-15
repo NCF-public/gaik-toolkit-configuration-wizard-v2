@@ -910,6 +910,13 @@ returns. Near its end the run prints
 `INPUTS: processed <n> of <m>` and, for each file, the result file it led to or why it was
 skipped. A run that processed fewer inputs than it was given has not passed, whatever its
 exit code.
+A file of questions or rows counts as processed only when at least one of them
+got a result; the run prints `ERROR on <file>:<n>: <why>` for each that did not.
+
+**Every file the user should see lies directly in `output/`.** The result files, the export
+and the file that stands in for another system (`output/simulated_crm.json`) have no folder
+of their own: the test page lists and shows only the files directly in `output/`, so a record
+saved in `output/crm/` looks like nothing was saved.
 
 This holds for a package you wire yourself (`template_wired=False`). A package whose
 `run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
