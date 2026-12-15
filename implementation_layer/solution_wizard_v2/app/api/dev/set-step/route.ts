@@ -33,6 +33,8 @@ export const POST = withLogging("dev.set-step", async (req: NextRequest) => {
     packageDigest?: string | null;
     /** The session's latest run, whatever its outcome, for a PoC tab that opens on it; null clears it. */
     latestRun?: string | null;
+    /** How many items the successful run left waiting for a person's decision. */
+    reviewWaiting?: number;
   } | null;
   if (!body?.id || typeof body.step !== "number") {
     return new Response("id and step are required", { status: 400 });
@@ -44,6 +46,7 @@ export const POST = withLogging("dev.set-step", async (req: NextRequest) => {
     testedPackage: digest(body.testedPackage),
     packageDigest: digest(body.packageDigest),
     latestRun: digest(body.latestRun),
+    reviewWaiting: typeof body.reviewWaiting === "number" ? body.reviewWaiting : undefined,
   });
   if (!session) {
     return new Response("Session not found", { status: 404 });

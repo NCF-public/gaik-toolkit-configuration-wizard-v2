@@ -254,3 +254,77 @@ test.describe("Gate 3 and a package changed after the test run", () => {
     await expect(approve(page)).toBeEnabled();
   });
 });
+
+/**
+ * A test run with a human review step stops for a person's decision. Until a
+ * second run has applied it the approval waits, and the page says the way on:
+ * 16 of 27 sessions stood still here while the approval was refused with no
+ * reason on the page (15 Dec 2026).
+ */
+test.describe("Gate 3 while the test run waits for a decision", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  const SESSION = "ses_laskut";
+  const approve = (page: Page) =>
+    page.getByTestId("gate3-actions").getByRole("button", { name: "Hyväksy testiajo" });
+
+  test.beforeEach(async ({ request }) => {
+    await resetMockSessions(request);
+  });
+
+  test("says what to do, takes the decision in the chat, and opens after the second run", async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", { reviewWaiting: 2 });
+    await loginAsDev(page);
+    const chat = await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    const box = page.getByTestId("gate-review-waiting");
+    await expect(box).toContainText("2 kohtaa odottaa päätöstäsi");
+    await expect(approve(page)).toBeDisabled();
+    await expect(page.getByTestId("now-line")).toContainText("pysähtyi odottamaan päätöstäsi");
+    // Nothing else on the page offers the approval that would be refused.
+    await expect(page.getByRole("button", { name: "Näytä hyväksyntä sivulla" })).toHaveCount(0);
+
+    await box.getByRole("button", { name: "Kerro päätöksesi" }).click();
+    await expect(page.getByTestId("chat-reference")).toContainText("Päätös testiajon kohdista");
+    await page.keyboard.type("Hyväksyn ehdotetut arvot.");
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => chat.sent, AFTER_ACTION)
+      .toEqual([expect.stringMatching(/Päätökseni testiajon odottavista kohdista:[\s\S]*Hyväksyn ehdotetut arvot\.$/)]);
+
+    // The second run applied the decision.
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-2", { reviewWaiting: 0 });
+    await page.reload();
+    await expect(box).toHaveCount(0);
+    await approve(page).click();
+    await expect(page.getByText("VAIHE 12 / 13")).toBeVisible(AFTER_ACTION);
+  });
+
+  test("an approval from a page read before the run says why it was not saved", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", { reviewWaiting: 0 });
+    await loginAsDev(page);
+    const chat = await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    await expect(approve(page)).toBeEnabled();
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-2", { reviewWaiting: 1 });
+    await approve(page).click();
+
+    await expect(page.getByTestId("action-notice")).toContainText("odottaa vielä päätöstäsi", AFTER_ACTION);
+    await expect(page.getByTestId("gate-review-waiting")).toContainText("1 kohta odottaa päätöstäsi");
+    expect(chat.sent).toEqual([]);
+  });
+
+  test("the user can go on without a decision", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", { reviewWaiting: 2 });
+    await loginAsDev(page);
+    const chat = await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    await page.getByRole("button", { name: "Hyväksy ilman päätöstä" }).click();
+    await expect(page.getByText("VAIHE 12 / 13")).toBeVisible(AFTER_ACTION);
+    await expect.poll(() => chat.sent, AFTER_ACTION).toEqual(["Gate 3 hyväksytty paneelista, jatka."]);
+  });
+});
