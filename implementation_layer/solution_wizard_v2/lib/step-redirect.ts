@@ -19,6 +19,12 @@ export const GATE_MOVED_NOTICE = "gate_moved";
 export const PACKAGE_CHANGED_NOTICE = "package_changed";
 
 /**
+ * ?notice= for a Gate 3 approval wizard_api refused because the last test run
+ * left items waiting for a person's decision (reason review_pending).
+ */
+export const REVIEW_WAITING_NOTICE = "review_waiting";
+
+/**
  * The address without the one-time parameters an action left in it (`wake`,
  * `notice`), keeping the rest (the open tab), with `notice` set when given.
  */
