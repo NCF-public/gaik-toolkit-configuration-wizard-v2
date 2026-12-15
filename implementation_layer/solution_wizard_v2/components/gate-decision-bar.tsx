@@ -6,7 +6,7 @@ import { askInChat, CHAT_REPLYING_EVENT, GATE_BAR_ATTRIBUTE, GATE_POINT_EVENT } 
 import { fillTemplate } from "@/lib/chat-template";
 import { decisionReference, gateReference } from "@/lib/gate-guide";
 import type { Dict } from "@/lib/i18n";
-import { gate3Waits, packageReadFor, resultStaleFor, subscribeResultStale } from "@/lib/poc-result-state";
+import { gate3Waits, NO_REVIEW, packageReadFor, resultStaleFor, subscribeResultStale, type ReviewWaiting } from "@/lib/poc-result-state";
 import { PendingSubmitButton } from "./pending-submit-button";
 import { ShowInWorkspaceButton } from "./show-in-workspace-button";
 import { useReviewWaiting } from "./use-review-waiting";
@@ -59,7 +59,7 @@ export type GateDecisionLabels = {
  * tab says so from what it has seen since.
  *
  * It also waits while the run left items for a person to decide
- * (`reviewWaiting`). The bar then says the two things to do, opens the chat
+ * (`review`). The bar then says the two things to do, opens the chat
  * for the decision, and has a button of its own for going on without one, so
  * the gate never stands with a way on that is refused.
  */
@@ -72,7 +72,7 @@ export function GateDecisionBar({
   missing,
   hadNotice = false,
   packageChanged = false,
-  reviewWaiting = 0,
+  review = NO_REVIEW,
   placement = "bottom",
   dismissible = false,
   decision,
@@ -92,8 +92,8 @@ export function GateDecisionBar({
   hadNotice?: boolean;
   /** As the page read it: the package has changed since the test run that passed. */
   packageChanged?: boolean;
-  /** As the page read it: how many items of that run wait for a person's decision. */
-  reviewWaiting?: number;
+  /** As the page read it: the items of that run that wait for a person's decision. */
+  review?: ReviewWaiting;
   /** "top" places the compact panel right beside/above the structure being reviewed (#251). */
   placement?: "bottom" | "top";
   /** Allows collapsing the panel out of the way while keeping actions reachable (#251). */
@@ -116,9 +116,10 @@ export function GateDecisionBar({
     () => false,
   );
   const stale = gate === 3 && gate3Waits({ stale: resultStale, packageRead }, packageChanged);
-  const waitingItems = useReviewWaiting(sessionId, reviewWaiting);
+  const reviewNow = useReviewWaiting(sessionId, review);
   // A changed package needs a new run first, which asks for its own decisions.
-  const waiting = gate === 3 && !stale ? waitingItems : 0;
+  const waiting = gate === 3 && !stale ? reviewNow.waiting : 0;
+  const decided = Math.min(reviewNow.decided, waiting);
   const waitingId = useId();
   // The wizard's reply at a gate ends with "approve it in the panel". The
   // approve button draws the eye once as the bar appears, and again each time
@@ -223,23 +224,29 @@ export function GateDecisionBar({
           <p id={waitingId} className="flex items-start gap-2 font-medium">
             <Icon name="circleAlert" size={16} className="mt-0.5 shrink-0" />
             <span>
-              {waiting === 1 ? labels.waiting.one : fillTemplate(labels.waiting.many, { n: String(waiting) })}
+              {decided > 0
+                ? fillTemplate(labels.waiting.saved, { d: String(decided), n: String(waiting) })
+                : waiting === 1
+                  ? labels.waiting.one
+                  : fillTemplate(labels.waiting.many, { n: String(waiting) })}
             </span>
           </p>
-          <p className="mt-1 pl-6">{labels.waiting.steps}</p>
+          <p className="mt-1 pl-6">{decided > 0 ? labels.waiting.savedSteps : labels.waiting.steps}</p>
           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 pl-6">
-            <button
+            {decided > 0 && (
+              <ShowInWorkspaceButton place="run-test" label={labels.waiting.rerun} className="btn-brand" />
+            )}
+            {decided < waiting && <button
               type="button"
               data-testid="gate-give-decision"
               onClick={() =>
                 askInChat(decisionReference({ chip: labels.waiting.chip, prefix: labels.waiting.prefix }, gateStep))
               }
-              className="btn-brand"
+              className={decided > 0 ? "btn-secondary" : "btn-brand"}
             >
               <Icon name="messageSquareText" size={16} />
               {labels.waiting.answer}
-            </button>
-            <ShowInWorkspaceButton place="test-run" label={labels.waiting.rerun} />
+            </button>}
             {!decision && (
               <form action={approve} title={labels.waiting.leaveCheck} className="ml-auto">
                 <input type="hidden" name="id" value={sessionId} />

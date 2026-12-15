@@ -106,16 +106,22 @@ describe("gate3Waits", () => {
 
 describe("items waiting for a decision", () => {
   it("goes by the PoC tab once it has read them, else by the page", () => {
-    expect(reviewWaitingNow(null, 2)).toBe(2);
-    expect(reviewWaitingNow(0, 2)).toBe(0);
-    expect(reviewWaitingNow(3, 0)).toBe(3);
+    const none = { waiting: 0, decided: 0 };
+    const two = { waiting: 2, decided: 1 };
+    expect(reviewWaitingNow(null, two)).toBe(two);
+    expect(reviewWaitingNow(none, two)).toBe(none);
+    expect(reviewWaitingNow(two, none)).toBe(two);
   });
 
-  it("keeps each session's count and forgets it when the tab goes away", () => {
-    publishReviewWaiting("s1", 2);
-    expect([reviewWaitingFor("s1"), reviewWaitingFor("s2")]).toEqual([2, null]);
-    publishReviewWaiting("s1", 0);
-    expect(reviewWaitingFor("s1")).toBe(0);
+  it("keeps each session's items and forgets it when the tab goes away", () => {
+    publishReviewWaiting("s1", { waiting: 2, decided: 0 });
+    expect([reviewWaitingFor("s1"), reviewWaitingFor("s2")]).toEqual([{ waiting: 2, decided: 0 }, null]);
+    // The same counts again are no news: the snapshot the page reads stays the same object.
+    const before = reviewWaitingFor("s1");
+    publishReviewWaiting("s1", { waiting: 2, decided: 0 });
+    expect(reviewWaitingFor("s1")).toBe(before);
+    publishReviewWaiting("s1", { waiting: 2, decided: 2 });
+    expect(reviewWaitingFor("s1")?.decided).toBe(2);
     publishReviewWaiting("s1", null);
     expect(reviewWaitingFor("s1")).toBeNull();
   });

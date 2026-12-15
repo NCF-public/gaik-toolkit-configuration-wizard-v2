@@ -96,6 +96,9 @@ export type Dict = {
     one: string;
     many: string;
     steps: string;
+    /** A decision on {d} of the {n} items is saved: only the run is missing. */
+    saved: string;
+    savedSteps: string;
     answer: string;
     chip: string;
     prefix: string;
@@ -1330,10 +1333,12 @@ const fi: Dict = {
     one: "1 kohta odottaa päätöstäsi, joten testiajoa ei voi vielä hyväksyä.",
     many: "{n} kohtaa odottaa päätöstäsi, joten testiajoa ei voi vielä hyväksyä.",
     steps: "1. Kerro chatissa, hyväksytkö ehdotetut arvot vai mitä pitää korjata. 2. Aja testi uudelleen.",
+    saved: "Päätös on tallennettu ({d}/{n} kohtaa).",
+    savedSteps: "Aja testi vielä kerran, niin päätös otetaan käyttöön. Sen jälkeen voit hyväksyä testiajon.",
     answer: "Kerro päätöksesi",
     chip: "Päätös testiajon kohdista",
     prefix: "Päätökseni testiajon odottavista kohdista:",
-    rerun: "Siirry testiajoon",
+    rerun: "Aja testi uudelleen",
     leave: "Hyväksy ilman päätöstä",
     leaveCheck: "Hyväksyntä ilman päätöstä: kohdat jäävät testaamatta loppuun.",
   },
@@ -2527,10 +2532,12 @@ const en: Dict = {
     one: "1 item waits for your decision, so the test run cannot be approved yet.",
     many: "{n} items wait for your decision, so the test run cannot be approved yet.",
     steps: "1. Say in the chat whether you accept the proposed values or what to correct. 2. Run the test again.",
+    saved: "The decision is saved ({d} of {n} items).",
+    savedSteps: "Run the test once more to use the decision. Then you can approve the test run.",
     answer: "Give your decision",
     chip: "Decision on the test run's items",
     prefix: "My decision on the test run's waiting items:",
-    rerun: "Go to the test run",
+    rerun: "Run the test again",
     leave: "Approve without a decision",
     leaveCheck: "Approving without a decision leaves these items not fully tested.",
   },

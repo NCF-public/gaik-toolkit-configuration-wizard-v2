@@ -364,6 +364,8 @@ export type ApiSessionDetail = {
   agent_live?: boolean;
   /** How many items the test run that passed left waiting for a person's decision. */
   review_waiting?: number;
+  /** How many of them have a decision saved since; the next run applies it. */
+  review_decided?: number;
   /** Who approves the session's gates, and what has been decided (wizard_api gate_approval.view). */
   approval?: ApiApproval;
   created_at: string;

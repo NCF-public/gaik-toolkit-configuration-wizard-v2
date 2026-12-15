@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore, type ComponentProps } from "react";
 import { ChatDock } from "@/components/chat-dock";
-import { gate3Waits, packageReadFor, resultStaleFor, subscribeResultStale } from "@/lib/poc-result-state";
+import { gate3Waits, NO_REVIEW, packageReadFor, resultStaleFor, subscribeResultStale, type ReviewWaiting } from "@/lib/poc-result-state";
 import { useReviewWaiting } from "@/components/use-review-waiting";
 import { GATE_STEPS } from "@/lib/wizard-state-machine";
 
@@ -15,13 +15,13 @@ import { GATE_STEPS } from "@/lib/wizard-state-machine";
  */
 export function SessionChatDock({
   packageChanged = false,
-  reviewWaiting = 0,
+  review = NO_REVIEW,
   ...props
 }: ComponentProps<typeof ChatDock> & {
   /** As the page read it: the package has changed since the test run that passed. */
   packageChanged?: boolean;
-  /** As the page read it: how many items of that run wait for a person's decision. */
-  reviewWaiting?: number;
+  /** As the page read it: the items of that run that wait for a person's decision. */
+  review?: ReviewWaiting;
 }) {
   const resultStale = useSyncExternalStore(
     subscribeResultStale,
@@ -33,7 +33,7 @@ export function SessionChatDock({
     () => packageReadFor(props.sessionId),
     () => false,
   );
-  const waitingItems = useReviewWaiting(props.sessionId, reviewWaiting);
+  const waitingItems = useReviewWaiting(props.sessionId, review).waiting;
   const waits =
     props.gateAction?.gateStep === GATE_STEPS[2] &&
     (waitingItems > 0 || gate3Waits({ stale: resultStale, packageRead }, packageChanged));

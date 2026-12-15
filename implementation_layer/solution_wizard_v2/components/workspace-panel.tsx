@@ -83,6 +83,7 @@ import {
   resultIsStale,
   runNeedsReview,
   runWarnings,
+  type ReviewWaiting,
   type RunWarning,
 } from "@/lib/poc-result-state";
 import { FieldSources } from "@/components/poc-field-sources";
@@ -1123,7 +1124,7 @@ export function WorkspacePanel({
   // an api that keeps none.
   const [packageDigest, setPackageDigest] = useState<string | null>(null);
   const [testedDigest, setTestedDigest] = useState<string | null>(null);
-  const [reviewWaiting, setReviewWaiting] = useState<number | null>(null);
+  const [review, setReview] = useState<ReviewWaiting | null>(null);
   // What the run in view finished with that the user should look at; none
   // from an api that does not send warnings.
   const [runWarningList, setRunWarningList] = useState<RunWarning[]>([]);
@@ -1344,14 +1345,17 @@ export function WorkspacePanel({
   // (WORKSPACE_SHOW_EVENT): the test run is on the PoC tab, and its button
   // takes the focus once the tab is drawn.
   const [runFocus, setRunFocus] = useState(0);
+  // "Run the test again" pressed outside the tab: started once the tab has read the package.
+  const [runAsked, setRunAsked] = useState(false);
   const pocLockedRef = useRef(pocLocked);
   pocLockedRef.current = pocLocked;
   useEffect(() => {
     const onShow = (e: Event) => {
       const place = (e as CustomEvent<WorkspacePlace>).detail;
-      if (place !== "test-run" || pocLockedRef.current) return;
+      if (pocLockedRef.current) return;
       setTab("poc");
       setRunFocus((n) => n + 1);
+      if (place === "run-test") setRunAsked(true);
     };
     window.addEventListener(WORKSPACE_SHOW_EVENT, onShow);
     return () => window.removeEventListener(WORKSPACE_SHOW_EVENT, onShow);
@@ -1418,7 +1422,7 @@ export function WorkspacePanel({
         // On every read: a run that has just succeeded waits for its record here.
         setPackageDigest(state.packageDigest);
         setTestedDigest(state.testedPackage);
-        setReviewWaiting(state.reviewWaiting);
+        setReview(state.review);
         if (packageRef.current && samePocPackage(packageRef.current, state)) return;
         packageRef.current = state;
         setPocGenerated(state.generated);
@@ -2094,6 +2098,15 @@ export function WorkspacePanel({
     // runInSandbox reads only refs, props and setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRun, pocVersion]);
+  // The run the decision bar asked for: after the package has been read, and
+  // not while the wizard may still be writing it.
+  const askedRunReady = runAsked && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
+  useEffect(() => {
+    if (!askedRunReady) return;
+    setRunAsked(false);
+    void runInSandbox();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- started once per press, with the state of that render
+  }, [askedRunReady]);
   // The sandbox had no room for a run the tab started: asked for again once
   // the wait is over, if the tab is still where it was.
   useEffect(() => {
@@ -2172,8 +2185,8 @@ export function WorkspacePanel({
   useEffect(() => () => publishResultStale(sessionId, false), [sessionId]);
   // Gate 3 waits for the decisions a run asked for (the decision bar says so).
   useEffect(() => {
-    publishReviewWaiting(sessionId, pocActive && !packageStale ? reviewWaiting : null);
-  }, [sessionId, pocActive, packageStale, reviewWaiting]);
+    publishReviewWaiting(sessionId, pocActive && !packageStale ? review : null);
+  }, [sessionId, pocActive, packageStale, review]);
   useEffect(() => () => publishReviewWaiting(sessionId, null), [sessionId]);
   const hasRunWarnings = runNeedsReview(runWarningList, runOutput?.validation);
   // The run in view succeeded and said what to check: the last step and the

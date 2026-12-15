@@ -5,6 +5,7 @@ import { sendForApproval } from "@/app/(app)/sessions/[id]/actions";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { useReviewWaiting } from "@/components/use-review-waiting";
 import { MAX_REASON } from "@/lib/approval-reason";
+import { NO_REVIEW, type ReviewWaiting } from "@/lib/poc-result-state";
 import { GATE_STEPS } from "@/lib/wizard-state-machine";
 
 export type SecondApprovalLabels = {
@@ -31,7 +32,7 @@ export function SecondApproval({
   gateStep,
   state,
   blocked: pageBlocked,
-  reviewWaiting = 0,
+  review = NO_REVIEW,
   labels,
 }: {
   sessionId: string;
@@ -41,14 +42,14 @@ export function SecondApproval({
   state: "open" | "sent" | "unattended" | "override";
   /** The gate lacks what it needs, or the test result is an earlier package's. */
   blocked: boolean;
-  /** As the page read it: how many items of the test run wait for a person's decision. */
-  reviewWaiting?: number;
+  /** As the page read it: the items of the test run that wait for a person's decision. */
+  review?: ReviewWaiting;
   labels: SecondApprovalLabels;
 }) {
   const [result, submit] = useActionState(sendForApproval, { error: null });
   const [reason, setReason] = useState("");
   const id = useId();
-  const tabWaiting = useReviewWaiting(sessionId, reviewWaiting);
+  const tabWaiting = useReviewWaiting(sessionId, review).waiting;
   const waiting = gateStep === GATE_STEPS[2] ? tabWaiting : 0;
   const [leave, setLeave] = useState(false);
   const blocked = pageBlocked || (waiting > 0 && !leave);

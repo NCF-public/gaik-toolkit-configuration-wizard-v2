@@ -159,6 +159,8 @@ export type WizardSession = {
   /** How many items of `lastSuccessfulRun` wait for a person's decision. While
    *  any do, Gate 3 takes only an approval that says so. */
   reviewWaiting?: number;
+  /** How many of them have a saved decision that the next run applies. */
+  reviewDecided?: number;
   /** The mock store only: the digest of the session's package as it is now.
    *  With wizard_api it is read from the package itself (lib/sessions
    *  getPackageDigest). */
@@ -1091,7 +1093,7 @@ export function setSessionStep(
   successfulRun?: string | null,
   /** The digests wizard_api keeps of the package: the one the successful run tested, and the one there now.
    *  `latestRun` is the session's latest run, whatever its outcome, which a reloaded PoC tab asks about. */
-  digests: { testedPackage?: string | null; packageDigest?: string | null; latestRun?: string | null; reviewWaiting?: number } = {},
+  digests: { testedPackage?: string | null; packageDigest?: string | null; latestRun?: string | null; reviewWaiting?: number; reviewDecided?: number } = {},
 ): WizardSession | undefined {
   const s = getSession(id);
   if (!s) return undefined;
@@ -1101,6 +1103,7 @@ export function setSessionStep(
   if (digests.packageDigest !== undefined) s.packageDigest = digests.packageDigest;
   if (digests.latestRun !== undefined) s.latestRun = digests.latestRun;
   if (digests.reviewWaiting !== undefined) s.reviewWaiting = digests.reviewWaiting;
+  if (digests.reviewDecided !== undefined) s.reviewDecided = digests.reviewDecided;
   s.updatedAt = new Date().toISOString();
   return s;
 }

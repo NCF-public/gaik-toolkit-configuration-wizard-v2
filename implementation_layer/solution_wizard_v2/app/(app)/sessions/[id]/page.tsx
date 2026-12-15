@@ -21,7 +21,7 @@ import { FieldSchemaEditor } from "@/components/field-schema-editor";
 import { fieldSpecsFromTargetOutput } from "@/lib/target-output-spec";
 import { getSessionForUser } from "@/lib/session-access";
 import { PHASE_COUNT, getPackageDigest, isGateStep } from "@/lib/sessions";
-import { packageChangedSinceRun } from "@/lib/poc-result-state";
+import { NO_REVIEW, packageChangedSinceRun } from "@/lib/poc-result-state";
 import { shouldCollapseChatByDefault } from "@/lib/bpmn-spike";
 import { GATE_STEPS, gateNumber } from "@/lib/wizard-state-machine";
 import { nowLine } from "@/lib/gate-guide";
@@ -81,7 +81,10 @@ export default async function SessionPage({
       : false;
   // How many items of that run wait for a person's decision: the approval
   // waits for them too, and the bar says what to do.
-  const reviewWaiting = decisionGate === 3 && !packageChanged ? (session.reviewWaiting ?? 0) : 0;
+  const review =
+    decisionGate === 3 && !packageChanged
+      ? { waiting: session.reviewWaiting ?? 0, decided: session.reviewDecided ?? 0 }
+      : NO_REVIEW;
   // Gate 2 offered from a step before it: the page is the gate's.
   const currentPhase = t.phases[(decisionGate === 2 && decisionStep ? decisionStep : session.step) - 1];
   const points = session.requirements?.points ?? [];
@@ -121,7 +124,7 @@ export default async function SessionPage({
     session.gateStatus,
     Boolean(session.lastSuccessfulRun),
     packageChanged,
-    reviewWaiting,
+    review.waiting,
   );
 
   // The requirement questions come from the backend (session.requirements) and
@@ -222,7 +225,7 @@ export default async function SessionPage({
       gateStep={decisionStep}
       state={unattended && user?.admin ? "override" : sentGate ? (unattended ? "unattended" : "sent") : "open"}
       blocked={missing.length > 0 || packageChanged}
-      reviewWaiting={reviewWaiting}
+      review={review}
       labels={{
         send: s.approvals.send,
         sending: s.approvals.sending,
@@ -353,7 +356,7 @@ export default async function SessionPage({
                       bottom right, and this points at it as the chat's
                       "Näytä sivulla" does. Not while the approval waits for
                       a run of a package changed since. */}
-                  {decisionGate === 3 && session.lastSuccessfulRun && !packageChanged && reviewWaiting === 0 && (
+                  {decisionGate === 3 && session.lastSuccessfulRun && !packageChanged && review.waiting === 0 && (
                     <>
                       {" "}
                       <ShowGateButton label={t.gateShowMe} name={t.gateShowMeName} />
@@ -407,7 +410,7 @@ export default async function SessionPage({
               blocked={missing.length > 0}
               hadNotice={Boolean(noticeText)}
               packageChanged={packageChanged}
-              reviewWaiting={reviewWaiting}
+              review={review}
               placement="top"
               dismissible
               decision={secondApproval || undefined}
@@ -509,7 +512,7 @@ export default async function SessionPage({
               }
               hadNotice={Boolean(noticeText)}
               packageChanged={packageChanged}
-              reviewWaiting={reviewWaiting}
+              review={review}
               decision={secondApproval || undefined}
               labels={decisionLabels}
             />
@@ -521,7 +524,7 @@ export default async function SessionPage({
           key={session.id}
           sessionId={session.id}
           packageChanged={packageChanged}
-          reviewWaiting={reviewWaiting}
+          review={review}
           initialMessages={session.messages}
           autoSend={wakeMessage}
           autoSendWake={wake ? undefined : wokenGate}

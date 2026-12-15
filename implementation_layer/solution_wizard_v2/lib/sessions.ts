@@ -184,6 +184,7 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
         }
       : null,
     reviewWaiting: detail.review_waiting ?? 0,
+    reviewDecided: detail.review_decided ?? 0,
     agentLive: typeof detail.agent_live === "boolean" ? detail.agent_live : null,
     approval: detail.approval ?? null,
     recording: recordingState(detail.aiops_recording),

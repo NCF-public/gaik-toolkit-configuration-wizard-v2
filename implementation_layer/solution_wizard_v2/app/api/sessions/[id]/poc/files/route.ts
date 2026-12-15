@@ -41,6 +41,7 @@ export const GET = withLogging(
         testedPackage: owned.session.lastSuccessfulRunPackage ?? null,
         // How many of that run's items wait for a person's decision (Gate 3).
         reviewWaiting: owned.session.reviewWaiting ?? 0,
+        reviewDecided: owned.session.reviewDecided ?? 0,
       });
     } catch (err) {
       logger.error(
