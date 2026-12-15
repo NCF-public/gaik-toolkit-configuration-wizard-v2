@@ -102,7 +102,17 @@ const NUMBERS: Record<string, "eur" | "usd" | "percent" | "count"> = {
   live_agents_per_user: "count",
   session_input_mb: "count",
 };
-const CHOICES = ["gate_approval", "provider", "provider_resource", "default_model", "fallback_model", "agent_effort"];
+const CHOICES = [
+  "gate_approval",
+  "provider",
+  "provider_resource",
+  "default_model",
+  "fallback_model",
+  "agent_effort",
+  "cap_reset",
+  "cap_reset_weekday",
+  "cap_reset_day",
+];
 const FLAGS = ["own_keys"];
 const MODEL_LISTS = ["allowed_models", "normal_models", "effort_models"];
 

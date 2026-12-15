@@ -1,6 +1,7 @@
 """Usage tiers, the admin's settings and the users' own choices, through the API."""
 
 import uuid
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import requires_postgres
@@ -624,3 +625,57 @@ def test_only_a_new_cap_lets_the_warning_be_given_again(client, db_session, caps
     assert usage_caps.record_cost(db_session, MATTI, 0.1) == []
     give(client, MATTI, cap_usd=11)
     assert usage_caps.record_cost(db_session, MATTI, 0.1) == ["user"]
+
+
+def test_an_admin_sets_how_often_caps_reset_and_on_which_day(
+    client, db_session, caps, monkeypatch
+) -> None:
+    for name in ("WIZARD_CAP_RESET", "WIZARD_CAP_RESET_WEEKDAY", "WIZARD_CAP_RESET_DAY"):
+        monkeypatch.delenv(name, raising=False)
+    long_ago = datetime.now(UTC) - timedelta(days=40)
+    me(client, MATTI, "matti@example.com")
+    usage_caps.record_cost(db_session, MATTI, 4.0, now=long_ago)
+
+    mine = me(client, MATTI, "matti@example.com")
+    assert mine["used_usd"] == 0  # monthly unless the admin says otherwise
+    assert mine["cap_resets_on"] == usage_caps.next_reset().isoformat()
+
+    assert put(client, cap_reset="never").status_code == 200
+    mine = me(client, MATTI, "matti@example.com")
+    assert (mine["used_usd"], mine["cap_resets_on"]) == (pytest.approx(4.0), None)
+    usage = client.get("/admin/usage", headers=ADMIN).json()
+    assert usage["cap_resets_on"] is None
+    assert {u["owner_id"]: u["used_usd"] for u in usage["users"]}[MATTI] == pytest.approx(4.0)
+
+    assert put(client, cap_reset="weekly", cap_reset_weekday="3").status_code == 200
+    resets_on = date.fromisoformat(me(client, MATTI, "matti@example.com")["cap_resets_on"])
+    assert resets_on.isoweekday() == 3
+    assert 0 < (resets_on - datetime.now(UTC).date()).days <= 7
+    usage = client.get("/admin/usage", headers=ADMIN).json()
+    assert {u["owner_id"]: u["used_usd"] for u in usage["users"]}[MATTI] == 0
+
+    for wrong in ({"cap_reset": "daily"}, {"cap_reset_day": "29"}, {"cap_reset_weekday": "0"}):
+        assert put(client, **wrong).status_code == 422, wrong
+
+
+def test_a_locked_reset_stays_the_deployments(client, monkeypatch) -> None:
+    monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "cap_reset")
+    for change in ({"cap_reset": "never"}, {"cap_reset_weekday": "3"}, {"cap_reset_day": "15"}):
+        assert put(client, **change).status_code == 409, change
+    assert (config.cap_reset(), config.cap_reset_weekday(), config.cap_reset_day()) == (
+        "monthly",
+        "1",
+        "1",
+    )
+    shown = client.get("/admin/settings", headers=ADMIN).json()["settings"]
+    assert {s["name"] for s in shown if s["locked"]} == {
+        "cap_reset",
+        "cap_reset_weekday",
+        "cap_reset_day",
+    }
+
+
+def test_a_locked_reset_day_leaves_the_interval_open(client, monkeypatch) -> None:
+    monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "cap_reset_day")
+    assert put(client, cap_reset_day="15").status_code == 409
+    assert put(client, cap_reset="weekly", cap_reset_weekday="3").status_code == 200

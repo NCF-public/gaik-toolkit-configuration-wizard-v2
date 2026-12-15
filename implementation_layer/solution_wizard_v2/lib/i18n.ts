@@ -2329,7 +2329,7 @@ const fi: Dict = {
     usageSession:
       "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai pyydä ylläpitäjältä suurempi katto.",
     usageUser:
-      "Tunnuksesi käyttöraja on täynnä. Pyydä ylläpitäjältä suurempi katto.",
+      "Tunnuksesi käyttöraja on täynnä. Asetuksista näet, milloin käyttö nollautuu. Ylläpitäjä voi nostaa kattoa.",
     usageDeployment:
       "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
     ownKeyRefused:
@@ -3511,7 +3511,7 @@ const en: Dict = {
     usageSession:
       "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or ask the administrator for a higher cap.",
     usageUser:
-      "Your account has reached its usage limit. Ask the administrator for a higher cap.",
+      "Your account has reached its usage limit. The settings show when your usage resets. An administrator can raise the cap.",
     usageDeployment:
       "The wizard has reached its usage limit for this month. Contact the administrator.",
     ownKeyRefused:
