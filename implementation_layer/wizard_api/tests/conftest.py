@@ -126,3 +126,44 @@ def client(db_session):
 def api_client():
     with TestClient(app) as test_client:
         yield test_client
+
+
+_FILE_EXPORTER = None
+
+
+@pytest.fixture
+def file_spans():
+    """The ``wizard.file`` spans recorded during the test (services/aiops_files), as
+    attribute dicts."""
+    global _FILE_EXPORTER
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from wizard_api import telemetry
+
+    provider = trace.get_tracer_provider()
+    if not isinstance(provider, TracerProvider):
+        provider = TracerProvider()
+        trace.set_tracer_provider(provider)
+    if _FILE_EXPORTER is None:
+        _FILE_EXPORTER = InMemorySpanExporter()
+        provider.add_span_processor(SimpleSpanProcessor(_FILE_EXPORTER))
+    _FILE_EXPORTER.clear()
+
+    def recorded() -> list[dict]:
+        return [
+            dict(s.attributes)
+            for s in _FILE_EXPORTER.get_finished_spans()
+            if s.name == telemetry.FILE_SPAN
+        ]
+
+    yield recorded
+    _FILE_EXPORTER.clear()
+
+
+@pytest.fixture
+def switches_on(monkeypatch):
+    """Both switches that let a file's text go to AIOps."""
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "1")

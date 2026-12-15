@@ -8,10 +8,6 @@ session's user allow it, cleaned of contact details and cut to size.
 from types import SimpleNamespace
 
 import pytest
-from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from wizard_api import telemetry
 from wizard_api.services import aiops_files
 from wizard_api.session_state import (
@@ -21,37 +17,6 @@ from wizard_api.session_state import (
     RECORDING_NOT_STORED,
     RECORDING_STORED,
 )
-
-_EXPORTER = InMemorySpanExporter()
-
-
-@pytest.fixture
-def file_spans():
-    """The ``wizard.file`` spans recorded during the test, as attribute dicts."""
-    provider = trace.get_tracer_provider()
-    if not isinstance(provider, TracerProvider):
-        provider = TracerProvider()
-        trace.set_tracer_provider(provider)
-    if not getattr(provider, "_aiops_files_test_exporter", False):
-        provider.add_span_processor(SimpleSpanProcessor(_EXPORTER))
-        provider._aiops_files_test_exporter = True
-    _EXPORTER.clear()
-
-    def recorded() -> list[dict]:
-        return [
-            dict(s.attributes)
-            for s in _EXPORTER.get_finished_spans()
-            if s.name == telemetry.FILE_SPAN
-        ]
-
-    yield recorded
-    _EXPORTER.clear()
-
-
-@pytest.fixture
-def switches_on(monkeypatch):
-    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
-    monkeypatch.setenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "1")
 
 
 def _session(recording=RECORDING_STORED, notice=NOTICE_WITH_AUDIT):
