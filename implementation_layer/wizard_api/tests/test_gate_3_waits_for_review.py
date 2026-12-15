@@ -367,3 +367,60 @@ def test_a_decision_file_that_cannot_be_read_counts_as_none(tmp_path, sandbox, c
         fh.write(content)
 
     assert session_service.review_decided(session) == 0
+
+
+def _saved_decision(tmp_path) -> dict:
+    path = os.path.join(str(tmp_path), "poc", "sample_input", "review_decision.json")
+    with open(path, encoding="utf-8-sig") as fh:
+        return json.load(fh)
+
+
+def test_a_decision_without_what_was_seen_is_completed_for_the_run(tmp_path, sandbox) -> None:  # noqa: F811
+    """The agent wrote "approve" for every item and left the proposed values out."""
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path, "approve", "")
+    session_service.complete_review_decision(session)
+
+    first, second = _saved_decision(tmp_path)["items"]
+    assert first["proposed"] == RECORD
+    assert first["decision"] == "approve"
+    assert "proposed" not in second, "an item without a decision is still the person's to decide"
+
+
+def test_values_the_decision_already_has_are_never_replaced(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path, "approve")
+    path = os.path.join(str(tmp_path), "poc", "sample_input", "review_decision.json")
+    seen = {"item": "invoice0.pdf", "decision": "approve", "proposed": {"total": "what they saw"}}
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"package": "abc", "items": [seen]}, fh)
+    session_service.complete_review_decision(session)
+
+    assert _saved_decision(tmp_path)["items"] == [seen]
+
+
+def test_a_decision_from_before_the_run_ended_is_not_given_its_values(tmp_path, sandbox) -> None:  # noqa: F811
+    """It was made on what an earlier run proposed, so it is asked for again."""
+    session = _waiting_session(tmp_path)
+    during = datetime(2026, 12, 15, 15, 49, 0, tzinfo=UTC).timestamp()
+    _decide(tmp_path, "approve", "approve", at=during)
+    session_service.complete_review_decision(session)
+
+    assert "proposed" not in _saved_decision(tmp_path)["items"][0]
+    assert session_service.review_decided(session) == 0
+
+
+def test_a_decision_on_another_input_file_does_not_count(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _tested_session(tmp_path, run_id=NEW_RUN)
+    pending = json.loads(_pending(RECORD))
+    pending["items"][0]["input_sha256"] = "the file that was tested"
+    _save_run(tmp_path, NEW_RUN, _log(("pending_review.json", json.dumps(pending))))
+    _decide(tmp_path, "approve")
+    path = os.path.join(str(tmp_path), "poc", "sample_input", "review_decision.json")
+    decision = _saved_decision(tmp_path)
+    assert session_service.review_decided(session) == 1
+
+    decision["items"][0]["input_sha256"] = "another file"
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(decision, fh)
+    assert session_service.review_decided(session) == 0

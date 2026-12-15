@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import tempfile
 from datetime import UTC, datetime
 from typing import Any
 
@@ -144,38 +146,120 @@ def _review_file(path: str, output_dir: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def decided_since(output_dir: str, run_id: str) -> int:
-    """How many of the run's waiting items have a decision saved after the run started.
+#: What the person looked at when they decided. The package's second pass takes an
+#: item's record from these, and makes the item anew when they are missing.
+SEEN_BY_THE_REVIEWER = ("input_sha256", "proposed", "questions", "conflicts")
 
-    Such a decision is used only by the next run. In the nine cases of 15 Dec
-    2026 most sessions that stood still at Gate 3 had exactly this: the
-    decision was in ``sample_input/review_decision.json``, made for that very
-    package, and nobody was told that one more run was all that was missing.
-    """
-    out = os.path.join(run_dir(output_dir, run_id), "output")
-    waiting = _review_file(os.path.join(out, "pending_review.json"), output_dir)
-    path = os.path.join(output_dir, "poc", "sample_input", "review_decision.json")
+
+def _decision_path(output_dir: str) -> str:
+    return os.path.join(output_dir, "poc", "sample_input", "review_decision.json")
+
+
+def _pending_path(output_dir: str, run_id: str) -> str:
+    return os.path.join(run_dir(output_dir, run_id), "output", "pending_review.json")
+
+
+def _items(data: dict[str, Any]) -> list[dict[str, Any]]:
+    listed = data.get("items")
+    return [i for i in listed if isinstance(i, dict)] if isinstance(listed, list) else []
+
+
+def _decided(item: dict[str, Any]) -> bool:
+    return str(item.get("decision") or "").strip().lower() in ("approve", "correct", "reject")
+
+
+def _decision_for(output_dir: str, run_id: str) -> tuple[dict[str, Any], dict[str, dict]]:
+    """The decision saved after the run started for the run's package, and the
+    run's waiting items by name; two empty ones when there is no such decision."""
+    waiting = _review_file(_pending_path(output_dir, run_id), output_dir)
+    path = _decision_path(output_dir)
     decision = _review_file(path, output_dir)
     if not waiting or not decision or decision.get("package") != waiting.get("package"):
-        return 0
+        return {}, {}
     try:
         started = datetime.strptime(run_id[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC).timestamp()
         # A run reads its inputs as it starts; its id names that second.
         if os.path.getmtime(path) < started:
-            return 0
+            return {}, {}
     except (OSError, ValueError):
+        return {}, {}
+    return decision, {str(item.get("item")): item for item in _items(waiting)}
+
+
+def _missing_from(item: dict[str, Any], seen: dict[str, Any]) -> dict[str, Any]:
+    """What the reviewer saw of a waiting item that its decision was written without."""
+    return {k: seen[k] for k in SEEN_BY_THE_REVIEWER if seen.get(k) and not item.get(k)}
+
+
+def _usable_decisions(
+    output_dir: str, run_id: str
+) -> tuple[dict[str, Any], list[tuple[dict[str, Any], dict[str, Any]]]]:
+    """The saved decision, and its entries on the run's waiting items that the next
+    run can use, each with what the run still has to fill in (``complete_decision``)."""
+    decision, waiting = _decision_for(output_dir, run_id)
+    try:
+        # Saved while the run was still going: it is on what an earlier run proposed.
+        after_the_run = bool(decision) and os.path.getmtime(
+            _decision_path(output_dir)
+        ) >= os.path.getmtime(_pending_path(output_dir, run_id))
+    except OSError:
+        after_the_run = False
+    usable = []
+    for item in _items(decision):
+        seen = waiting.get(str(item.get("item")))
+        if seen is None or not _decided(item):
+            continue
+        made_on = item.get("input_sha256")
+        if made_on and seen.get("input_sha256") and made_on != seen["input_sha256"]:
+            continue
+        missing = _missing_from(item, seen)
+        if ("proposed" in missing or "input_sha256" in missing) and not after_the_run:
+            continue
+        usable.append((item, missing))
+    return decision, usable
+
+
+def complete_decision(output_dir: str, run_id: str) -> int:
+    """Put what the reviewer saw back into a decision that was written without it.
+
+    The second pass uses an item's decision only with the ``proposed`` values it
+    was made on. Seen on 16 Dec 2026 with two models: the agent wrote the user's
+    "I approve all four" with the package and the input hashes but without those
+    values, so the next run made the four items anew and would have waited for
+    the same four decisions again. They are in the run the decision is on, so
+    they are copied from there before the next run starts. A value the decision
+    has is never replaced. Returns how many entries were completed.
+    """
+    decision, usable = _usable_decisions(output_dir, run_id)
+    incomplete = [(item, missing) for item, missing in usable if missing]
+    if not incomplete:
         return 0
+    for item, missing in incomplete:
+        item.update(missing)
+    path = _decision_path(output_dir)
+    descriptor, beside = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".review_decision.")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as fh:
+            json.dump(decision, fh, ensure_ascii=False, indent=2)
+        shutil.copymode(path, beside)
+        os.replace(beside, path)
+    except OSError:
+        os.unlink(beside)
+        raise
+    return len(incomplete)
 
-    def items(data: dict[str, Any]) -> list[dict[str, Any]]:
-        listed = data.get("items")
-        return [i for i in listed if isinstance(i, dict)] if isinstance(listed, list) else []
 
-    decided = {
-        str(item.get("item"))
-        for item in items(decision)
-        if str(item.get("decision") or "").strip().lower() in ("approve", "correct", "reject")
-    }
-    return len(decided & {str(item.get("item")) for item in items(waiting)})
+def decided_since(output_dir: str, run_id: str) -> int:
+    """How many of the run's waiting items have a decision the next run will use.
+
+    In the nine cases of 15 Dec 2026 most sessions that stood still at Gate 3
+    had exactly this: the decision was in ``sample_input/review_decision.json``,
+    made for that very package, and nobody was told that one more run was all
+    that was missing. One the next run would not use does not count, as the same
+    items would wait again.
+    """
+    _, usable = _usable_decisions(output_dir, run_id)
+    return len({str(item.get("item")) for item, _ in usable})
 
 
 def saved_output(output_dir: str, run_id: str) -> tuple[dict[str, str], dict[str, bytes]] | None:

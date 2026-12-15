@@ -511,6 +511,22 @@ def review_decided(session: WizardSession) -> int:
     return run_context.decided_since(session.output_dir, run_id)
 
 
+def complete_review_decision(session: WizardSession) -> None:
+    """Make the saved decision whole for the run that is about to start.
+
+    Best effort: a run on the decision as it was written is better than none.
+    """
+    from wizard_api.services import run_context
+
+    if not review_waiting(session):
+        return
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    try:
+        run_context.complete_decision(session.output_dir, run_id)
+    except OSError:
+        logger.warning("the review decision could not be completed", exc_info=True)
+
+
 def session_detail(
     db: Session,
     session: WizardSession,
