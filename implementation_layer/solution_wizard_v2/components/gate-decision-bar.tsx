@@ -215,6 +215,13 @@ export function GateDecisionBar({
           <span>{labels.staleResult}</span>
         </p>
       )}
+      {/* The one way on from there, a press away as while a decision waits. Not
+          while the package is only being read again (a reply may be writing it). */}
+      {stale && packageChanged && !running && (
+        <div className="mb-2.5 pl-6">
+          <ShowInWorkspaceButton place="run-test" label={labels.waiting.rerun} className="btn-brand" />
+        </div>
+      )}
 
       {waiting > 0 && (
         <div

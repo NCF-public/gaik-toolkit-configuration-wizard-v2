@@ -176,6 +176,8 @@ test.describe("Gate 3 and a package changed after the test run", () => {
     await expect(page.getByTestId("gate-stale-result")).toHaveText(STALE);
     await expect(approve(page)).toBeDisabled();
     await expect(approve(page)).toHaveAccessibleDescription(STALE);
+    // The run it asks for is one press away, from this tab too.
+    await expect(page.getByTestId("show-run-test")).toHaveText("Aja testi uudelleen");
     // The line under the title asks for the run too, and points at no approval.
     const nowLine = page.getByTestId("now-line");
     await expect(nowLine).toHaveText(
