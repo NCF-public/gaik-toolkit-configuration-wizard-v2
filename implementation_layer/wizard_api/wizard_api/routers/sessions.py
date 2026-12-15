@@ -56,6 +56,7 @@ from wizard_api.schemas.session import (
 )
 from wizard_api.services import (
     agent_service,
+    aiops_files,
     artifact_sync,
     blueprint_ops,
     blueprint_service,
@@ -1420,6 +1421,8 @@ def decide_gates(
             audit.gate_refused(session, caller, key, value, exc)
         db.rollback()  # the lock
         raise
+    if any(asked.get(gate) == "approved" for gate in aiops_files.PLAN_GATES):
+        aiops_files.sent_safely(aiops_files.record_approved_plan, updated)
     return session_service.session_detail(db, updated)
 
 

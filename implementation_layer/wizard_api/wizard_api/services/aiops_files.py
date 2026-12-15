@@ -34,14 +34,18 @@ its own on a request (3.17.2).
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
 from wizard_api import config, telemetry
 from wizard_api.services.contact_details import remove_contact_details
 from wizard_api.session_state import RECORDING_STORED
+
+logger = logging.getLogger(__name__)
 
 KINDS = ("plan", "input", "run_log", "run_output", "package")
 #: Kinds whose file names the user wrote, sent only where the text may be.
@@ -205,3 +209,27 @@ def record_files(
         sent.append(result)
         budget -= result.content_chars
     return sent
+
+
+def sent_safely(send: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+    """Call ``send``; a failure is logged and never fails the request that sent it."""
+    try:
+        send(*args, **kwargs)
+    except Exception:
+        logger.warning("A file for AIOps was not sent", exc_info=True)
+
+
+#: The gates whose approval fixes the plan: the blueprint as the user approved it.
+PLAN_GATES = frozenset({"gate_1", "gate_2"})
+
+
+def record_approved_plan(session: Any) -> SentFile | None:
+    """Send the content of the session's active blueprint version, as approved."""
+    version = session.active_version
+    found = next((v for v in session.blueprint_versions if v.version == version), None)
+    if found is None:
+        return None
+    data = json.dumps(found.content, indent=2, ensure_ascii=False).encode()
+    return record_file(
+        session, "plan", f"blueprint-v{version}.json", data, blueprint_version=version
+    )
