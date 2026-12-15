@@ -192,9 +192,12 @@ def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
     assert "`proposed` values, `questions` and `conflicts`, and with" in phase_10
     assert 'Every item that changed or cannot be compared keeps `"decision": ""`' in phase_10
     assert "which decisions you carried over, which items need a new decision" in phase_10
-    assert "the output schema or a step after the review" in phase_10
+    assert "any change since the version they decided on touched the output schema" in phase_10
+    assert "or you cannot tell, nothing is carried over" in phase_10
+    assert "neither is a test decision you wrote yourself" in phase_10
+    assert "say what changed in the package, show the decisions" in phase_10
     assert "nothing is carried over: every item is decided again" in phase_10
-    assert "show the decisions you would carry over and ask; on the user's yes" in phase_10
+    assert "the decisions you would carry over and ask; on the user's yes" in phase_10
     assert "Without their yes, write nothing" in phase_10
 
 
@@ -204,8 +207,12 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "`PENDING REVIEW` is the first half of the test, never its end" in check
     assert "in the same reply say which items wait and what each one asks" in check
     assert "When that first pass is as agreed, ask for the decision there and then" in check
-    assert "mend the package and ask for a new run first" in check
-    assert "in the wizard's web app pasted into the chat" in check
+    assert "mend the package and have it run again first" in check
+    assert "the new run starts by itself on the user's own sample while the PoC tab" in check
+    assert "does not hold the decision back: say so and ask for it" in check
+    assert "pasted into the chat or attached to it" in check
+    assert "in the wizard's web app never through the test data step" in check
+    assert "the filled-in `review_decision.json` the user adds is one" in check
     assert "write the decision from them, starting from the latest template" in check
     assert "an item the notes say nothing about stays pending" in check
     assert "Show what you wrote, item by item" in check
@@ -216,10 +223,37 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "the second pass is `not tested` for that item" in check
 
 
+def test_an_input_that_needs_no_review_is_finished_in_both_passes() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "No step after the review has run for a pending item" in phase_10
+    assert "an input that needs none goes to its end in this pass" in phase_10
+    assert "leaves out the pending and the rejected items and names the pending ones" in phase_10
+    assert "When no input needs the review, the run is complete in this one pass" in phase_10
+    assert "when it needs none it runs to its end again" in phase_10
+    assert "keyed by the item id and its `input_sha256`, never by a value the run" in phase_10
+
+
+def test_an_item_that_waited_for_the_review_is_never_let_past_it() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "An item listed in the decision file needed the review and still does" in phase_10
+    assert "this pass never decides that anew" in phase_10
+    assert "With an empty or unknown `decision` it stays pending" in phase_10
+    assert "when it needs the review it stays pending" in phase_10
+
+
+def test_a_test_decision_is_marked_and_never_becomes_the_persons() -> None:
+    check = _section("### 11.2", "### 11.3")
+
+    assert "Write `TEST DECISION` in the `comment` of each entry you decide yourself" in check
+    assert 'before the person decides, set those entries back to `"decision": ""`' in check
+
+
 def test_the_handoff_message_says_what_a_stop_for_review_looks_like() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
 
     assert "Say in the handoff message too what the first run can look like" in phase_10
     assert "that input is not saved or exported yet" in phase_10
-    assert "An input that needs no review gets its result in the first run" in phase_10
+    assert "an input that needs no review gets its result in the first run" in phase_10
     assert "In the wizard's web app, ask them also to write to you when a run has ended" in phase_10
