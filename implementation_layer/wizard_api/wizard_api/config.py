@@ -276,7 +276,7 @@ def session_max_cost_usd() -> float | None:
 
 
 def user_max_cost_usd() -> float | None:
-    """Estimated USD one user may spend across all their sessions; None is off.
+    """Estimated USD one user may spend in one period (``cap_reset``); None is off.
 
     Deleting a session does not give its spend back. The default is about 10 euros.
     """
@@ -451,6 +451,38 @@ def gate_approval() -> str:
     if value is None:
         value = os.getenv("WIZARD_GATE_APPROVAL", "").strip().lower() or "self"
     return value if value in GATE_APPROVAL_MODES else "second"
+
+
+#: How often the users' spend starts again from zero (services/usage_caps.py).
+CAP_RESETS = ("weekly", "monthly", "quarterly", "never")
+#: Monday is 1. A month's day stops at 28, which every month has.
+CAP_RESET_WEEKDAYS = tuple(str(day) for day in range(1, 8))
+CAP_RESET_DAYS = tuple(str(day) for day in range(1, 29))
+
+
+def _one_of(name: str, env: str, choices: tuple[str, ...], default: str) -> str:
+    value = override(name)
+    if value is None:
+        value = os.getenv(env, "").strip().lower()
+    return value if value in choices else default
+
+
+def cap_reset() -> str:
+    """``WIZARD_CAP_RESET``: how often users' caps start again; unset or unknown is monthly."""
+    return _one_of("cap_reset", "WIZARD_CAP_RESET", CAP_RESETS, "monthly")
+
+
+def cap_reset_weekday() -> str:
+    """``WIZARD_CAP_RESET_WEEKDAY``: the day of a weekly reset, 1 (Monday, default) to 7."""
+    return _one_of("cap_reset_weekday", "WIZARD_CAP_RESET_WEEKDAY", CAP_RESET_WEEKDAYS, "1")
+
+
+def cap_reset_day() -> str:
+    """``WIZARD_CAP_RESET_DAY``: the day of the month of a monthly or quarterly reset, 1 to 28.
+
+    A quarter starts again on that day of January, April, July and October.
+    """
+    return _one_of("cap_reset_day", "WIZARD_CAP_RESET_DAY", CAP_RESET_DAYS, "1")
 
 
 def own_keys_allowed() -> bool:

@@ -189,6 +189,27 @@ SETTINGS: dict[str, Setting] = {
             bounded=True,
         ),
         _setting(
+            "cap_reset",
+            "WIZARD_CAP_RESET",
+            config.cap_reset,
+            "choice",
+            choices=config.CAP_RESETS,
+        ),
+        _setting(
+            "cap_reset_weekday",
+            "WIZARD_CAP_RESET_WEEKDAY",
+            config.cap_reset_weekday,
+            "choice",
+            choices=config.CAP_RESET_WEEKDAYS,
+        ),
+        _setting(
+            "cap_reset_day",
+            "WIZARD_CAP_RESET_DAY",
+            config.cap_reset_day,
+            "choice",
+            choices=config.CAP_RESET_DAYS,
+        ),
+        _setting(
             "agent_budget_usd",
             "WIZARD_AGENT_MAX_BUDGET_USD",
             config.agent_max_budget_usd,
@@ -235,8 +256,15 @@ def locked(name: str) -> bool:
     names = config.env_list("WIZARD_LOCKED_SETTINGS")
     if "all" in names or name in names:
         return True
-    # The provider is one choice: its key and resource are locked with it.
-    return name in ("provider_resource", PROVIDER_KEY) and "provider" in names
+    # The provider is one choice: its key and resource are locked with it. So is
+    # the reset: its day decides when the users' spend starts again.
+    part_of = {
+        "provider_resource": "provider",
+        PROVIDER_KEY: "provider",
+        "cap_reset_weekday": "cap_reset",
+        "cap_reset_day": "cap_reset",
+    }
+    return part_of.get(name) in names
 
 
 def refresh(db: Session, *, force: bool = False) -> None:

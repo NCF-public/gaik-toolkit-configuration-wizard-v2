@@ -13,6 +13,7 @@ import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { fillTemplate } from "@/lib/chat-template";
 import { amountInput, formatEur, usdToEur } from "@/lib/money";
 import { keepTyped } from "@/lib/keep-typed";
+import { weekdayName } from "@/lib/reset-date";
 import { modelName } from "@/lib/model-name";
 import type { TierStrings } from "@/lib/tier-strings";
 import type { ApiSetting, ApiSettings } from "@/lib/wizard-api-client";
@@ -62,6 +63,7 @@ export function OrganisationForm({
 
   const [gate, setGate] = useState(str("gate_approval"));
   const [provider, setProvider] = useState(str("provider"));
+  const [capReset, setCapReset] = useState(str("cap_reset"));
   const [allowed, setAllowed] = useState(list("allowed_models"));
   const [normal, setNormal] = useState(list("normal_models"));
   const [effort, setEffort] = useState(list("effort_models"));
@@ -285,6 +287,15 @@ export function OrganisationForm({
 
         <Group title={s.org.groups.tiers}>
           {["user_cap_usd", "session_cap_usd", "advanced_user_cap_usd", "advanced_session_cap_usd"].map(number)}
+          {select(
+            "cap_reset",
+            (["monthly", "weekly", "quarterly", "never"] as const).map((r) => [r, s.org.capResets[r]]),
+            { value: capReset, onChange: setCapReset },
+          )}
+          {capReset === "weekly" &&
+            select("cap_reset_weekday", of("cap_reset_weekday").choices.map((d) => [d, weekdayName(Number(d), locale)]))}
+          {(capReset === "monthly" || capReset === "quarterly") &&
+            select("cap_reset_day", of("cap_reset_day").choices.map((d) => [d, locale === "fi" ? `${d}.` : d]))}
         </Group>
         <Group title={s.org.groups.caps}>
           {["deployment_cap_usd", "agent_budget_usd", "cost_warn_ratio"].map(number)}

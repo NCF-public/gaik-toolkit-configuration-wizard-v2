@@ -31,6 +31,15 @@ async function change(request: APIRequestContext, user: DevUser, data: Record<st
   expect(res.ok(), await res.text()).toBe(true);
 }
 
+/** The settings these tests change, back at the installation's own. */
+const DEFAULTS = {
+  gate_approval: null,
+  live_agents_per_user: null,
+  cap_reset: null,
+  cap_reset_weekday: null,
+  cap_reset_day: null,
+};
+
 /** A session of `user` that stands on Gate 1. */
 async function atGate1(request: APIRequestContext, user: DevUser, title: string): Promise<string> {
   const made = await request.post(`${apiBase()}/sessions`, { headers: as(user), data: { user_id: ownerOf(user), title } });
@@ -63,14 +72,14 @@ test.describe("usage tiers and approvals (stack)", () => {
   test.beforeEach(async ({ request, browser }) => {
     // Both have signed in once, so both are in the admin's list.
     for (const user of [DEV_USERS.primary, DEV_USERS.secondary]) await (await signedIn(browser, user)).context().close();
-    await settings(request, { gate_approval: null, live_agents_per_user: null });
+    await settings(request, DEFAULTS);
     await change(request, DEV_USERS.primary, { tier: "advanced", approver: false, cap_usd: null });
     await change(request, DEV_USERS.secondary, { tier: "normal", approver: false, cap_usd: null });
   });
 
   // The other stack specs approve their own gates.
   test.afterAll(async ({ request }) => {
-    if (STACK_E2E) await settings(request, { gate_approval: null, live_agents_per_user: null });
+    if (STACK_E2E) await settings(request, DEFAULTS);
   });
 
   test("the start view offers what the tier allows", async ({ browser, request }) => {
@@ -165,6 +174,37 @@ test.describe("usage tiers and approvals (stack)", () => {
     await expect(user.getByTestId("admin-doc")).toHaveCount(0);
     await user.goto("/settings");
     await expect(user.getByRole("link", { name: "Dokumentaatio" })).toHaveCount(0);
+  });
+
+  test("an admin sets how often the users' usage resets and on which day", async ({ browser, request }) => {
+    const admin = await signedIn(browser, DEV_USERS.primary);
+    const stored = async () => {
+      const res = await request.get(`${apiBase()}/admin/settings`, { headers: as(DEV_USERS.primary, true) });
+      const { settings: all } = (await res.json()) as { settings: Array<{ name: string; value: unknown }> };
+      return all.find((x) => x.name === "cap_reset")?.value;
+    };
+    await admin.goto("/settings/organisation");
+    const every = admin.getByLabel("Käyttäjien käyttö nollautuu");
+    await expect(every).toHaveValue("monthly");
+    await expect(admin.getByLabel("Nollauspäivä kuukaudessa")).toHaveValue("1");
+    await every.selectOption("weekly");
+    await expect(admin.getByLabel("Nollauspäivä kuukaudessa")).toHaveCount(0);
+    await admin.getByLabel("Nollauspäivä", { exact: true }).selectOption({ label: "keskiviikko" });
+    await admin.getByRole("button", { name: "Tallenna", exact: true }).click();
+    await expect.poll(stored, AFTER_ACTION).toBe("weekly");
+    await admin.reload();
+    await expect(every).toHaveValue("weekly");
+    await expect(admin.getByLabel("Nollauspäivä", { exact: true })).toHaveValue("3");
+
+    const user = await signedIn(browser, DEV_USERS.secondary);
+    await user.goto("/settings");
+    await expect(user.getByTestId("my-usage")).toContainText(/nollautuu \d+\.\d+\.\d{4}/);
+
+    await every.selectOption("never");
+    await admin.getByRole("button", { name: "Tallenna", exact: true }).click();
+    await expect.poll(stored, AFTER_ACTION).toBe("never");
+    await admin.goto("/settings/usage");
+    await expect(admin.getByTestId("usage-users")).toContainText("ei nollaudu");
   });
 
   test("a second person reads the waiting session and approves its gate", async ({ browser, request }) => {

@@ -69,6 +69,14 @@ describe("saveOrganisation", () => {
     });
   });
 
+  it("sends how often caps reset and on which day", async () => {
+    await saveOrganisation({}, form({
+      cap_reset: "weekly", "was:cap_reset": "monthly",
+      cap_reset_weekday: "3", "was:cap_reset_weekday": "1",
+    }));
+    expect(api.apiChangeSettings).toHaveBeenCalledWith({ cap_reset: "weekly", cap_reset_weekday: "3" });
+  });
+
   it("sends nothing when nothing was changed, and no number that is not one", async () => {
     expect((await saveOrganisation({}, form({ gate_approval: "self", "was:gate_approval": "self" }))).saved).toBe(true);
     expect(await saveOrganisation({}, form({ user_cap_usd: "x", "was:user_cap_usd": "" }))).toMatchObject({
