@@ -481,6 +481,26 @@ def _pending_turn(session: WizardSession) -> PendingTurn | None:
     )
 
 
+def review_waiting(session: WizardSession) -> int:
+    """How many items the run that passed left waiting for a person's decision.
+
+    A PoC with a human review step runs twice: the first run proposes and stops
+    (it exits 0, so it is recorded as successful), the second applies the
+    reviewer's decisions and writes the result. The count is kept with the run
+    when it ends (``run_context.save``). 0 for a run that was not saved, or was
+    saved before the count was kept: Gate 3 opens then as it did.
+    """
+    from wizard_api.services import run_context
+
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    if not run_id or not session.output_dir:
+        return 0
+    pending = (run_context.saved(session.output_dir, run_id) or {}).get("pending_items")
+    if not isinstance(pending, int) or isinstance(pending, bool):
+        return 0
+    return max(pending, 0)
+
+
 def session_detail(
     db: Session,
     session: WizardSession,
@@ -537,6 +557,7 @@ def session_detail(
         agent_live=agent_service.is_live(str(session.id)),
         agent={"model": agent_model, "effort": agent_effort},
         approval=gate_approval.view(db, session),
+        review_waiting=review_waiting(session),
         aiops_notice_offered=notice_offered(),
         created_at=session.created_at,
         updated_at=session.updated_at,
