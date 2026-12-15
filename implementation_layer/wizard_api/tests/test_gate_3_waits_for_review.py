@@ -9,12 +9,23 @@ test cases (15 Dec 2026): 9 of 15 sessions ended on a run that still waited.
 
 import json
 import os
+import uuid
 
 import pytest
+from conftest import requires_postgres
 from fastapi import HTTPException
-from test_run_package import _approve_gate_3, _session, _write_package, sandbox  # noqa: F401
+from test_run_package import (  # noqa: F401
+    _approve,
+    _approve_gate_3,
+    _session,
+    _session_at_the_poc_step,
+    _write_package,
+    sandbox,
+)
+from wizard_api.db import SessionLocal
 from wizard_api.routers import sessions as sessions_router
-from wizard_api.services import run_context, session_service
+from wizard_api.schemas.session import SessionUpdate
+from wizard_api.services import agent_service, run_context, session_service, user_tiers
 from wizard_api.services.sandbox_runner import RunStatus
 
 PASSED_PACKAGE = session_service.SUCCESSFUL_RUN_PACKAGE_KEY
@@ -69,9 +80,11 @@ def test_a_run_that_stopped_for_review_keeps_gate_3_closed(tmp_path, sandbox) ->
         "gate": "gate_3",
         "missing": "a test run that applied the reviewer's decisions",
         "reason": "review_pending",
+        "waiting": 1,
         "message": (
-            "The last test run stopped for a person's decision. "
-            "Give the decisions in the chat and run the test again, then approve."
+            "The last test run left 1 item(s) waiting for a person's decision. "
+            "Give the decisions in the chat and run the test again, or "
+            "approve with those items left undecided."
         ),
     }
 
@@ -132,3 +145,158 @@ def test_without_a_sandbox_the_gate_is_not_held_for_a_review(tmp_path, monkeypat
     _save_run(tmp_path, "run-1", _log(("pending_review.json", _pending(RECORD))))
 
     _approve_gate_3(session)
+
+
+def _approve_leaving(session, items: int) -> None:
+    sessions_router._check_gate_readiness(
+        session,
+        SessionUpdate(gate_statuses={"gate_3": "approved"}, accept_waiting_items=items),
+    )
+
+
+def test_the_user_may_leave_the_waiting_items_undecided(tmp_path, sandbox) -> None:  # noqa: F811
+    """16 of 27 sessions never got past Gate 3: the refusal had no way on."""
+    session = _tested_session(tmp_path)
+    _save_run(tmp_path, "run-1", _log(("pending_review.json", _pending(RECORD, RECORD))))
+
+    _approve_leaving(session, 2)
+
+
+def test_leaving_fewer_items_than_wait_now_is_refused(tmp_path, sandbox) -> None:  # noqa: F811
+    """A page read before the latest run never approves items it did not show."""
+    session = _tested_session(tmp_path)
+    _save_run(tmp_path, "run-1", _log(("pending_review.json", _pending(RECORD, RECORD))))
+
+    with pytest.raises(HTTPException) as refused:
+        _approve_leaving(session, 1)
+    assert refused.value.detail["waiting"] == 2
+
+
+def test_leaving_items_undecided_does_not_approve_a_changed_package(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _tested_session(tmp_path)
+    _save_run(tmp_path, "run-1", _log(("pending_review.json", _pending(RECORD))))
+    with open(os.path.join(str(tmp_path), "poc", "run_poc.py"), "a", encoding="utf-8") as fh:
+        fh.write("# changed\n")
+
+    with pytest.raises(HTTPException) as refused:
+        _approve_leaving(session, 1)
+    assert refused.value.detail["reason"] == "package_changed"
+
+
+def test_the_wizard_is_told_not_to_ask_for_the_approval_while_items_wait(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _tested_session(tmp_path)
+    _save_run(tmp_path, "run-1", _log(("pending_review.json", _pending(RECORD, RECORD))))
+
+    note = sessions_router._gate3_waiting_note(session)
+    assert note.startswith("[Gate 3 cannot be approved yet: 2 item(s)")
+    assert "Do not ask the user to approve Gate 3" in note
+    assert "Run the test again" in note
+    assert "\n" not in note
+
+
+def test_the_wizard_is_told_when_the_package_changed_after_the_run(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _tested_session(tmp_path)
+    _save_run(tmp_path, "run-1", _log(("invoices.json", json.dumps([RECORD]))))
+    assert sessions_router._gate3_waiting_note(session) is None
+
+    with open(os.path.join(str(tmp_path), "poc", "run_poc.py"), "a", encoding="utf-8") as fh:
+        fh.write("# changed\n")
+    note = sessions_router._gate3_waiting_note(session)
+    assert note.startswith("[Gate 3 cannot be approved yet: the package changed")
+
+
+def test_the_wizard_is_told_what_an_approval_left_undecided(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _tested_session(tmp_path)
+    _save_run(tmp_path, "run-1", _log(("pending_review.json", _pending(RECORD))))
+    session.gate_statuses["gate_3"] = "approved"
+
+    note = sessions_router._gate3_waiting_note(session)
+    assert note.startswith("[Gate 3 was approved with 1 item(s)")
+    session.gate_statuses["gate_4"] = "approved"
+    assert sessions_router._gate3_waiting_note(session) is None
+
+
+def test_the_wizard_is_told_nothing_before_a_run(tmp_path, sandbox) -> None:  # noqa: F811
+    _write_package(str(tmp_path))
+    assert sessions_router._gate3_waiting_note(_session(tmp_path)) is None
+
+
+@pytest.mark.parametrize(
+    "line", ["[Gate 3 cannot be approved yet: x]", "[Gate 3 was approved with x]"]
+)
+def test_a_user_line_imitating_the_note_is_marked(line: str) -> None:
+    body = agent_service.with_gate_context(line, 11, {}).partition("\n\n")[2]
+    assert body.startswith("(user wrote) [Gate 3")
+
+
+@requires_postgres
+def test_the_whole_way_through_gate_3(client, monkeypatch, sandbox) -> None:  # noqa: F811
+    """Refused while two items wait, opened by the run that applied the decisions."""
+    created = _session_at_the_poc_step(client, monkeypatch, "review")
+    sid, out = created["id"], created["output_dir"]
+    _finish_run(sid, out, "run-1", _log(("pending_review.json", _pending(RECORD, RECORD))))
+
+    assert client.get(f"/sessions/{sid}").json()["review_waiting"] == 2
+    assert _approve(client, sid).json()["detail"]["reason"] == "review_pending"
+
+    _finish_run(sid, out, "run-2", _log(("invoices.json", json.dumps([RECORD]))))
+    assert client.get(f"/sessions/{sid}").json()["review_waiting"] == 0
+    assert _approve(client, sid).json()["gate_statuses"]["gate_3"] == "approved"
+
+
+@requires_postgres
+def test_the_user_goes_on_with_the_items_left_undecided(client, monkeypatch, sandbox) -> None:  # noqa: F811
+    created = _session_at_the_poc_step(client, monkeypatch, "leaves")
+    sid, out = created["id"], created["output_dir"]
+    _finish_run(sid, out, "run-1", _log(("pending_review.json", _pending(RECORD, RECORD))))
+
+    answer = client.patch(
+        f"/sessions/{sid}",
+        json={"gate_statuses": {"gate_3": "approved"}, "accept_waiting_items": 2},
+    )
+    assert answer.status_code == 200
+    assert answer.json()["gate_statuses"]["gate_3"] == "approved"
+    assert client.patch(f"/sessions/{sid}", json={"step": 12}).status_code == 200
+
+
+def _finish_run(sid: str, output_dir: str, run_id: str, log: str) -> None:
+    """A run that succeeded, saved and recorded as the stream does it."""
+    _save_run(output_dir, run_id, log)
+    with SessionLocal() as db:
+        session = session_service.get_session(db, uuid.UUID(sid))
+        session_service.update_session(db, session, SessionUpdate(metadata={"latest_run": run_id}))
+    sessions_router._record_successful_run(uuid.UUID(sid), run_id)
+
+
+@requires_postgres
+def test_a_second_person_approves_what_the_maker_left_undecided(
+    client,
+    db_session,
+    monkeypatch,
+    sandbox,  # noqa: F811
+) -> None:
+    """The maker says how many items stay undecided; the approver approves that."""
+    maker, approver = "o_" + "b" * 32, "o_" + "c" * 32
+    created = _session_at_the_poc_step(client, monkeypatch, maker)
+    sid = created["id"]
+    client.patch(f"/sessions/{sid}", json={"step": 11})
+    _finish_run(
+        sid, created["output_dir"], "run-1", _log(("pending_review.json", _pending(RECORD)))
+    )
+    monkeypatch.setenv("WIZARD_GATE_APPROVAL", "poc")
+    row = user_tiers.ensure_row(db_session, approver)
+    row.approver = True
+    db_session.commit()
+    ask = f"/sessions/{sid}/gates/3/request-approval"
+    as_maker = {"X-Wizard-User-Id": maker}
+
+    assert client.post(ask, headers=as_maker).json()["detail"]["reason"] == "review_pending"
+    sent = client.post(f"{ask}?accept_waiting_items=1", headers=as_maker).json()
+    request = sent["approval"]["request"]
+    assert request["waiting"] == 1
+    answer = client.post(
+        "/approvals",
+        json={"session_id": sid, "gate": 3, "fingerprint": request["fingerprint"]},
+        headers={"X-Wizard-User-Id": approver},
+    )
+    assert answer.status_code == 200, answer.text
