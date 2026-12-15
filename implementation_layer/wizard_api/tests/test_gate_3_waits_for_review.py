@@ -10,6 +10,7 @@ test cases (15 Dec 2026): 9 of 15 sessions ended on a run that still waited.
 import json
 import os
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from conftest import requires_postgres
@@ -300,3 +301,69 @@ def test_a_second_person_approves_what_the_maker_left_undecided(
         headers={"X-Wizard-User-Id": approver},
     )
     assert answer.status_code == 200, answer.text
+
+
+NEW_RUN = "20261215154858-555c1228"
+
+
+def _decide(tmp_path, *decisions: str, package: str = "abc", at: float | None = None) -> None:
+    folder = os.path.join(str(tmp_path), "poc", "sample_input")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "review_decision.json")
+    items = [{"item": f"invoice{n}.pdf", "decision": d} for n, d in enumerate(decisions)]
+    with open(path, "w", encoding="utf-8-sig") as fh:
+        json.dump({"package": package, "items": items}, fh)
+    if at is not None:
+        os.utime(path, (at, at))
+
+
+def _waiting_session(tmp_path):
+    session = _tested_session(tmp_path, run_id=NEW_RUN)
+    _save_run(tmp_path, NEW_RUN, _log(("pending_review.json", _pending(RECORD, RECORD))))
+    return session
+
+
+def test_a_decision_saved_after_the_run_only_needs_another_run(tmp_path, sandbox) -> None:  # noqa: F811
+    """12 of the 16 sessions that stood still had this, and nobody was told."""
+    session = _waiting_session(tmp_path)
+    assert session_service.review_decided(session) == 0
+
+    _decide(tmp_path, "approve", "Correct")
+    assert session_service.review_decided(session) == 2
+    note = sessions_router._gate3_waiting_note(session)
+    assert "a decision on 2 of the 2 waiting item(s) is saved" in note
+    assert "Run the test again" in note
+
+
+def test_an_item_left_blank_in_the_decision_is_still_asked_for(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path, "approve", "")
+
+    assert session_service.review_decided(session) == 1
+    assert "1 item(s) still have no decision" in sessions_router._gate3_waiting_note(session)
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        {"package": "an earlier version"},
+        # Read by the run already: it was there when the run started.
+        {"at": datetime(2026, 12, 15, 15, 48, 0, tzinfo=UTC).timestamp()},
+    ],
+)
+def test_a_decision_the_next_run_would_not_use_does_not_count(tmp_path, sandbox, decision) -> None:  # noqa: F811
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path, "approve", "approve", **decision)
+
+    assert session_service.review_decided(session) == 0
+
+
+@pytest.mark.parametrize("content", ["", "[]", "{", '{"package": "abc", "items": [1, null]}'])
+def test_a_decision_file_that_cannot_be_read_counts_as_none(tmp_path, sandbox, content) -> None:  # noqa: F811
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path, "approve")
+    path = os.path.join(str(tmp_path), "poc", "sample_input", "review_decision.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(content)
+
+    assert session_service.review_decided(session) == 0

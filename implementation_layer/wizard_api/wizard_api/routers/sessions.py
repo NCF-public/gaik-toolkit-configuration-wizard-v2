@@ -2892,6 +2892,7 @@ def _gate3_waiting_note(session) -> str | None:
                 "the documents and at Gate 4, never that the whole test passed.]"
             )
         changed = _successful_run_is_of_another_package(session)
+        decided = session_service.review_decided(session)
     except Exception:  # noqa: BLE001 - best-effort, like the package's line
         logger.warning("Gate 3's state could not be read for the agent", exc_info=True)
         return None
@@ -2905,6 +2906,20 @@ def _gate3_waiting_note(session) -> str | None:
         )
     if not waiting:
         return None
+    if decided:
+        left = (
+            f" {waiting - decided} item(s) still have no decision: ask for those first, in one "
+            "question."
+            if decided < waiting
+            else ""
+        )
+        return (
+            f"[Gate 3 cannot be approved yet: a decision on {decided} of the {waiting} waiting "
+            "item(s) is saved in poc/sample_input/review_decision.json, and no test run has used "
+            f"it.{left} Do not ask the user to approve Gate 3. Unless they want to change the "
+            'decision, the one next step is theirs: press "Run the test again" ("Aja testi '
+            'uudelleen"), which the page now shows above the Approve button.]'
+        )
     return (
         f"[Gate 3 cannot be approved yet: {waiting} item(s) of the last test run ({run_id}) wait "
         "for a person's decision, and the page keeps its Approve button disabled. Do not ask the "
@@ -2914,9 +2929,9 @@ def _gate3_waiting_note(session) -> str | None:
         "output/review_decision.template.json. When the answer leaves the choice to you "
         '("go on", "you decide", "make assumptions"), that is their permission for a test '
         "decision: write it, with TEST DECISION in each comment, and say so. Then tell them the "
-        'one next step: press "Run the test again" ("Aja testi uudelleen") in the PoC tab. If '
-        "the decisions for this package are already in that file, ask for that run and nothing "
-        "else. They may also leave the items undecided: the page has its own button for that.]"
+        'one next step: press "Run the test again" ("Aja testi uudelleen"), which the page shows '
+        "once the decision is saved. They may also leave the items undecided: the page has its "
+        "own button for that.]"
     )
 
 
