@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 from wizard_api.errors import public_run_message
@@ -122,6 +123,59 @@ def saved(output_dir: str, run_id: str) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return summary if isinstance(summary, dict) and summary.get("run_id") == run_id else None
+
+
+#: The most bytes of a review file that are read to count its decisions.
+MAX_REVIEW_FILE_BYTES = 5_000_000
+
+
+def _review_file(path: str, output_dir: str) -> dict[str, Any]:
+    """A review file the package or the agent wrote; {} for one that is not readable as such."""
+    if not poc_service.regular_file(path, output_dir):
+        return {}
+    try:
+        if os.path.getsize(path) > MAX_REVIEW_FILE_BYTES:
+            return {}
+        # A filled-in template can be saved with a byte order mark, as the package reads it.
+        with open(path, encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def decided_since(output_dir: str, run_id: str) -> int:
+    """How many of the run's waiting items have a decision saved after the run started.
+
+    Such a decision is used only by the next run. In the nine cases of 15 Dec
+    2026 most sessions that stood still at Gate 3 had exactly this: the
+    decision was in ``sample_input/review_decision.json``, made for that very
+    package, and nobody was told that one more run was all that was missing.
+    """
+    out = os.path.join(run_dir(output_dir, run_id), "output")
+    waiting = _review_file(os.path.join(out, "pending_review.json"), output_dir)
+    path = os.path.join(output_dir, "poc", "sample_input", "review_decision.json")
+    decision = _review_file(path, output_dir)
+    if not waiting or not decision or decision.get("package") != waiting.get("package"):
+        return 0
+    try:
+        started = datetime.strptime(run_id[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC).timestamp()
+        # A run reads its inputs as it starts; its id names that second.
+        if os.path.getmtime(path) < started:
+            return 0
+    except (OSError, ValueError):
+        return 0
+
+    def items(data: dict[str, Any]) -> list[dict[str, Any]]:
+        listed = data.get("items")
+        return [i for i in listed if isinstance(i, dict)] if isinstance(listed, list) else []
+
+    decided = {
+        str(item.get("item"))
+        for item in items(decision)
+        if str(item.get("decision") or "").strip().lower() in ("approve", "correct", "reject")
+    }
+    return len(decided & {str(item.get("item")) for item in items(waiting)})
 
 
 def saved_output(output_dir: str, run_id: str) -> tuple[dict[str, str], dict[str, bytes]] | None:

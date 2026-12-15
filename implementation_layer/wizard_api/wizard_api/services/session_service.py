@@ -501,6 +501,16 @@ def review_waiting(session: WizardSession) -> int:
     return max(pending, 0)
 
 
+def review_decided(session: WizardSession) -> int:
+    """How many of those items have a saved decision that only a new run can use."""
+    from wizard_api.services import run_context
+
+    if not review_waiting(session):
+        return 0
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    return run_context.decided_since(session.output_dir, run_id)
+
+
 def session_detail(
     db: Session,
     session: WizardSession,
@@ -558,6 +568,7 @@ def session_detail(
         agent={"model": agent_model, "effort": agent_effort},
         approval=gate_approval.view(db, session),
         review_waiting=review_waiting(session),
+        review_decided=review_decided(session),
         aiops_notice_offered=notice_offered(),
         created_at=session.created_at,
         updated_at=session.updated_at,

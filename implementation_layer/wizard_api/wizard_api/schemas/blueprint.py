@@ -136,6 +136,8 @@ class SessionDetailResponse(BaseModel):
     #: decision. While any do, Gate 3 takes only an approval that says so
     #: (``SessionUpdate.accept_waiting_items``).
     review_waiting: int = 0
+    #: How many of them have a decision saved since: the next run applies it.
+    review_decided: int = 0
     #: What the next message runs on: ``model`` and ``effort`` (null: the model's own).
     agent: dict = Field(default_factory=dict)
     #: Who approves the session's gates and what has been decided
