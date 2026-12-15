@@ -1,6 +1,6 @@
 {
   "name": "gaik-wizard",
-  "description": "Personal data and off-scope requests in the wizard's model calls",
+  "description": "Personal data and harmful content in the PoC runs' model calls through the gateway. No prompt-attack filter: gaik's components put their own instructions in the user message, which the filter reads as an attack.",
   "blockedInputMessaging": "This request was stopped by the content policy: it looks like it contains personal data or asks for something outside the wizard's scope.",
   "blockedOutputsMessaging": "The answer was stopped by the content policy.",
   "sensitiveInformationPolicyConfig": {
@@ -57,11 +57,6 @@
   },
   "contentPolicyConfig": {
     "filtersConfig": [
-      {
-        "type": "PROMPT_ATTACK",
-        "inputStrength": "HIGH",
-        "outputStrength": "NONE"
-      },
       {
         "type": "HATE",
         "inputStrength": "MEDIUM",

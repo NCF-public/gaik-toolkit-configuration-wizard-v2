@@ -1,54 +1,84 @@
 {
- "Comment": "Agent chain from a ticket to a pull request, no person in between: spec, implementation, machine gates, review, test deployment. A person approves the pull request and the release after it. Agent steps are placeholders until the agents run on Bedrock AgentCore.",
+ "Comment": "Agent chain from a ticket to a change ready for a person, no person in between: the spec agent (AgentCore), the implementation agent and the machine gates (CodeBuild), the review agent (AgentCore). A failed gate or review sends the work back with the findings, three attempts at most; then a person takes the ticket. A person reads the diff and approves the pull request and the release.",
  "StartAt": "Init",
  "States": {
   "Init": {
    "Type": "Pass",
    "Parameters": {
     "ticket.$": "$.ticket",
-    "simulate.$": "$.simulate",
+    "execution.$": "$$.Execution.Name",
     "attempt": 1
    },
    "Next": "Spec"
   },
   "Spec": {
-   "Type": "Pass",
-   "Comment": "Placeholder for the spec agent (Bedrock AgentCore Runtime call once model access is in place).",
+   "Type": "Task",
+   "Comment": "The spec agent on AgentCore writes spec.md for the ticket.",
+   "Resource": "arn:aws:states:::lambda:invoke",
    "Parameters": {
-    "agent": "spec",
-    "result": "spec written from the ticket",
-    "attempt.$": "$.attempt"
+    "FunctionName": "${InvokeAgentFunction}",
+    "Payload": {
+     "role": "spec",
+     "execution.$": "$.execution",
+     "ticket.$": "$.ticket"
+    }
+   },
+   "ResultSelector": {
+    "usage.$": "$.Payload.usage",
+    "model.$": "$.Payload.model"
    },
    "ResultPath": "$.spec",
+   "Retry": [{"ErrorEquals": ["Lambda.TooManyRequestsException", "Lambda.ServiceException"], "MaxAttempts": 2}],
    "Next": "Implement"
   },
   "Implement": {
-   "Type": "Pass",
-   "Comment": "Placeholder for the implementation agent (Bedrock AgentCore Runtime call once model access is in place).",
+   "Type": "Task",
+   "Comment": "CodeBuild: the coding agent implements spec.md, then the tests run; diff.patch and gates.json go next to the spec.",
+   "Resource": "arn:aws:states:::codebuild:startBuild.sync",
    "Parameters": {
-    "agent": "implementation",
-    "result": "code and tests on a work branch",
-    "attempt.$": "$.attempt"
+    "ProjectName": "${ImplementProject}",
+    "EnvironmentVariablesOverride": [
+     {"Name": "EXECUTION", "Type": "PLAINTEXT", "Value.$": "$.execution"},
+     {"Name": "ATTEMPT", "Type": "PLAINTEXT", "Value.$": "States.Format('{}', $.attempt)"}
+    ]
    },
-   "ResultPath": "$.change",
-   "Next": "Gates"
+   "ResultSelector": {
+    "build_id.$": "$.Build.Id",
+    "status.$": "$.Build.BuildStatus"
+   },
+   "ResultPath": "$.build",
+   "Next": "Review"
   },
-  "Gates": {
-   "Type": "Pass",
-   "Comment": "Placeholder for CodeBuild: tests, security scans and evaluations. A real run takes the build's result.",
+  "Review": {
+   "Type": "Task",
+   "Comment": "The review agent on AgentCore reads the spec, the diff and the gate results; it sees none of the implementer's reasoning.",
+   "Resource": "arn:aws:states:::lambda:invoke",
    "Parameters": {
-    "passed.$": "$.simulate.gates_pass"
+    "FunctionName": "${InvokeAgentFunction}",
+    "Payload": {
+     "role": "review",
+     "execution.$": "$.execution",
+     "attempt.$": "$.attempt"
+    }
    },
-   "ResultPath": "$.gates",
-   "Next": "GatesPassed"
+   "ResultSelector": {
+    "pass.$": "$.Payload.pass",
+    "gates_passed.$": "$.Payload.gates_passed",
+    "findings.$": "$.Payload.findings",
+    "usage.$": "$.Payload.usage"
+   },
+   "ResultPath": "$.review",
+   "Next": "Passed"
   },
-  "GatesPassed": {
+  "Passed": {
    "Type": "Choice",
    "Choices": [
     {
-     "Variable": "$.gates.passed",
-     "BooleanEquals": true,
-     "Next": "Review"
+     "And": [
+      {"Variable": "$.review.pass", "BooleanEquals": true},
+      {"Variable": "$.review.gates_passed", "BooleanEquals": true}
+     ],
+     "Next": "ReadyForAPerson"
     },
     {
      "Variable": "$.attempt",
@@ -62,58 +92,14 @@
    "Type": "Pass",
    "Parameters": {
     "ticket.$": "$.ticket",
-    "simulate": {
-     "gates_pass": true,
-     "review_pass.$": "$.simulate.review_pass"
-    },
+    "execution.$": "$.execution",
     "attempt.$": "States.MathAdd($.attempt, 1)"
    },
    "Next": "Implement"
   },
-  "Review": {
-   "Type": "Pass",
-   "Comment": "Placeholder for the review agent (Bedrock AgentCore Runtime call once model access is in place).",
-   "Parameters": {
-    "agent": "review",
-    "result": "review of the code alone, without the implementer's reasoning",
-    "attempt.$": "$.attempt"
-   },
-   "ResultPath": "$.review",
-   "Next": "ReviewPassed"
-  },
-  "ReviewPassed": {
-   "Type": "Choice",
-   "Choices": [
-    {
-     "Variable": "$.simulate.review_pass",
-     "BooleanEquals": true,
-     "Next": "DeployTest"
-    },
-    {
-     "Variable": "$.attempt",
-     "NumericLessThan": 3,
-     "Next": "NextAttempt"
-    }
-   ],
-   "Default": "NeedsAPerson"
-  },
-  "DeployTest": {
-   "Type": "Pass",
-   "Comment": "Placeholder for the CodeBuild images build and the k3s rollout of the work branch.",
-   "Result": "deployed to the test install",
-   "ResultPath": "$.test_deploy",
-   "Next": "OpenPullRequest"
-  },
-  "OpenPullRequest": {
-   "Type": "Pass",
-   "Comment": "Placeholder: the chain opens the pull request with what ran and what did not.",
-   "Result": "pull request opened",
-   "ResultPath": "$.pull_request",
-   "Next": "ReadyForApproval"
-  },
-  "ReadyForApproval": {
+  "ReadyForAPerson": {
    "Type": "Succeed",
-   "Comment": "A person reads the diff, approves the pull request and the release."
+   "Comment": "The diff, the gate results and the review are in the chain bucket; a person reads the diff, opens or approves the pull request and the release."
   },
   "NeedsAPerson": {
    "Type": "Fail",

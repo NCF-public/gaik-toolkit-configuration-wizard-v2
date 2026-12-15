@@ -1,0 +1,8 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Source", "Effect": "Allow", "Action": "codeconnections:UseConnection", "Resource": "CONNECTION_ARN"},
+    {"Sid": "Artifacts", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:GetObjectVersion", "s3:GetBucketVersioning"], "Resource": ["arn:aws:s3:::ARTIFACT_BUCKET", "arn:aws:s3:::ARTIFACT_BUCKET/gaik-wizard-develop/*"]},
+    {"Sid": "Builds", "Effect": "Allow", "Action": ["codebuild:StartBuild", "codebuild:BatchGetBuilds"], "Resource": ["arn:aws:codebuild:REGION:ACCOUNT_ID:project/gaik-pipeline-tests", "arn:aws:codebuild:REGION:ACCOUNT_ID:project/gaik-pipeline-images"]}
+  ]
+}

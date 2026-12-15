@@ -1,0 +1,52 @@
+{
+  "pipeline": {
+    "name": "gaik-wizard-develop",
+    "pipelineType": "V2",
+    "executionMode": "SUPERSEDED",
+    "roleArn": "arn:aws:iam::ACCOUNT_ID:role/gaik-wizard-pipeline",
+    "artifactStore": {"type": "S3", "location": "ARTIFACT_BUCKET"},
+    "stages": [
+      {
+        "name": "Source",
+        "actions": [{
+          "name": "develop",
+          "actionTypeId": {"category": "Source", "owner": "AWS", "provider": "CodeStarSourceConnection", "version": "1"},
+          "configuration": {
+            "ConnectionArn": "CONNECTION_ARN",
+            "FullRepositoryId": "NCF-public/gaik-toolkit-configuration-wizard-v2",
+            "BranchName": "develop",
+            "OutputArtifactFormat": "CODE_ZIP",
+            "DetectChanges": "false"
+          },
+          "outputArtifacts": [{"name": "src"}]
+        }]
+      },
+      {
+        "name": "Tests",
+        "actions": [{
+          "name": "wizard-api-tests",
+          "actionTypeId": {"category": "Build", "owner": "AWS", "provider": "CodeBuild", "version": "1"},
+          "configuration": {"ProjectName": "gaik-pipeline-tests"},
+          "inputArtifacts": [{"name": "src"}]
+        }]
+      },
+      {
+        "name": "Approve",
+        "actions": [{
+          "name": "a-person-approves",
+          "actionTypeId": {"category": "Approval", "owner": "AWS", "provider": "Manual", "version": "1"},
+          "configuration": {"CustomData": "Read the diff and the test report before the images are built."}
+        }]
+      },
+      {
+        "name": "Images",
+        "actions": [{
+          "name": "images-to-ecr",
+          "actionTypeId": {"category": "Build", "owner": "AWS", "provider": "CodeBuild", "version": "1"},
+          "configuration": {"ProjectName": "gaik-pipeline-images"},
+          "inputArtifacts": [{"name": "src"}]
+        }]
+      }
+    ]
+  }
+}
