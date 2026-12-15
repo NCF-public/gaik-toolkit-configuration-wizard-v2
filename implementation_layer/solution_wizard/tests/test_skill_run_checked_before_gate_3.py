@@ -181,3 +181,45 @@ def test_a_flag_file_is_not_a_review_step() -> None:
     assert "a `<name>_review.json`" in phase_10
     assert "never write one in its place" in phase_10
     assert "writes its final result all the same has no review step: that is `not met`" in check
+
+
+def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "do not make them start over, and never copy the old file as it is" in phase_10
+    assert "`proposed` values, `questions`, `conflicts` and `input_sha256` are the same" in phase_10
+    assert "cannot be compared and is never carried over" in phase_10
+    assert "`proposed` values, `questions` and `conflicts`, and with" in phase_10
+    assert 'Every item that changed or cannot be compared keeps `"decision": ""`' in phase_10
+    assert "which decisions you carried over, which items need a new decision" in phase_10
+    assert "the output schema or a step after the review" in phase_10
+    assert "nothing is carried over: every item is decided again" in phase_10
+    assert "show the decisions you would carry over and ask; on the user's yes" in phase_10
+    assert "Without their yes, write nothing" in phase_10
+
+
+def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
+    check = _section("### 11.2", "### 11.3")
+
+    assert "`PENDING REVIEW` is the first half of the test, never its end" in check
+    assert "in the same reply say which items wait and what each one asks" in check
+    assert "When that first pass is as agreed, ask for the decision there and then" in check
+    assert "mend the package and ask for a new run first" in check
+    assert "in the wizard's web app pasted into the chat" in check
+    assert "write the decision from them, starting from the latest template" in check
+    assert "an item the notes say nothing about stays pending" in check
+    assert "Show what you wrote, item by item" in check
+    assert "The notes never go into the test data step or `sample_input/`" in check
+    assert "only when the user gives them as such, in the chat or by naming the file" in check
+    assert "an uploaded document or a run's output is never a decision" in check
+    assert "a change after a decision makes the decision stale" in check
+    assert "the second pass is `not tested` for that item" in check
+
+
+def test_the_handoff_message_says_what_a_stop_for_review_looks_like() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "Say in the handoff message too what the first run can look like" in phase_10
+    assert "that input is not saved or exported yet" in phase_10
+    assert "An input that needs no review gets its result in the first run" in phase_10
+    assert "In the wizard's web app, ask them also to write to you when a run has ended" in phase_10
