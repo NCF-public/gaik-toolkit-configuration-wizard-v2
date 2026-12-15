@@ -93,6 +93,7 @@ def save(
         if phase == "succeeded"
         else case_service.run_failure_message(phase, log, public_run_message(status))
     )
+    result = case_service.parse_run_output(log, spec, run_id=run_id, files=files)
     summary = {
         "run_id": run_id,
         "phase": phase,
@@ -100,9 +101,10 @@ def save(
         "failure_reason": reason,
         "files": sorted(os.listdir(out)),
         "skipped": skipped,
-        "warnings": case_service.output_warnings(
-            case_service.parse_run_output(log, spec, run_id=run_id, files=files), spec
-        ),
+        # How many items the run left waiting for a person's decision
+        # (``pending_review.json``): Gate 3 stays closed while there are any.
+        "pending_items": int(result.get("pending_items") or 0),
+        "warnings": case_service.output_warnings(result, spec),
     }
     with open(os.path.join(dest, "run.json"), "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=2)
