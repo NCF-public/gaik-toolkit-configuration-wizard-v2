@@ -373,6 +373,63 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     expect(started).toBe(1);
   });
 
+  test("a second run that handled none of its files keeps the approval closed and says so", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      testedPackage: "d1",
+      packageDigest: "d1",
+      reviewWaiting: 2,
+      reviewDecided: 2,
+    });
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+          reviewWaiting: 2,
+          reviewDecided: 2,
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "review_decision.json", bytes: 10 }] } }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/runs`, (route) =>
+      route.fulfill({ status: 201, json: { run_id: "run-2", phase: "pending", inputs: ["a.txt", "b.txt"] } }),
+    );
+    const frames = [
+      { log: "SKIPPED a.txt: APIConnectionError" },
+      { log: "INPUTS: processed 0 of 2" },
+      { done: true, phase: "failed", message: null, reason: "The run processed none", nothing_processed: 2 },
+    ];
+    await page.route(`**/api/sessions/${SESSION}/runs/run-2/stream`, (route) =>
+      route.fulfill({
+        contentType: "text/event-stream",
+        body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join(""),
+      }),
+    );
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=poc`);
+    const box = page.getByTestId("gate-review-waiting");
+    await box.getByRole("button", { name: "Aja testi uudelleen" }).click();
+
+    const told = page.getByTestId("poc-run-nothing-processed");
+    await expect(told).toContainText("Testi ei käsitellyt yhtään tiedostoa (2 jäi käsittelemättä)", AFTER_ACTION);
+    await expect(told).toContainText("Aja testi uudelleen");
+    await expect(approve(page)).toBeDisabled();
+    // The decision is still saved, and one press tries again.
+    await expect(box.getByRole("button", { name: "Aja testi uudelleen" })).toBeEnabled();
+  });
+
   test("the user can go on without a decision", async ({ page, request, baseURL }) => {
     await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", { reviewWaiting: 2 });
     await loginAsDev(page);
