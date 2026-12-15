@@ -3386,13 +3386,13 @@ def get_poc_run(session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db
             "exit_code": summary.get("exit_code"),
             "message": summary.get("failure_reason"),
             "reason": summary.get("failure_reason"),
-            "nothing_processed": summary.get("nothing_processed") or 0,
             "finished": True,
+            **_nothing_processed(summary),
         }
     # A finished run is saved with the failure reason read from its log, which
     # says more than the Job's own message ("BackoffLimitExceeded").
     summary = _saved_run(session, run_id) if status.finished else None
-    unprocessed = (summary or {}).get("nothing_processed") or 0
+    unprocessed = _nothing_processed(summary)
     return {
         "run_id": status.run_id,
         # The Job of a run that processed none of its inputs still says succeeded.
@@ -3400,9 +3400,15 @@ def get_poc_run(session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db
         "exit_code": status.exit_code,
         "message": public_run_message(status),
         "reason": (summary or {}).get("failure_reason"),
-        "nothing_processed": unprocessed,
         "finished": status.finished,
+        **unprocessed,
     }
+
+
+def _nothing_processed(summary: dict[str, Any] | None) -> dict[str, int]:
+    """How many inputs a saved run had, for one that processed none of them; else nothing."""
+    given = (summary or {}).get("nothing_processed")
+    return {"nothing_processed": given} if given else {}
 
 
 @router.get("/{session_id}/runs/{run_id}/output")
