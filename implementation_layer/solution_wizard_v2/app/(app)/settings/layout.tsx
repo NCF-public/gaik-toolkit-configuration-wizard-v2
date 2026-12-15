@@ -22,6 +22,7 @@ export default async function SettingsLayout({ children }: { children: React.Rea
                 { href: "/settings/organisation", label: s.tabs.organisation },
                 { href: "/settings/users", label: s.tabs.users },
                 { href: "/settings/usage", label: s.tabs.usage },
+                { href: "/settings/documentation", label: s.tabs.documentation },
               ]}
             />
           )}

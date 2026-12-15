@@ -1,6 +1,7 @@
 // The texts of usage tiers, the settings pages and a second person's approval,
 // apart from lib/i18n.ts as the cases page's are (lib/case-strings.ts).
 
+import type { AdminDoc } from "@/lib/admin-docs";
 import type { UsageTier } from "@/lib/wizard-api-client";
 
 type Field = { label: string; hint?: string };
@@ -10,7 +11,8 @@ export type TierStrings = {
   admin: string;
   approver: string;
   settings: string;
-  tabs: { mine: string; organisation: string; users: string; usage: string };
+  tabs: { mine: string; organisation: string; users: string; usage: string; documentation: string };
+  documentation: { choose: string; docs: Record<AdminDoc, string> };
   save: string;
   saving: string;
   saved: string;
@@ -160,7 +162,11 @@ const fi: TierStrings = {
   admin: "Admin",
   approver: "Hyväksyjä",
   settings: "Asetukset",
-  tabs: { mine: "Omat", organisation: "Organisaatio", users: "Käyttäjät", usage: "Käyttö" },
+  tabs: { mine: "Omat", organisation: "Organisaatio", users: "Käyttäjät", usage: "Käyttö", documentation: "Dokumentaatio" },
+  documentation: {
+    choose: "Valitse dokumentti",
+    docs: { architecture: "Arkkitehtuuri", security: "Tietoturva", aiops: "AIOps-valvonta" },
+  },
   save: "Tallenna",
   saving: "Tallennetaan…",
   saved: "Tallennettu.",
@@ -381,7 +387,11 @@ const en: TierStrings = {
   admin: "Admin",
   approver: "Approver",
   settings: "Settings",
-  tabs: { mine: "My settings", organisation: "Organisation", users: "Users", usage: "Usage" },
+  tabs: { mine: "My settings", organisation: "Organisation", users: "Users", usage: "Usage", documentation: "Documentation" },
+  documentation: {
+    choose: "Choose a document",
+    docs: { architecture: "Architecture", security: "Security", aiops: "AIOps monitoring" },
+  },
   save: "Save",
   saving: "Saving…",
   saved: "Saved.",
