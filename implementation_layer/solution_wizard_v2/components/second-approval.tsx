@@ -3,7 +3,9 @@
 import { useActionState, useId, useState } from "react";
 import { sendForApproval } from "@/app/(app)/sessions/[id]/actions";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
+import { useReviewWaiting } from "@/components/use-review-waiting";
 import { MAX_REASON } from "@/lib/approval-reason";
+import { GATE_STEPS } from "@/lib/wizard-state-machine";
 
 export type SecondApprovalLabels = {
   send: string;
@@ -15,6 +17,8 @@ export type SecondApprovalLabels = {
   reason: string;
   override: string;
   approving: string;
+  /** Ticked to send Gate 3 with the run's waiting items left undecided. */
+  leaveWaiting: string;
   errors: Record<string, string>;
 };
 
@@ -26,7 +30,8 @@ export function SecondApproval({
   sessionId,
   gateStep,
   state,
-  blocked,
+  blocked: pageBlocked,
+  reviewWaiting = 0,
   labels,
 }: {
   sessionId: string;
@@ -36,16 +41,34 @@ export function SecondApproval({
   state: "open" | "sent" | "unattended" | "override";
   /** The gate lacks what it needs, or the test result is an earlier package's. */
   blocked: boolean;
+  /** As the page read it: how many items of the test run wait for a person's decision. */
+  reviewWaiting?: number;
   labels: SecondApprovalLabels;
 }) {
   const [result, submit] = useActionState(sendForApproval, { error: null });
   const [reason, setReason] = useState("");
   const id = useId();
+  const tabWaiting = useReviewWaiting(sessionId, reviewWaiting);
+  const waiting = gateStep === GATE_STEPS[2] ? tabWaiting : 0;
+  const [leave, setLeave] = useState(false);
+  const blocked = pageBlocked || (waiting > 0 && !leave);
   const error = result.error ? (labels.errors[result.error] ?? labels.errors.failed) : null;
   const hidden = (
     <>
       <input type="hidden" name="id" value={sessionId} />
       <input type="hidden" name="step" value={gateStep} />
+      {waiting > 0 && (
+        <label className="flex basis-full items-center gap-2 text-sm text-text-secondary">
+          <input
+            type="checkbox"
+            name="accept_waiting"
+            value={waiting}
+            checked={leave}
+            onChange={(e) => setLeave(e.target.checked)}
+          />
+          {labels.leaveWaiting}
+        </label>
+      )}
     </>
   );
   const alert = error && (

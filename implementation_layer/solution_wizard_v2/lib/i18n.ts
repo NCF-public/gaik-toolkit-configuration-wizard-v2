@@ -40,6 +40,8 @@ export type Dict = {
   nowGate3Run: string;
   /** Gate 3 when the package changed after the run that succeeded: a new run comes first. */
   nowGate3Changed: string;
+  /** Gate 3 while the run's items wait for the user's decision. */
+  nowGate3Waiting: string;
   /** The last step once Gate 4 is approved, and the same before any test run has succeeded. */
   nowDone: string;
   nowDoneNoRun: string;
@@ -89,6 +91,18 @@ export type Dict = {
   gateRejected: string;
   /** Why Gate 3 cannot be approved now: the result on the PoC tab is an earlier package's. */
   gateStaleResult: string;
+  /** Gate 3 while items of the test run wait for the user's decision. {n}: how many. */
+  gateReviewWaiting: {
+    one: string;
+    many: string;
+    steps: string;
+    answer: string;
+    chip: string;
+    prefix: string;
+    rerun: string;
+    leave: string;
+    leaveCheck: string;
+  };
   /** Beside the approval under the wizard's reply: points at the decision bar. */
   gateShowMe: string;
   gateShowMeName: string;
@@ -973,6 +987,7 @@ export type Dict = {
   noticeSecondApprover: string;
   /** Gate 3 was refused: the package changed after the test run that passed. */
   noticePackageChanged: string;
+  noticeReviewWaiting: string;
   /** The button in that notice: opens the PoC tab at its run button. */
   noticePackageChangedAction: string;
   bcTitle: string;
@@ -1251,6 +1266,7 @@ const fi: Dict = {
   ],
   nowGate3Run: "Testi onnistui. Tarkista tulos {poc}-välilehdellä ja valitse sitten {approve} tai {request}.",
   nowGate3Changed: "PoC-paketti muuttui onnistuneen testiajon jälkeen. Aja testi uudelleen {poc}-välilehdellä, niin testiajon voi hyväksyä.",
+  nowGate3Waiting: "Testiajo pysähtyi odottamaan päätöstäsi. Kerro päätöksesi chatissa ja aja testi sitten uudelleen {poc}-välilehdellä.",
   nowDone: "Kaikki gatet on hyväksytty. Lataa käyttöönottopaketti tai kokeile ratkaisua omilla tapauksillasi.",
   nowDoneNoRun: "Kaikki gatet on hyväksytty. Aja vielä testi {poc}-välilehdellä, niin käyttöönottopaketin voi ladata.",
   nowGateApproved: "Gate {n} on jo hyväksytty. Jatka seuraavaan vaiheeseen.",
@@ -1310,6 +1326,17 @@ const fi: Dict = {
     "Gate {n} ({topic}) avattiin uudelleen, koska sen hyväksymä sisältö muuttui chatissa pyytämäsi muutoksen myötä. Tarkista muutos ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
   gateRejected: "Tämä gate on hylätty. Pyydä muutoksia tai hyväksy, kun korjaukset on tehty.",
   gateStaleResult: "Tulos on aiemmasta paketista. Hyväksy, kun nykyisen paketin ajo on onnistunut.",
+  gateReviewWaiting: {
+    one: "1 kohta odottaa päätöstäsi, joten testiajoa ei voi vielä hyväksyä.",
+    many: "{n} kohtaa odottaa päätöstäsi, joten testiajoa ei voi vielä hyväksyä.",
+    steps: "1. Kerro chatissa, hyväksytkö ehdotetut arvot vai mitä pitää korjata. 2. Aja testi uudelleen.",
+    answer: "Kerro päätöksesi",
+    chip: "Päätös testiajon kohdista",
+    prefix: "Päätökseni testiajon odottavista kohdista:",
+    rerun: "Siirry testiajoon",
+    leave: "Hyväksy ilman päätöstä",
+    leaveCheck: "Hyväksyntä ilman päätöstä: kohdat jäävät testaamatta loppuun.",
+  },
   gateShowMe: "Näytä sivulla",
   gateShowMeName: "Näytä hyväksyntä sivulla",
   gatePanelDismiss: "Piilota hyväksyntäpaneeli",
@@ -2084,6 +2111,7 @@ const fi: Dict = {
   noticeSecondApprover: "Tämän vaiheen hyväksyy nyt toinen henkilö, joten päätöstäsi ei tallennettu. Lähetä vaihe hyväksyttäväksi.",
   noticePackageChanged:
     "PoC-paketti muuttui viimeisen onnistuneen testiajon jälkeen, joten hyväksyntää ei tallennettu. Aja testi uudelleen ja hyväksy sitten.",
+  noticeReviewWaiting: "Hyväksyntää ei tallennettu, koska testiajon kohtia odottaa vielä päätöstäsi.",
   noticePackageChangedAction: "Siirry testiajoon",
   bcTitle: "Liiketoimintakonteksti",
   bcCurrentProcess: "Nykyprosessi",
@@ -2435,6 +2463,7 @@ const en: Dict = {
   ],
   nowGate3Run: "The test succeeded. Check the result on the {poc} tab, then choose {approve} or {request}.",
   nowGate3Changed: "The PoC package changed after the test that succeeded. Run the test again on the {poc} tab, and the test run can be approved.",
+  nowGate3Waiting: "The test run stopped to wait for your decision. Give your decision in the chat, then run the test again on the {poc} tab.",
   nowDone: "Every gate is approved. Download the deployment package, or try the solution on your own cases.",
   nowDoneNoRun: "Every gate is approved. Run a test on the {poc} tab, and the deployment package can be downloaded.",
   nowGateApproved: "Gate {n} is already approved. Move on to the next step.",
@@ -2494,6 +2523,17 @@ const en: Dict = {
     "Gate {n} ({topic}) was reopened, because the change you asked for in the chat changed what it had approved. Check the change and approve the gate. After that you approve the gates after it again too.",
   gateRejected: "This gate was rejected. Request changes, or approve once the fixes are in.",
   gateStaleResult: "The result is of an earlier package. Approve once a run of the current package has succeeded.",
+  gateReviewWaiting: {
+    one: "1 item waits for your decision, so the test run cannot be approved yet.",
+    many: "{n} items wait for your decision, so the test run cannot be approved yet.",
+    steps: "1. Say in the chat whether you accept the proposed values or what to correct. 2. Run the test again.",
+    answer: "Give your decision",
+    chip: "Decision on the test run's items",
+    prefix: "My decision on the test run's waiting items:",
+    rerun: "Go to the test run",
+    leave: "Approve without a decision",
+    leaveCheck: "Approving without a decision leaves these items not fully tested.",
+  },
   gateShowMe: "Show on the page",
   gateShowMeName: "Show me the approval on the page",
   gatePanelDismiss: "Hide approval panel",
@@ -3267,6 +3307,7 @@ const en: Dict = {
   noticeSecondApprover: "A second person now approves this step, so your decision was not saved. Send the step for approval.",
   noticePackageChanged:
     "The PoC package changed after the last successful test run, so the approval was not saved. Run the test again, then approve.",
+  noticeReviewWaiting: "The approval was not saved, because items of the test run still wait for your decision.",
   noticePackageChangedAction: "Go to the test run",
   bcTitle: "Business context",
   bcCurrentProcess: "Current process",

@@ -131,6 +131,8 @@ export type TierStrings = {
     sendNote: string;
     sent: string;
     sentNone: string;
+    leaveWaiting: string;
+    waitingItems: string;
     approve: string;
     approving: string;
     overrideTitle: string;
@@ -359,6 +361,8 @@ const fi: TierStrings = {
     sendNote: "Toinen henkilö hyväksyy tämän gaten ja näkee session siihen asti.",
     sent: "Odottaa toisen henkilön hyväksyntää. Muutos sessioon peruu pyynnön.",
     sentNone: "Organisaatiossa ei ole hyväksyjää tälle gatelle. Pyydä adminia merkitsemään hyväksyjä tai hyväksymään gate ohituksella.",
+    leaveWaiting: "Lähetä, vaikka testiajon kohtia on päättämättä",
+    waitingItems: "Tekijä jätti päättämättä näin monta testiajon kohtaa: {n}. Ne jäävät testaamatta loppuun.",
     approve: "Hyväksy",
     approving: "Hyväksytään…",
     overrideTitle: "Gatella ei ole hyväksyjää, joten admin voi hyväksyä sen ohituksella.",
@@ -598,6 +602,8 @@ const en: TierStrings = {
     sendNote: "A second person approves this gate and sees the session until then.",
     sent: "Awaiting a second person's approval. A change to the session withdraws the request.",
     sentNone: "The organisation has no approver for this gate. Ask an admin to mark one or to approve the gate with an override.",
+    leaveWaiting: "Send with items of the test run left undecided",
+    waitingItems: "Items of the test run the maker left undecided: {n}. They are not fully tested.",
     approve: "Approve",
     approving: "Approving…",
     overrideTitle: "The gate has no approver, so an admin can approve it with an override.",
