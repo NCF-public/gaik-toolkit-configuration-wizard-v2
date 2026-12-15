@@ -68,7 +68,7 @@ describe("nowLine", () => {
     for (const loc of LOCALES) {
       const t = dictionary(loc);
       const line = nowLine(t, GATE_STEPS[2], buildGateStatus(GATE_STEPS[2]), true, false, 2);
-      expect(line).toContain(t.wsTabPoc);
+      expect(line).toBe(t.nowGate3Waiting);
       expect(line).not.toContain(t.gateDecisions[2]);
       expect(line).not.toMatch(/\{\w+\}/);
     }
