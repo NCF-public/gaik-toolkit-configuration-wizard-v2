@@ -166,9 +166,10 @@ class RunNotFoundError(LookupError):
     """
 
 
-#: The sidecar that holds the cluster token (``wizard_api.sandbox_gate``), on the
-#: pod's loopback address. Unset: this process talks to the cluster itself.
-GATE_URL_ENV = "WIZARD_SANDBOX_GATE_URL"
+#: The socket of the sidecar that holds the cluster token (``wizard_api.sandbox_gate``).
+#: A socket in a volume of these two containers, not a port: the agent container
+#: shares the pod's network. Unset: this process talks to the cluster itself.
+GATE_SOCKET_ENV = "WIZARD_SANDBOX_GATE_SOCKET"
 GATE_TOKEN_HEADER = "X-Wizard-Service-Token"
 #: How the gate says which of the runner's errors it met. The api raises the same
 #: one, so a route answers alike with and without a gate.
@@ -178,9 +179,8 @@ GATE_STATUS: dict[type[Exception], int] = {
     RunLimitError: 429,
     SandboxNotConfiguredError: 503,
 }
-#: Longer than the cluster calls behind one answer (``CREATE_TIMEOUT_S``), and
-#: under ``case_service.CLAIM_MAX_AGE``: the api must not give up on a Job that is
-#: still being made, nor hold a case past its claim.
+#: Under ``case_service.CLAIM_MAX_AGE``: the api must not hold a case past its claim.
+#: The gate is told when the api gives up, and makes no Job after that (``give_up_at``).
 GATE_TIMEOUT_S = 100
 #: A log stream may be silent for as long as its run works: the waits for the pod
 #: and its container, then the run's own ten minutes.
@@ -191,18 +191,26 @@ class SandboxGateError(RuntimeError):
     """The gate answered something that is none of the runner's own errors."""
 
 
+class SandboxGateDownError(SandboxNotConfiguredError):
+    """The gate does not answer now, for example while it starts again.
+
+    To a route it is a sandbox that is not available. It does not say that this
+    deployment has none: whoever goes on without a sandbox must not go on here.
+    """
+
+
 class _Gate:
     """The api's side of ``wizard_api.sandbox_gate``."""
 
-    def __init__(self, url: str) -> None:
-        self._url = url.rstrip("/")
+    def __init__(self, socket: str) -> None:
+        self._socket = socket
 
     def _client(self, timeout: float) -> httpx.Client:
         return httpx.Client(
-            base_url=self._url,
+            base_url="http://sandbox-gate",
+            transport=httpx.HTTPTransport(uds=self._socket),
             headers={GATE_TOKEN_HEADER: get_service_token() or ""},
             timeout=httpx.Timeout(timeout, connect=5),
-            trust_env=False,  # the service token never goes through a proxy
         )
 
     @staticmethod
@@ -224,14 +232,14 @@ class _Gate:
                 if names_run
                 else ValueError("the sandbox gate refused the request's values")
             )
-        raise SandboxGateError(f"the sandbox gate answered {response.status_code}")
+        raise SandboxGateError(f"the sandbox gate answered {response.status_code}: {detail}")
 
     def ask(self, what: str, **fields: Any) -> Any:
         try:
             with self._client(GATE_TIMEOUT_S) as client:
                 response = client.post(f"/{what}", json=fields)
         except httpx.ConnectError as exc:
-            raise SandboxNotConfiguredError("the sandbox gate does not answer") from exc
+            raise SandboxGateDownError("the sandbox gate does not answer") from exc
         self._raise_for(response, names_run="run_id" in fields and what != "create_run")
         return response.json()["result"]
 
@@ -246,7 +254,7 @@ class _Gate:
                 self._raise_for(response, names_run=True)
                 yield from _lines(response.iter_bytes())
         except httpx.ConnectError as exc:
-            raise SandboxNotConfiguredError("the sandbox gate does not answer") from exc
+            raise SandboxGateDownError("the sandbox gate does not answer") from exc
 
 
 def kubernetes_available() -> bool:
@@ -847,7 +855,7 @@ class SandboxRunner:
 
     `client` is injectable so the tests can drive the whole lifecycle without a
     cluster; in production it is built from the in-cluster service account, in the
-    sandbox gate. The api's own runner asks that gate instead (``GATE_URL_ENV``).
+    sandbox gate. The api's own runner asks that gate instead (``GATE_SOCKET_ENV``).
     """
 
     def __init__(
@@ -859,12 +867,15 @@ class SandboxRunner:
         core: Any = None,
         template: Path | None = None,
         version: Any = None,
-        gate_url: str | None = None,
+        gate_socket: str | None = None,
+        give_up_at: float | None = None,
     ) -> None:
         # A runner given clients of its own talks to those.
-        if gate_url is None and batch is None and core is None:
-            gate_url = os.getenv(GATE_URL_ENV, "").strip()
-        self._gate = _Gate(gate_url) if gate_url else None
+        if gate_socket is None and batch is None and core is None:
+            gate_socket = os.getenv(GATE_SOCKET_ENV, "").strip()
+        self._gate = _Gate(gate_socket) if gate_socket else None
+        # When whoever asked stops waiting (``time.time``): no Job is made after it.
+        self._give_up_at = give_up_at
         self.namespace = namespace or sandbox_namespace()
         self.image = image or runner_image()
         self.template = template
@@ -1001,6 +1012,7 @@ class SandboxRunner:
                 version=version,
                 monitored=monitored,
                 blueprint_version=blueprint_version,
+                **self._asked_by(),
             )
         self._require_config()
         self._load_clients()
@@ -1038,12 +1050,28 @@ class SandboxRunner:
         # either Job existed would both get one (8 of 8 did in a test).
         with _CREATE_LOCK:
             self._check_capacity(user_id, session_id=session_id, kind=kind)
+            if self._give_up_at and time.time() + CREATE_TIMEOUT_S > self._give_up_at:
+                # Its cleanup may have run already and found no Job to remove.
+                raise SandboxGateDownError("the cluster was too slow to answer; try again")
             # Bounded well under case_service.CLAIM_MAX_AGE: a case's claim may only
             # go stale once the request that took it has given up on its Job.
             self._batch.create_namespaced_job(
                 namespace=self.namespace, body=manifest, _request_timeout=CREATE_TIMEOUT_S
             )
         return rid
+
+    def _asked_by(self) -> dict[str, Any]:
+        """What the gate is told of the api beside the run itself.
+
+        Which image and Secret the api believes a run gets: it decides by them, for
+        example whether a user's own code may run, so the gate refuses when its own
+        differ. And when the api stops waiting.
+        """
+        return {
+            "expects_image": self.image,
+            "expects_secret": runner_secret(),
+            "give_up_at": time.time() + GATE_TIMEOUT_S,
+        }
 
     def start_check(self, session_id: str, version: str, *, user_id: str | None = None) -> dict:
         """Reuse this version's preflight, or start one after removing superseded ones.
@@ -1057,7 +1085,11 @@ class SandboxRunner:
         """
         if self._gate:
             return self._gate.ask(
-                "start_check", session_id=session_id, version=version, user_id=user_id
+                "start_check",
+                session_id=session_id,
+                version=version,
+                user_id=user_id,
+                **self._asked_by(),
             )
         with _CREATE_LOCK:
             existing = self.reusable_check(session_id, version)
@@ -1248,10 +1280,10 @@ class SandboxRunner:
         metadata = getattr(self._read_job(run_id), "metadata", None)
         return (getattr(metadata, "labels", None) or {}).get(VERSION_LABEL)
 
-    def _read_job(self, run_id: str) -> Any:
+    def _read_job(self, run_id: str, **options: Any) -> Any:
         try:
             return self._batch.read_namespaced_job_status(
-                name=job_name(run_id), namespace=self.namespace
+                name=job_name(run_id), namespace=self.namespace, **options
             )
         except Exception as exc:  # noqa: BLE001 - only the 404 is interpreted here
             if getattr(exc, "status", None) == 404:

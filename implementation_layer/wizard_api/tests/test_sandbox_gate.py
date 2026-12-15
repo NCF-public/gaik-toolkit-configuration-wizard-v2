@@ -1,12 +1,15 @@
 """The sandbox gate: the api asks it for runs and holds no cluster token itself.
 
-The gate is served over a real socket and the api's runner talks to it, with only
+The gate is served over a real Unix socket and the api's runner talks to it, with only
 the cluster faked.
 """
 
+import asyncio
 import json
 import logging
 import re
+import shutil
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -16,7 +19,7 @@ import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 from wizard_api import config, sandbox_gate
-from wizard_api.services import sandbox_runner
+from wizard_api.services import sandbox_runner, session_removal
 from wizard_api.services.sandbox_runner import (
     GATE_TOKEN_HEADER,
     INSTANCE_LABEL,
@@ -25,6 +28,7 @@ from wizard_api.services.sandbox_runner import (
     SESSION_LABEL,
     RunLimitError,
     RunNotFoundError,
+    SandboxGateDownError,
     SandboxNotConfiguredError,
     SandboxRunner,
     new_run_id,
@@ -62,7 +66,7 @@ class FakeCluster:
             body=body,
         )
 
-    def read_namespaced_job_status(self, *, name, namespace):
+    def read_namespaced_job_status(self, *, name, namespace, **_):
         if name not in self.jobs:
             raise Gone
         return self.jobs[name]
@@ -113,7 +117,8 @@ def cluster(monkeypatch):
     monkeypatch.setenv("WIZARD_API_TOKEN", TOKEN)
     monkeypatch.setenv("WIZARD_SANDBOX_NAMESPACE", "gaik")
     monkeypatch.setenv("WIZARD_POC_RUNNER_IMAGE", IMAGE)
-    monkeypatch.delenv(sandbox_runner.GATE_URL_ENV, raising=False)
+    monkeypatch.delenv(sandbox_runner.GATE_SOCKET_ENV, raising=False)
+    monkeypatch.delenv("WIZARD_POC_RUNNER_SECRET", raising=False)
 
     def load(self):
         self._batch = self._core = fake
@@ -126,25 +131,25 @@ def cluster(monkeypatch):
 
 @pytest.fixture
 def gate(cluster):
-    """The gate's address, served as the sidecar serves it."""
-    server = uvicorn.Server(
-        uvicorn.Config(sandbox_gate.app, host="127.0.0.1", port=0, log_level="error")
-    )
+    """The gate's socket, served as the sidecar serves it."""
+    folder = tempfile.mkdtemp(prefix="gate", dir="/tmp")  # a socket's path has ~100 characters
+    path = f"{folder}/gate.sock"
+    server = uvicorn.Server(uvicorn.Config(sandbox_gate.app, uds=path, log_level="critical"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.01)
-    port = server.servers[0].sockets[0].getsockname()[1]
-    yield f"http://127.0.0.1:{port}"
+    yield path
     server.should_exit = True
     thread.join(timeout=10)
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 @pytest.fixture
 def api(gate, monkeypatch):
-    """The api's runner: the address of the gate, and no way to the cluster."""
-    monkeypatch.setenv(sandbox_runner.GATE_URL_ENV, gate)
+    """The api's runner: the socket of the gate, and no way to the cluster."""
+    monkeypatch.setenv(sandbox_runner.GATE_SOCKET_ENV, gate)
     runner = SandboxRunner()
 
     def refuse():
@@ -182,7 +187,7 @@ def test_the_gate_makes_the_same_job_as_a_runner_with_the_token(api, cluster, mo
     through_gate = _job(cluster, run_id).body
     cluster.jobs.clear()
 
-    SandboxRunner(gate_url="").create_run(SESSION, run_id=run_id, case_id=CASE, user_id="u")
+    SandboxRunner(gate_socket="").create_run(SESSION, run_id=run_id, case_id=CASE, user_id="u")
 
     assert through_gate == _job(cluster, run_id).body
 
@@ -250,6 +255,7 @@ def test_the_run_limit_is_counted_at_the_gate(api, cluster, monkeypatch):
 
 def test_a_gate_without_a_runner_image_says_so(api, cluster, monkeypatch):
     monkeypatch.delenv("WIZARD_POC_RUNNER_IMAGE")
+    api.image = None  # nor has the api, which was set up with one above
 
     with pytest.raises(SandboxNotConfiguredError, match="no runner image"):
         api.create_run(SESSION)
@@ -261,7 +267,7 @@ def test_a_value_the_runner_refuses_is_a_value_error(api, cluster):
 
 
 def test_a_gate_that_does_not_answer_is_a_sandbox_that_is_not_there(cluster, monkeypatch):
-    runner = SandboxRunner(gate_url="http://127.0.0.1:9")
+    runner = SandboxRunner(gate_socket="/nonexistent/gate.sock")
 
     with pytest.raises(SandboxNotConfiguredError, match="does not answer"):
         runner.create_run(SESSION)
@@ -285,6 +291,12 @@ def test_a_stream_that_breaks_off_is_an_error_not_an_end(api, cluster):
 # --- what the gate refuses -------------------------------------------------------
 
 
+#: What the api adds to a run it asks for (``SandboxRunner._asked_by``).
+ASKED = {
+    "expects_image": IMAGE,
+    "expects_secret": sandbox_runner.DEFAULT_RUNNER_SECRET,
+    "give_up_at": 4e9,
+}
 OPERATIONS = sorted(r.path for r in sandbox_gate.app.routes)
 
 
@@ -315,6 +327,7 @@ def test_without_a_token_of_its_own_the_gate_refuses_everyone(cluster, monkeypat
         {"session_id": "not-a-session"},
         {"run_id": "20261215120000-abcdef12\nspec: {}"},
         {"run_id": "x"},
+        {"run_id": "٢٠٢٦١٢١٥١٢٠٠٠٠-abcdef12"},
         {"case_id": "../other"},
         {"kind": "anything"},
         {"image": "registry.example/another:latest"},
@@ -326,7 +339,7 @@ def test_without_a_token_of_its_own_the_gate_refuses_everyone(cluster, monkeypat
 def test_a_request_names_a_run_and_nothing_of_its_job(cluster, field):
     client = TestClient(sandbox_gate.app, headers={GATE_TOKEN_HEADER: TOKEN})
 
-    answer = client.post("/create_run", json={"session_id": SESSION, **field})
+    answer = client.post("/create_run", json={"session_id": SESSION, **ASKED, **field})
 
     assert answer.status_code == 422
     assert cluster.jobs == {}
@@ -361,3 +374,91 @@ def test_new_run_ids_are_ones_the_gate_takes():
     pattern = sandbox_gate.RunId.__metadata__[0].metadata[0].pattern
     for run_id in (new_run_id(), f"{new_run_id()}-chk"):
         assert re.match(pattern, run_id)
+
+
+def test_a_request_without_the_token_is_refused_before_its_body_is_read(cluster):
+    async def receive():
+        raise AssertionError("the body was read")
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/active_jobs", "headers": []}
+    scope |= {"query_string": b"", "root_path": "", "http_version": "1.1", "scheme": "http"}
+    asyncio.run(sandbox_gate.app(scope, receive, send))
+
+    assert sent[0]["status"] == 401
+
+
+def test_a_request_with_the_jobs_own_fields_gives_a_run(cluster):
+    """What the refusals above are measured against: without the odd field it is a run."""
+    client = TestClient(sandbox_gate.app, headers={GATE_TOKEN_HEADER: TOKEN})
+
+    answer = client.post("/create_run", json={"session_id": SESSION, **ASKED})
+
+    assert answer.status_code == 200
+    assert len(cluster.jobs) == 1
+
+
+def test_a_preflight_is_not_of_a_case(api, cluster):
+    with pytest.raises(ValueError, match="not of a case"):
+        api.create_run(SESSION, kind="check", case_id=CASE)
+
+
+# --- the api and the gate disagree, or one is away ---------------------------------
+
+
+@pytest.mark.parametrize("setting", ["WIZARD_POC_RUNNER_SECRET", "WIZARD_POC_RUNNER_IMAGE"])
+def test_no_run_starts_when_the_api_counts_on_another_key_or_image(gate, cluster, setting):
+    """The api lets a user's own code run when runs have a key of their own: the gate
+    must not give such a run the shared one."""
+    client = TestClient(sandbox_gate.app, headers={GATE_TOKEN_HEADER: TOKEN})
+    other = {"WIZARD_POC_RUNNER_SECRET": "expects_secret"}.get(setting, "expects_image")
+
+    for path, extra in (("/create_run", {}), ("/start_check", {"version": "abc"})):
+        body = {"session_id": SESSION, **ASKED, **extra, other: "another"}
+        answer = client.post(path, json=body)
+        assert answer.status_code == 503 and setting in answer.json()["detail"]
+    assert cluster.jobs == {}
+
+
+def test_the_api_tells_the_gate_its_own_secret_and_image(cluster, monkeypatch):
+    monkeypatch.setenv("WIZARD_POC_RUNNER_SECRET", "runs-only")
+
+    told = SandboxRunner(gate_socket="/x")._asked_by()
+
+    assert (told["expects_secret"], told["expects_image"]) == ("runs-only", IMAGE)
+
+
+def test_no_job_is_made_once_the_api_has_given_up(api, cluster, monkeypatch):
+    """The api's cleanup has then looked for the Job already, and found none."""
+    monkeypatch.setattr(sandbox_runner, "GATE_TIMEOUT_S", sandbox_runner.CREATE_TIMEOUT_S - 1)
+
+    with pytest.raises(SandboxNotConfiguredError, match="too slow"):
+        api.create_run(SESSION)
+    assert cluster.jobs == {}
+
+
+def test_a_session_stays_when_the_gate_cannot_remove_its_runs(cluster, monkeypatch):
+    monkeypatch.setenv(sandbox_runner.GATE_SOCKET_ENV, "/nonexistent/gate.sock")
+    monkeypatch.setattr(sandbox_runner, "kubernetes_available", lambda: True)
+
+    with pytest.raises(SandboxGateDownError):
+        session_removal._stop_runs(SimpleNamespace(id=SESSION))
+
+
+def test_a_cluster_error_is_named_without_its_text(api, cluster):
+    class Forbidden(Exception):
+        status = 403
+
+    def refuse(**_):
+        raise Forbidden("what the cluster wrote")
+
+    cluster.create_namespaced_job = refuse
+
+    with pytest.raises(sandbox_runner.SandboxGateError) as failed:
+        api.create_run(SESSION)
+    assert "Forbidden 403" in str(failed.value)
+    assert "what the cluster wrote" not in str(failed.value)

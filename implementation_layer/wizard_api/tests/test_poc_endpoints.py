@@ -1379,6 +1379,26 @@ def test_a_run_started_by_another_session_cannot_become_this_sessions_successful
     assert client.get(f"/sessions/{a}").json()["metadata"]["last_successful_run"] == "run-1"
 
 
+@requires_postgres
+def test_a_runs_stream_is_not_opened_when_its_owner_could_not_be_checked(client, monkeypatch):
+    """The gate is away for the check and back for the stream: whose run it is stays unknown."""
+    from wizard_api.services import sandbox_runner
+
+    class Away(_RunnerOfOneSession):
+        owner = "another session"
+
+        def check_run_of_session(self, run_id, session_id):
+            raise sandbox_runner.SandboxGateDownError("the sandbox gate does not answer")
+
+    sid = client.post("/sessions", json={"user_id": "a@example.com", "title": "a"}).json()["id"]
+    monkeypatch.setattr(sandbox_runner, "SandboxRunner", Away)
+
+    answer = client.get(f"/sessions/{sid}/runs/run-1/stream")
+
+    assert answer.status_code == 503
+    assert "last_successful_run" not in client.get(f"/sessions/{sid}").json()["metadata"]
+
+
 # ---------------------------------------------------------------------------
 # The run's output, read from its log for the PoC tab
 # ---------------------------------------------------------------------------

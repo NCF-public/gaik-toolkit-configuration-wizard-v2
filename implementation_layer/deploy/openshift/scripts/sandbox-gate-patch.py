@@ -10,7 +10,10 @@ now, and gets the run settings that `oc set env` has put on the api and the mani
 lacks. Only those settings are copied, by name (``RUN_SETTINGS``), and nothing else
 of the live Deployment is printed. The patch merges by name, so the rest stays as it is.
 
-Use it once the api's image holds ``wizard_api.sandbox_gate``.
+Use it once the api's image holds ``wizard_api.sandbox_gate``. Before going back to an
+image that lacks it, print the patch that undoes this one (it needs no stdin):
+
+    INSTANCE=s4 PROJECT=<project> python3 sandbox-gate-patch.py --remove > patch.json
 """
 
 import json
@@ -23,9 +26,12 @@ import yaml
 MANIFEST = Path(__file__).resolve().parents[1] / "deployment-api.yaml"
 GATE = "sandbox-gate"
 TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount"
-#: What services/sandbox_runner.py reads when it makes or counts a run.
+#: What services/sandbox_runner.py reads when it makes or counts a run, and the token
+#: the api presents: another Secret on the live api is then the gate's as well.
 RUN_SETTINGS = (
     "OTEL_RESOURCE_ATTRIBUTES",
+    "WIZARD_API_TOKEN",
+    "WIZARD_INSTANCE_NAME",
     "WIZARD_MAX_ACTIVE_RUNS",
     "WIZARD_MAX_ACTIVE_RUNS_PER_USER",
     "WIZARD_POC_OTLP_ENDPOINT",
@@ -46,6 +52,37 @@ text = (
 pod = yaml.safe_load(text)["spec"]["template"]["spec"]
 containers = {c["name"]: c for c in pod["containers"]}
 api, gate = containers[f"{name}-api"], containers[GATE]
+gate_env = [e for e in api["env"] if e["name"] == "WIZARD_SANDBOX_GATE_SOCKET"]
+gate_mounts = [m for m in api["volumeMounts"] if m["name"] == GATE]
+
+
+def print_patch(containers: list, volumes: list) -> None:
+    pod = {
+        "automountServiceAccountToken": False,
+        "containers": containers,
+        "volumes": volumes,
+    }
+    json.dump({"spec": {"template": {"spec": pod}}}, sys.stdout, indent=2)
+    print()
+
+
+if sys.argv[1:] == ["--remove"]:
+    token = {"name": "cluster-token", "mountPath": TOKEN_PATH, "readOnly": True}
+    socket = [{"mountPath": m["mountPath"], "$patch": "delete"} for m in gate_mounts]
+    print_patch(
+        [
+            {
+                "name": api["name"],
+                "env": [{"name": e["name"], "$patch": "delete"} for e in gate_env],
+                "volumeMounts": [token, *socket],
+            },
+            {"name": GATE, "$patch": "delete"},
+        ],
+        [{"name": GATE, "$patch": "delete"}],
+    )
+    sys.exit()
+if sys.argv[1:]:
+    sys.exit("usage: sandbox-gate-patch.py [--remove]")
 
 live = json.load(sys.stdin)
 if live["metadata"]["name"] != f"{name}-api":
@@ -53,28 +90,17 @@ if live["metadata"]["name"] != f"{name}-api":
 running = next(
     c for c in live["spec"]["template"]["spec"]["containers"] if c["name"] == f"{name}-api"
 )
+if any(e["name"] == "WIZARD_API_TOKEN" and "value" in e for e in running.get("env") or []):
+    sys.exit("the live WIZARD_API_TOKEN is not a Secret reference; it is not printed here")
 gate["image"] = running["image"]
 env = {e["name"]: e for e in gate["env"]}
 env.update({e["name"]: e for e in running.get("env") or [] if e["name"] in RUN_SETTINGS})
 gate["env"] = list(env.values())
 
-api_patch = {
-    "name": api["name"],
-    "env": [e for e in api["env"] if e["name"] == "WIZARD_SANDBOX_GATE_URL"],
-}
+mounts = list(gate_mounts)
 if any(m["mountPath"] == TOKEN_PATH for m in running.get("volumeMounts") or []):
-    api_patch["volumeMounts"] = [{"mountPath": TOKEN_PATH, "$patch": "delete"}]
-
-patch = {
-    "spec": {
-        "template": {
-            "spec": {
-                "automountServiceAccountToken": False,
-                "containers": [api_patch, gate],
-                "volumes": [v for v in pod["volumes"] if v["name"] == "cluster-token"],
-            }
-        }
-    }
-}
-json.dump(patch, sys.stdout, indent=2)
-print()
+    mounts.append({"mountPath": TOKEN_PATH, "$patch": "delete"})
+print_patch(
+    [{"name": api["name"], "env": gate_env, "volumeMounts": mounts}, gate],
+    [v for v in pod["volumes"] if v["name"] in ("cluster-token", GATE)],
+)

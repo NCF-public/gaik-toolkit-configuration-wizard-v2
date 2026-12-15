@@ -82,8 +82,8 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > Unset, runs send nothing. The address is an `https://` host on port 443, the
 > only port the sandbox's network policy lets a run's pod out on. Monitoring
 > never stops a run: with the address or the Secret's name mistyped, or the
-> address on another port, the run starts and sends nothing, and the api's log
-> says which (`starts unmonitored`).
+> address on another port, the run starts and sends nothing, and the log of the
+> api's `sandbox-gate` container says which (`starts unmonitored`).
 >
 > The run's code never holds the token. A monitored run's pod gets a second
 > container, `span-relay`, which holds the token, listens on the pod's loopback
@@ -120,7 +120,7 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > cluster's version and asks the cluster, with a dry run that makes nothing,
 > whether it keeps the relay's restart setting; on a cluster that does not, or
 > that gives no answer (it is asked again after five minutes), it leaves the
-> relay out and the run starts unmonitored, with a line in the api's log. It asks for 50m CPU and 48Mi
+> relay out and the run starts unmonitored, with a line in the `sandbox-gate` container's log. It asks for 50m CPU and 48Mi
 > (limits 250m and 96Mi) beside each monitored run, which counts against the
 > project's quota and fits its limit range (at least 50m of CPU, a limit of at
 > most eight times the request). The
@@ -208,7 +208,8 @@ the `cluster-token` volume at the path the Kubernetes client reads.
 A live Deployment is not given the manifest (see Deploy). Patch it instead:
 `scripts/agent-container-patch.py` prints a strategic-merge patch that adds the
 agent container, the two volumes, the api's socket variable and mounts and the
-new memory split, and leaves every other variable on the Deployment alone:
+new memory split, and leaves every other variable on the Deployment alone. Use it only
+before the sandbox gate's patch below: it mounts the cluster token in the api.
 
 ```bash
 INSTANCE=s4 PROJECT="$PROJECT" python3 scripts/agent-container-patch.py > agent-patch.json
@@ -222,16 +223,21 @@ s4 with several sessions open before staging.
 ## The sandbox gate (deployment-api.yaml)
 
 The `sandbox-gate` container is the only one that holds the cluster token. The api
-asks it for runs on `127.0.0.1:8101` (`WIZARD_SANDBOX_GATE_URL`) with the service
-token, and it makes the Jobs itself: see "Who may start a run" in `SANDBOX.md`.
+asks it for runs over a Unix socket in a volume the agent container does not mount
+(`WIZARD_SANDBOX_GATE_SOCKET`), with the service token, and it makes the Jobs itself:
+see "Who may start a run" in `SANDBOX.md`.
 
 The gate reads the settings that decide what a run is: `WIZARD_POC_RUNNER_IMAGE`,
 `WIZARD_POC_RUNNER_SECRET`, `WIZARD_MAX_ACTIVE_RUNS`, `WIZARD_MAX_ACTIVE_RUNS_PER_USER`,
-`WIZARD_POC_OTLP_ENDPOINT` and `WIZARD_POC_OTLP_SECRET`. The api reads some of them too,
-so set them in both: `oc set env` without `-c` does.
+`WIZARD_POC_OTLP_ENDPOINT`, `WIZARD_POC_OTLP_SECRET` and `OTEL_RESOURCE_ATTRIBUTES`. The
+api reads some of them too, so set them in both: `oc set env` without `-c` does.
+`./deploy.sh verify` names one that differs, and no run starts while the runner's image
+or Secret does. What the runner logs when it makes a run (`starts unmonitored`, a refusal
+by the cluster) is in this container's log: `oc logs deployment/<api> -c sandbox-gate`.
 
 A live Deployment gets the gate by a patch, once its api image has it. The patch
-copies the settings above from the live api, so none is lost:
+copies the settings above from the live api, so none is lost. Until then
+`./deploy.sh manifests` and `all` stop before they change anything:
 
 ```bash
 oc get deployment/wizard-v2-s4-api -n "$PROJECT" -o json \
@@ -241,8 +247,16 @@ PROJECT="$PROJECT" INSTANCE=s4 ./deploy.sh render rbac.yaml | oc apply -n "$PROJ
 ```
 
 Then check that a preflight, a test run and a case run complete, with the log shown
-while they run, and that a session's runs go when the session is removed. To go back,
-`oc rollout undo` the Deployment; the narrower Role serves the old layout as well.
+while they run, and that a session's runs go when the session is removed. To go back
+at once, `oc rollout undo` the Deployment; the narrower Role serves the old layout as
+well. To go back later to an image from before the gate, take the gate out first
+(`./deploy.sh pin <tag>` refuses such an image while the gate is there):
+
+```bash
+INSTANCE=s4 PROJECT="$PROJECT" python3 scripts/sandbox-gate-patch.py --remove > gate-remove.json
+oc patch deployment/wizard-v2-s4-api -n "$PROJECT" --type=strategic --patch-file gate-remove.json
+INSTANCE=s4 ./deploy.sh pin <tag>
+```
 
 ## What a sandbox run may reach (networkpolicy-sandbox.yaml)
 

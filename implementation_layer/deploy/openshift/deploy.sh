@@ -285,17 +285,35 @@ pinnable() {  # <deployment> <repository> <digest>
         || { echo -e "${RED}Error: $2@$3 is not in project $PROJECT${NC}" >&2; return 1; }
 }
 
-has_container() {  # <deployment> <container>
-    [ -n "$(oc get "deployment/$1" -n "$PROJECT" \
-        -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$2\")].name}" 2>/dev/null || true)" ]
+# Whether the api Deployment has its sandbox gate: yes or no, and an error when the
+# cluster does not say, which is not a no.
+gate_in_place() {
+    local names
+    names="$(oc get "deployment/$API_DEPLOYMENT" -n "$PROJECT" \
+        -o jsonpath='{range .spec.template.spec.containers[*]}{.name}={.image}{"\n"}{end}')" \
+        || { echo -e "${RED}Error: could not read deployment/$API_DEPLOYMENT${NC}" >&2; return 1; }
+    case "$NL$names" in *"${NL}sandbox-gate="*) echo yes ;; *) echo no ;; esac
+}
+
+# An api image from before the sandbox gate cannot run the gate's container, so the
+# pod would not become ready: the gate is taken out of the Deployment first.
+image_has_gate() {  # <repository> <digest>
+    local labels
+    labels="$(oc get isimage "$1@$2" -n "$PROJECT" \
+        -o jsonpath='{.image.dockerImageMetadata.Config.Labels}' 2>/dev/null || true)"
+    case "$labels" in *wizard-v2.sandbox-gate*) return 0 ;; esac
+    echo -e "${RED}Error: $1@$2 does not say it holds the sandbox gate, which deployment/$API_DEPLOYMENT has.${NC}" >&2
+    echo "  Take the gate out first: scripts/sandbox-gate-patch.py --remove (README, \"The sandbox gate\")." >&2
+    return 1
 }
 
 # Points every container of a Deployment at one digest and waits for the
 # rollout. A digest it already runs changes nothing. The api's
 # WIZARD_POC_RUNNER_IMAGE can be pinned in the same rollout (one restart).
 pin_deployment() {  # <deployment> <repository> <digest> [runner image ref]
-    local d="$1" repo="$2" ref runner="${4:-}"
+    local d="$1" repo="$2" ref runner="${4:-}" gate=no
     pinnable "$d" "$repo" "$3" || return 1
+    if [ -n "$runner" ]; then gate="$(gate_in_place)" || return 1; fi
     ref="$(pinned_ref "$repo" "$3")"
     echo -e "${YELLOW}Pinning deployment/$d to $ref${NC}"
     oc rollout pause "deployment/$d" -n "$PROJECT" >/dev/null
@@ -304,7 +322,7 @@ pin_deployment() {  # <deployment> <repository> <digest> [runner image ref]
     if ! { oc set image "deployment/$d" -n "$PROJECT" "*=$ref" >/dev/null \
         && { [ -z "$runner" ] || oc set env "deployment/$d" -n "$PROJECT" -c "$d" \
             "WIZARD_POC_RUNNER_IMAGE=$runner" >/dev/null; } \
-        && { [ -z "$runner" ] || ! has_container "$d" sandbox-gate || oc set env "deployment/$d" \
+        && { [ "$gate" = no ] || oc set env "deployment/$d" \
             -n "$PROJECT" -c sandbox-gate "WIZARD_POC_RUNNER_IMAGE=$runner" >/dev/null; }; }; then
         oc rollout resume "deployment/$d" -n "$PROJECT" >/dev/null
         trap - INT TERM
@@ -380,6 +398,11 @@ pin_stack() {  # [tag]
     fi
     pinnable "$API_DEPLOYMENT" "$api_repo" "$api_digest" || exit 1
     pinnable "$WEB_DEPLOYMENT" "$web_repo" "$web_digest" || exit 1
+    if [ -n "$tag" ]; then
+        local gate
+        gate="$(gate_in_place)" || exit 1
+        [ "$gate" = no ] || image_has_gate "$api_repo" "$api_digest" || exit 1
+    fi
     if deployment_exists "$SCANNER_DEPLOYMENT"; then
         scan_repo="$(current_repository "$SCANNER_DEPLOYMENT" clamd)" || exit 1
         scan_digest="$(running_digest "$SCANNER_DEPLOYMENT" clamd)" || exit 1
@@ -408,6 +431,16 @@ show_images() {
         -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$API_DEPLOYMENT\")].env[?(@.name==\"WIZARD_POC_RUNNER_IMAGE\")].value}" 2>/dev/null || true)"
     echo "  sandbox runner=${line:-(not set)}"
     case "$line" in *@sha256:*) ;; *) unpinned=1 ;; esac
+    if [ "$(gate_in_place 2>/dev/null)" = yes ]; then
+        # The gate makes the runs; the api answers for them by the same settings.
+        local setting gates
+        for setting in WIZARD_POC_RUNNER_IMAGE WIZARD_POC_RUNNER_SECRET WIZARD_MAX_ACTIVE_RUNS \
+            WIZARD_MAX_ACTIVE_RUNS_PER_USER WIZARD_POC_OTLP_ENDPOINT WIZARD_POC_OTLP_SECRET; do
+            line="$(live_value "$API_DEPLOYMENT" "{.spec.template.spec.containers[?(@.name==\"$API_DEPLOYMENT\")].env[?(@.name==\"$setting\")].value}")"
+            gates="$(live_value "$API_DEPLOYMENT" "{.spec.template.spec.containers[?(@.name==\"sandbox-gate\")].env[?(@.name==\"$setting\")].value}")"
+            [ "$line" = "$gates" ] || echo -e "${RED}  $setting differs between the api and its sandbox gate: set it in both${NC}"
+        done
+    fi
     if [ "$unpinned" = 1 ]; then
         echo -e "${RED}  Not every image is pinned by digest: run ./deploy.sh pin${NC}"
     fi
@@ -433,7 +466,17 @@ deploy_secrets() {
 
 deploy_manifests() {
     echo -e "${YELLOW}Applying manifests for $NAME to project $PROJECT...${NC}"
-    local m signin=0
+    local m signin=0 gate
+    # The manifest brings the sandbox gate, without the run settings the live api has
+    # been given and on the image it runs, which may lack the gate.
+    if deployment_exists "$API_DEPLOYMENT"; then
+        gate="$(gate_in_place)" || exit 1
+        if [ "$gate" = no ]; then
+            echo -e "${RED}Error: deployment/$API_DEPLOYMENT has no sandbox gate yet. Nothing was applied.${NC}" >&2
+            echo "  Give it the gate with scripts/sandbox-gate-patch.py (README, \"The sandbox gate\")." >&2
+            exit 1
+        fi
+    fi
     # A stack whose sign-in goes through Keycloak keeps it: its Route stays on the
     # proxy, and the web app's sign-in settings, which deployment-web.yaml lacks,
     # are set again after it is applied.

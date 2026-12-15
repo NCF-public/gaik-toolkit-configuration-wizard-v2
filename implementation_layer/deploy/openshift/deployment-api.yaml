@@ -166,8 +166,8 @@ spec:
               value: /run/wizard-agent/agent.sock
             # Sandbox runs go through the gate container below, which holds the
             # cluster token (wizard_api/sandbox_gate.py).
-            - name: WIZARD_SANDBOX_GATE_URL
-              value: http://127.0.0.1:8101
+            - name: WIZARD_SANDBOX_GATE_SOCKET
+              value: /run/sandbox-gate/gate.sock
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
@@ -178,6 +178,9 @@ spec:
               mountPath: /data/sessions
             - name: agent-socket
               mountPath: /run/wizard-agent
+            # Not in the agent container: the sandbox gate's socket is here.
+            - name: sandbox-gate
+              mountPath: /run/sandbox-gate
           resources:
             requests:
               cpu: 250m
@@ -286,26 +289,33 @@ spec:
               memory: 6656Mi
         # The cluster token's only holder (wizard_api/sandbox_gate.py, SANDBOX.md).
         # Same image. It takes a run from the api, makes the Job from the reviewed
-        # manifest and answers on the pod's loopback address, to the service token
-        # only. Variables that decide what a run
-        # is (WIZARD_POC_RUNNER_*, WIZARD_MAX_ACTIVE_RUNS*, WIZARD_POC_OTLP_*) are
+        # manifest and answers on a Unix socket in a volume that the agent container
+        # does not mount: that one shares the pod's network, so a port would not keep
+        # the two apart. Variables that decide what a run is (WIZARD_POC_RUNNER_*,
+        # WIZARD_MAX_ACTIVE_RUNS*, WIZARD_POC_OTLP_*, OTEL_RESOURCE_ATTRIBUTES) are
         # read here: `oc set env` without `-c` sets them in every container.
         - name: sandbox-gate
           image: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-api:latest
           command:
-            ["uvicorn", "wizard_api.sandbox_gate:app", "--host", "127.0.0.1", "--port", "8101"]
+            ["uvicorn", "wizard_api.sandbox_gate:app", "--uds", "/run/sandbox-gate/gate.sock"]
           # The pod takes requests once the gate listens, so no run is refused at a
-          # rollout. A command, as the kubelet cannot reach loopback itself; only at
-          # the start, as a gate that dies later ends its process and is started again.
+          # rollout. Only at the start: a gate that dies later ends its process and is
+          # started again.
           startupProbe:
             exec:
               command:
                 - python
                 - -c
-                - "import socket; socket.create_connection(('127.0.0.1', 8101), 2)"
+                - "import socket; socket.socket(socket.AF_UNIX).connect('/run/sandbox-gate/gate.sock')"
             periodSeconds: 2
             timeoutSeconds: 5
             failureThreshold: 60
+          # The api serves until the pod's grace period (30 s) ends, as its shell does
+          # not pass the stop on. The gate answers it until then.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "25"]
           env:
             - name: WIZARD_API_TOKEN
               valueFrom:
@@ -322,13 +332,16 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
+            - name: sandbox-gate
+              mountPath: /run/sandbox-gate
             # Where the Kubernetes client looks for the in-cluster credentials.
             - name: cluster-token
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
           resources:
+            # The project's limit range takes a CPU limit of at most eight times the request.
             requests:
-              cpu: 50m
+              cpu: 100m
               memory: 128Mi
             limits:
               cpu: 500m
@@ -338,6 +351,11 @@ spec:
           persistentVolumeClaim:
             claimName: NAME_PLACEHOLDER-sessions
         - name: agent-socket
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        # The sandbox gate's socket, for the api and the gate only.
+        - name: sandbox-gate
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi

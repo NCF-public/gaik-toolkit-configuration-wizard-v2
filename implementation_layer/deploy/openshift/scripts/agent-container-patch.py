@@ -10,6 +10,9 @@ merge patch adds what deployment-api.yaml now has for the agent (the agent
 container, the socket and token volumes, the api's socket variable and mounts,
 the token not mounted by default) and merges containers, variables, mounts and
 volumes by name: everything else on the live Deployment stays as it is.
+
+Only for a Deployment without the sandbox gate: it mounts the cluster token in the
+api container, which sandbox-gate-patch.py takes away. Run that one after this.
 """
 
 import json

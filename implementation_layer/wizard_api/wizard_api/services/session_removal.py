@@ -51,6 +51,10 @@ def _stop_runs(session: WizardSession) -> None:
         return
     try:
         sandbox_runner.SandboxRunner().delete_session_runs(str(session.id))
+    except sandbox_runner.SandboxGateDownError:
+        # There may be runs and nobody to remove them now: the session stays, so
+        # that its removal can be tried again.
+        raise
     except sandbox_runner.SandboxNotConfiguredError:
         return
 

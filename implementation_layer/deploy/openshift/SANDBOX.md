@@ -31,14 +31,15 @@ The ServiceAccount in `rbac.yaml` may create Jobs, and RBAC cannot say which Job
 token for it is therefore mounted in one container of the api pod, `sandbox-gate`
 (`wizard_api/sandbox_gate.py`), and not in the api or the agent. The gate
 
-- listens on the pod's loopback address and answers only the service token, which the
-  agent container does not have;
+- listens on a Unix socket in a volume that only it and the api mount, so the agent
+  container, which shares the pod's network, can neither reach it nor stand in for it;
+- answers only the service token, checked before a request's body is read;
 - takes a run (session, kind, case, user) and makes the Job from `sandbox-job.yaml`
   itself: a caller chooses no image, mount, command or environment variable;
 - checks the ids before they reach the manifest's text, and counts the run limits;
 - reads and removes only its own stack's runs.
 
-Without `WIZARD_SANDBOX_GATE_URL` the api talks to the cluster itself, as in local
+Without `WIZARD_SANDBOX_GATE_SOCKET` the api talks to the cluster itself, as in local
 development.
 
 `implementation_layer/unit_tests/test_sandbox_job_manifest.py` asserts each row
