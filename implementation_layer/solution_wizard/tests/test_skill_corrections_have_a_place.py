@@ -37,7 +37,7 @@ def test_a_value_nobody_has_does_not_hold_the_item_forever() -> None:
 
 
 def test_a_file_of_corrections_belongs_to_the_review() -> None:
-    assert "is that person's answer at the review, not an input of the draft" in SKILL
+    assert "is the reviewer's answer at the review, not an input of the draft" in SKILL
     assert "The draft is made without it, so the review shows what is missing" in SKILL
 
 
@@ -48,3 +48,7 @@ def test_no_correction_is_silently_left_out() -> None:
 
 def test_an_input_never_writes_the_reviewer_notes() -> None:
     assert "code empties it after the extraction, before anything is proposed" in SKILL
+
+
+def test_a_customers_reply_stays_an_input() -> None:
+    assert "A file from anyone else (a customer's reply, agreed details" in SKILL

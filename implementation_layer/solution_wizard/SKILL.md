@@ -201,12 +201,13 @@ The rule is a visual anchor: everything above it is context, everything the user
 
 When `human_review` is yes or conditional, record it here and do not ask which review aids (`SourceTracing`, `LLMJudge`) to add: that choice is made in Phase 5 Step 3, once the pipeline is known to have an extraction step.
 
-A file the user describes as a person's additions, corrections or decisions on the draft is
-that person's answer at the review, not an input of the draft: leave it out of
+A file the user describes as the reviewer's own additions, corrections or decisions on the draft
+is the reviewer's answer at the review, not an input of the draft: leave it out of
 `input_artifacts`, `input_types` and the first step, and say so in the specification summary.
 The draft is made without it, so the review shows what is missing, and the user gives its text
 in the chat when the first run waits (Phase 11.2). Only when the user wants the solution to
-read such files does it become an input.
+read such files does it become an input. A file from anyone else (a customer's reply, agreed
+details, a corrected document) is an input, and its answers are proposals (Phase 10).
 
 When a need comes up that GAIK may not cover (searching the web, looking a company up in a register, sending e-mail, writing to a calendar), note it and carry on: Phase 5 Step 2b decides whether a GAIK component covers it and, if none does, what the user needs for an external service.
 
