@@ -10,6 +10,7 @@ import {
   isDocument,
   isLastInput,
   isTable,
+  missingPaths,
   packageNotMade,
   parseInput,
   problemCount,
@@ -21,6 +22,7 @@ import {
   tableColumns,
   toCsv,
   toMarkdown,
+  withUnavailable,
 } from "@/lib/case-process";
 
 // A voice report reviewed by a supervisor, in the shape wizard_api reads from the BPMN.
@@ -228,6 +230,27 @@ describe("table columns named in the spec", () => {
       { table: "line_items", row: 2, column: "form", problem: { kind: "allowed", detail: "Flat, Round" } },
     ]);
     expect(problemCount(spec, record)).toBe(1);
+  });
+});
+
+describe("a required value nobody has", () => {
+  const spec: OutputSpec = {
+    fields: ["site", "equipment", "equipment.serial"],
+    required_fields: ["site", "equipment.serial"],
+  };
+  const record = { site: "", equipment: [{ serial: "A1" }, { serial: null }] };
+
+  it("is named by the path wizard_api checks", () => {
+    expect(missingPaths(spec, record)).toEqual(["site", "equipment[1].serial"]);
+    expect(missingPaths(spec, [record])).toEqual(["[0].site", "[0].equipment[1].serial"]);
+  });
+
+  it("is shown as not available in a copy, and the record stays empty", () => {
+    const shown = { site: "n/a", equipment: [{ serial: "A1" }, { serial: "n/a" }] };
+    expect(withUnavailable(record, missingPaths(spec, record), "n/a")).toEqual(shown);
+    expect(withUnavailable(record, missingPaths(spec, [record]), "n/a", "[0].")).toEqual(shown);
+    expect(withUnavailable(record, missingPaths(spec, [record]), "n/a", "[1].")).toEqual(record);
+    expect(record).toEqual({ site: "", equipment: [{ serial: "A1" }, { serial: null }] });
   });
 });
 
