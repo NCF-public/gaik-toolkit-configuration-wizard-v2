@@ -216,6 +216,22 @@ def test_a_run_that_could_not_be_saved_does_not_open_gate_3(client, monkeypatch)
     assert _recorded(client, sid) == "run-1"
 
 
+@requires_postgres
+def test_a_second_tab_is_not_told_that_a_saved_run_was_lost(client, monkeypatch) -> None:
+    """The first tab's stream saves the run and removes its Job, and its log with it."""
+    sid, done = _run(client, monkeypatch, lines=["done"])
+    assert done["phase"] == "succeeded"
+
+    def gone(self, run_id):
+        raise RuntimeError("the Job is gone")
+
+    runner = type("R", (_Runner,), {"owner": sid, "lines": ["done"], "read_log": gone})
+    monkeypatch.setattr(sandbox_runner, "SandboxRunner", runner)
+    told = client.get(f"/sessions/{sid}/runs/run-1/stream").text
+    assert '"phase": "succeeded"' in told
+    assert sessions_router.RUN_NOT_SAVED not in told
+
+
 TEMPLATE = "review_decision.template.json"
 
 

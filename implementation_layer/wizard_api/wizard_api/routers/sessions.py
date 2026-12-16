@@ -56,6 +56,7 @@ from wizard_api.schemas.session import (
 )
 from wizard_api.services import (
     agent_service,
+    aiops_files,
     artifact_sync,
     blueprint_ops,
     blueprint_service,
@@ -897,6 +898,7 @@ def _save_package_file(db: Session, session, poc: str, path: str, payload: PocFi
     # The session's own id, not the request's; the audit record in the web app
     # names the path.
     logger.info("session %s: the user saved a package file in the editor", session.id)
+    aiops_files.sent_safely(aiops_files.record_package, session, poc)
     return {
         **saved,
         "package_digest": _approved_package_digest(poc),
@@ -1122,6 +1124,7 @@ def generate_poc(
             target_output_spec=spec,
             force=force,
         )
+        aiops_files.sent_safely(aiops_files.record_package, session, _poc_dir(session.output_dir))
         return {**result, "model": ai_marking.model(session)}
     except poc_service.PlaceholderBlueprintError as exc:
         # Written for the user: nothing has been designed yet.
@@ -1427,6 +1430,8 @@ def decide_gates(
             audit.gate_refused(session, caller, key, value, exc)
         db.rollback()  # the lock
         raise
+    if any(asked.get(gate) == "approved" for gate in aiops_files.PLAN_GATES):
+        aiops_files.sent_safely(aiops_files.record_approved_plan, updated)
     return session_service.session_detail(db, updated)
 
 
@@ -3056,6 +3061,8 @@ def _sync_artifacts_and_advance(db: Session, session) -> None:
     draft = artifact_sync.read_draft_blueprint(session.output_dir)
     if draft is not None:
         artifact_sync.sync_blueprint_from_draft(db, session, draft)
+    # The agent may have written the package this turn: sent when it changed.
+    aiops_files.sent_safely(aiops_files.record_package, session, _poc_dir(session.output_dir))
     if _reopen_if_approved_content_changed(db, session):
         # The session now waits on the reopened gate; the step is not moved on.
         return
@@ -3155,6 +3162,8 @@ def _save_run_for_agent(
 
     if not os.path.isdir(output_dir):  # the session was deleted during the run
         return False
+    if run_context.saved(output_dir, run_id) is not None:
+        return True  # another tab's stream saved it, and may have removed its Job since
     try:
         run_context.save(output_dir, run_id, status, runner.read_log(run_id), spec)
     except Exception:  # noqa: BLE001
@@ -3711,6 +3720,10 @@ async def stream_poc_run(
                 saved = await asyncio.to_thread(
                     _save_run_for_agent, runner, session.output_dir, run_id, status, spec
                 )
+                if saved:
+                    await asyncio.to_thread(
+                        aiops_files.sent_safely, aiops_files.record_run, session, run_id, spec
+                    )
                 if saved and not unprocessed and phase == "succeeded":
                     # The stream can break before the INPUTS: line; the saved run
                     # was read from the whole log.
@@ -3855,6 +3868,7 @@ async def upload_poc_input(
             raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
     audit.input_stored(audit.POC_INPUT_STORED, session, caller, kind=kind, size=len(data))
+    aiops_files.sent_safely(aiops_files.record_file, session, "input", name, data)
     return {
         "name": name,
         "bytes": len(data),

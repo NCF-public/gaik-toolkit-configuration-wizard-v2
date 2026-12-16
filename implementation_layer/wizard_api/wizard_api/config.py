@@ -126,6 +126,19 @@ def trace_text_enabled() -> bool:
     return os.getenv("WIZARD_AIOPS_RECORD_TEXT", "").strip() == "1"
 
 
+def trace_file_content_enabled() -> bool:
+    """When set, the text of the session's files goes on their spans too (WP5).
+
+    The files are the approved blueprint, the test files, a test run's log and
+    output files and the package's files (``services/aiops_files``). Off by
+    default, and on only beside ``trace_text_enabled``: the storing notice was
+    written for chat text, and whether it also covers files is for the data
+    controller to decide before this is switched on for real users. Without it a
+    file's span carries its kind, size and hash, never its text.
+    """
+    return os.getenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "").strip() == "1"
+
+
 #: What an admin changed in the interface, by setting name, as last read from the
 #: database (services/org_settings.py). The functions below read it over their
 #: environment variable, which stays the default and the upper bound.

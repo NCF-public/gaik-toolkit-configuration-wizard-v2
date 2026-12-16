@@ -832,6 +832,21 @@ def record_on_request(attributes: dict) -> None:
         span.set_attributes(attributes)
 
 
+#: One of a session's files, one span each (``services/aiops_files``): the
+#: approved blueprint, a test file, a test run's log or output file, or a file
+#: of the package. Its kind, size and hash always; its name and text only where
+#: ``aiops_files`` allows them. The collector keeps the text from the wizard API's
+#: own way in, on this span alone.
+FILE_SPAN = "wizard.file"
+FILE_KIND = "gaik.file.kind"
+FILE_NAME = "gaik.file.name"
+FILE_SIZE = "gaik.file.size"
+FILE_SHA256 = "gaik.file.sha256"
+FILE_IS_TEXT = "gaik.file.is_text"
+FILE_CONTENT = "gaik.file.content"
+FILE_CONTENT_TRUNCATED = "gaik.file.content.truncated"
+
+
 #: A short fixed name for what a request did ("Test file uploaded"), on the
 #: request's own span. Only a chat turn has text, so MLflow's list of a session's
 #: requests shows every other one blank; the collector shows this name there
