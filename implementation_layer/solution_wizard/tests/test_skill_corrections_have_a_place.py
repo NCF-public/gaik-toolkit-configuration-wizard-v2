@@ -73,3 +73,9 @@ def test_the_schema_generator_does_not_close_an_assumed_list() -> None:
 
 def test_a_report_gets_no_section_for_the_reviewer() -> None:
     assert "not a report, whose `fields` are its sections: add none of these there" in SKILL
+
+
+def test_the_first_pass_empties_the_reviewer_notes() -> None:
+    first_pass = SKILL[SKILL.index("1. **First pass, no decision yet.**") :]
+    first_pass = first_pass[: first_pass.index("2. **The decision**")]
+    assert "the code empties it before `proposed` is written" in first_pass

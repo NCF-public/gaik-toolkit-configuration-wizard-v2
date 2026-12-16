@@ -1004,7 +1004,8 @@ passes with these file names, and no other way:
    "input_sha256": "<hash of the input file>", "proposed":
    {"<field>": <value>}, "questions": ["..."], "conflicts": ["..."]}]}`. Every question the
    person must answer and every conflict the run found is listed there: the run never
-   answers its own question. `package` is `package_digest(poc_dir)` from the package's `input_bundle.py`: a
+   answers its own question. Where the schema has `reviewer_notes`, the code empties it before
+   `proposed` is written, whatever the extraction put there. `package` is `package_digest(poc_dir)` from the package's `input_bundle.py`: a
    SHA-256 over every file of the package that decides a run (not `README*`, hidden files,
    `ui/`, `sample_input/`, `output/`, `__pycache__/` or the schema model a run saves), so a
    decision can be told from one made for an earlier version, whichever file changed. Call
