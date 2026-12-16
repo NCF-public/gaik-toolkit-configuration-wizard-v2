@@ -42,5 +42,11 @@ def test_a_test_decision_never_overrules_a_right_result() -> None:
     assert "corrects one field with an invented value" not in SKILL
 
 
+def test_going_on_means_a_test_decision_and_nothing_else() -> None:
+    assert '("go on", "you decide", "make assumptions") is the permission for a test' in SKILL
+    assert "never for leaving the items undecided" in SKILL
+    assert "They stay undecided only when the user says that in so many words" in SKILL
+
+
 def test_a_choice_is_checked_against_the_list_itself() -> None:
     assert "a result another row describes better is `not met`" in SKILL

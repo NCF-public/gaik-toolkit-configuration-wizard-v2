@@ -1457,9 +1457,10 @@ Gate 3, or call a run passed, check its output yourself:
    decision on that item in one question the user can answer in a word, write it, and have
    the test run again. In the wizard's web app the Approve button stays disabled until then.
    An answer that leaves the decision to you ("go on", "you decide", "make assumptions") is
-   the permission for a test decision. The user may choose to go on with items undecided (the
-   web app has its own button for it): the second pass is then `not tested` for those items,
-   and you say so in the documents and at Gate 4, never as passed.
+   the permission for a test decision, never for leaving the items undecided. They stay
+   undecided only when the user says that in so many words ("leave them undecided", "approve
+   without a decision") or uses the web app's own button for it: the second pass is then
+   `not tested` for those items, and you say so in the documents and at Gate 4, never as passed.
 4. **Tell the user the result** in plain language, as a short table: what was agreed, on
    which input, and `met`, `not met` or `not tested` with the reason. Never report a run
    as passed from its exit code alone.
