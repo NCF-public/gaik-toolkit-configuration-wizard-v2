@@ -1457,17 +1457,26 @@ def items_left_waiting(
     ``files`` are the texts the run printed, which are cut at OUTPUT_FILE_LIMIT: a
     review of some sixty invoices did not parse any more and counted as none, which
     opened Gate 3. So the whole file (``downloads``) is read first, and where neither
-    can be read the run's own line says how many. ``names`` is every file it wrote.
+    can be read the run's own line says how many. So it does for a file that holds its
+    items in another shape than the agreed one (a bare list, another key), which counted
+    as none too; without the line such a file counts as one item. ``names`` is every
+    file it wrote.
     """
     if PENDING_REVIEW_FILE not in names:
         return 0
-    whole = downloads.get(PENDING_REVIEW_FILE, b"").decode("utf-8", "replace")
+    told = _PENDING_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    whole = downloads.get(PENDING_REVIEW_FILE, b"").decode("utf-8-sig", "replace")
     for text in (whole, files.get(PENDING_REVIEW_FILE, "")):
         try:
-            return len(_pending_items(json.loads(text)))
+            data = json.loads(text)
         except (ValueError, RecursionError):
             continue
-    told = _PENDING_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+        if items := _pending_items(data):
+            return len(items)
+        if told:
+            return int(told[-1])
+        agreed_and_empty = isinstance(data, dict) and data.get("items") == []
+        return 0 if agreed_and_empty or not data else 1
     return max(1, int(told[-1])) if told else 1
 
 

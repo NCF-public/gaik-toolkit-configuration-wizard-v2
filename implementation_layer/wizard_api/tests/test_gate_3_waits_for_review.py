@@ -93,6 +93,26 @@ def test_the_whole_review_file_is_counted_when_the_printed_one_is_cut() -> None:
     assert count == 2
 
 
+@pytest.mark.parametrize(
+    ("body", "said", "waiting"),
+    [
+        ([{"item": "a"}, {"item": "b"}], "PENDING REVIEW: 2 item(s)", 2),
+        ({"pending": [{"item": "a"}] * 3}, "PENDING REVIEW: 3 item(s)", 3),
+        ({"items": {"a": {}, "b": {}}}, "PENDING REVIEW: 2 item(s)", 2),
+        # No line to go by: something waits, and one is the least it can be.
+        ([{"item": "a"}, {"item": "b"}], "done", 1),
+        # Nothing waits.
+        ({"package": "abc", "items": []}, "done", 0),
+        ([], "done", 0),
+        ({"package": "abc", "items": []}, "PENDING REVIEW: 0 item(s)", 0),
+    ],
+)
+def test_a_review_file_in_another_shape_still_counts(tmp_path, body, said, waiting) -> None:
+    log = f"{said}\n" + _log(("pending_review.json", json.dumps(body)))
+
+    assert _save_run(tmp_path, "run-1", log)["pending_items"] == waiting
+
+
 def test_a_run_that_stopped_for_review_keeps_gate_3_closed(tmp_path, sandbox) -> None:  # noqa: F811
     session = _tested_session(tmp_path)
     _save_run(tmp_path, "run-1", _log(("pending_review.json", _pending(RECORD))))
