@@ -44,3 +44,7 @@ def test_a_file_of_corrections_belongs_to_the_review() -> None:
 def test_no_correction_is_silently_left_out() -> None:
     assert "A correction that no field takes is `not met`, not a side remark" in SKILL
     assert "Never make the second pass with a correction silently left out." in SKILL
+
+
+def test_an_input_never_writes_the_reviewer_notes() -> None:
+    assert "code empties it after the extraction, before anything is proposed" in SKILL

@@ -285,8 +285,9 @@ that the fields take what the reviewer may say:
   step branches on the value. Values you assumed yourself go into the field's description as
   the usual ones, and the field is text, so the reviewer can write the status in their own words.
 - The output has an optional `reviewer_notes` field (text), shown in every output a person
-  reads. The extraction leaves it empty; only the reviewer's decision fills it, with whatever
-  no other field takes.
+  reads. Only the reviewer's decision fills it, with whatever no other field takes: the run's
+  code empties it after the extraction, before anything is proposed, so no text from an input
+  passes for the reviewer's words.
 
 Show these fields in the specification summary like the others; the user may drop them.
 
