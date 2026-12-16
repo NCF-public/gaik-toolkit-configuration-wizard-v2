@@ -1394,11 +1394,18 @@ def decide_gates(
                 # approval and stored with it, so a file saved at the same moment
                 # shows as a change and is not taken for approved.
                 content = content or _approved_content(session)
+                kept: dict[str, Any] = {}
                 if content is not None:
-                    metadata = {
-                        **(payload.metadata or {}),
-                        session_service.APPROVED_CONTENT_KEY: content,
-                    }
+                    kept[session_service.APPROVED_CONTENT_KEY] = content
+                left = _left_undecided(session, payload.accept_waiting_items)
+                if by_maker and left:
+                    # A second person's approval is recorded by its own route.
+                    entry = gate_approval.history_entry(
+                        "gate_3", "approved", requester or session.user_id, waiting=left
+                    )
+                    kept[gate_approval.HISTORY_KEY] = gate_approval.with_history(session, entry)
+                if kept:
+                    metadata = {**(payload.metadata or {}), **kept}
                     payload = payload.model_copy(update={"metadata": metadata})
             try:
                 updated = session_service.update_session(db, session, payload, caller=caller)
@@ -1421,6 +1428,11 @@ def decide_gates(
         db.rollback()  # the lock
         raise
     return session_service.session_detail(db, updated)
+
+
+def _left_undecided(session: Any, accepted: int | None) -> int | None:
+    """How many waiting items an approval leaves undecided, None when there are none."""
+    return accepted if accepted and accepted == session_service.review_waiting(session) else None
 
 
 def _check_maker_may_approve(asked: dict[str, str]) -> None:
@@ -1465,14 +1477,16 @@ def request_gate_approval(
         SessionUpdate(gate_statuses={key: "approved"}, accept_waiting_items=accept_waiting_items),
     )
     session_service.lock_fresh(db, session)
+    left = _left_undecided(session, accept_waiting_items) if key == "gate_3" else None
+    waiting = {"waiting": left} if left else {}
     asked = {
         "gate": key,
         # Kept with the request, whose fingerprint names the run it counts.
-        **({"waiting": accept_waiting_items} if accept_waiting_items else {}),
+        **waiting,
         "at": datetime.now(UTC).isoformat(),
         "fingerprint": gate_approval.fingerprint(db, session),
     }
-    entry = gate_approval.history_entry(key, "requested", session.user_id)
+    entry = gate_approval.history_entry(key, "requested", session.user_id, **waiting)
     updated = session_service.update_session(
         db,
         session,
