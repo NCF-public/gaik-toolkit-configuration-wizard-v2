@@ -1090,9 +1090,10 @@ passes with these file names, and no other way:
    item stays pending with a question that names the field. The person can settle that
    question by saying that the value is not available: the answer `"not available"` in
    `answers` leaves the field empty (this one answer is never written into the record, also
-   with `correct`) and no longer holds the item back, and every output a
-   person reads shows the field as "not available" (make the PDF and the page's view from a
-   copy of the record with those words in the field). A PDF made after the decision gets
+   with `correct`) and no longer holds the item back, and the
+   record's `resolved_issues` says it. A report a person reads shows the field as "not
+   available": make the PDF from a copy of the record with those words in the field, never the
+   result JSON, which the page shows as it is. A PDF made after the decision gets
    `reviewed=True` in `write_pdf_report`, so that it does not say that nobody has checked it:
    only when every record in it was approved or corrected by the person, never for a
    `TEST DECISION`. The question says that this answer is
