@@ -4,8 +4,10 @@ A judge reads each run's log and output files, and how many items wait for a
 person, so a saved run sends its log (with that count) and each output file.
 """
 
+import base64
 import os
 
+import pytest
 from helpers import requires_postgres
 from test_poc_endpoints import _RunnerThatRemembersRemovals, _session_output_dir
 from wizard_api import telemetry
@@ -81,3 +83,37 @@ def test_a_run_followed_in_two_tabs_is_sent_once(
     once = len(file_spans())
     assert client.get(f"/sessions/{sid}/runs/{RUN}/stream").status_code == 200
     assert len(file_spans()) == once == 3
+
+
+PDF = b"%PDF-1.7\n\x00\x01 040 123 4567 " + b"x" * 90
+PDF_LINES = base64.encodebytes(PDF).decode().strip()
+BLOCK = f"=== POC FILES BEGIN === {RUN}\n--- file r.pdf {len(PDF)} --- {RUN}\n{PDF_LINES}\n"
+
+
+@requires_postgres
+def test_the_log_carries_no_output_file(client, db_session, monkeypatch, file_spans, switches_on):
+    """The sandbox prints each output file into the log, the second time as base64."""
+    monkeypatch.setattr("test_aiops_run_sent.LOG", f"{LOG}\n{BLOCK}=== POC FILES END === {RUN}\n")
+    _run(client, db_session, monkeypatch)
+    spans = file_spans()
+    (log,) = [s for s in spans if s[telemetry.FILE_KIND] == "run_log"]
+    assert "PENDING REVIEW" in log[telemetry.FILE_CONTENT]
+    assert "P-302" not in log[telemetry.FILE_CONTENT]
+    assert PDF_LINES[:40] not in log[telemetry.FILE_CONTENT]
+    (pdf,) = [s for s in spans if s.get(telemetry.FILE_NAME) == "r.pdf"]
+    assert telemetry.FILE_CONTENT not in pdf
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        f"{PDF_LINES}\n=== POC FILES END === {RUN}\n",
+        f"Approved: 040 123 4567\n=== POC OUTPUT END === {RUN}\n{BLOCK}",
+        PDF_LINES,
+    ],
+)
+def test_a_log_cut_inside_its_output_sends_none_of_it(tail):
+    """The session keeps the end of a long log, so its first marker can be missing."""
+    sent = aiops_files._log_without_output(tail)
+    assert "123 4567" not in sent
+    assert PDF_LINES[:40] not in sent

@@ -64,6 +64,8 @@ CUT_MARKER = "\n[cut: the rest of this file was not sent]"
 #: How far past the cut the text is cleaned first, so a phone number that straddles
 #: the cut is still seen whole.
 _CLEAN_MARGIN = 256
+#: A line of base64 as the sandbox prints a file (76 characters, or one long line).
+_BASE64_LINE = re.compile(r"^[A-Za-z0-9+/]{60,}={0,2}$\n?", re.MULTILINE)
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}$")
 
 
@@ -252,9 +254,34 @@ _SENT_RUNS_MAX = 10_000
 RUN_PENDING_ITEMS = "gaik.run.pending_items"
 
 
+def _log_without_output(log: str) -> str:
+    """A run's log without the output files the sandbox prints after it.
+
+    They are printed as text and once more as base64, where ``remove_contact_details``
+    sees nothing and a PDF counts as text. Each output file has a span of its own.
+    A saved log is the end of a longer one: where its first marker is not the one that
+    opens the output, all before that marker is output too, and none of it is sent.
+    Where the cut left no marker, lines that can only be base64 are left out.
+    """
+    from wizard_api.services import case_service
+
+    markers = (
+        case_service.OUTPUT_BEGIN,
+        case_service.OUTPUT_END,
+        case_service.FILES_BEGIN,
+        case_service.FILES_END,
+    )
+    found = [(at, marker) for marker in markers if (at := log.find(marker)) >= 0]
+    if found:
+        at, marker = min(found)
+        return log[:at] if marker == case_service.OUTPUT_BEGIN else ""
+    return _BASE64_LINE.sub("", log)
+
+
 def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) -> list[SentFile]:
     """Send a finished test run as the session saved it (``run_context.save``): its
-    log, with how many items wait for a reviewer, and each of its output files."""
+    log up to its output, with how many items wait for a reviewer, and each of its
+    output files."""
     from wizard_api.services import case_service, run_context
 
     if not session_stored(session) or run_context.saved(session.output_dir, run_id) is None:
@@ -277,7 +304,7 @@ def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) ->
             session,
             "run_log",
             "log.txt",
-            log,
+            _log_without_output(log.decode("utf-8", "replace")).encode(),
             run_id=run_id,
             blueprint_version=version,
             counts={RUN_PENDING_ITEMS: int(parsed.get("pending_items") or 0)},
