@@ -285,6 +285,9 @@ that the fields take what the reviewer may say:
 - A status or outcome has fixed `allowed_values` only when the user gave the list or a later
   step branches on the value. Values you assumed yourself go into the field's description as
   the usual ones, and the field is text, so the reviewer can write the status in their own words.
+  Introduce them with "for example" there and in `extraction_requirements.md`: the schema
+  generator makes a closed list of "one of: a, b, c" or "a/b/c". See in Step 4.4 that the
+  generated field is `str` and not a `Literal`, and mend it in Step 4.5 when it is not.
 - The output has an optional `reviewer_notes` field (text), shown in every output a person
   reads. Only the reviewer's decision fills it, with whatever no other field takes: the run's
   code empties it after the extraction, before anything is proposed, so no text from an input

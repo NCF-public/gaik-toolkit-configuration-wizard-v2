@@ -64,3 +64,8 @@ def test_a_test_decision_does_not_invent_a_value_nobody_has() -> None:
 
 def test_going_on_adds_the_missing_field() -> None:
     assert '"go on" is a yes, and the changed fields still go to Gate 1' in SKILL
+
+
+def test_the_schema_generator_does_not_close_an_assumed_list() -> None:
+    assert 'Introduce them with "for example" there and in `extraction_requirements.md`' in SKILL
+    assert "generated field is `str` and not a `Literal`" in SKILL
