@@ -9,8 +9,8 @@ What a span carries, by what the deployment and the session's user allow:
 - nothing at all, for a session whose user did not allow storing;
 - otherwise the file's kind, size and SHA-256 hash, and whether it is text;
 - its name, except for a test file the user uploaded and a run's output or package
-  file, which can be named after one: that name is the user's own words (``cv-matti-virtanen.pdf``), so
-  it goes only where its text may;
+  file, which can be named after one: that name is the user's own words
+  (``cv-matti-virtanen.pdf``), so it goes only where its text may;
 - its text only where the deployment switched on both chat text
   (``WIZARD_AIOPS_RECORD_TEXT``) and file text (``WIZARD_AIOPS_RECORD_FILE_CONTENT``,
   off by default until the data controller has decided that the storing notice

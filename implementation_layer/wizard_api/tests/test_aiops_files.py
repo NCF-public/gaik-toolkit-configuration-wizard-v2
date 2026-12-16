@@ -170,7 +170,10 @@ def test_an_unknown_kind_is_refused(switches_on):
         aiops_files.record_file(_session(), "chat", "x.txt", b"x")
 
 
-CONTACT = "Matti M\u00e4kinen\n040\u00a0123\u00a04567\n131052-308T\tmatti.m\u00e4kinen@example.fi\r+358 40 765 4321"
+CONTACT = (
+    "Matti M\u00e4kinen\n040\u00a0123\u00a04567\n131052-308T\t"
+    "matti.m\u00e4kinen@example.fi\r+358 40 765 4321"
+)
 
 
 @pytest.mark.parametrize("ascii_only", [True, False])
