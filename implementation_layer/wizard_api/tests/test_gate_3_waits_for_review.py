@@ -463,6 +463,21 @@ def test_a_decision_that_cannot_be_written_again_is_left_as_it_is(tmp_path, sand
     assert os.listdir(folder) == ["review_decision.json"]
 
 
+def test_a_completed_decision_is_not_taken_as_one_made_after_the_next_run(
+    tmp_path, sandbox
+) -> None:  # noqa: F811
+    session = _waiting_session(tmp_path)
+    # run.json's time of the run, and a decision made a little later.
+    _decide(tmp_path, "approve")
+    path = os.path.join(str(tmp_path), "poc", "sample_input", "review_decision.json")
+    made = os.path.getmtime(path) + 5
+    os.utime(path, (made, made))
+    session_service.complete_review_decision(session)
+
+    assert _saved_decision(tmp_path)["items"][0]["proposed"] == RECORD
+    assert os.path.getmtime(path) == pytest.approx(made, abs=0.01)
+
+
 def test_two_records_of_one_file_never_get_each_others_values(tmp_path, sandbox) -> None:  # noqa: F811
     session = _tested_session(tmp_path, run_id=NEW_RUN)
     records = [RECORD, {"supplier": "Other Oy", "total": "7.00"}]
