@@ -910,6 +910,33 @@ returns. Near its end the run prints
 `INPUTS: processed <n> of <m>` and, for each file, the result file it led to or why it was
 skipped. A run that processed fewer inputs than it was given has not passed, whatever its
 exit code.
+A file of questions or rows counts as processed only when at least one of them
+got a result; the run prints `ERROR on <file>:<n>: <why>` for each that did not.
+
+**Every file the user should see lies directly in `output/`.** The result files, the export
+and the file that stands in for another system (`output/simulated_crm.json`) have no folder
+of their own: the test page lists and shows only the files directly in `output/`, so a record
+saved in `output/crm/` looks like nothing was saved.
+
+**A list the user supplies is used whole.** When a step chooses from a reference list (a
+routing list, a catalogue, a price list, a policy table), the run reads the list from the
+file and gives the model every column of every row, never only the names it returns: a column
+such as `typical_requests` or `description` is the user's own rule for choosing. Do not write
+your own description of a category or a code into the schema or the prompt, and do not copy
+the list's values there: the list changes, and your wording would overrule it. An input line
+matched to a row takes its code, name and unit from that row, in every output.
+
+**What was open stays on the record after it is settled.** The first result is made from the
+input alone, and each gap, conflict and request the solution cannot meet is raised there as a
+question, also when a file in the same run answers it (a customer's reply, agreed details, a
+clarification). The answer is then applied, and the final record keeps a `resolved_issues`
+list: the question, the value as first given, the value now, and what settled it. Such a file
+is never a case of its own; tell it from the inputs by what it contains, not only by its name.
+
+**A summary keeps the identifiers.** A summary the solution writes names the numbers,
+amounts, dates and names the matter is about (the invoice number, the sum), as written in
+the input, and calls a customer or a person by name, never only by a code from a list; say so
+in the field's description.
 
 This holds for a package you wire yourself (`template_wired=False`). A package whose
 `run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its
@@ -1024,7 +1051,7 @@ passes with these file names, and no other way:
    as given, the pending ones with `"decision": ""`. So the person has something to decide
    the pending ones from, and saving the filled-in template as `review_decision.json`
    loses no decision already made. In the `INPUTS:` line an input whose item is
-   pending counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
+   pending or rejected counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
    with a byte order mark is still a decision.
 
 Say in the README which two commands make the two passes. Say in the handoff message too
@@ -1370,7 +1397,9 @@ Gate 3, or call a run passed, check its output yourself:
    values of a conflict, each candidate), stands in the file as written. A value the
    solution works out (a category, a decision, a sum it computes, a summary, an answer) is
    not in the file: judge it against the rule or the content that should produce it, never
-   as `not met` for not being there. Amounts, dates, numbers
+   as `not met` for not being there. For a choice from a list the user supplied, open the list
+   and read every column of the chosen row and of the nearest other row: a result another row
+   describes better is `not met`, however well its name seems to fit. Amounts, dates, numbers
    and identifiers must agree character for character apart from the agreed format (a
    date written `YYYY-MM-DD`, a decimal point for a comma, grouping spaces or dots, a
    currency sign or code, spaces around the value): the digits and their order are what
@@ -1394,8 +1423,11 @@ Gate 3, or call a run passed, check its output yourself:
    `output/review_decision.template.json` and save it as
    `poc/sample_input/review_decision.json` (in the wizard's web app: add it in the test data
    step, or give the decision in the chat for you to write into that file); only when they would
-   rather not, ask for permission to write a test decision yourself, one that approves one
-   item and corrects one field with an invented value. Write `TEST DECISION` in the `comment`
+   rather not, ask for permission to write a test decision yourself, one that follows
+   the agreed rules for every item. Approve what is as agreed, and correct only a value that is
+   missing or wrong; when nothing is, try the correction on the wording of a free-text field.
+   Never overrule a result that is right (a category, a flag, an amount) to try the correction:
+   the test's last output is what the user sees. Write `TEST DECISION` in the `comment`
    of each entry you decide yourself, and before the person decides, set those entries back to
    `"decision": ""` with no corrections, answers or comment, also in a template a run wrote from them. A run that ends with
    `PENDING REVIEW` is the first half of the test, never its end: in the same reply say
@@ -1421,8 +1453,13 @@ Gate 3, or call a run passed, check its output yourself:
    field that holds personal data without its value, and point to the file for it. The package is settled first because a change after a decision makes the decision
    stale; when you do change the package after a decision, follow Phase 10 (a first pass
    again, then the carry-over rule there). While
-   the last run still has an item pending, the second pass is `not tested` for that item:
-   say so when you present Gate 3, never as passed.
+   the last run still has an item pending, do not present Gate 3 for approval: ask for the
+   decision on that item in one question the user can answer in a word, write it, and have
+   the test run again. In the wizard's web app the Approve button stays disabled until then.
+   An answer that leaves the decision to you ("go on", "you decide", "make assumptions") is
+   the permission for a test decision. The user may choose to go on with items undecided (the
+   web app has its own button for it): the second pass is then `not tested` for those items,
+   and you say so in the documents and at Gate 4, never as passed.
 4. **Tell the user the result** in plain language, as a short table: what was agreed, on
    which input, and `met`, `not met` or `not tested` with the reason. Never report a run
    as passed from its exit code alone.

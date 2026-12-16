@@ -87,7 +87,8 @@ export const GATE_POINT_EVENT = "gaik-wizard:gate-point";
  * Shows one place in the workspace from elsewhere on the page: `detail` is
  * the place. "test-run" opens the PoC tab and puts the focus on its run
  * button (the notice of an approval refused because the package changed).
+ * "run-test" opens it and starts the run (Gate 3 once a decision is saved).
  */
 export const WORKSPACE_SHOW_EVENT = "gaik-wizard:workspace-show";
-export type WorkspacePlace = "test-run";
+export type WorkspacePlace = "test-run" | "run-test";
 export const GATE_BAR_ATTRIBUTE = "data-gate-bar";

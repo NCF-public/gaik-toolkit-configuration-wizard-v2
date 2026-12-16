@@ -362,6 +362,10 @@ export type ApiSessionDetail = {
   pending_turn?: { user_message: string; started_at: string; attachments?: string[] } | null;
   /** Whether a wizard process is held for the session, or is starting, right now. */
   agent_live?: boolean;
+  /** How many items the test run that passed left waiting for a person's decision. */
+  review_waiting?: number;
+  /** How many of them have a decision saved since; the next run applies it. */
+  review_decided?: number;
   /** Who approves the session's gates, and what has been decided (wizard_api gate_approval.view). */
   approval?: ApiApproval;
   created_at: string;
@@ -447,6 +451,8 @@ export async function apiPatchSession(
     step?: number;
     gate_statuses?: Record<string, string>;
     metadata?: Record<string, unknown>;
+    /** With Gate 3's approval: how many waiting items the user leaves undecided. */
+    accept_waiting_items?: number;
   },
 ) {
   return wizardFetch<ApiSessionDetail>(`/sessions/${encodeURIComponent(id)}`, {
@@ -1110,9 +1116,10 @@ export async function apiApprove(body: {
 }
 
 /** Sends the gate the session stands on to the organisation's approvers. */
-export async function apiRequestApproval(id: string, gate: number) {
+export async function apiRequestApproval(id: string, gate: number, acceptWaiting?: number) {
+  const query = acceptWaiting ? `?accept_waiting_items=${acceptWaiting}` : "";
   return wizardFetch<ApiSessionDetail>(
-    `/sessions/${encodeURIComponent(id)}/gates/${gate}/request-approval`,
+    `/sessions/${encodeURIComponent(id)}/gates/${gate}/request-approval${query}`,
     { method: "POST" },
   );
 }

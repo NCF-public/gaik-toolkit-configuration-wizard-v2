@@ -22,6 +22,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import tempfile
+from collections import Counter
+from datetime import UTC, datetime
 from typing import Any
 
 from wizard_api.errors import public_run_message
@@ -72,9 +76,13 @@ def save(
     out = os.path.join(dest, "output")
     os.makedirs(out, exist_ok=True)
 
+    earlier = saved(output_dir, run_id) or {}
     tail = log.encode("utf-8", "replace")[-LOG_TAIL_BYTES:].decode("utf-8", "replace")
     with open(os.path.join(dest, "log.txt"), "w", encoding="utf-8") as fh:
         fh.write(tail)
+    # When the run was first saved. A run whose Job is still there is saved again
+    # each time its stream is read, which makes its files newer than they are.
+    saved_at = earlier.get("saved_at") or os.path.getmtime(os.path.join(dest, "log.txt"))
 
     downloads, skipped = case_service.output_downloads(log, run_id)
     for name, data in downloads.items():
@@ -88,21 +96,35 @@ def save(
                 fh.write(body.strip() + "\n")
 
     phase = getattr(status, "phase", "unknown")
-    reason = (
-        None
-        if phase == "succeeded"
-        else case_service.run_failure_message(phase, log, public_run_message(status))
-    )
+    unprocessed = 0
+    wrote = {*downloads, *files, *(str(s["name"]) for s in skipped)}
+    if phase == "succeeded":
+        unprocessed = case_service.inputs_not_processed(log) or case_service.left_no_result(
+            log, files, wrote
+        )
+    if unprocessed:
+        # It exited without an error and tested nothing: not a passed test.
+        phase = "failed"
+        reason = case_service.nothing_processed_message(unprocessed, log)
+    elif phase == "succeeded":
+        reason = None
+    else:
+        reason = case_service.run_failure_message(phase, log, public_run_message(status))
+    result = case_service.parse_run_output(log, spec, run_id=run_id, files=files)
     summary = {
         "run_id": run_id,
         "phase": phase,
+        "saved_at": saved_at,
         "exit_code": getattr(status, "exit_code", None),
         "failure_reason": reason,
         "files": sorted(os.listdir(out)),
         "skipped": skipped,
-        "warnings": case_service.output_warnings(
-            case_service.parse_run_output(log, spec, run_id=run_id, files=files), spec
-        ),
+        # How many items the run left waiting for a person's decision
+        # (``pending_review.json``): Gate 3 stays closed while there are any.
+        "pending_items": case_service.items_left_waiting(log, files, downloads, wrote),
+        "warnings": case_service.output_warnings(result, spec),
+        # How many inputs a run had that processed none of them; 0 for any other.
+        "nothing_processed": unprocessed,
     }
     with open(os.path.join(dest, "run.json"), "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=2)
@@ -120,6 +142,164 @@ def saved(output_dir: str, run_id: str) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return summary if isinstance(summary, dict) and summary.get("run_id") == run_id else None
+
+
+#: The most bytes of a review file that are read to count its decisions.
+MAX_REVIEW_FILE_BYTES = 5_000_000
+
+
+def _review_file(path: str, output_dir: str) -> dict[str, Any]:
+    """A review file the package or the agent wrote; {} for one that is not readable as such."""
+    if not poc_service.regular_file(path, output_dir):
+        return {}
+    try:
+        if os.path.getsize(path) > MAX_REVIEW_FILE_BYTES:
+            return {}
+        # A filled-in template can be saved with a byte order mark, as the package reads it.
+        with open(path, encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+#: What the person looked at when they decided. The package's second pass takes an
+#: item's record from these, and makes the item anew when they are missing.
+SEEN_BY_THE_REVIEWER = ("input_sha256", "proposed", "questions", "conflicts")
+
+
+def _decision_path(output_dir: str) -> str:
+    return os.path.join(output_dir, "poc", "sample_input", "review_decision.json")
+
+
+def _pending_path(output_dir: str, run_id: str) -> str:
+    return os.path.join(run_dir(output_dir, run_id), "output", "pending_review.json")
+
+
+def _items(data: dict[str, Any]) -> list[dict[str, Any]]:
+    listed = data.get("items")
+    return [i for i in listed if isinstance(i, dict)] if isinstance(listed, list) else []
+
+
+def _decided(item: dict[str, Any]) -> bool:
+    return str(item.get("decision") or "").strip().lower() in ("approve", "correct", "reject")
+
+
+def _decision_for(
+    output_dir: str, run_id: str
+) -> tuple[dict[str, Any], dict[str, dict], Counter[str]]:
+    """The decision saved after the run started for the run's package, the run's
+    waiting items by name, and how many share each name; three empty ones when
+    there is no such decision."""
+    waiting = _review_file(_pending_path(output_dir, run_id), output_dir)
+    path = _decision_path(output_dir)
+    decision = _review_file(path, output_dir)
+    if not waiting or not decision or decision.get("package") != waiting.get("package"):
+        return {}, {}, Counter()
+    try:
+        started = datetime.strptime(run_id[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC).timestamp()
+        # A run reads its inputs as it starts; its id names that second.
+        if os.path.getmtime(path) < started:
+            return {}, {}, Counter()
+    except (OSError, ValueError):
+        return {}, {}, Counter()
+    items = _items(waiting)
+    names = Counter(str(item.get("item")) for item in items)
+    return decision, {str(item.get("item")): item for item in items}, names
+
+
+def _missing_from(item: dict[str, Any], seen: dict[str, Any]) -> dict[str, Any]:
+    """What the reviewer saw of a waiting item that its decision was written without."""
+    return {k: seen[k] for k in SEEN_BY_THE_REVIEWER if seen.get(k) and not item.get(k)}
+
+
+def _usable_decisions(
+    output_dir: str, run_id: str
+) -> tuple[dict[str, Any], list[tuple[dict[str, Any], dict[str, Any]]]]:
+    """The saved decision, and its entries on the run's waiting items that the next
+    run can use, each with what the run still has to fill in (``complete_decision``)."""
+    decision, waiting, shared = _decision_for(output_dir, run_id)
+    try:
+        # Saved while the run was still going: it is on what an earlier run proposed.
+        ended = (saved(output_dir, run_id) or {}).get("saved_at")
+        if not isinstance(ended, int | float):  # saved before the time was kept
+            ended = os.path.getmtime(_pending_path(output_dir, run_id))
+        after_the_run = bool(decision) and os.path.getmtime(_decision_path(output_dir)) >= ended
+    except OSError:
+        after_the_run = False
+    usable = []
+    for item in _items(decision):
+        seen = waiting.get(str(item.get("item")))
+        if seen is None or not _decided(item):
+            continue
+        made_on = item.get("input_sha256")
+        if made_on and seen.get("input_sha256") and made_on != seen["input_sha256"]:
+            continue
+        missing = _missing_from(item, seen)
+        if shared[str(item.get("item"))] > 1:
+            # Two records of one file: nothing says which of them this entry is on,
+            # so what it lacks is never filled in with the other one's values.
+            if "proposed" in missing or "input_sha256" in missing:
+                continue
+            missing = {}
+        if ("proposed" in missing or "input_sha256" in missing) and not after_the_run:
+            continue
+        usable.append((item, missing))
+    return decision, usable
+
+
+def complete_decision(output_dir: str, run_id: str) -> int:
+    """Put what the reviewer saw back into a decision that was written without it.
+
+    The second pass uses an item's decision only with the ``proposed`` values it
+    was made on. Seen on 16 Dec 2026 with two models: the agent wrote the user's
+    "I approve all four" with the package and the input hashes but without those
+    values, so the next run made the four items anew and would have waited for
+    the same four decisions again. They are in the run the decision is on, so
+    they are copied from there before the next run starts. A value the decision
+    has is never replaced. One entry an item is completed, and nothing is written
+    that is too large to be read again. Returns how many entries were completed.
+    """
+    decision, usable = _usable_decisions(output_dir, run_id)
+    incomplete: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for item, missing in usable:
+        if missing:
+            incomplete.setdefault(str(item.get("item")), (item, missing))
+    if not incomplete:
+        return 0
+    for item, missing in incomplete.values():
+        item.update(missing)
+    text = json.dumps(decision, ensure_ascii=False, indent=2).encode("utf-8")
+    if len(text) > MAX_REVIEW_FILE_BYTES:
+        raise ValueError(f"the completed decision would be {len(text)} bytes")
+    path = _decision_path(output_dir)
+    descriptor, beside = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".review_decision.")
+    try:
+        with os.fdopen(descriptor, "wb") as fh:
+            fh.write(text)
+        # Its time too: the decision is as old as it was, and a new time could read
+        # as a decision made after the run that is about to start.
+        shutil.copystat(path, beside)
+        os.replace(beside, path)
+    except BaseException:  # a leftover would be read as a test input
+        os.unlink(beside)
+        raise
+    return len(incomplete)
+
+
+def decided_since(output_dir: str, run_id: str) -> int:
+    """How many of the run's waiting items have a decision the next run will use.
+
+    In the nine cases of 15 Dec 2026 most sessions that stood still at Gate 3
+    had exactly this: the decision was in ``sample_input/review_decision.json``,
+    made for that very package, and nobody was told that one more run was all
+    that was missing. One the next run would not use does not count, as the same
+    items would wait again.
+    """
+    _, usable = _usable_decisions(output_dir, run_id)
+    decided = Counter(str(item.get("item")) for item, _ in usable)
+    _, _, waiting = _decision_for(output_dir, run_id)
+    return (decided & waiting).total()
 
 
 def saved_output(output_dir: str, run_id: str) -> tuple[dict[str, str], dict[str, bytes]] | None:

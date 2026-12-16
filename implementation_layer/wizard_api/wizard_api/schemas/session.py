@@ -58,6 +58,10 @@ class SessionUpdate(BaseModel):
     step: int | None = None
     gate_statuses: dict[str, str] | None = None
     metadata: dict | None = None
+    #: With Gate 3's approval: how many items of the last test run the user
+    #: knowingly leaves without a decision. It must be the number that waits now,
+    #: so an approval never covers items the user was not shown.
+    accept_waiting_items: int | None = Field(default=None, ge=1)
 
     @field_validator("step")
     @classmethod

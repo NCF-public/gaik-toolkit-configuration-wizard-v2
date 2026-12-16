@@ -26,6 +26,8 @@ export function nowLine(
   hasSuccessfulRun: boolean,
   /** The package changed after the run that succeeded (Gate 3 waits for a new run). */
   packageChanged = false,
+  /** How many items of that run wait for the user's decision (Gate 3 waits for it). */
+  reviewWaiting = 0,
 ): string {
   // The lines name the workspace tabs by their labels, so a renamed tab stays right.
   const tabs = (line: string) =>
@@ -45,6 +47,7 @@ export function nowLine(
     return hasSuccessfulRun ? t.nowDone : tabs(t.nowDoneNoRun);
   }
   if (runWaits && packageChanged) return tabs(t.nowGate3Changed);
+  if (runWaits && reviewWaiting > 0) return tabs(t.nowGate3Waiting);
   return tabs(runWaits ? t.nowGate3Run : (t.nowSteps[step - 1] ?? ""));
 }
 
@@ -78,6 +81,11 @@ export function gateReference(
     label: fillTemplate(labels.chip, { n: String(gate), topic }),
     prefix: fillTemplate(labels.prefix, { n: String(gate), topic: inSentence(topic) }),
   };
+}
+
+/** The chat reference the user's decision on the waiting items goes with. */
+export function decisionReference(labels: { chip: string; prefix: string }, gateStep: number): ChatReference {
+  return { key: `decision:${gateStep}`, label: labels.chip, prefix: labels.prefix };
 }
 
 export type MissingAnswerLabels = {

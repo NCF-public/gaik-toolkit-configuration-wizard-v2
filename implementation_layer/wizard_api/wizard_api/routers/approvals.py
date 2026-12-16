@@ -101,6 +101,8 @@ def approve(
         session,
         SessionUpdate(
             gate_statuses={gate: "approved"},
+            # What the maker knowingly left undecided; the approver was shown it.
+            accept_waiting_items=request.get("waiting"),
             metadata={
                 gate_approval.REQUEST_KEY: None,
                 gate_approval.HISTORY_KEY: gate_approval.with_history(session, entry),
