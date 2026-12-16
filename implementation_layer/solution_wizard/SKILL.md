@@ -935,7 +935,8 @@ is never a case of its own; tell it from the inputs by what it contains, not onl
 
 **A summary keeps the identifiers.** A summary the solution writes names the numbers,
 amounts, dates and names the matter is about (the invoice number, the sum), as written in
-the input; say so in the field's description.
+the input, and calls a customer or a person by name, never only by a code from a list; say so
+in the field's description.
 
 This holds for a package you wire yourself (`template_wired=False`). A package whose
 `run_poc.py` is fixed (`template_wired=True`) prints no `INPUTS:` line: leave its

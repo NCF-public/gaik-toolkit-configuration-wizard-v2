@@ -34,6 +34,7 @@ def test_a_settled_question_stays_on_the_record() -> None:
 
 def test_a_summary_names_the_numbers_it_is_about() -> None:
     assert "A summary keeps the identifiers." in SKILL
+    assert "by name, never only by a code from a list" in SKILL
 
 
 def test_a_test_decision_never_overrules_a_right_result() -> None:
