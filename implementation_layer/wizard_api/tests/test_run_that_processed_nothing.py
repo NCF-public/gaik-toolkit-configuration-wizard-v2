@@ -49,6 +49,12 @@ BLOCKED = [
             "INPUTS: processed 0 of 2",
             0,
         ),
+        # An approved item it did not process is no result either.
+        (
+            "REVIEW APPLIED: 1 approved, 0 corrected, 1 rejected, 0 pending\n"
+            "INPUTS: processed 0 of 2",
+            2,
+        ),
         # Text of the result is not the run's word.
         (f"INPUTS: processed 1 of 1\n{case_service.OUTPUT_BEGIN} r\nINPUTS: processed 0 of 9", 0),
     ],

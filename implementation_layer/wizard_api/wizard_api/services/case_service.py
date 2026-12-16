@@ -1272,14 +1272,14 @@ def inputs_not_processed(log: str) -> int:
     273 runs of the maintainers' nine cases (14 Dec 2026: "INPUTS: processed 0 of
     4", each blocked by the provider): the run was recorded as passed and opened
     Gate 3. The last such line before the output counts; a package that prints
-    none, as the fixed ones do, is never judged by this, and neither is a run that
-    applied a person's decisions: one who rejected every item left nothing on purpose.
+    none, as the fixed ones do, is never judged by this, and neither is a run whose
+    reviewer only rejected: it left nothing on purpose.
     """
     found = _INPUTS_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
     if not found:
         return 0
     processed, given = int(found[-1][0]), int(found[-1][1])
-    return given if processed == 0 and not _applied_decisions(log) else 0
+    return given if processed == 0 and not _only_rejected(log) else 0
 
 
 #: A line a package prints for an input, or a question in one, it could not handle.
@@ -1289,10 +1289,19 @@ _REVIEW_APPLIED_LINE = re.compile(
 )
 
 
-def _applied_decisions(log: str) -> bool:
-    """Whether the run says it approved, corrected or rejected any item."""
+def _decisions_applied(log: str) -> tuple[int, int, int]:
+    """How many items the run says it approved, corrected and rejected."""
     applied = _REVIEW_APPLIED_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
-    return bool(applied) and any(int(n) for n in applied[-1])
+    if not applied:
+        return 0, 0, 0
+    approved, corrected, rejected = (int(n) for n in applied[-1])
+    return approved, corrected, rejected
+
+
+def _only_rejected(log: str) -> bool:
+    """Whether the reviewer rejected every item the run applied a decision to."""
+    approved, corrected, rejected = _decisions_applied(log)
+    return rejected > 0 and not approved and not corrected
 
 
 def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int:
@@ -1314,7 +1323,7 @@ def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int
     if not isinstance(template, dict) or template.get("items") != []:
         return 0
     said = log.split(OUTPUT_BEGIN, 1)[0]
-    if not _GAVE_UP_LINE.search(said) or _applied_decisions(log):
+    if not _GAVE_UP_LINE.search(said) or any(_decisions_applied(log)):
         return 0
     found = _INPUTS_LINE.findall(said)
     return max(1, int(found[-1][1])) if found else 1
