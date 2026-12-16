@@ -81,7 +81,7 @@ describe("approve", () => {
     expect(await redirectOf(approve(form(11)))).toBe("/sessions/s1?wake=3");
     // The move is made from the step the page saw, the approval for the form's gate.
     expect(sessions.advanceSession).toHaveBeenCalledWith("s1", 10);
-    expect(sessions.approveGate).toHaveBeenCalledWith("s1", 11);
+    expect(sessions.approveGate).toHaveBeenCalledWith("s1", 11, undefined);
   });
 
   it("from a step of Gate 2's stage walks the session onto the gate and approves that gate only", async () => {
@@ -96,7 +96,7 @@ describe("approve", () => {
       ["s1", 7],
       ["s1", 8],
     ]);
-    expect(sessions.approveGate).toHaveBeenCalledWith("s1", 9);
+    expect(sessions.approveGate).toHaveBeenCalledWith("s1", 9, undefined);
   });
 
   it("a second approval of Gate 3 that arrives after the first approves nothing more", async () => {
@@ -178,6 +178,30 @@ describe("approve", () => {
     expect(next.revalidatePath).toHaveBeenCalledWith("/", "layout");
   });
 
+  it("refused because the run's items wait for a decision, says that", async () => {
+    access.requireOwnedSession.mockResolvedValue({ session: at(11, { lastSuccessfulRun: "run-1" }) });
+    sessions.approveGate.mockRejectedValue(
+      new WizardApiError(
+        409,
+        "/sessions/s1",
+        JSON.stringify({ detail: { error: "gate_not_ready", gate: "gate_3", reason: "review_pending", waiting: 2 } }),
+      ),
+    );
+
+    expect(await redirectOf(approve(form(11)))).toBe("/sessions/s1?notice=review_waiting");
+  });
+
+  it("passes on how many waiting items the user leaves undecided, and no other value", async () => {
+    access.requireOwnedSession.mockResolvedValue({ session: at(11, { lastSuccessfulRun: "run-1" }) });
+    sessions.approveGate.mockResolvedValue(at(12));
+    for (const [typed, passed] of [["2", 2], ["0", undefined], ["x", undefined]] as const) {
+      const data = form(11);
+      data.set("accept_waiting", typed);
+      await redirectOf(approve(data));
+      expect(sessions.approveGate).toHaveBeenLastCalledWith("s1", 11, passed);
+    }
+  });
+
   it("refused because a second person now approves the gate, says so instead of failing", async () => {
     // The page was drawn before the organisation started asking a second person.
     access.requireOwnedSession.mockResolvedValue({ session: at(9) });
@@ -211,7 +235,7 @@ describe("approve", () => {
 
     expect(await redirectOf(approve(form(9)))).toBe("/sessions/s1?wake=2");
     expect(sessions.advanceSession).not.toHaveBeenCalled();
-    expect(sessions.approveGate).toHaveBeenCalledWith("s1", 9);
+    expect(sessions.approveGate).toHaveBeenCalledWith("s1", 9, undefined);
   });
 });
 
@@ -261,7 +285,7 @@ describe("sendForApproval", () => {
 
     expect(await sendForApproval({ error: null }, form(4))).toEqual({ error: null });
 
-    expect(api.apiRequestApproval).toHaveBeenCalledWith("s1", 1);
+    expect(api.apiRequestApproval).toHaveBeenCalledWith("s1", 1, undefined);
     expect(api.apiApprove).not.toHaveBeenCalled();
     expect(sessions.approveGate).not.toHaveBeenCalled();
   });

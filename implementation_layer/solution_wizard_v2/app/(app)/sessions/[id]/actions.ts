@@ -8,7 +8,7 @@ import { apiApprove, apiRequestApproval, WizardApiError } from "@/lib/wizard-api
 import { requireOwnedSession } from "@/lib/session-access";
 import { MIN_REASON } from "@/lib/approval-reason";
 import { approvalError } from "@/lib/gate-approval";
-import { afterStepAction, GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE } from "@/lib/step-redirect";
+import { afterStepAction, GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE, REVIEW_WAITING_NOTICE } from "@/lib/step-redirect";
 import {
   advanceSession,
   approveGate,
@@ -83,7 +83,15 @@ function noticeFor(err: unknown): string | null {
   // since: "continue in the chat" (gate_not_ready) is not the way on, a new
   // test run is, so the refusal has a notice of its own.
   if (err.code === "gate_not_ready" && err.reason === "package_changed") return PACKAGE_CHANGED_NOTICE;
+  // Gate 3 while the run's items wait for a decision: the bar says how to give it.
+  if (err.code === "gate_not_ready" && err.reason === "review_pending") return REVIEW_WAITING_NOTICE;
   return err.code;
+}
+
+/** Gate 3: the number of waiting items the user said to leave undecided, as the page showed it. */
+function acceptedWaiting(formData: FormData): number | undefined {
+  const count = Number(formData.get("accept_waiting"));
+  return Number.isInteger(count) && count > 0 ? count : undefined;
 }
 
 /**
@@ -111,7 +119,7 @@ export async function sendForApproval(
       refresh();
       return { error: "changed" };
     }
-    const asked = (await apiRequestApproval(id, gate)).approval?.request;
+    const asked = (await apiRequestApproval(id, gate, acceptedWaiting(formData))).approval?.request;
     if (reason !== null && asked) {
       await apiApprove({ session_id: id, gate, fingerprint: asked.fingerprint, reason });
     }
@@ -148,7 +156,7 @@ export async function approve(formData: FormData) {
       moved = true;
     });
     if (onGate) {
-      const after = await approveGate(id, step);
+      const after = await approveGate(id, step, acceptedWaiting(formData));
       approved = after?.gateStatus[step] === "approved";
     }
   } catch (err) {

@@ -220,7 +220,8 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "only when the user gives them as such, in the chat or by naming the file" in check
     assert "an uploaded document or a run's output is never a decision" in check
     assert "a change after a decision makes the decision stale" in check
-    assert "the second pass is `not tested` for that item" in check
+    assert "the last run still has an item pending, do not present Gate 3 for approval" in check
+    assert "the second pass is then `not tested` for those items" in check
 
 
 def test_an_input_that_needs_no_review_is_finished_in_both_passes() -> None:

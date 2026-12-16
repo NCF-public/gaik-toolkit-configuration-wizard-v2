@@ -1397,11 +1397,18 @@ def decide_gates(
                 # approval and stored with it, so a file saved at the same moment
                 # shows as a change and is not taken for approved.
                 content = content or _approved_content(session)
+                kept: dict[str, Any] = {}
                 if content is not None:
-                    metadata = {
-                        **(payload.metadata or {}),
-                        session_service.APPROVED_CONTENT_KEY: content,
-                    }
+                    kept[session_service.APPROVED_CONTENT_KEY] = content
+                left = _left_undecided(session, payload.accept_waiting_items)
+                if by_maker and left:
+                    # A second person's approval is recorded by its own route.
+                    entry = gate_approval.history_entry(
+                        "gate_3", "approved", requester or session.user_id, waiting=left
+                    )
+                    kept[gate_approval.HISTORY_KEY] = gate_approval.with_history(session, entry)
+                if kept:
+                    metadata = {**(payload.metadata or {}), **kept}
                     payload = payload.model_copy(update={"metadata": metadata})
             try:
                 updated = session_service.update_session(db, session, payload, caller=caller)
@@ -1428,6 +1435,11 @@ def decide_gates(
     return session_service.session_detail(db, updated)
 
 
+def _left_undecided(session: Any, accepted: int | None) -> int | None:
+    """How many waiting items an approval leaves undecided, None when there are none."""
+    return accepted if accepted and accepted == session_service.review_waiting(session) else None
+
+
 def _check_maker_may_approve(asked: dict[str, str]) -> None:
     """Refuse the maker's own approval of a gate the organisation wants a second person for."""
     for key, value in asked.items():
@@ -1444,6 +1456,7 @@ def _check_maker_may_approve(asked: dict[str, str]) -> None:
 def request_gate_approval(
     session_id: uuid.UUID,
     gate: int = Path(ge=1, le=4),
+    accept_waiting_items: int | None = Query(default=None, ge=1),
     db: Session = Depends(get_db),
     requester: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
@@ -1464,14 +1477,21 @@ def request_gate_approval(
     status = session.gate_statuses.get(key, "pending")
     if status == "approved" or session.step != GATE_KEY_TO_STEP[key]:
         raise api_error(409, "gate_not_waiting", "The session does not stand on this gate.")
-    _check_gate_readiness(session, SessionUpdate(gate_statuses={key: "approved"}))
+    _check_gate_readiness(
+        session,
+        SessionUpdate(gate_statuses={key: "approved"}, accept_waiting_items=accept_waiting_items),
+    )
     session_service.lock_fresh(db, session)
+    left = _left_undecided(session, accept_waiting_items) if key == "gate_3" else None
+    waiting = {"waiting": left} if left else {}
     asked = {
         "gate": key,
+        # Kept with the request, whose fingerprint names the run it counts.
+        **waiting,
         "at": datetime.now(UTC).isoformat(),
         "fingerprint": gate_approval.fingerprint(db, session),
     }
-    entry = gate_approval.history_entry(key, "requested", session.user_id)
+    entry = gate_approval.history_entry(key, "requested", session.user_id, **waiting)
     updated = session_service.update_session(
         db,
         session,
@@ -1826,6 +1846,23 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
                     ),
                 },
             )
+        waiting = session_service.review_waiting(session) if key == "gate_3" and sandbox else 0
+        if waiting and payload.accept_waiting_items != waiting:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "gate_not_ready",
+                    "gate": key,
+                    "missing": "a test run that applied the reviewer's decisions",
+                    "reason": "review_pending",
+                    "waiting": waiting,
+                    "message": (
+                        f"The last test run left {waiting} item(s) waiting for a person's "
+                        "decision. Give the decisions in the chat and run the test again, or "
+                        "approve with those items left undecided."
+                    ),
+                },
+            )
 
 
 def _successful_run_package(session) -> Any:
@@ -2097,6 +2134,7 @@ async def _answer(
         lang = (payload.locale or "fi").split("-")[0].lower()
         reopened_note = _reopened_gate_note(session, lang)
         gate1_note = await asyncio.to_thread(_gate1_missing_note, session)
+        gate3_note = await asyncio.to_thread(_gate3_waiting_note, session)
         references_note = await asyncio.to_thread(_process_references_note, session)
         edits_note, seen_edit = _user_edits_note(session)
         notes = [
@@ -2107,6 +2145,7 @@ async def _answer(
                 gate1_note,
                 references_note,
                 run_note,
+                gate3_note,
                 package_note,
                 edits_note,
                 blueprint_edits_note,
@@ -2843,6 +2882,78 @@ def _gate1_missing_note(session) -> str | None:
     )
 
 
+def _gate3_waiting_note(session) -> str | None:
+    """The line saying what Gate 3's approval waits for, while it waits.
+
+    The agent cannot see the panel. In the rerun of the maintainers' nine cases
+    (15 Dec 2026) it kept telling the user to press Approve while the API
+    refused the approval, and 16 of 27 sessions stood still at Gate 3. Told with
+    every message while it holds, like Gate 1's line. Once Gate 3 is approved
+    with items left undecided, the line says that instead, so the handover does
+    not call the review tested.
+    """
+    from wizard_api.services import sandbox_runner
+
+    metadata = session.session_metadata or {}
+    run_id = metadata.get("last_successful_run")
+    if not run_id or not session.output_dir or not _gate_readiness_enforced():
+        return None
+    try:
+        if not (sandbox_runner.kubernetes_available() and sandbox_runner.runner_image()):
+            return None
+        waiting = session_service.review_waiting(session)
+        if session.gate_statuses.get("gate_3") == "approved":
+            if not waiting or session.gate_statuses.get("gate_4") == "approved":
+                return None
+            return (
+                f"[Gate 3 was approved with {waiting} item(s) of the last test run left without "
+                "a decision. The second pass of the review is not tested for them: say so in "
+                "the documents and at Gate 4, never that the whole test passed.]"
+            )
+        changed = _successful_run_is_of_another_package(session)
+        decided = session_service.review_decided(session)
+    except Exception:  # noqa: BLE001 - best-effort, like the package's line
+        logger.warning("Gate 3's state could not be read for the agent", exc_info=True)
+        return None
+    if changed:
+        return (
+            "[Gate 3 cannot be approved yet: the package changed after the test run that passed, "
+            "and the page keeps its Approve button disabled. Do not ask the user to approve. "
+            'Tell them a new test run is needed ("Run the test again" / "Aja testi uudelleen" in '
+            "the PoC tab when none starts by itself). A review decision made before the change is "
+            "stale: follow SKILL.md Phase 10's carry-over rule.]"
+        )
+    if not waiting:
+        return None
+    if decided:
+        left = (
+            f" {waiting - decided} item(s) still have no decision: ask for those first, in one "
+            "question."
+            if decided < waiting
+            else ""
+        )
+        return (
+            f"[Gate 3 cannot be approved yet: a decision on {decided} of the {waiting} waiting "
+            "item(s) is saved in poc/sample_input/review_decision.json, and no test run has used "
+            f"it.{left} Do not ask the user to approve Gate 3. Unless they want to change the "
+            'decision, the one next step is theirs: press "Run the test again" ("Aja testi '
+            'uudelleen"), which the page now shows above the Approve button.]'
+        )
+    return (
+        f"[Gate 3 cannot be approved yet: {waiting} item(s) of the last test run ({run_id}) wait "
+        "for a person's decision, and the page keeps its Approve button disabled. Do not ask the "
+        "user to approve Gate 3. Say what waits and ask ONE question they can answer in a word: "
+        "take the proposed values as they are, or what to correct or reject. When this message "
+        "answers it, write poc/sample_input/review_decision.json now from that run's "
+        "output/review_decision.template.json. When the answer leaves the choice to you "
+        '("go on", "you decide", "make assumptions"), that is their permission for a test '
+        "decision: write it, with TEST DECISION in each comment, and say so. Then tell them the "
+        'one next step: press "Run the test again" ("Aja testi uudelleen"), which the page shows '
+        "once the decision is saved. They may also leave the items undecided: the page has its "
+        "own button for that.]"
+    )
+
+
 #: How many of the draft's decision and path problems one note names.
 MAX_PROCESS_REFERENCE_PROBLEMS = 10
 
@@ -3036,6 +3147,10 @@ def _run_output_spec(session_id: uuid.UUID) -> dict[str, Any] | None:
         return None
 
 
+#: Why a run that passed is told as failed when the session could not keep it.
+RUN_NOT_SAVED = "The test ran, but its result could not be saved. Run the test again."
+
+
 def _save_run_for_agent(
     runner: Any, output_dir: str, run_id: str, status: Any, spec: dict[str, Any] | None = None
 ) -> bool:
@@ -3184,6 +3299,7 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
             },
         )
 
+    session_service.complete_review_decision(session)
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
     package = _approved_package_digest(poc)
@@ -3296,18 +3412,28 @@ def get_poc_run(session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db
             "message": summary.get("failure_reason"),
             "reason": summary.get("failure_reason"),
             "finished": True,
+            **_nothing_processed(summary),
         }
     # A finished run is saved with the failure reason read from its log, which
     # says more than the Job's own message ("BackoffLimitExceeded").
     summary = _saved_run(session, run_id) if status.finished else None
+    unprocessed = _nothing_processed(summary)
     return {
         "run_id": status.run_id,
-        "phase": status.phase,
+        # The Job of a run that processed none of its inputs still says succeeded.
+        "phase": "failed" if unprocessed else status.phase,
         "exit_code": status.exit_code,
         "message": public_run_message(status),
         "reason": (summary or {}).get("failure_reason"),
         "finished": status.finished,
+        **unprocessed,
     }
+
+
+def _nothing_processed(summary: dict[str, Any] | None) -> dict[str, int]:
+    """How many inputs a saved run had, for one that processed none of them; else nothing."""
+    given = (summary or {}).get("nothing_processed")
+    return {"nothing_processed": given} if given else {}
 
 
 @router.get("/{session_id}/runs/{run_id}/output")
@@ -3513,6 +3639,10 @@ async def stream_poc_run(
         # them would push out of the tail (a provider block, _count_provider_block).
         errors: collections.deque[str] = collections.deque(maxlen=50)
         in_output = False
+        # What it says it skipped, and its last INPUTS: and REVIEW APPLIED: lines, kept
+        # apart from those: they say whether it processed any of its inputs.
+        skips: collections.deque[str] = collections.deque(maxlen=50)
+        verdict: dict[str, str] = {}
 
         def pump() -> None:
             nonlocal in_output
@@ -3523,6 +3653,10 @@ async def stream_poc_run(
                         in_output = True
                     elif not in_output and case_service.is_failure_line(line):
                         errors.append(line.strip())
+                    if not in_output and line.startswith("SKIPPED "):
+                        skips.append(line.rstrip())
+                    elif not in_output and line.startswith(("INPUTS:", "REVIEW APPLIED:")):
+                        verdict[line.split(":", 1)[0]] = line.rstrip()
                     queue.put_nowait(("log", line))
             except Exception as exc:  # noqa: BLE001 - reported to the client below
                 queue.put_nowait(("error", exc))
@@ -3561,28 +3695,20 @@ async def stream_poc_run(
             if status is None:
                 status = await asyncio.to_thread(runner.final_status, run_id)
             kind = await asyncio.to_thread(runner.run_kind, run_id)
-            with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
-                span.set_attributes(
-                    {
-                        "gaik.session.id": str(session_id),
-                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
-                        "gaik.sandbox.kind": kind or "run",
-                        "gaik.sandbox.phase": status.phase,
-                    }
-                )
-                if status.exit_code is not None:
-                    span.set_attribute("gaik.sandbox.exit_code", status.exit_code)
-                if status.phase != "succeeded":
-                    span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
-            ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": status.phase})
-            _count_provider_block(run_id, kind, status.phase, errors)
-            # Only a run of the package itself: a preflight calls no model, and a
-            # case run ran on one case's inputs, so neither proves the package.
-            if status.phase == "succeeded" and kind is None:
-                # Recorded rather than re-queried later: a finished Job is
-                # reaped an hour after it ends (ttlSecondsAfterFinished), and
-                # the deployable download must still know the run happened.
-                await asyncio.to_thread(_record_successful_run, session_id, run_id)
+            # A run of the package that processed none of its inputs exits 0 and
+            # tested nothing: it is told, counted and kept as a failed one.
+            inputs = [*skips, *verdict.values()]
+            unprocessed = (
+                case_service.inputs_not_processed("\n".join(inputs))
+                if status.phase == "succeeded" and kind is None
+                else 0
+            )
+            phase = "failed" if unprocessed else status.phase
+            why_failed = (
+                case_service.nothing_processed_message(unprocessed, "\n".join(inputs))
+                if unprocessed
+                else None
+            )
             saved = False
             if status.finished and kind is None and session.output_dir:
                 # For the same reason the run's log and files are saved for the
@@ -3596,6 +3722,45 @@ async def stream_poc_run(
                     await asyncio.to_thread(
                         aiops_files.sent_safely, aiops_files.record_run, session, run_id, spec
                     )
+                if saved and not unprocessed and phase == "succeeded":
+                    # The stream can break before the INPUTS: line; the saved run
+                    # was read from the whole log.
+                    kept = await asyncio.to_thread(_saved_run, session, run_id) or {}
+                    unprocessed = kept.get("nothing_processed") or 0
+                    if unprocessed:
+                        phase, why_failed = "failed", kept.get("failure_reason")
+                elif not saved and phase == "succeeded":
+                    # How many items it left for a person to decide is kept with the
+                    # saved run; without it Gate 3 would open as if none waited.
+                    phase, why_failed = "failed", RUN_NOT_SAVED
+            # Counted once the saved run has had its say: it can still turn out failed.
+            with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
+                span.set_attributes(
+                    {
+                        "gaik.session.id": str(session_id),
+                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
+                        "gaik.sandbox.kind": kind or "run",
+                        "gaik.sandbox.phase": phase,
+                    }
+                )
+                if status.exit_code is not None:
+                    span.set_attribute("gaik.sandbox.exit_code", status.exit_code)
+                if phase != "succeeded":
+                    span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
+            ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": phase})
+            # What a run skipped its inputs for is told on their SKIPPED lines.
+            said = [*errors, *inputs] if unprocessed else errors
+            _count_provider_block(run_id, kind, phase, said)
+            # Only a run of the package itself: a preflight calls no model, and a
+            # case run ran on one case's inputs, so neither proves the package.
+            if phase == "succeeded" and kind is None:
+                # Recorded rather than re-queried later: a finished Job is
+                # reaped an hour after it ends (ttlSecondsAfterFinished), and
+                # the deployable download must still know the run happened.
+                # After the save above: Gate 3 reads from the saved run how many
+                # items wait for a decision (session_service.review_waiting), and
+                # a run recorded first had none for that moment.
+                await asyncio.to_thread(_record_successful_run, session_id, run_id)
             if status.finished and kind == sandbox_runner.CHECK_KIND and session.output_dir:
                 saved = await asyncio.to_thread(
                     _save_check_for_agent, runner, session.output_dir, run_id, status
@@ -3607,18 +3772,26 @@ async def stream_poc_run(
                 # user of the project can read, has nothing left to give.
                 await asyncio.to_thread(_remove_run_quietly, runner, run_id)
             public = public_run_message(status)
-            done: dict[str, Any] = {"done": True, "phase": status.phase, "message": public}
-            if status.phase != "succeeded":
+            done: dict[str, Any] = {"done": True, "phase": phase, "message": public}
+            if unprocessed:
+                done["reason"] = why_failed
+                done["nothing_processed"] = unprocessed
+            elif why_failed:
+                done["reason"] = why_failed
+            elif phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
-                done["reason"] = case_service.run_failure_message(
-                    status.phase, "\n".join(tail), public
-                )
-                if status.phase == "failed" and kind in (None, "run") and _provider_refused(errors):
-                    # The model provider's content rules stopped a call: the
-                    # package did not crash, and trying again with the same
-                    # input fails the same way, so the tab says so plainly.
-                    done["provider_refused"] = True
+                done["reason"] = case_service.run_failure_message(phase, "\n".join(tail), public)
+            if (
+                phase == "failed"
+                and why_failed != RUN_NOT_SAVED
+                and kind in (None, "run")
+                and _provider_refused(said)
+            ):
+                # The model provider's content rules stopped a call: the
+                # package did not crash, and trying again with the same
+                # input fails the same way, so the tab says so plainly.
+                done["provider_refused"] = True
             yield agent_service.sse(done)
         finally:
             task.cancel()

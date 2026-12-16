@@ -183,6 +183,8 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
           ...(detail.pending_turn.attachments?.length ? { attachments: detail.pending_turn.attachments } : {}),
         }
       : null,
+    reviewWaiting: detail.review_waiting ?? 0,
+    reviewDecided: detail.review_decided ?? 0,
     agentLive: typeof detail.agent_live === "boolean" ? detail.agent_live : null,
     approval: detail.approval ?? null,
     recording: recordingState(detail.aiops_recording),
@@ -477,7 +479,12 @@ export async function regressSession(
 
 // With `gateStep`, only that gate: a request decided for one gate must not
 // approve the next one because the session has moved onto it meanwhile.
-export async function approveGate(id: string, gateStep?: number): Promise<WizardSession | undefined> {
+export async function approveGate(
+  id: string,
+  gateStep?: number,
+  /** Gate 3: how many items the user knowingly leaves without a decision. */
+  acceptWaiting?: number,
+): Promise<WizardSession | undefined> {
   if (!wizardApiEnabled()) {
     const standing = mock.getSession(id);
     if (gateStep !== undefined && standing && standing.step !== gateStep) return standing;
@@ -499,6 +506,17 @@ export async function approveGate(id: string, gateStep?: number): Promise<Wizard
         }),
       );
     }
+    // Nor on a run whose items wait for a decision, unless the user says so.
+    const waiting = standing?.step === GATE_STEPS[2] ? (standing.reviewWaiting ?? 0) : 0;
+    if (waiting > 0 && acceptWaiting !== waiting) {
+      throw new WizardApiError(
+        409,
+        `/sessions/${id}`,
+        JSON.stringify({
+          detail: { error: "gate_not_ready", gate: "gate_3", reason: "review_pending", waiting },
+        }),
+      );
+    }
     return mock.approveGate(id);
   }
   const current = await getSession(id);
@@ -513,7 +531,10 @@ export async function approveGate(id: string, gateStep?: number): Promise<Wizard
     });
     return detailToWizardSession(detail);
   }
-  await apiPatchSession(id, { gate_statuses: patch });
+  await apiPatchSession(id, {
+    gate_statuses: patch,
+    ...(acceptWaiting ? { accept_waiting_items: acceptWaiting } : {}),
+  });
   // Move on from the gate this approval was for, not from wherever a fresh read
   // finds the session: two approvals of one gate sent at about the same time
   // each re-read the step, and the second moved one step past the first.

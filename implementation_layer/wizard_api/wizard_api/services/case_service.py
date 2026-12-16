@@ -26,6 +26,7 @@ import re
 import shutil
 import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1259,6 +1260,97 @@ def without_internal_paths(text: str) -> str:
     return _ABSOLUTE_PATH.sub(lambda m: m.group(1) or "/", text)
 
 
+#: What a package prints near its end (SKILL.md Phase 10), one line a run.
+_INPUTS_LINE = re.compile(r"^INPUTS: processed (\d+) of (\d+)\b", re.MULTILINE)
+
+
+def inputs_not_processed(log: str) -> int:
+    """How many inputs a run was given when it processed none of them, else 0.
+
+    A package skips an input it cannot process and goes on, so a run whose every
+    model call failed ends with exit code 0 and an empty result. Seen in 2 of the
+    273 runs of the maintainers' nine cases (14 Dec 2026: "INPUTS: processed 0 of
+    4", each blocked by the provider): the run was recorded as passed and opened
+    Gate 3. The last such line before the output counts; a package that prints
+    none, as the fixed ones do, is never judged by this, and neither is a run whose
+    reviewer only rejected: it left nothing on purpose, unless an input failed too.
+    """
+    found = _INPUTS_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    if not found:
+        return 0
+    processed, given = int(found[-1][0]), int(found[-1][1])
+    return given if processed == 0 and not _only_rejected(log) else 0
+
+
+#: A line a package prints for an input, or a question in one, it could not handle.
+_GAVE_UP_LINE = re.compile(r"^(?:ERROR|SKIPPED)\b", re.MULTILINE)
+_REVIEW_APPLIED_LINE = re.compile(
+    r"^REVIEW APPLIED: (\d+) approved, (\d+) corrected, (\d+) rejected", re.MULTILINE
+)
+
+
+def _decisions_applied(log: str) -> tuple[int, int, int]:
+    """How many items the run says it approved, corrected and rejected."""
+    applied = _REVIEW_APPLIED_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    if not applied:
+        return 0, 0, 0
+    approved, corrected, rejected = (int(n) for n in applied[-1])
+    return approved, corrected, rejected
+
+
+#: How a package tells an input left out because its item was rejected.
+_REJECTED_LINE = re.compile(r"^SKIPPED [^:(]+[:(][^:]*\breject", re.IGNORECASE)
+#: Such a line on an input file (``SKIPPED a.pdf: ...``, ``ERROR on b.txt:2: ...``), not
+#: on an optional service the run went on without (``SKIPPED Tavily web search: ...``).
+_INPUT_FAILED_LINE = re.compile(r"^(?:SKIPPED|ERROR)\b(?: on)? [^:(]*\.\w{1,5}\b(?::\d+)?\s*[:(]")
+
+
+def _failures(log: str) -> list[str]:
+    """The lines on inputs the run could not handle; a rejected item's line is none."""
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    return [ln for ln in said if _INPUT_FAILED_LINE.match(ln) and not _REJECTED_LINE.match(ln)]
+
+
+def _only_rejected(log: str) -> bool:
+    """Whether rejected items are all that kept the run from a result: no input failed."""
+    approved, corrected, rejected = _decisions_applied(log)
+    return rejected > 0 and not approved and not corrected and not _failures(log)
+
+
+def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int:
+    """How many inputs a run read when it left no result for any of them, else 0.
+
+    A package can read every file and fail on every question in them: it counted
+    "INPUTS: processed 5 of 5", answered 0 of 4 questions and left only a decision
+    template with no items, and Gate 3 opened (16 Dec 2026, the HR policy case).
+    Only such a run counts: its log says what it gave up on, and the empty template
+    is all it wrote. One whose reviewer rejected every item left nothing on purpose.
+    ``files`` are the texts the run printed, ``names`` every file it wrote.
+    """
+    if set(names) != {REVIEW_TEMPLATE_FILE}:
+        return 0
+    try:
+        template = json.loads(files.get(REVIEW_TEMPLATE_FILE, ""))
+    except ValueError:
+        return 0
+    if not isinstance(template, dict) or template.get("items") != []:
+        return 0
+    said = log.split(OUTPUT_BEGIN, 1)[0]
+    if not _GAVE_UP_LINE.search(said) or any(_decisions_applied(log)):
+        return 0
+    found = _INPUTS_LINE.findall(said)
+    return max(1, int(found[-1][1])) if found else 1
+
+
+def nothing_processed_message(given: int, log: str) -> str:
+    """Why a run that processed none of its inputs is told as failed."""
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    gave_up = [ln for ln in said if ln.startswith(("SKIPPED ", "ERROR "))]
+    skipped = next(iter(_failures(log) or gave_up), "")
+    why = f" {without_internal_paths(_shorten(skipped))}" if skipped else ""
+    return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
+
+
 def run_failure_message(phase: str, log: str | None, message: str | None) -> str:
     """What to tell about a run that did not succeed.
 
@@ -1343,7 +1435,8 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
 
 #: What a PoC's own review step writes (SKILL.md Phase 10); never the result itself.
 PENDING_REVIEW_FILE = "pending_review.json"
-_REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, "review_decision.template.json"})
+REVIEW_TEMPLATE_FILE = "review_decision.template.json"
+_REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, REVIEW_TEMPLATE_FILE})
 
 
 #: How many of a run's questions and conflicts are kept, and how long each may be.
@@ -1355,6 +1448,46 @@ def _pending_items(data: Any) -> list[dict[str, Any]]:
     """The items a run left waiting for a person's decision."""
     items = data.get("items") if isinstance(data, dict) else None
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+#: What a run says it left waiting (SKILL.md Phase 10); the last one counts.
+_PENDING_LINE = re.compile(r"^PENDING REVIEW: (\d+)\b", re.MULTILINE)
+
+
+def items_left_waiting(
+    log: str, files: dict[str, str], downloads: dict[str, bytes], names: Iterable[str]
+) -> int:
+    """How many items a run left for a person to decide, 0 when it left no review file.
+
+    ``files`` are the texts the run printed, which are cut at OUTPUT_FILE_LIMIT: a
+    review of some sixty invoices did not parse any more and counted as none, which
+    opened Gate 3. So the whole file (``downloads``) is read first, and where neither
+    can be read the run's own line says how many. So it does for a file that holds its
+    items in another shape than the agreed one (a bare list, another key), which counted
+    as none too; without the line such a file counts as one item. ``names`` is every
+    file it wrote.
+    """
+    if PENDING_REVIEW_FILE not in names:
+        return 0
+    told = _PENDING_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    whole = downloads.get(PENDING_REVIEW_FILE, b"").decode("utf-8-sig", "replace")
+    for text in (whole, files.get(PENDING_REVIEW_FILE, "")):
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        if items := _pending_items(data):
+            return len(items)
+        if told:
+            return int(told[-1])
+        # Whatever it calls its lists, with nothing in any of them nothing waits.
+        held = (
+            [v for v in data.values() if isinstance(v, list | dict)]
+            if isinstance(data, dict)
+            else []
+        )
+        return 0 if not data or (held and not any(held)) else 1
+    return max(1, int(told[-1])) if told else 1
 
 
 def _open_points(items: list[dict[str, Any]]) -> list[str]:

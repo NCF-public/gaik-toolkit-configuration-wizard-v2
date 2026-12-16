@@ -88,6 +88,23 @@ export function gate3Waits(
   return tab.stale || (!tab.packageRead && pageSaysChanged);
 }
 
+/** The last successful run's items that wait for a person, and how many of them
+ *  have a decision saved since, which the next run applies. */
+export type ReviewWaiting = {
+  waiting: number;
+  decided: number;
+};
+
+export const NO_REVIEW: ReviewWaiting = { waiting: 0, decided: 0 };
+
+/**
+ * What Gate 3's approval waits for in the last successful run. The PoC tab reads it after every run and reply; null
+ * while the tab has not (another tab is open), and the page's reading stands.
+ */
+export function reviewWaitingNow(tab: ReviewWaiting | null, page: ReviewWaiting): ReviewWaiting {
+  return tab ?? page;
+}
+
 export type RunWarning = {
   code: string;
   message: string;
@@ -169,7 +186,37 @@ export function handoverState(input: {
 const staleBySession = new Map<string, boolean>();
 const packageReadBySession = new Map<string, boolean>();
 const warningsBySession = new Map<string, boolean>();
+const reviewWaitingBySession = new Map<string, ReviewWaiting>();
 const listeners = new Set<() => void>();
+
+/** The PoC tab's word on the items that wait for a decision; null when it has none to give. */
+export function publishReviewWaiting(sessionId: string, review: ReviewWaiting | null): void {
+  const now = reviewWaitingBySession.get(sessionId) ?? null;
+  if (now?.waiting === review?.waiting && now?.decided === review?.decided) return;
+  if (review === null) reviewWaitingBySession.delete(sessionId);
+  else reviewWaitingBySession.set(sessionId, review);
+  for (const listener of listeners) listener();
+}
+
+/** The PoC tab's word, or null; told through subscribeResultStale. */
+export function reviewWaitingFor(sessionId: string): ReviewWaiting | null {
+  return reviewWaitingBySession.get(sessionId) ?? null;
+}
+
+const runActiveBySession = new Set<string>();
+
+/** The workspace's word that a test run is going, whichever of its tabs is open. */
+export function publishRunActive(sessionId: string, active: boolean): void {
+  if (runActiveBySession.has(sessionId) === active) return;
+  if (active) runActiveBySession.add(sessionId);
+  else runActiveBySession.delete(sessionId);
+  for (const listener of listeners) listener();
+}
+
+/** Whether a test run is going; told through subscribeResultStale. */
+export function runActiveFor(sessionId: string): boolean {
+  return runActiveBySession.has(sessionId);
+}
 
 /**
  * The workspace's word on the run it shows: it succeeded and its output answer
