@@ -1150,6 +1150,41 @@ def test_a_record_the_form_would_refuse_is_not_approved(out, change, problem):
         )
 
 
+def test_a_required_value_nobody_has_does_not_stop_the_approval(out):
+    case = _in_review(out)
+
+    approved = case_service.review(
+        out,
+        case["id"],
+        action="approve",
+        role="Supervisor",
+        record={**RECORD, "location": ""},
+        comment="",
+        spec=SPEC,
+        unavailable=["location", "urgency"],
+    )
+
+    assert approved["record"]["location"] == ""
+    assert approved["unavailable"] == ["location"]  # urgency has its value
+    assert approved["events"][-1]["detail"] == "location; not available: location"
+
+
+def test_not_available_excuses_an_empty_value_only(out):
+    case = _in_review(out)
+
+    with pytest.raises(case_service.CaseStateError, match="urgency must be one of"):
+        case_service.review(
+            out,
+            case["id"],
+            action="approve",
+            role="Supervisor",
+            record={**RECORD, "urgency": "urgent"},
+            comment="",
+            spec=SPEC,
+            unavailable=["urgency"],
+        )
+
+
 def test_a_returned_case_goes_back_for_a_new_round_with_the_comment(out):
     case = _in_review(out)
 
@@ -2137,6 +2172,12 @@ def test_a_dotted_field_is_a_column_checked_on_every_row():
     }
 
     assert case_service.record_problems(record, spec) == ["line_item 2: article_code is required"]
+    here, there = "line_items[1].article_code", "line_items[0].article_code"
+    assert case_service.record_problems(record, spec, frozenset({here})) == []
+    assert case_service.record_problems(record, spec, frozenset({there})) != []
+    waived: list[str] = []
+    assert case_service.record_problems([record], spec, frozenset({f"[0].{here}"}), waived) == []
+    assert waived == [f"[0].{here}"]
 
 
 def test_a_report_spec_whose_fields_are_section_objects_reads_as_names():

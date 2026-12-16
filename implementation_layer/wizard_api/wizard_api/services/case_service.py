@@ -345,6 +345,8 @@ def create_case(output_dir: str, *, created_by: str) -> dict[str, Any]:
         "return_to": None,
         # Whether it came back to its input to be run again (review "rerun").
         "rerun": False,
+        # The required fields the reviewer said nobody has a value for.
+        "unavailable": [],
     }
     return _write(output_dir, case)
 
@@ -361,6 +363,7 @@ def get_case(output_dir: str, case_id: str) -> dict[str, Any]:
         ("notes", {}),
         ("return_to", None),
         ("rerun", False),
+        ("unavailable", []),
     ):
         case.setdefault(key, default)
     case["inputs"] = [
@@ -796,6 +799,7 @@ def review(
     comment: str,
     spec: dict[str, Any] | None,
     return_to: str | None = None,
+    unavailable: list[str] | None = None,
 ) -> dict[str, Any]:
     with _locked(output_dir, case_id):
         case = get_case(output_dir, case_id)
@@ -804,12 +808,17 @@ def review(
         comment = comment.strip()
         if action == "approve":
             record = record if record is not None else case["record"]
-            problems = record_problems(record, spec)
+            waived: list[str] = []
+            problems = record_problems(record, spec, frozenset(unavailable or ()), waived)
             if problems:
                 raise CaseStateError("; ".join(problems))
             record = _mark_approved(record, spec)
-            case.update(status="approved", record=record)
-            _event(case, role, "approve", _changes(case["result"]["record"], record))
+            case.update(status="approved", record=record, unavailable=waived)
+            detail = _changes(case["result"]["record"], record)
+            if waived:
+                told = f"not available: {', '.join(waived)}"
+                detail = f"{detail}; {told}" if detail else told
+            _event(case, role, "approve", detail)
         elif action in ("return", "rerun"):
             # "return" is the reviewer sending the case back, and says why.
             # "rerun" is the person trying the solution choosing to run it
@@ -905,14 +914,26 @@ def is_document(record: Any) -> bool:
     )
 
 
-def record_problems(record: Any, spec: dict[str, Any] | None) -> list[str]:
-    """What stops a reviewed record from being approved: the same checks the form makes."""
+def record_problems(
+    record: Any,
+    spec: dict[str, Any] | None,
+    unavailable: frozenset[str] = frozenset(),
+    waived: list[str] | None = None,
+    at: str = "",
+) -> list[str]:
+    """What stops a reviewed record from being approved: the same checks the form makes.
+
+    ``unavailable`` names the required fields the reviewer said nobody has a value for,
+    by path (``site``, ``line_items[1].serial``, ``[0].site`` in a list of records,
+    counting from 0). Such a field may stay empty; it is added to ``waived``. A value
+    that is there is checked as ever.
+    """
     if isinstance(record, list):
         # One record per item (answers to several questions): each is checked.
         return [
             f"#{i + 1}: {problem}"
             for i, item in enumerate(record)
-            for problem in record_problems(item, spec)
+            for problem in record_problems(item, spec, unavailable, waived, f"[{i}].")
         ]
     if not isinstance(record, dict):
         return ["the record is not an object"]
@@ -926,21 +947,30 @@ def record_problems(record: Any, spec: dict[str, Any] | None) -> list[str]:
     if not spec:
         return []
     problems = []
+
+    def excused(problem: str, path: str) -> bool:
+        if problem != _REQUIRED or path not in unavailable:
+            return False
+        if waived is not None:
+            waived.append(path)
+        return True
+
     for field in spec.get("fields") or []:
         if "." in field:
             continue  # a column of a table field, checked per row below
         problem = _value_problem(spec, field, record.get(field))
-        if problem:
+        if problem and not excused(problem, f"{at}{field}"):
             problems.append(f"{field} {problem}")
     for field in spec.get("fields") or []:
         if "." not in field:
             continue
         table, column = field.split(".", 1)
-        rows = record.get(_table_of(spec, table, record))
+        name = _table_of(spec, table, record)
+        rows = record.get(name)
         for i, row in enumerate(rows if isinstance(rows, list) else []):
             if isinstance(row, dict):
                 problem = _value_problem(spec, field, row.get(column))
-                if problem:
+                if problem and not excused(problem, f"{at}{name}[{i}].{column}"):
                     problems.append(f"{table} {i + 1}: {column} {problem}")
     return problems
 
@@ -953,12 +983,16 @@ def _table_of(spec: dict[str, Any], prefix: str, record: dict[str, Any]) -> str:
     return prefix
 
 
+#: What an empty required field is told with; the reviewer may say nobody has the value.
+_REQUIRED = "is required"
+
+
 def _value_problem(spec: dict[str, Any], field: str, value: Any) -> str | None:
     # An empty list is a value given ("no citations" for a refused answer);
     # missing is null or blank text.
     empty = value is None or (isinstance(value, str) and not value.strip())
     if field in (spec.get("required_fields") or []) and empty:
-        return "is required"
+        return _REQUIRED
     if empty or not isinstance(value, str):
         return None
     allowed = (spec.get("allowed_values") or {}).get(field)
