@@ -91,6 +91,14 @@ describe("nowLine", () => {
     expect(nowLine(fi, STEP_COUNT, done, true, true)).toBe(fi.nowDone);
   });
 
+  it("says who checks the test run once Gate 3 is sent to a second person", () => {
+    const at = GATE_STEPS[2];
+    expect(nowLine(fi, at, buildGateStatus(at), true, false, 2, true)).toBe(fi.nowGate3Sent);
+    expect(nowLine(fi, at, buildGateStatus(at), true, false, 2)).toContain("odottamaan päätöstäsi");
+    // A changed package needs a new run, whoever was asked before it.
+    expect(nowLine(fi, at, buildGateStatus(at), true, true, 2, true)).not.toBe(fi.nowGate3Sent);
+  });
+
   it("on an approved gate before the last points onwards instead of asking to check again", () => {
     const approved = { ...buildGateStatus(9), 9: "approved" as const };
     expect(nowLine(fi, 9, approved, false)).toBe("Gate 2 on jo hyväksytty. Jatka seuraavaan vaiheeseen.");

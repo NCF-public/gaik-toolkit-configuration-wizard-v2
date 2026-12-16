@@ -109,6 +109,11 @@ export default async function SessionPage({
   const atEnd = session.step >= PHASE_COUNT;
   // Gate 4 approved: nothing is left to do in the wizard but take the package.
   const solutionDone = atEnd && !gateBlocking;
+  // A gate that a second person approves: the maker sends it, and waits.
+  const approval = session.approval;
+  const needsSecond = decisionGate > 0 && approval?.needs_second?.includes(`gate_${decisionGate}`) === true;
+  const sentGate = needsSecond && approval?.request?.gate === `gate_${decisionGate}`;
+  const unattended = approval?.approvers === 0;
   // The steps between gates have no buttons: they carry no decision of the
   // user's, and wizard_api moves the session as the wizard writes its files.
   // A session standing on a gate that is already approved (not the last) is
@@ -125,6 +130,7 @@ export default async function SessionPage({
     Boolean(session.lastSuccessfulRun),
     packageChanged,
     review.waiting,
+    decisionGate === 3 && sentGate && !unattended,
   );
 
   // The requirement questions come from the backend (session.requirements) and
@@ -211,12 +217,7 @@ export default async function SessionPage({
   // Gate 1 is approvable once the wizard has the core business framing.
   const missing = isGate1 ? gate1Missing(session.businessContext, t) : [];
 
-  // A gate that a second person approves: the maker sends it, and waits.
   const s = TIER_STRINGS[locale];
-  const approval = session.approval;
-  const needsSecond = decisionGate > 0 && approval?.needs_second?.includes(`gate_${decisionGate}`) === true;
-  const sentGate = needsSecond && approval?.request?.gate === `gate_${decisionGate}`;
-  const unattended = approval?.approvers === 0;
   const approvalState = unattended && user?.admin ? "override" : sentGate ? (unattended ? "unattended" : "sent") : "open";
   const secondApproval = needsSecond && decisionStep && (
     <SecondApproval

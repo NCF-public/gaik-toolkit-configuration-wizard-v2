@@ -653,6 +653,8 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     await expect(box).toContainText("Päättämättä jätettyjä testiajon kohtia: 2.");
     await expect(box).not.toContainText("ei voi vielä hyväksyä");
     await expect(page.getByTestId("approval-sent")).toContainText("Odottaa toisen henkilön hyväksyntää");
+    await expect(page.getByText("Testiajo on toisen henkilön tarkistettavana.")).toBeVisible();
+    await expect(page.getByText("Testiajo pysähtyi odottamaan päätöstäsi")).toHaveCount(0);
     // The decision can still be given.
     await expect(box.getByRole("button", { name: "Kerro päätöksesi" })).toBeEnabled();
 

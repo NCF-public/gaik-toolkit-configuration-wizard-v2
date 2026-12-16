@@ -28,6 +28,8 @@ export function nowLine(
   packageChanged = false,
   /** How many items of that run wait for the user's decision (Gate 3 waits for it). */
   reviewWaiting = 0,
+  /** Gate 3 was sent to a second person, who decides it now. */
+  sent = false,
 ): string {
   // The lines name the workspace tabs by their labels, so a renamed tab stays right.
   const tabs = (line: string) =>
@@ -47,6 +49,7 @@ export function nowLine(
     return hasSuccessfulRun ? t.nowDone : tabs(t.nowDoneNoRun);
   }
   if (runWaits && packageChanged) return tabs(t.nowGate3Changed);
+  if (runWaits && sent) return t.nowGate3Sent;
   if (runWaits && reviewWaiting > 0) return tabs(t.nowGate3Waiting);
   return tabs(runWaits ? t.nowGate3Run : (t.nowSteps[step - 1] ?? ""));
 }
