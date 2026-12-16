@@ -11,8 +11,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from tests.conftest import requires_postgres
-from tests.test_poc_endpoints import _RunnerOfOneSession
+from conftest import requires_postgres
+from test_poc_endpoints import _RunnerOfOneSession
 from wizard_api.routers import sessions as sessions_router
 from wizard_api.services import case_service, run_context, sandbox_runner
 
