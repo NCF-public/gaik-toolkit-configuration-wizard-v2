@@ -16,8 +16,9 @@ What a span carries, by what the deployment and the session's user allow:
   off by default until the data controller has decided that the storing notice
   covers files), and the user allowed storing under a notice that names the text.
 
-A binary file never sends its content. Text has its phone numbers, e-mail
-addresses and personal identity codes removed (``contact_details``) and is cut at
+A binary file never sends its content. Text has its keys and passwords
+(``key_removal``), phone numbers, e-mail addresses and personal identity codes
+(``contact_details``) removed and is cut at
 ``CONTENT_MAX_CHARS``, with ``CUT_MARKER`` at the end and the span's
 ``gaik.file.content.truncated`` set.
 
@@ -45,6 +46,7 @@ from typing import Any
 
 from wizard_api import config, telemetry
 from wizard_api.services.contact_details import remove_contact_details
+from wizard_api.services.key_removal import names_a_credential, remove_keys
 from wizard_api.session_state import RECORDING_STORED
 
 logger = logging.getLogger(__name__)
@@ -139,12 +141,12 @@ def _without_contact_details(text: str) -> str:
 
 
 def _content(text: str, limit: int) -> tuple[str, bool]:
-    """``text`` cleaned of contact details and cut at ``limit`` characters."""
+    """``text`` cleaned of keys and contact details and cut at ``limit`` characters."""
     size = limit + _CLEAN_MARGIN
     # Six characters of an escape become one.
     written = _UNICODE_ESCAPE.sub(_written_out, text[: 6 * size])
     window = written[:size]
-    cleaned = _without_contact_details(window)
+    cleaned = _without_contact_details(remove_keys(window))
     if len(window) == len(written) and len(text) <= 6 * size:
         return (cleaned, False) if len(cleaned) <= limit else (cleaned[:limit] + CUT_MARKER, True)
     # The window's end can hold the first half of a number, which the filter keeps:
@@ -357,14 +359,14 @@ _LAST_PACKAGE_MAX = 10_000
 def record_package(session: Any, poc_dir: str) -> list[SentFile]:
     """Send the package's files, each with its name, size and hash and its text where
     allowed, when they changed since this process last sent them. Never a file that
-    would hold keys (``poc_service.package_files``)."""
+    would hold keys (``poc_service.package_files``, ``names_a_credential``)."""
     from wizard_api.services import poc_service
 
     if not session_stored(session) or not poc_dir or not os.path.isdir(poc_dir):
         return []
     files: list[tuple[str, bytes]] = []
     for relative in poc_service.package_files(poc_dir):
-        if _NOT_PACKAGE.intersection(relative.split(os.sep)):
+        if _NOT_PACKAGE.intersection(relative.split(os.sep)) or names_a_credential(relative):
             continue
         with open(os.path.join(poc_dir, relative), "rb") as fh:
             files.append((relative, fh.read()))

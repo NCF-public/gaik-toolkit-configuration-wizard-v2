@@ -807,7 +807,7 @@ that only its extension does.
 
 The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set and
 all the conditions for message text above hold, except the last one: these spans are
-sent for the session, whoever made the request. Phone numbers, email addresses and
+sent for the session, whoever made the request. Keys and passwords, phone numbers, email addresses and
 personal identity codes are removed, and a file is cut at 32 000 characters. A PDF, an
 image or a recording never sends its content. The wording of the question names
 messages and not files, so the switch is off unless whoever installs the wizard sets it.

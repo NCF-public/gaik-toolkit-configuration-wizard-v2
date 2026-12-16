@@ -27,6 +27,7 @@ def _stored_session(client, db_session, answer: str = "stored"):
     poc = os.path.join(output_dir, "poc")
     for relative, body in (
         (".env", "AZURE_API_KEY=secret\n"),
+        ("credentials.json", "{}\n"),
         ("sample_input/order.txt", "order B-5001\n"),
         ("output/result.json", "{}\n"),
     ):

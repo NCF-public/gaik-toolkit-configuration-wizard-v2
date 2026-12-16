@@ -202,3 +202,10 @@ def test_a_number_at_the_cut_of_a_text_that_cleaning_shortened_is_not_sent(file_
     (span,) = file_spans()
     assert "040 12" not in span[telemetry.FILE_CONTENT]
     assert span[telemetry.FILE_CONTENT].endswith(aiops_files.CUT_MARKER)
+
+
+def test_a_key_in_a_file_is_removed(file_spans, switches_on):
+    key = "a1B2" * 8
+    aiops_files.record_file(_session(), "package", "config.yaml", f"api_key: {key}\n".encode())
+    (span,) = file_spans()
+    assert span[telemetry.FILE_CONTENT] == "api_key: [key removed]\n"
