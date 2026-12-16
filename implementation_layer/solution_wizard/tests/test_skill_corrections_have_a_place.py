@@ -102,3 +102,10 @@ def test_only_a_persons_decision_makes_a_report_reviewed() -> None:
 
 def test_the_generated_pdf_call_is_told_of_the_review() -> None:
     assert "its `write_pdf_report` call gets `reviewed` (Phase 10)" in SKILL
+
+
+def test_the_reviewer_is_told_that_not_available_is_an_answer() -> None:
+    rule = SKILL[SKILL.index('the answer `"not available"` in `answers`') :]
+    assert rule.index("The question says that this answer is possible") < rule.index(
+        "reviewed=True"
+    )
