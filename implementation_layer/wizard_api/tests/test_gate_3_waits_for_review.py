@@ -104,6 +104,8 @@ def test_the_whole_review_file_is_counted_when_the_printed_one_is_cut() -> None:
         # Nothing waits.
         ({"package": "abc", "items": []}, "done", 0),
         ([], "done", 0),
+        ({"package": "abc", "pending": []}, "done", 0),
+        ({"package": "abc", "pending": [{"item": "a"}], "items": []}, "done", 1),
         ({"package": "abc", "items": []}, "PENDING REVIEW: 0 item(s)", 0),
     ],
 )

@@ -1480,8 +1480,13 @@ def items_left_waiting(
             return len(items)
         if told:
             return int(told[-1])
-        agreed_and_empty = isinstance(data, dict) and data.get("items") == []
-        return 0 if agreed_and_empty or not data else 1
+        # Whatever it calls its lists, with nothing in any of them nothing waits.
+        held = (
+            [v for v in data.values() if isinstance(v, list | dict)]
+            if isinstance(data, dict)
+            else []
+        )
+        return 0 if not data or (held and not any(held)) else 1
     return max(1, int(told[-1])) if told else 1
 
 
