@@ -1300,12 +1300,15 @@ def _decisions_applied(log: str) -> tuple[int, int, int]:
 
 #: How a package tells an input left out because its item was rejected.
 _REJECTED_LINE = re.compile(r"^SKIPPED [^:(]+[:(][^:]*\breject", re.IGNORECASE)
+#: Such a line on an input file (``SKIPPED a.pdf: ...``, ``ERROR on b.txt:2: ...``), not
+#: on an optional service the run went on without (``SKIPPED Tavily web search: ...``).
+_INPUT_FAILED_LINE = re.compile(r"^(?:SKIPPED|ERROR)\b(?: on)? [^:(]*\.\w{1,5}\b(?::\d+)?\s*[:(]")
 
 
 def _failures(log: str) -> list[str]:
-    """The lines on what the run could not handle; a rejected item's line is none."""
+    """The lines on inputs the run could not handle; a rejected item's line is none."""
     said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
-    return [ln for ln in said if _GAVE_UP_LINE.match(ln) and not _REJECTED_LINE.match(ln)]
+    return [ln for ln in said if _INPUT_FAILED_LINE.match(ln) and not _REJECTED_LINE.match(ln)]
 
 
 def _only_rejected(log: str) -> bool:
@@ -1341,7 +1344,9 @@ def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int
 
 def nothing_processed_message(given: int, log: str) -> str:
     """Why a run that processed none of its inputs is told as failed."""
-    skipped = next(iter(_failures(log)), "")
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    gave_up = [ln for ln in said if ln.startswith(("SKIPPED ", "ERROR "))]
+    skipped = next(iter(_failures(log) or gave_up), "")
     why = f" {without_internal_paths(_shorten(skipped))}" if skipped else ""
     return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
 

@@ -54,6 +54,18 @@ BLOCKED = [
             "SKIPPED a.txt: rejected by the reviewer\nINPUTS: processed 0 of 1",
             0,
         ),
+        # An optional service the run went on without is no failed input.
+        (
+            "SKIPPED Tavily web search: no key. The run goes on without it.\n"
+            "REVIEW APPLIED: 0 approved, 0 corrected, 2 rejected, 0 pending\n"
+            "INPUTS: processed 0 of 2",
+            0,
+        ),
+        (
+            "REVIEW APPLIED: 0 approved, 0 corrected, 1 rejected, 0 pending\n"
+            "ERROR on my questions.txt:2: NotImplementedError\nINPUTS: processed 0 of 2",
+            2,
+        ),
         # One was rejected, and the other failed: the rejection does not hide that.
         (
             "REVIEW APPLIED: 0 approved, 0 corrected, 1 rejected, 0 pending\n"
