@@ -93,6 +93,8 @@ def approve(
         db.rollback()
         raise api_error(422, "reason_required", "Write why the gate is approved.", gate=gate)
     more = {"reason": reason} if role == "override" else {}
+    if request.get("waiting"):
+        more["waiting"] = request["waiting"]
     entry = gate_approval.history_entry(
         gate, "overridden" if role == "override" else "approved", user_id, **more
     )

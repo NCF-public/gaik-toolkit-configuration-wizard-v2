@@ -1394,11 +1394,18 @@ def decide_gates(
                 # approval and stored with it, so a file saved at the same moment
                 # shows as a change and is not taken for approved.
                 content = content or _approved_content(session)
+                kept: dict[str, Any] = {}
                 if content is not None:
-                    metadata = {
-                        **(payload.metadata or {}),
-                        session_service.APPROVED_CONTENT_KEY: content,
-                    }
+                    kept[session_service.APPROVED_CONTENT_KEY] = content
+                left = _left_undecided(session, payload.accept_waiting_items)
+                if by_maker and left:
+                    # A second person's approval is recorded by its own route.
+                    entry = gate_approval.history_entry(
+                        "gate_3", "approved", requester or session.user_id, waiting=left
+                    )
+                    kept[gate_approval.HISTORY_KEY] = gate_approval.with_history(session, entry)
+                if kept:
+                    metadata = {**(payload.metadata or {}), **kept}
                     payload = payload.model_copy(update={"metadata": metadata})
             try:
                 updated = session_service.update_session(db, session, payload, caller=caller)
@@ -1421,6 +1428,11 @@ def decide_gates(
         db.rollback()  # the lock
         raise
     return session_service.session_detail(db, updated)
+
+
+def _left_undecided(session: Any, accepted: int | None) -> int | None:
+    """How many waiting items an approval leaves undecided, None when there are none."""
+    return accepted if accepted and accepted == session_service.review_waiting(session) else None
 
 
 def _check_maker_may_approve(asked: dict[str, str]) -> None:
@@ -1465,14 +1477,16 @@ def request_gate_approval(
         SessionUpdate(gate_statuses={key: "approved"}, accept_waiting_items=accept_waiting_items),
     )
     session_service.lock_fresh(db, session)
+    left = _left_undecided(session, accept_waiting_items) if key == "gate_3" else None
+    waiting = {"waiting": left} if left else {}
     asked = {
         "gate": key,
         # Kept with the request, whose fingerprint names the run it counts.
-        **({"waiting": accept_waiting_items} if accept_waiting_items else {}),
+        **waiting,
         "at": datetime.now(UTC).isoformat(),
         "fingerprint": gate_approval.fingerprint(db, session),
     }
-    entry = gate_approval.history_entry(key, "requested", session.user_id)
+    entry = gate_approval.history_entry(key, "requested", session.user_id, **waiting)
     updated = session_service.update_session(
         db,
         session,
@@ -3126,6 +3140,10 @@ def _run_output_spec(session_id: uuid.UUID) -> dict[str, Any] | None:
         return None
 
 
+#: Why a run that passed is told as failed when the session could not keep it.
+RUN_NOT_SAVED = "The test ran, but its result could not be saved. Run the test again."
+
+
 def _save_run_for_agent(
     runner: Any, output_dir: str, run_id: str, status: Any, spec: dict[str, Any] | None = None
 ) -> bool:
@@ -3700,6 +3718,10 @@ async def stream_poc_run(
                     unprocessed = kept.get("nothing_processed") or 0
                     if unprocessed:
                         phase, why_failed = "failed", kept.get("failure_reason")
+                elif not saved and phase == "succeeded":
+                    # How many items it left for a person to decide is kept with the
+                    # saved run; without it Gate 3 would open as if none waited.
+                    phase, why_failed = "failed", RUN_NOT_SAVED
             # Counted once the saved run has had its say: it can still turn out failed.
             with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
                 span.set_attributes(
@@ -3743,11 +3765,18 @@ async def stream_poc_run(
             if unprocessed:
                 done["reason"] = why_failed
                 done["nothing_processed"] = unprocessed
+            elif why_failed:
+                done["reason"] = why_failed
             elif phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
                 done["reason"] = case_service.run_failure_message(phase, "\n".join(tail), public)
-            if phase == "failed" and kind in (None, "run") and _provider_refused(said):
+            if (
+                phase == "failed"
+                and why_failed != RUN_NOT_SAVED
+                and kind in (None, "run")
+                and _provider_refused(said)
+            ):
                 # The model provider's content rules stopped a call: the
                 # package did not crash, and trying again with the same
                 # input fails the same way, so the tab says so plainly.

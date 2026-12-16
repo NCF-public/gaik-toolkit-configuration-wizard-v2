@@ -42,6 +42,8 @@ export type Dict = {
   nowGate3Changed: string;
   /** Gate 3 while the run's items wait for the user's decision. */
   nowGate3Waiting: string;
+  /** Gate 3 is with the second person who approves it. */
+  nowGate3Sent: string;
   /** The last step once Gate 4 is approved, and the same before any test run has succeeded. */
   nowDone: string;
   nowDoneNoRun: string;
@@ -99,6 +101,8 @@ export type Dict = {
     /** A decision on {d} of the {n} items is saved: only the run is missing. */
     saved: string;
     savedSteps: string;
+    /** Sent to a second person with {n} items left undecided. */
+    sent: string;
     running: string;
     runningSteps: string;
     answer: string;
@@ -1275,6 +1279,7 @@ const fi: Dict = {
   nowGate3Run: "Testi onnistui. Tarkista tulos {poc}-välilehdellä ja valitse sitten {approve} tai {request}.",
   nowGate3Changed: "PoC-paketti muuttui onnistuneen testiajon jälkeen. Aja testi uudelleen {poc}-välilehdellä, niin testiajon voi hyväksyä.",
   nowGate3Waiting: "Testiajo pysähtyi odottamaan päätöstäsi. Sivun alareunan laatikko kertoo, mitä tehdä seuraavaksi.",
+  nowGate3Sent: "Testiajo on toisen henkilön tarkistettavana.",
   nowDone: "Kaikki gatet on hyväksytty. Lataa käyttöönottopaketti tai kokeile ratkaisua omilla tapauksillasi.",
   nowDoneNoRun: "Kaikki gatet on hyväksytty. Aja vielä testi {poc}-välilehdellä, niin käyttöönottopaketin voi ladata.",
   nowGateApproved: "Gate {n} on jo hyväksytty. Jatka seuraavaan vaiheeseen.",
@@ -1340,6 +1345,7 @@ const fi: Dict = {
     steps: "1. Kerro chatissa, hyväksytkö ehdotetut arvot vai mitä pitää korjata. 2. Aja testi uudelleen.",
     saved: "Päätös on tallennettu ({d}/{n} kohtaa).",
     savedSteps: "Aja testi vielä kerran, niin päätös otetaan käyttöön. Sen jälkeen voit hyväksyä testiajon.",
+    sent: "Päättämättä jätettyjä testiajon kohtia: {n}.",
     running: "Testi on käynnissä.",
     runningSteps: "Odota, että se valmistuu. Tämä laatikko kertoo sitten, mitä tehdä seuraavaksi.",
     answer: "Kerro päätöksesi",
@@ -2480,6 +2486,7 @@ const en: Dict = {
   nowGate3Run: "The test succeeded. Check the result on the {poc} tab, then choose {approve} or {request}.",
   nowGate3Changed: "The PoC package changed after the test that succeeded. Run the test again on the {poc} tab, and the test run can be approved.",
   nowGate3Waiting: "The test run stopped to wait for your decision. The box at the bottom of the page says what to do next.",
+  nowGate3Sent: "A second person is checking the test run.",
   nowDone: "Every gate is approved. Download the deployment package, or try the solution on your own cases.",
   nowDoneNoRun: "Every gate is approved. Run a test on the {poc} tab, and the deployment package can be downloaded.",
   nowGateApproved: "Gate {n} is already approved. Move on to the next step.",
@@ -2545,6 +2552,7 @@ const en: Dict = {
     steps: "1. Say in the chat whether you accept the proposed values or what to correct. 2. Run the test again.",
     saved: "The decision is saved ({d} of {n} items).",
     savedSteps: "Run the test once more to use the decision. Then you can approve the test run.",
+    sent: "Items of the test run left undecided: {n}.",
     running: "The test is running.",
     runningSteps: "Wait for it to finish. This box then says what to do next.",
     answer: "Give your decision",

@@ -924,12 +924,23 @@ file and gives the model every column of every row, never only the names it retu
 such as `typical_requests` or `description` is the user's own rule for choosing. Do not write
 your own description of a category or a code into the schema or the prompt, and do not copy
 the list's values there: the list changes, and your wording would overrule it. An input line
-matched to a row takes its code, name and unit from that row, in every output.
+matched to a row takes its code, name and unit from that row, in every output. Two limits:
+- **Personal data** that does not help the choice (a contact's name, email, phone or address
+  in a routing list) is left out of what the model gets; the code adds it to the result from
+  the chosen row when the output needs it. Say in the README which columns are left out.
+- **A long list** (more than about 200 rows) is first narrowed in code: search the input's
+  words, codes and names in every column, and give the model the rows that match best, at most
+  200, each with its columns. The log says `LIST <file>: <n> of <m> rows given`, and an input
+  no row matches becomes a question for the person, never a guess. Never cut the list at its
+  first rows.
 
 **What was open stays on the record after it is settled.** The first result is made from the
 input alone, and each gap, conflict and request the solution cannot meet is raised there as a
 question, also when a file in the same run answers it (a customer's reply, agreed details, a
-clarification). The answer is then applied, and the final record keeps a `resolved_issues`
+clarification). Where the solution has a review step, such an answer is a proposal: the item
+still waits in `pending_review.json` with its question, the answer's value as the proposed one
+and the file it came from, and the reviewer's decision settles it. Without a review step the
+answer is applied in the same run. Either way the final record keeps a `resolved_issues`
 list: the question, the value as first given, the value now, and what settled it. Such a file
 is never a case of its own; tell it from the inputs by what it contains, not only by its name.
 
@@ -1457,9 +1468,10 @@ Gate 3, or call a run passed, check its output yourself:
    decision on that item in one question the user can answer in a word, write it, and have
    the test run again. In the wizard's web app the Approve button stays disabled until then.
    An answer that leaves the decision to you ("go on", "you decide", "make assumptions") is
-   the permission for a test decision. The user may choose to go on with items undecided (the
-   web app has its own button for it): the second pass is then `not tested` for those items,
-   and you say so in the documents and at Gate 4, never as passed.
+   the permission for a test decision, never for leaving the items undecided. They stay
+   undecided only when the user says that in so many words ("leave them undecided", "approve
+   without a decision") or uses the web app's own button for it: the second pass is then
+   `not tested` for those items, and you say so in the documents and at Gate 4, never as passed.
 4. **Tell the user the result** in plain language, as a short table: what was agreed, on
    which input, and `met`, `not met` or `not tested` with the reason. Never report a run
    as passed from its exit code alone.

@@ -1093,7 +1093,7 @@ export function setSessionStep(
   successfulRun?: string | null,
   /** The digests wizard_api keeps of the package: the one the successful run tested, and the one there now.
    *  `latestRun` is the session's latest run, whatever its outcome, which a reloaded PoC tab asks about. */
-  digests: { testedPackage?: string | null; packageDigest?: string | null; latestRun?: string | null; reviewWaiting?: number; reviewDecided?: number } = {},
+  digests: { testedPackage?: string | null; packageDigest?: string | null; latestRun?: string | null; reviewWaiting?: number; reviewDecided?: number; approval?: ApiApproval } = {},
 ): WizardSession | undefined {
   const s = getSession(id);
   if (!s) return undefined;
@@ -1104,6 +1104,7 @@ export function setSessionStep(
   if (digests.latestRun !== undefined) s.latestRun = digests.latestRun;
   if (digests.reviewWaiting !== undefined) s.reviewWaiting = digests.reviewWaiting;
   if (digests.reviewDecided !== undefined) s.reviewDecided = digests.reviewDecided;
+  if (digests.approval !== undefined) s.approval = digests.approval;
   s.updatedAt = new Date().toISOString();
   return s;
 }
