@@ -449,6 +449,29 @@ def test_a_run_saved_again_does_not_make_the_decision_too_old(tmp_path, sandbox)
     assert _saved_decision(tmp_path)["items"][0]["proposed"] == RECORD
 
 
+def test_two_records_of_one_file_never_get_each_others_values(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _tested_session(tmp_path, run_id=NEW_RUN)
+    records = [RECORD, {"supplier": "Other Oy", "total": "7.00"}]
+    items = [{"item": "orders.pdf", "proposed": r} for r in records]
+    pending = json.dumps({"package": "abc", "items": items})
+    _save_run(tmp_path, NEW_RUN, _log(("pending_review.json", pending)))
+    _decide(tmp_path)
+    path = os.path.join(str(tmp_path), "poc", "sample_input", "review_decision.json")
+
+    def decide(entries: list[dict]) -> None:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"package": "abc", "items": entries}, fh)
+        session_service.complete_review_decision(session)
+
+    bare = [{"item": "orders.pdf", "decision": "approve"}] * 2
+    decide(bare)
+    assert _saved_decision(tmp_path)["items"] == bare
+    assert session_service.review_decided(session) == 0
+
+    decide([{**item, "decision": "approve"} for item in items])
+    assert session_service.review_decided(session) == 2
+
+
 def test_a_decision_on_another_input_file_does_not_count(tmp_path, sandbox) -> None:  # noqa: F811
     session = _tested_session(tmp_path, run_id=NEW_RUN)
     pending = json.loads(_pending(RECORD))

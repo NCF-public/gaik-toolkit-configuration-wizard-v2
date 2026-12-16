@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
@@ -184,22 +185,27 @@ def _decided(item: dict[str, Any]) -> bool:
     return str(item.get("decision") or "").strip().lower() in ("approve", "correct", "reject")
 
 
-def _decision_for(output_dir: str, run_id: str) -> tuple[dict[str, Any], dict[str, dict]]:
-    """The decision saved after the run started for the run's package, and the
-    run's waiting items by name; two empty ones when there is no such decision."""
+def _decision_for(
+    output_dir: str, run_id: str
+) -> tuple[dict[str, Any], dict[str, dict], Counter[str]]:
+    """The decision saved after the run started for the run's package, the run's
+    waiting items by name, and how many share each name; three empty ones when
+    there is no such decision."""
     waiting = _review_file(_pending_path(output_dir, run_id), output_dir)
     path = _decision_path(output_dir)
     decision = _review_file(path, output_dir)
     if not waiting or not decision or decision.get("package") != waiting.get("package"):
-        return {}, {}
+        return {}, {}, Counter()
     try:
         started = datetime.strptime(run_id[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC).timestamp()
         # A run reads its inputs as it starts; its id names that second.
         if os.path.getmtime(path) < started:
-            return {}, {}
+            return {}, {}, Counter()
     except (OSError, ValueError):
-        return {}, {}
-    return decision, {str(item.get("item")): item for item in _items(waiting)}
+        return {}, {}, Counter()
+    items = _items(waiting)
+    names = Counter(str(item.get("item")) for item in items)
+    return decision, {str(item.get("item")): item for item in items}, names
 
 
 def _missing_from(item: dict[str, Any], seen: dict[str, Any]) -> dict[str, Any]:
@@ -212,7 +218,7 @@ def _usable_decisions(
 ) -> tuple[dict[str, Any], list[tuple[dict[str, Any], dict[str, Any]]]]:
     """The saved decision, and its entries on the run's waiting items that the next
     run can use, each with what the run still has to fill in (``complete_decision``)."""
-    decision, waiting = _decision_for(output_dir, run_id)
+    decision, waiting, shared = _decision_for(output_dir, run_id)
     try:
         # Saved while the run was still going: it is on what an earlier run proposed.
         ended = (saved(output_dir, run_id) or {}).get("saved_at")
@@ -230,6 +236,12 @@ def _usable_decisions(
         if made_on and seen.get("input_sha256") and made_on != seen["input_sha256"]:
             continue
         missing = _missing_from(item, seen)
+        if shared[str(item.get("item"))] > 1:
+            # Two records of one file: nothing says which of them this entry is on,
+            # so what it lacks is never filled in with the other one's values.
+            if "proposed" in missing or "input_sha256" in missing:
+                continue
+            missing = {}
         if ("proposed" in missing or "input_sha256" in missing) and not after_the_run:
             continue
         usable.append((item, missing))
@@ -276,7 +288,9 @@ def decided_since(output_dir: str, run_id: str) -> int:
     items would wait again.
     """
     _, usable = _usable_decisions(output_dir, run_id)
-    return len({str(item.get("item")) for item, _ in usable})
+    decided = Counter(str(item.get("item")) for item, _ in usable)
+    _, _, waiting = _decision_for(output_dir, run_id)
+    return (decided & waiting).total()
 
 
 def saved_output(output_dir: str, run_id: str) -> tuple[dict[str, str], dict[str, bytes]] | None:
