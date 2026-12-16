@@ -1082,7 +1082,7 @@ passes with these file names, and no other way:
    schema has and the record left empty can be filled in. What the person says that fits no
    other field goes into `reviewer_notes` where the schema has it, never only into `comment`,
    which no output shows. A value the solution works out from other fields (a status, a total)
-   is worked out again after the corrections, except a field the person corrected: that one
+   is worked out again in code after the corrections, never by a new model call, except a field the person corrected: that one
    keeps the person's value. Then the steps after the review
    run, and every output the blueprint names is written (each of
    `technical_spec.output_types`, and a file that stands in for each integration target).

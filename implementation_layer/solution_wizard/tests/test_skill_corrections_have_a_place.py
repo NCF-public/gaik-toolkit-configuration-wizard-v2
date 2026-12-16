@@ -83,3 +83,7 @@ def test_the_first_pass_empties_the_reviewer_notes() -> None:
 
 def test_a_reader_sees_that_a_value_is_not_available() -> None:
     assert "from a copy of the record with those words in the field" in SKILL
+
+
+def test_a_value_is_worked_out_again_without_a_model() -> None:
+    assert "is worked out again in code after the corrections, never by a new model call" in SKILL
