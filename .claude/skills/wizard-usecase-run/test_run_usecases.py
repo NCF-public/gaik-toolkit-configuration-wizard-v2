@@ -659,6 +659,13 @@ class OwnAccount(unittest.TestCase):
         )
         self.assertIn("is not a model id", problem)
 
+    def test_the_longest_key_the_web_app_takes_is_taken(self):
+        # lib/providers.ts: sk-ant- and up to 250 characters after it.
+        longest = "sk-ant-" + "a" * 250
+        account, problem = self.own({"K": longest}, agent_provider="anthropic", agent_key_env="K")
+        self.assertEqual(problem, "")
+        self.assertEqual(account.key, longest)
+
     def test_the_key_is_not_in_the_accounts_repr_or_label(self):
         account, _ = self.own({"K": OPENAI_KEY}, agent_provider="openai", agent_key_env="K")
         self.assertNotIn(OPENAI_KEY, repr(account))

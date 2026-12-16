@@ -126,8 +126,9 @@ PROVIDER_IDS = (
 HARNESSES = ("claude-code", "opencode")
 MODEL_FORMAT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}")
 RESOURCE_FORMAT = re.compile(r"[a-z0-9][a-z0-9-]{1,62}")
-# What every provider's keys are made of; the API checks each provider's own form.
-KEY_CHARACTERS = re.compile(r"[A-Za-z0-9_-]{20,250}")
+# What every provider's keys are made of; the API checks each provider's own form. The
+# longest the web app takes is a prefix such as "sk-ant-" and 250 characters after it.
+KEY_CHARACTERS = re.compile(r"[A-Za-z0-9_-]{20,260}")
 CHAT = re.compile(r"/sessions/[^/]+/chat")  # the one route the account goes to
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 HIDDEN: list[str] = []  # secrets no log, summary or file of the run may hold
@@ -1674,10 +1675,15 @@ def main() -> int:
     token = os.environ.get(args.token_env, "").strip() or None
     hide(token)
     hide(own.key if own else None)
-    secrets = [name for name, held in (("service token", token), ("agent key", own)) if held]
-    if secrets and plain_to_remote(args.base):
+    # Only the names of what would be sent go into the message, never the values.
+    sending = []
+    if token:
+        sending.append("service token")
+    if own:
+        sending.append("agent key")
+    if sending and plain_to_remote(args.base):
         print(
-            f"Not sending the {' and the '.join(secrets)} to {args.base}: "
+            f"Not sending the {' and the '.join(sending)} to {args.base}: "
             "use https, or a port-forward to localhost."
         )
         return 2
