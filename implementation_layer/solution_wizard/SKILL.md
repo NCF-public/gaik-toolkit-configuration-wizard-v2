@@ -1470,7 +1470,8 @@ Gate 3, or call a run passed, check its output yourself:
    step, or give the decision in the chat for you to write into that file); only when they would
    rather not, ask for permission to write a test decision yourself, one that follows
    the agreed rules for every item. Approve what is as agreed, and correct only a value that is
-   missing or wrong; when nothing is, try the correction on the wording of a free-text field.
+   missing or wrong; a value no input has gets the answer "not available" (Phase 10), and an
+   invented one only where the field does not take that answer; when nothing is missing or wrong, try the correction on the wording of a free-text field.
    Never overrule a result that is right (a category, a flag, an amount) to try the correction:
    the test's last output is what the user sees. Write `TEST DECISION` in the `comment`
    of each entry you decide yourself, and before the person decides, set those entries back to

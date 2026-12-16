@@ -56,3 +56,7 @@ def test_a_customers_reply_stays_an_input() -> None:
 
 def test_not_available_is_never_written_as_a_value() -> None:
     assert "this one answer is never written into the record, also with `correct`" in SKILL
+
+
+def test_a_test_decision_does_not_invent_a_value_nobody_has() -> None:
+    assert 'a value no input has gets the answer "not available" (Phase 10)' in SKILL
