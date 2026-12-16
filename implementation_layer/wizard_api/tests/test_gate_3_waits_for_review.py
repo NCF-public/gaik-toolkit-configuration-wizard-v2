@@ -434,6 +434,21 @@ def test_a_decision_from_before_the_run_ended_is_not_given_its_values(tmp_path, 
     assert session_service.review_decided(session) == 0
 
 
+def test_a_run_saved_again_does_not_make_the_decision_too_old(tmp_path, sandbox) -> None:  # noqa: F811
+    """Its stream is read again after a reload while its Job is still there."""
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path, "approve", "approve")
+    later = datetime.now(UTC).timestamp() + 60
+    _save_run(tmp_path, NEW_RUN, _log(("pending_review.json", _pending(RECORD, RECORD))))
+    folder = run_context.run_dir(str(tmp_path), NEW_RUN)
+    for name in ("log.txt", "run.json", "output/pending_review.json"):
+        os.utime(os.path.join(folder, name), (later, later))
+
+    assert session_service.review_decided(session) == 2
+    session_service.complete_review_decision(session)
+    assert _saved_decision(tmp_path)["items"][0]["proposed"] == RECORD
+
+
 def test_a_decision_on_another_input_file_does_not_count(tmp_path, sandbox) -> None:  # noqa: F811
     session = _tested_session(tmp_path, run_id=NEW_RUN)
     pending = json.loads(_pending(RECORD))

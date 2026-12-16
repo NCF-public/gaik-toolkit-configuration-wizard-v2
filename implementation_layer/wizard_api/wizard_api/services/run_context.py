@@ -75,9 +75,13 @@ def save(
     out = os.path.join(dest, "output")
     os.makedirs(out, exist_ok=True)
 
+    earlier = saved(output_dir, run_id) or {}
     tail = log.encode("utf-8", "replace")[-LOG_TAIL_BYTES:].decode("utf-8", "replace")
     with open(os.path.join(dest, "log.txt"), "w", encoding="utf-8") as fh:
         fh.write(tail)
+    # When the run was first saved. A run whose Job is still there is saved again
+    # each time its stream is read, which makes its files newer than they are.
+    saved_at = earlier.get("saved_at") or os.path.getmtime(os.path.join(dest, "log.txt"))
 
     downloads, skipped = case_service.output_downloads(log, run_id)
     for name, data in downloads.items():
@@ -109,6 +113,7 @@ def save(
     summary = {
         "run_id": run_id,
         "phase": phase,
+        "saved_at": saved_at,
         "exit_code": getattr(status, "exit_code", None),
         "failure_reason": reason,
         "files": sorted(os.listdir(out)),
@@ -210,9 +215,10 @@ def _usable_decisions(
     decision, waiting = _decision_for(output_dir, run_id)
     try:
         # Saved while the run was still going: it is on what an earlier run proposed.
-        after_the_run = bool(decision) and os.path.getmtime(
-            _decision_path(output_dir)
-        ) >= os.path.getmtime(_pending_path(output_dir, run_id))
+        ended = (saved(output_dir, run_id) or {}).get("saved_at")
+        if not isinstance(ended, int | float):  # saved before the time was kept
+            ended = os.path.getmtime(_pending_path(output_dir, run_id))
+        after_the_run = bool(decision) and os.path.getmtime(_decision_path(output_dir)) >= ended
     except OSError:
         after_the_run = False
     usable = []
