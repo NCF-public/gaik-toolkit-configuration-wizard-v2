@@ -199,9 +199,10 @@ def test_a_run_that_could_not_be_saved_does_not_open_gate_3(client, monkeypatch)
     def full(*_args, **_kwargs):
         raise OSError("no space left on device")
 
+    declined = BLOCKED[0].replace("SKIPPED", "ERROR on")
     with monkeypatch.context() as broken:
         broken.setattr(run_context, "save", full)
-        sid, done = _run(client, broken, lines=[BLOCKED[0], "PENDING REVIEW: 2 item(s)"])
+        sid, done = _run(client, broken, lines=[declined, "PENDING REVIEW: 2 item(s)"])
         assert (done["phase"], done["reason"]) == ("failed", sessions_router.RUN_NOT_SAVED)
         # One input was declined, but that is not why the run counts as failed.
         assert "provider_refused" not in done

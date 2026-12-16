@@ -3771,10 +3771,9 @@ async def stream_poc_run(
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
                 done["reason"] = case_service.run_failure_message(phase, "\n".join(tail), public)
-            not_saved = why_failed == RUN_NOT_SAVED
             if (
                 phase == "failed"
-                and not not_saved
+                and why_failed != RUN_NOT_SAVED
                 and kind in (None, "run")
                 and _provider_refused(said)
             ):
