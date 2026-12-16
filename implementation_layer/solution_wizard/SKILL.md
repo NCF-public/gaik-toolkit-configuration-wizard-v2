@@ -929,7 +929,10 @@ matched to a row takes its code, name and unit from that row, in every output.
 **What was open stays on the record after it is settled.** The first result is made from the
 input alone, and each gap, conflict and request the solution cannot meet is raised there as a
 question, also when a file in the same run answers it (a customer's reply, agreed details, a
-clarification). The answer is then applied, and the final record keeps a `resolved_issues`
+clarification). Where the solution has a review step, such an answer is a proposal: the item
+still waits in `pending_review.json` with its question, the answer's value as the proposed one
+and the file it came from, and the reviewer's decision settles it. Without a review step the
+answer is applied in the same run. Either way the final record keeps a `resolved_issues`
 list: the question, the value as first given, the value now, and what settled it. Such a file
 is never a case of its own; tell it from the inputs by what it contains, not only by its name.
 

@@ -32,6 +32,11 @@ def test_a_settled_question_stays_on_the_record() -> None:
     assert "the final record keeps a `resolved_issues` list" in SKILL
 
 
+def test_an_answer_in_a_file_does_not_pass_the_reviewer_by() -> None:
+    assert "Where the solution has a review step, such an answer is a proposal" in SKILL
+    assert "the reviewer's decision settles it" in SKILL
+
+
 def test_a_summary_names_the_numbers_it_is_about() -> None:
     assert "A summary keeps the identifiers." in SKILL
     assert "by name, never only by a code from a list" in SKILL
