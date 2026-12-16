@@ -629,12 +629,15 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     await expect(send).toBeEnabled();
 
     // Another run leaves three; the page hears of it with the wizard's next reply.
-    await at(3);
-    await page.getByRole("textbox", { name: "Viesti wizardille" }).fill("Hei");
-    await page.keyboard.press("Enter");
-    await expect(bar).toContainText("3 kohtaa odottaa", AFTER_ACTION);
-    await expect(tick).not.toBeChecked();
-    await expect(send).toBeDisabled();
+    // Neither that run nor one that leaves two others takes the earlier tick.
+    for (const n of [3, 2]) {
+      await at(n);
+      await page.getByRole("textbox", { name: "Viesti wizardille" }).fill("Hei");
+      await page.keyboard.press("Enter");
+      await expect(bar).toContainText(`${n} kohtaa odottaa`, AFTER_ACTION);
+      await expect(tick).not.toBeChecked();
+      await expect(send).toBeDisabled();
+    }
   });
 
   test("once sent to a second person, the bar no longer says it cannot be approved", async ({ page, request, baseURL }) => {
