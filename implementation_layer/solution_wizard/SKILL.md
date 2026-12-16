@@ -1065,7 +1065,11 @@ passes with these file names, and no other way:
    later pass replaces it and never adds a second one; what cannot be replaced (a sent
    message) is only written to a file in the PoC. A correction that names a field or a path the
    output schema does not have stops the run with an error that names it; a field the
-   schema has and the record left empty can be filled in. Then the steps after the review
+   schema has and the record left empty can be filled in. What the person says that fits no
+   other field goes into `reviewer_notes` where the schema has it, never only into `comment`,
+   which no output shows. A value the solution works out from other fields (a status, a total)
+   is worked out again after the corrections, except a field the person corrected: that one
+   keeps the person's value. Then the steps after the review
    run, and every output the blueprint names is written (each of
    `technical_spec.output_types`, and a file that stands in for each integration target).
    `approve` on an item whose record lacks a required field does not go through: the

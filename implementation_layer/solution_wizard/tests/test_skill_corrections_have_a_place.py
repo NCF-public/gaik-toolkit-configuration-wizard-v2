@@ -21,3 +21,11 @@ def test_the_output_has_room_for_a_correction() -> None:
 def test_an_assumed_status_list_is_not_closed() -> None:
     assert "only when the user gave the list or a later step branches on the value" in SKILL
     assert "so the reviewer can write the status in their own words" in SKILL
+
+
+def test_a_correction_without_a_field_goes_into_the_notes() -> None:
+    assert "goes into `reviewer_notes` where the schema has it, never only into `comment`" in SKILL
+
+
+def test_a_corrected_value_is_not_worked_out_again() -> None:
+    assert "except a field the person corrected: that one keeps the person's value" in SKILL
