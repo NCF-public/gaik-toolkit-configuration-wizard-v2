@@ -29,3 +29,8 @@ def test_a_correction_without_a_field_goes_into_the_notes() -> None:
 
 def test_a_corrected_value_is_not_worked_out_again() -> None:
     assert "except a field the person corrected: that one keeps the person's value" in SKILL
+
+
+def test_a_value_nobody_has_does_not_hold_the_item_forever() -> None:
+    assert 'the answer `"not available"` in `answers` leaves the field empty' in SKILL
+    assert "Only the person gives it, never the run" in SKILL

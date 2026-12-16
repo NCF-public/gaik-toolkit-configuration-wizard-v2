@@ -1073,7 +1073,12 @@ passes with these file names, and no other way:
    run, and every output the blueprint names is written (each of
    `technical_spec.output_types`, and a file that stands in for each integration target).
    `approve` on an item whose record lacks a required field does not go through: the
-   item stays pending with a question that names the field. The run prints
+   item stays pending with a question that names the field. The person can settle that
+   question by saying that the value is not available: the answer `"not available"` in
+   `answers` leaves the field empty and no longer holds the item back, and every output a
+   person reads shows the field as "not available". The question says that this answer is
+   possible. Only the person gives it, never the run, and a field a later step cannot do
+   without (an amount to pay, the record's own number) does not take it. The run prints
    `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`. While anything
    is pending (a file added after the decision, a stale item, an empty decision), the run
    writes `output/pending_review.json` again for those items only, and the template again
