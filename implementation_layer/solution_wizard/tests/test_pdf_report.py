@@ -415,7 +415,7 @@ def test_a_reviewed_report_does_not_say_that_nobody_checked_it(tmp_path):
         return _texts(mod._unverified_section(data, None, reviewed=True))
 
     complete = texts({"total": 10})
-    assert any("A person reviewed the values" in t for t in complete)
+    assert any("A person reviewed the draft" in t for t in complete)
     assert "Not verified" not in complete
     gap = texts({"total": None})
     assert any(t.startswith("Not found in the source") for t in gap)
