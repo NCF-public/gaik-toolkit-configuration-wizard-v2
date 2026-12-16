@@ -3771,7 +3771,13 @@ async def stream_poc_run(
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
                 done["reason"] = case_service.run_failure_message(phase, "\n".join(tail), public)
-            if phase == "failed" and kind in (None, "run") and _provider_refused(said):
+            not_saved = why_failed == RUN_NOT_SAVED
+            if (
+                phase == "failed"
+                and not not_saved
+                and kind in (None, "run")
+                and _provider_refused(said)
+            ):
                 # The model provider's content rules stopped a call: the
                 # package did not crash, and trying again with the same
                 # input fails the same way, so the tab says so plainly.

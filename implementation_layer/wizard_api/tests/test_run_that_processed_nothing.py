@@ -201,8 +201,10 @@ def test_a_run_that_could_not_be_saved_does_not_open_gate_3(client, monkeypatch)
 
     with monkeypatch.context() as broken:
         broken.setattr(run_context, "save", full)
-        sid, done = _run(client, broken, lines=["PENDING REVIEW: 2 item(s)"])
+        sid, done = _run(client, broken, lines=[BLOCKED[0], "PENDING REVIEW: 2 item(s)"])
         assert (done["phase"], done["reason"]) == ("failed", sessions_router.RUN_NOT_SAVED)
+        # One input was declined, but that is not why the run counts as failed.
+        assert "provider_refused" not in done
         assert _recorded(client, sid) is None
 
     # The Job is still there: reading its stream again saves the run and records it.
