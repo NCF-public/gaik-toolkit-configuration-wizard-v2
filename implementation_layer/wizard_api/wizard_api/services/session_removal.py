@@ -49,14 +49,15 @@ def session_folder(session: WizardSession) -> Path:
 def _stop_runs(session: WizardSession) -> None:
     if not sandbox_runner.kubernetes_available():
         return
+    runner = sandbox_runner.SandboxRunner()
     try:
-        sandbox_runner.SandboxRunner().delete_session_runs(str(session.id))
-    except sandbox_runner.SandboxGateDownError:
-        # There may be runs and nobody to remove them now: the session stays, so
-        # that its removal can be tried again.
-        raise
+        runner.delete_session_runs(str(session.id))
     except sandbox_runner.SandboxNotConfiguredError:
-        return
+        if runner.through_gate:
+            # This deployment has a sandbox, whose gate is away or set up wrong. There
+            # may be runs and nobody to remove them now: the session stays, so that
+            # its removal can be tried again.
+            raise
 
 
 #: Every agent conversation the session has had. The chat route adds each new one

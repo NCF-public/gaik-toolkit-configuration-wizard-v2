@@ -300,7 +300,8 @@ gate_in_place() {
 image_has_gate() {  # <repository> <digest>
     local labels
     labels="$(oc get isimage "$1@$2" -n "$PROJECT" \
-        -o jsonpath='{.image.dockerImageMetadata.Config.Labels}' 2>/dev/null || true)"
+        -o jsonpath='{.image.dockerImageMetadata.Config.Labels}')" \
+        || { echo -e "${RED}Error: could not read the labels of $1@$2. Nothing was changed.${NC}" >&2; return 1; }
     case "$labels" in *wizard-v2.sandbox-gate*) return 0 ;; esac
     echo -e "${RED}Error: $1@$2 does not say it holds the sandbox gate, which deployment/$API_DEPLOYMENT has.${NC}" >&2
     echo "  Take the gate out first: scripts/sandbox-gate-patch.py --remove (README, \"The sandbox gate\")." >&2
@@ -434,10 +435,13 @@ show_images() {
     if [ "$(gate_in_place 2>/dev/null)" = yes ]; then
         # The gate makes the runs; the api answers for them by the same settings.
         local setting gates
-        for setting in WIZARD_POC_RUNNER_IMAGE WIZARD_POC_RUNNER_SECRET WIZARD_MAX_ACTIVE_RUNS \
-            WIZARD_MAX_ACTIVE_RUNS_PER_USER WIZARD_POC_OTLP_ENDPOINT WIZARD_POC_OTLP_SECRET; do
-            line="$(live_value "$API_DEPLOYMENT" "{.spec.template.spec.containers[?(@.name==\"$API_DEPLOYMENT\")].env[?(@.name==\"$setting\")].value}")"
-            gates="$(live_value "$API_DEPLOYMENT" "{.spec.template.spec.containers[?(@.name==\"sandbox-gate\")].env[?(@.name==\"$setting\")].value}")"
+        # Whole entries are compared, so a value taken from another Secret shows too.
+        for setting in OTEL_RESOURCE_ATTRIBUTES WIZARD_API_TOKEN WIZARD_INSTANCE_NAME \
+            WIZARD_MAX_ACTIVE_RUNS WIZARD_MAX_ACTIVE_RUNS_PER_USER WIZARD_POC_OTLP_ENDPOINT \
+            WIZARD_POC_OTLP_SECRET WIZARD_POC_RUNNER_IMAGE WIZARD_POC_RUNNER_SECRET \
+            WIZARD_SANDBOX_MANIFEST WIZARD_SANDBOX_NAMESPACE; do
+            line="$(live_value "$API_DEPLOYMENT" "{.spec.template.spec.containers[?(@.name==\"$API_DEPLOYMENT\")].env[?(@.name==\"$setting\")]}")"
+            gates="$(live_value "$API_DEPLOYMENT" "{.spec.template.spec.containers[?(@.name==\"sandbox-gate\")].env[?(@.name==\"$setting\")]}")"
             [ "$line" = "$gates" ] || echo -e "${RED}  $setting differs between the api and its sandbox gate: set it in both${NC}"
         done
     fi

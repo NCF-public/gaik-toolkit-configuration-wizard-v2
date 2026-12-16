@@ -293,14 +293,16 @@ spec:
         # does not mount: that one shares the pod's network, so a port would not keep
         # the two apart. Variables that decide what a run is (WIZARD_POC_RUNNER_*,
         # WIZARD_MAX_ACTIVE_RUNS*, WIZARD_POC_OTLP_*, OTEL_RESOURCE_ATTRIBUTES) are
-        # read here: `oc set env` without `-c` sets them in every container.
+        # read here: `oc set env` sets them with `-c` in the api and once more here.
         - name: sandbox-gate
           image: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-api:latest
           command:
             ["uvicorn", "wizard_api.sandbox_gate:app", "--uds", "/run/sandbox-gate/gate.sock"]
           # The pod takes requests once the gate listens, so no run is refused at a
-          # rollout. Only at the start: a gate that dies later ends its process and is
-          # started again.
+          # rollout. The whole pod depends on it: while the gate is down, also when it
+          # is started again later, the pod is not ready and the api gets no requests.
+          # An image without the gate would keep it so, which is why deploy.sh pin and
+          # sandbox-gate-patch.py refuse one.
           startupProbe:
             exec:
               command:
@@ -339,7 +341,7 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
           resources:
-            # The project's limit range takes a CPU limit of at most eight times the request.
+            # A CPU limit of five times the request is the most Rahti's default limit range takes.
             requests:
               cpu: 100m
               memory: 128Mi

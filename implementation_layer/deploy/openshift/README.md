@@ -230,13 +230,24 @@ see "Who may start a run" in `SANDBOX.md`.
 The gate reads the settings that decide what a run is: `WIZARD_POC_RUNNER_IMAGE`,
 `WIZARD_POC_RUNNER_SECRET`, `WIZARD_MAX_ACTIVE_RUNS`, `WIZARD_MAX_ACTIVE_RUNS_PER_USER`,
 `WIZARD_POC_OTLP_ENDPOINT`, `WIZARD_POC_OTLP_SECRET` and `OTEL_RESOURCE_ATTRIBUTES`. The
-api reads some of them too, so set them in both: `oc set env` without `-c` does.
+api reads some of them too, so set them in both, and not in the agent container:
+
+```bash
+for c in wizard-v2-s4-api sandbox-gate; do
+  oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c "$c" WIZARD_MAX_ACTIVE_RUNS=9
+done
+```
+
 `./deploy.sh verify` names one that differs, and no run starts while the runner's image
 or Secret does. What the runner logs when it makes a run (`starts unmonitored`, a refusal
 by the cluster) is in this container's log: `oc logs deployment/<api> -c sandbox-gate`.
 
-A live Deployment gets the gate by a patch, once its api image has it. The patch
-copies the settings above from the live api, so none is lost. Until then
+The api depends on the gate: a pod is ready only when all its containers are, so while
+the gate is down or starting the api gets no requests, not only no runs.
+
+A live Deployment gets the gate by a patch, once its api image has it and is pinned by
+digest (`./deploy.sh pin`); the patch script reads the image's label and refuses another.
+The patch copies the settings above from the live api, so none is lost. Until then
 `./deploy.sh manifests` and `all` stop before they change anything:
 
 ```bash

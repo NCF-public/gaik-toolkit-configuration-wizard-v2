@@ -284,7 +284,7 @@ def test_a_stream_that_breaks_off_is_an_error_not_an_end(api, cluster):
 
     cluster.log = breaks()
 
-    with pytest.raises(httpx.HTTPError):
+    with pytest.raises(SandboxGateDownError):
         list(api.stream_logs(run_id))
 
 
@@ -447,6 +447,53 @@ def test_a_session_stays_when_the_gate_cannot_remove_its_runs(cluster, monkeypat
 
     with pytest.raises(SandboxGateDownError):
         session_removal._stop_runs(SimpleNamespace(id=SESSION))
+
+
+def test_a_session_stays_when_the_gate_itself_is_set_up_wrong(api, cluster, monkeypatch):
+    """Its 503 is not "this deployment has no sandbox": there may be runs."""
+
+    def refuse(self, session_id):
+        raise SandboxNotConfiguredError("no namespace")
+
+    monkeypatch.setattr(sandbox_runner, "kubernetes_available", lambda: True)
+    monkeypatch.setattr(sandbox_gate._OwnRunner, "delete_session_runs", refuse)
+
+    with pytest.raises(SandboxNotConfiguredError):
+        session_removal._stop_runs(SimpleNamespace(id=SESSION))
+
+
+def test_a_deployment_without_a_sandbox_still_removes_its_sessions(monkeypatch):
+    def refuse(self, session_id):
+        raise SandboxNotConfiguredError("no sandbox here")
+
+    monkeypatch.delenv(sandbox_runner.GATE_SOCKET_ENV, raising=False)
+    monkeypatch.setattr(sandbox_runner, "kubernetes_available", lambda: True)
+    monkeypatch.setattr(SandboxRunner, "delete_session_runs", refuse)
+
+    session_removal._stop_runs(SimpleNamespace(id=SESSION))
+
+
+@pytest.mark.parametrize(
+    "lost", [httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError]
+)
+def test_a_lost_answer_is_a_gate_that_is_down_but_for_a_create(monkeypatch, lost):
+    """A create that lost its answer may have made the Job: its caller removes it, which
+    it does not do for a sandbox that is not there."""
+
+    def break_off(*_, **__):
+        raise lost("gone")
+
+    monkeypatch.setattr(httpx.Client, "send", break_off)
+    runner = SandboxRunner(gate_socket="/x")
+
+    with pytest.raises(SandboxGateDownError):
+        runner.status("20261215120000-abcdef12")
+    with pytest.raises(SandboxGateDownError):
+        list(runner.stream_logs("20261215120000-abcdef12"))
+    never_sent = lost is httpx.ConnectTimeout
+    for create in (runner.create_run, lambda sid: runner.start_check(sid, "v1")):
+        with pytest.raises(SandboxGateDownError if never_sent else sandbox_runner.SandboxGateError):
+            create(SESSION)
 
 
 def test_a_cluster_error_is_named_without_its_text(api, cluster):

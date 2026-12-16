@@ -179,6 +179,8 @@ GATE_STATUS: dict[type[Exception], int] = {
     RunLimitError: 429,
     SandboxNotConfiguredError: 503,
 }
+#: What makes a Job. When one of these loses its answer, the Job may be there.
+GATE_CREATES = ("create_run", "start_check")
 #: Under ``case_service.CLAIM_MAX_AGE``: the api must not hold a case past its claim.
 #: The gate is told when the api gives up, and makes no Job after that (``give_up_at``).
 GATE_TIMEOUT_S = 100
@@ -238,7 +240,12 @@ class _Gate:
         try:
             with self._client(GATE_TIMEOUT_S) as client:
                 response = client.post(f"/{what}", json=fields)
-        except httpx.ConnectError as exc:
+        except httpx.TransportError as exc:
+            if what in GATE_CREATES and not isinstance(
+                exc, (httpx.ConnectError, httpx.ConnectTimeout)
+            ):
+                # Not "no sandbox": the caller removes a Job that may have been made.
+                raise SandboxGateError("the sandbox gate's answer was lost") from exc
             raise SandboxGateDownError("the sandbox gate does not answer") from exc
         self._raise_for(response, names_run="run_id" in fields and what != "create_run")
         return response.json()["result"]
@@ -253,7 +260,7 @@ class _Gate:
                     response.read()
                 self._raise_for(response, names_run=True)
                 yield from _lines(response.iter_bytes())
-        except httpx.ConnectError as exc:
+        except httpx.TransportError as exc:
             raise SandboxGateDownError("the sandbox gate does not answer") from exc
 
 
@@ -1059,6 +1066,10 @@ class SandboxRunner:
                 namespace=self.namespace, body=manifest, _request_timeout=CREATE_TIMEOUT_S
             )
         return rid
+
+    @property
+    def through_gate(self) -> bool:
+        return self._gate is not None
 
     def _asked_by(self) -> dict[str, Any]:
         """What the gate is told of the api beside the run itself.

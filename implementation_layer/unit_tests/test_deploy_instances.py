@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -353,8 +354,9 @@ def cpu(quantity: str) -> float:
 
 
 def test_every_container_fits_the_projects_limit_range(docs: list[dict]) -> None:
-    """A CPU limit of at most eight times the request, and at least 50m. A pod outside it
-    is refused only when it is created, after a Recreate rollout has stopped the old one."""
+    """A CPU limit of at most five times the request (Rahti's default; a project may allow
+    more), and at least 50m. A pod outside it is refused only when it is created, after
+    a Recreate rollout has stopped the old one."""
     for doc in docs:
         if doc["kind"] != "Deployment":
             continue
@@ -365,19 +367,71 @@ def test_every_container_fits_the_projects_limit_range(docs: list[dict]) -> None
             if asked is None or limit is None:
                 continue  # the limit range's own default
             assert cpu(asked) >= 0.05, container["name"]
-            assert cpu(limit) <= 8 * cpu(asked), container["name"]
+            assert cpu(limit) <= 5 * cpu(asked), container["name"]
+
+
+#: A stand-in ``oc`` that knows one image, the live api's, by what IMAGE_JSON holds.
+FAKE_OC = """#!/bin/sh
+[ "$1 $2 $3" = "get isimage api@sha256:%s" ] && [ -n "$IMAGE_JSON" ] || { echo "not found" >&2; exit 1; }
+printf '%%s' "$IMAGE_JSON"
+""" % ("a" * 64)
+LIVE_IMAGE = "registry.example/api@sha256:" + "a" * 64
+WITH_GATE = {"wizard-v2.sandbox-gate": "1"}
 
 
 def live_patch(
-    script: str, deployment: dict, instance: str, *args: str
+    script: str, deployment: dict, instance: str, *args: str, labels: dict | None = WITH_GATE
+) -> subprocess.CompletedProcess:
+    described = {"image": {"dockerImageMetadata": {"Config": {"Labels": labels}}}}
+    with tempfile.TemporaryDirectory() as folder:
+        oc = Path(folder) / "oc"
+        oc.write_text(FAKE_OC)
+        oc.chmod(0o755)
+        return run_script(
+            script,
+            deployment,
+            args,
+            {
+                "PROJECT": PROJECT,
+                "INSTANCE": instance,
+                "PATH": f"{folder}:/usr/bin:/bin",
+                "IMAGE_JSON": json.dumps(described) if labels is not None else "",
+            },
+        )
+
+
+def run_script(
+    script: str, deployment: dict, args: tuple[str, ...], env: dict[str, str]
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(DEPLOY.parent / "scripts" / script), *args],
         input=json.dumps(deployment),
         capture_output=True,
         text=True,
-        env={"PROJECT": PROJECT, "INSTANCE": instance},
+        env=env,
     )
+
+
+@pytest.mark.parametrize(
+    ("image", "labels", "says"),
+    [
+        (LIVE_IMAGE, {}, "does not hold the sandbox gate"),
+        (LIVE_IMAGE, None, "could not read the labels"),
+        ("registry.example/api:latest", WITH_GATE, "deploy.sh pin"),
+    ],
+    ids=["image from before the gate", "labels not readable", "named by a tag"],
+)
+def test_the_gate_is_not_given_to_an_image_not_known_to_hold_it(
+    docs, name, instance, image, labels, says
+) -> None:
+    """The gate's container would not start, and with Recreate there is no old api left."""
+    live = copy.deepcopy(one(docs, "Deployment", f"{name}-api"))
+    live["spec"]["template"]["spec"]["containers"][0]["image"] = image
+
+    done = live_patch("sandbox-gate-patch.py", live, instance, labels=labels)
+
+    assert done.returncode != 0 and done.stdout == ""
+    assert says in done.stderr
 
 
 def test_the_live_patch_moves_the_token_and_takes_the_run_settings_along(
@@ -387,7 +441,7 @@ def test_the_live_patch_moves_the_token_and_takes_the_run_settings_along(
     pod = live["spec"]["template"]["spec"]
     pod["containers"] = [c for c in pod["containers"] if c["name"] != "sandbox-gate"]
     api = pod["containers"][0]
-    api["image"] = "registry.example/api@sha256:" + "a" * 64
+    api["image"] = LIVE_IMAGE
     api["volumeMounts"].append({"name": "cluster-token", "mountPath": TOKEN_PATH})
     env = env_of(api)
     env["WIZARD_POC_RUNNER_IMAGE"]["value"] = "registry.example/runner@sha256:" + "b" * 64
