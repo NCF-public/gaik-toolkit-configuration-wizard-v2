@@ -1,0 +1,23 @@
+"""What SKILL.md says so that a reviewer's correction reaches the final output.
+
+Each rule comes from a fault seen in the maintainers' case 3 (16 Dec 2026): a corrected
+measurement and a status in the reviewer's own words had no field, and a serial number nobody
+had kept the report from being finished.
+"""
+
+from pathlib import Path
+
+SKILL = " ".join(
+    (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8").split()
+)
+
+
+def test_the_output_has_room_for_a_correction() -> None:
+    assert "a correction can only be written to a field that exists" in SKILL
+    assert "(`measured_value`) beside its result" in SKILL
+    assert "optional `reviewer_notes` field (text), shown in every output a person reads" in SKILL
+
+
+def test_an_assumed_status_list_is_not_closed() -> None:
+    assert "only when the user gave the list or a later step branches on the value" in SKILL
+    assert "so the reviewer can write the status in their own words" in SKILL

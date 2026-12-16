@@ -268,6 +268,21 @@ represent more than one row — which is usually the whole point of the case. As
 how many rows a document can have if it is not obvious; the answer is almost never
 "one". Rows are one level deep: a row cannot hold rows of its own.
 
+**Room for the reviewer's corrections** -- when `human_review` is yes or conditional and the
+output has fields, a correction can only be written to a field that exists. Before Gate 1, see
+that the fields take what the reviewer may say:
+
+- A check, test or measurement has an optional text field for the measured value with its unit
+  (`measured_value`) beside its result: "airflow measured, 1,200 m3/h" is not only `pass`.
+- A status or outcome has fixed `allowed_values` only when the user gave the list or a later
+  step branches on the value. Values you assumed yourself go into the field's description as
+  the usual ones, and the field is text, so the reviewer can write the status in their own words.
+- The output has an optional `reviewer_notes` field (text), shown in every output a person
+  reads. The extraction leaves it empty; only the reviewer's decision fills it, with whatever
+  no other field takes.
+
+Show these fields in the specification summary like the others; the user may drop them.
+
 For any genuinely-unknown item, set the value to `"unknown"` (or `[]` for a list "none") and record an `assumptions[]` entry. Describe the user's data in the specs and assumptions; do not copy it (Constraints: no names, identifiers or passages from their material). Write these specs into a **draft blueprint** (`use_case` + the three specs + `governance`) at `<output_dir>/use_case.blueprint.json` so the completeness checker can read it. Present the spec summary and ask the user to confirm.
 
 ---
