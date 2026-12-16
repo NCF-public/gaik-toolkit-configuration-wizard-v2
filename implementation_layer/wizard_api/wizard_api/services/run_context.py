@@ -272,7 +272,7 @@ def complete_decision(output_dir: str, run_id: str) -> int:
             json.dump(decision, fh, ensure_ascii=False, indent=2)
         shutil.copymode(path, beside)
         os.replace(beside, path)
-    except OSError:
+    except BaseException:  # a leftover would be read as a test input
         os.unlink(beside)
         raise
     return len(incomplete)

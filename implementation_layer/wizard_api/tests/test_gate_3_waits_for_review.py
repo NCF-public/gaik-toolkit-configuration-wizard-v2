@@ -449,6 +449,20 @@ def test_a_run_saved_again_does_not_make_the_decision_too_old(tmp_path, sandbox)
     assert _saved_decision(tmp_path)["items"][0]["proposed"] == RECORD
 
 
+def test_a_decision_that_cannot_be_written_again_is_left_as_it_is(tmp_path, sandbox) -> None:  # noqa: F811
+    """Half an emoji is valid JSON and not valid UTF-8: every run start failed on it."""
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path)
+    folder = os.path.join(str(tmp_path), "poc", "sample_input")
+    entry = {"item": "invoice0.pdf", "decision": "approve", "comment": "ok \ud83d"}
+    with open(os.path.join(folder, "review_decision.json"), "w", encoding="utf-8") as fh:
+        json.dump({"package": "abc", "items": [entry]}, fh)
+    session_service.complete_review_decision(session)
+
+    assert _saved_decision(tmp_path)["items"] == [entry]
+    assert os.listdir(folder) == ["review_decision.json"]
+
+
 def test_two_records_of_one_file_never_get_each_others_values(tmp_path, sandbox) -> None:  # noqa: F811
     session = _tested_session(tmp_path, run_id=NEW_RUN)
     records = [RECORD, {"supplier": "Other Oy", "total": "7.00"}]

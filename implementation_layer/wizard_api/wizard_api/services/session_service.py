@@ -523,7 +523,7 @@ def complete_review_decision(session: WizardSession) -> None:
     run_id = (session.session_metadata or {}).get("last_successful_run")
     try:
         run_context.complete_decision(session.output_dir, run_id)
-    except OSError:
+    except Exception:  # noqa: BLE001 - a cut emoji, for one, cannot be written as UTF-8
         logger.warning("the review decision could not be completed", exc_info=True)
 
 
