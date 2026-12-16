@@ -1091,7 +1091,8 @@ passes with these file names, and no other way:
    question by saying that the value is not available: the answer `"not available"` in
    `answers` leaves the field empty (this one answer is never written into the record, also
    with `correct`) and no longer holds the item back, and every output a
-   person reads shows the field as "not available". The question says that this answer is
+   person reads shows the field as "not available" (make the PDF and the page's view from a
+   copy of the record with those words in the field). The question says that this answer is
    possible. Only the person gives it, never the run, and a field a later step cannot do
    without (an amount to pay, the record's own number) does not take it. The run prints
    `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`. While anything

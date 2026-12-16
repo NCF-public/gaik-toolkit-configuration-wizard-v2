@@ -79,3 +79,7 @@ def test_the_first_pass_empties_the_reviewer_notes() -> None:
     first_pass = SKILL[SKILL.index("1. **First pass, no decision yet.**") :]
     first_pass = first_pass[: first_pass.index("2. **The decision**")]
     assert "the code empties it before `proposed` is written" in first_pass
+
+
+def test_a_reader_sees_that_a_value_is_not_available() -> None:
+    assert "from a copy of the record with those words in the field" in SKILL
