@@ -3126,6 +3126,10 @@ def _run_output_spec(session_id: uuid.UUID) -> dict[str, Any] | None:
         return None
 
 
+#: Why a run that passed is told as failed when the session could not keep it.
+RUN_NOT_SAVED = "The test ran, but its result could not be saved. Run the test again."
+
+
 def _save_run_for_agent(
     runner: Any, output_dir: str, run_id: str, status: Any, spec: dict[str, Any] | None = None
 ) -> bool:
@@ -3700,6 +3704,10 @@ async def stream_poc_run(
                     unprocessed = kept.get("nothing_processed") or 0
                     if unprocessed:
                         phase, why_failed = "failed", kept.get("failure_reason")
+                elif not saved and phase == "succeeded":
+                    # How many items it left for a person to decide is kept with the
+                    # saved run; without it Gate 3 would open as if none waited.
+                    phase, why_failed = "failed", RUN_NOT_SAVED
             # Counted once the saved run has had its say: it can still turn out failed.
             with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
                 span.set_attributes(
@@ -3743,6 +3751,8 @@ async def stream_poc_run(
             if unprocessed:
                 done["reason"] = why_failed
                 done["nothing_processed"] = unprocessed
+            elif why_failed:
+                done["reason"] = why_failed
             elif phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.

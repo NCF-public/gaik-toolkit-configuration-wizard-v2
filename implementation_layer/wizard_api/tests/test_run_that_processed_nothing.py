@@ -180,6 +180,27 @@ def test_any_other_run_is_recorded_as_before(client, monkeypatch, last: str) -> 
     assert _recorded(client, sid) == "run-1"
 
 
+@requires_postgres
+def test_a_run_that_could_not_be_saved_does_not_open_gate_3(client, monkeypatch) -> None:
+    """The count of items waiting for a decision is kept with the saved run."""
+
+    def full(*_args, **_kwargs):
+        raise OSError("no space left on device")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(run_context, "save", full)
+        sid, done = _run(client, broken, lines=["PENDING REVIEW: 2 item(s)"])
+        assert (done["phase"], done["reason"]) == ("failed", sessions_router.RUN_NOT_SAVED)
+        assert _recorded(client, sid) is None
+
+    # The Job is still there: reading its stream again saves the run and records it.
+    monkeypatch.setattr(
+        sandbox_runner, "SandboxRunner", type("R", (_Runner,), {"owner": sid, "lines": ["done"]})
+    )
+    client.get(f"/sessions/{sid}/runs/run-1/stream")
+    assert _recorded(client, sid) == "run-1"
+
+
 TEMPLATE = "review_decision.template.json"
 
 
