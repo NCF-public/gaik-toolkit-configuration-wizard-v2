@@ -132,6 +132,19 @@ def test_it_is_found_when_the_log_stream_broke_before_its_last_lines(client, mon
 
 
 @requires_postgres
+def test_a_run_whose_reviewer_rejected_everything_is_recorded(client, monkeypatch) -> None:
+    lines = [
+        "REVIEW APPLIED: 0 approved, 0 corrected, 60 rejected, 0 pending",
+        *(f"SKIPPED email-{n}.txt: rejected" for n in range(60)),
+        "INPUTS: processed 0 of 60",
+    ]
+    sid, done = _run(client, monkeypatch, lines=lines)
+
+    assert done["phase"] == "succeeded"
+    assert _recorded(client, sid) == "run-1"
+
+
+@requires_postgres
 def test_inputs_the_provider_declined_are_told_as_declined(client, monkeypatch) -> None:
     _, done = _run(client, monkeypatch, lines=BLOCKED)
 

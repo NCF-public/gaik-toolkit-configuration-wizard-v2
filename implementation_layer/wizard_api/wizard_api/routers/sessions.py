@@ -3614,8 +3614,10 @@ async def stream_poc_run(
         # them would push out of the tail (a provider block, _count_provider_block).
         errors: collections.deque[str] = collections.deque(maxlen=50)
         in_output = False
-        # Its INPUTS: lines, which say whether it processed any of its inputs.
-        inputs: collections.deque[str] = collections.deque(maxlen=50)
+        # What it says it skipped, and its last INPUTS: and REVIEW APPLIED: lines, kept
+        # apart from those: they say whether it processed any of its inputs.
+        skips: collections.deque[str] = collections.deque(maxlen=50)
+        verdict: dict[str, str] = {}
 
         def pump() -> None:
             nonlocal in_output
@@ -3626,8 +3628,10 @@ async def stream_poc_run(
                         in_output = True
                     elif not in_output and case_service.is_failure_line(line):
                         errors.append(line.strip())
-                    if not in_output and line.startswith(("INPUTS:", "SKIPPED ")):
-                        inputs.append(line.rstrip())
+                    if not in_output and line.startswith("SKIPPED "):
+                        skips.append(line.rstrip())
+                    elif not in_output and line.startswith(("INPUTS:", "REVIEW APPLIED:")):
+                        verdict[line.split(":", 1)[0]] = line.rstrip()
                     queue.put_nowait(("log", line))
             except Exception as exc:  # noqa: BLE001 - reported to the client below
                 queue.put_nowait(("error", exc))
@@ -3668,6 +3672,7 @@ async def stream_poc_run(
             kind = await asyncio.to_thread(runner.run_kind, run_id)
             # A run of the package that processed none of its inputs exits 0 and
             # tested nothing: it is told, counted and kept as a failed one.
+            inputs = [*skips, *verdict.values()]
             unprocessed = (
                 case_service.inputs_not_processed("\n".join(inputs))
                 if status.phase == "succeeded" and kind is None
