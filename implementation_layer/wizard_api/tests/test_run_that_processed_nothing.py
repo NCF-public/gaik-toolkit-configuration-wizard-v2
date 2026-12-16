@@ -42,6 +42,12 @@ BLOCKED = [
         ("INPUTS: processed 3 document(s) and 4 question(s)", 0),
         # A test file that quotes the line, before the run's own.
         ("INPUTS: processed 0 of 3\nINPUTS: processed 3 of 3", 0),
+        # The reviewer rejected both: the run did what it was told.
+        (
+            "REVIEW APPLIED: 0 approved, 0 corrected, 2 rejected, 0 pending\n"
+            "INPUTS: processed 0 of 2",
+            0,
+        ),
         # Text of the result is not the run's word.
         (f"INPUTS: processed 1 of 1\n{case_service.OUTPUT_BEGIN} r\nINPUTS: processed 0 of 9", 0),
     ],

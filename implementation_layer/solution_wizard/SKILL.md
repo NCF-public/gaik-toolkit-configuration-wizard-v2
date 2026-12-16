@@ -1051,7 +1051,7 @@ passes with these file names, and no other way:
    as given, the pending ones with `"decision": ""`. So the person has something to decide
    the pending ones from, and saving the filled-in template as `review_decision.json`
    loses no decision already made. In the `INPUTS:` line an input whose item is
-   pending counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
+   pending or rejected counts as processed. `load_decision` reads the file as `utf-8-sig`, so one saved
    with a byte order mark is still a decision.
 
 Say in the README which two commands make the two passes. Say in the handoff message too
