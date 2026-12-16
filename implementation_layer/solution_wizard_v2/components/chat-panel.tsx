@@ -321,6 +321,7 @@ export function ChatPanel({
   inputValue,
   onInputChange,
   autoSend,
+  autoSendWake,
   busyLabel,
   activityLabels,
   errorLabels,
@@ -366,6 +367,9 @@ export function ChatPanel({
   inputValue: string;
   onInputChange: (value: string) => void;
   autoSend?: string;
+  /** The gate `autoSend` tells of, when another person approved it: wizard_api
+   *  takes that message once, whichever page sends it. */
+  autoSendWake?: number;
   busyLabel: string;
   activityLabels?: ChatActivityLabels;
   errorLabels?: ChatErrorLabels;
@@ -666,7 +670,7 @@ export function ChatPanel({
     autoSent.current = autoSend;
     // Only the wake-up leaves the address; the open tab stays in it.
     router.replace(withoutStepParams(window.location.pathname, window.location.search));
-    void sendText(autoSend, { retryWhileBusy: true, keepInput: true, typed: false });
+    void sendText(autoSend, { retryWhileBusy: true, keepInput: true, typed: false, wake: autoSendWake });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoSend, streaming, needsAnswer]);
 
@@ -989,6 +993,7 @@ export function ChatPanel({
       fromPage = false,
       first = false,
       opening = false,
+      wake,
       keepInput,
       typed = true,
       onStarted,
@@ -1006,6 +1011,8 @@ export function ChatPanel({
       /** The message that starts the session (lib/first-message): the server
        *  takes it only into a conversation that has not begun. */
       opening?: boolean;
+      /** The gate another person approved that this message tells of. */
+      wake?: number;
       /** An `opening` message refused because the conversation had begun
        *  (another tab): nothing is said, the caller puts the words back. */
       onConversationBegun?: () => void;
@@ -1080,6 +1087,7 @@ export function ChatPanel({
           body: JSON.stringify({
             message: text,
             ...(opening ? { opening: true } : {}),
+            ...(wake ? { wake } : {}),
             ...(attachments.length ? { attachments } : {}),
           }),
         });
@@ -1113,6 +1121,11 @@ export function ChatPanel({
         onFailed?.(reason);
       };
       const typedHere = typed && !fromPage && !retryWhileBusy;
+      if (res.status === 410) {
+        // Told from another page: nothing to say here, the next read shows it.
+        setMessages((prev) => prev.filter((m) => m.id !== userId && m.id !== asstId));
+        return false;
+      }
       if (res.status === 409 && opening) {
         const refused = (await res.json().catch(() => null)) as { error?: unknown } | null;
         if (refused?.error === "conversation_begun") {
@@ -1140,7 +1153,7 @@ export function ChatPanel({
         return false;
       }
       if (res.status === 422 && typedHere && attachLabels) {
-        const refused = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        const refused = (await res.clone().json().catch(() => null)) as { error?: unknown } | null;
         if (refused?.error === "attachment_missing") {
           // A file the message named is gone from the session: only the ones
           // it still holds come back.
@@ -1150,7 +1163,7 @@ export function ChatPanel({
         }
       }
       const refusalBody =
-        res.status === 429 || res.status === 402
+        res.status === 429 || res.status === 402 || res.status === 422
           ? ((await res.json().catch(() => ({}))) as { error?: unknown; scope?: unknown })
           : {};
       const refusal = chatRefusalLabel(res.status, refusalBody.error, errorLabels, refusalBody.scope);
@@ -1271,10 +1284,26 @@ export function ChatPanel({
           );
           continue;
         }
-        if (evt.error && evt.code === "agent_busy" && errorLabels) {
-          // The agent had to be restarted mid-turn and the user's own
-          // agents were all busy: the same message as a 429 agent_busy.
-          const note = `⚠︎ ${errorLabels.agentBusy}`;
+        if (evt.error && evt.code === "provider_refused" && errorLabels) {
+          // Not a failure to retry: the same message would be declined again.
+          // Nothing of it was kept, so the reply is the note alone.
+          const note = `⚠︎ ${errorLabels.providerRefused}`;
+          setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: note } : m)));
+          continue;
+        }
+        const told = {
+          agent_busy: errorLabels?.agentBusy,
+          own_key_refused: errorLabels?.ownKeyRefused,
+          own_key_unavailable: errorLabels?.ownKeyUnavailable,
+          context_full: errorLabels?.contextFull,
+        }[String(evt.code)];
+        if (evt.error && told) {
+          // The agent had to be restarted mid-turn and the user's own agents
+          // were all busy (the same message as a 429 agent_busy), the provider
+          // refused the user's own API key or model, the key needs OpenCode,
+          // which this wizard does not run, or an OpenCode agent's context
+          // filled up and it was ended: what to do about it, not a failure.
+          const note = `⚠︎ ${told}`;
           setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: note } : m)));
           continue;
         }

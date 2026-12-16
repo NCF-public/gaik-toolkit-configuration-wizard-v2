@@ -176,6 +176,8 @@ test.describe("Gate 3 and a package changed after the test run", () => {
     await expect(page.getByTestId("gate-stale-result")).toHaveText(STALE);
     await expect(approve(page)).toBeDisabled();
     await expect(approve(page)).toHaveAccessibleDescription(STALE);
+    // The run it asks for is one press away, from this tab too.
+    await expect(page.getByTestId("show-run-test")).toHaveText("Aja testi uudelleen");
     // The line under the title asks for the run too, and points at no approval.
     const nowLine = page.getByTestId("now-line");
     await expect(nowLine).toHaveText(
@@ -252,5 +254,312 @@ test.describe("Gate 3 and a package changed after the test run", () => {
     await selectWorkspaceTab(page, "PoC");
     await expect(page.getByTestId("gate-stale-result")).toHaveCount(0);
     await expect(approve(page)).toBeEnabled();
+  });
+});
+
+/**
+ * A test run with a human review step stops for a person's decision. Until a
+ * second run has applied it the approval waits, and the page says the way on:
+ * 16 of 27 sessions stood still here while the approval was refused with no
+ * reason on the page (15 Dec 2026).
+ */
+test.describe("Gate 3 while the test run waits for a decision", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  const SESSION = "ses_laskut";
+  const approve = (page: Page) =>
+    page.getByTestId("gate3-actions").getByRole("button", { name: "Hyväksy testiajo" });
+
+  test.beforeEach(async ({ request }) => {
+    await resetMockSessions(request);
+  });
+
+  test("says what to do, takes the decision in the chat, and opens after the second run", async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", { reviewWaiting: 2 });
+    await loginAsDev(page);
+    const chat = await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    const box = page.getByTestId("gate-review-waiting");
+    await expect(box).toContainText("2 kohtaa odottaa päätöstäsi");
+    await expect(approve(page)).toBeDisabled();
+    await expect(page.getByTestId("now-line")).toContainText("pysähtyi odottamaan päätöstäsi");
+    // Nothing else on the page offers the approval that would be refused.
+    await expect(page.getByRole("button", { name: "Näytä hyväksyntä sivulla" })).toHaveCount(0);
+
+    await box.getByRole("button", { name: "Kerro päätöksesi" }).click();
+    await expect(page.getByTestId("chat-reference")).toContainText("Päätös testiajon kohdista");
+    await page.keyboard.type("Hyväksyn ehdotetut arvot.");
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => chat.sent, AFTER_ACTION)
+      .toEqual([expect.stringMatching(/Päätökseni testiajon odottavista kohdista:[\s\S]*Hyväksyn ehdotetut arvot\.$/)]);
+
+    // The second run applied the decision.
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-2", { reviewWaiting: 0 });
+    await page.reload();
+    await expect(box).toHaveCount(0);
+    await approve(page).click();
+    await expect(page.getByText("VAIHE 12 / 13")).toBeVisible(AFTER_ACTION);
+  });
+
+  test("an approval from a page read before the run says why it was not saved", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", { reviewWaiting: 0 });
+    await loginAsDev(page);
+    const chat = await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    await expect(approve(page)).toBeEnabled();
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-2", { reviewWaiting: 1 });
+    await approve(page).click();
+
+    await expect(page.getByTestId("action-notice")).toContainText("odottaa vielä päätöstäsi", AFTER_ACTION);
+    await expect(page.getByTestId("gate-review-waiting")).toContainText("1 kohta odottaa päätöstäsi");
+    expect(chat.sent).toEqual([]);
+  });
+
+  test("a saved decision needs only one press: the bar starts the second run", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      testedPackage: "d1",
+      packageDigest: "d1",
+      reviewWaiting: 2,
+      reviewDecided: 2,
+    });
+    const review = { waiting: 2, decided: 2 };
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+          reviewWaiting: review.waiting,
+          reviewDecided: review.decided,
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "review_decision.json", bytes: 10 }] } }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    let started = 0;
+    await page.route(`**/api/sessions/${SESSION}/runs`, (route) => {
+      started += 1;
+      // The run that applies the decision leaves nothing waiting.
+      review.waiting = 0;
+      review.decided = 0;
+      return route.fulfill({ status: 503, json: { detail: "no sandbox" } });
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    // From another tab of the workspace: the press opens the PoC tab and runs.
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    const box = page.getByTestId("gate-review-waiting");
+    await expect(box).toContainText("Päätös on tallennettu (2/2 kohtaa).");
+    await expect(box.getByRole("button", { name: "Kerro päätöksesi" })).toHaveCount(0);
+    await box.getByRole("button", { name: "Aja testi uudelleen" }).click();
+    await expect.poll(() => started, AFTER_ACTION).toBe(1);
+    await expect(page.getByRole("tab", { name: "PoC" })).toHaveAttribute("aria-selected", "true");
+    // Pressed once, started once.
+    await page.waitForTimeout(1500);
+    expect(started).toBe(1);
+  });
+
+  test("a press that waits for the wizard is answered by the run started meanwhile", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      testedPackage: "d1",
+      packageDigest: "d1",
+    });
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "a.txt", bytes: 10 }] } }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    let started = 0;
+    await page.route(`**/api/sessions/${SESSION}/runs`, (route) => {
+      started += 1;
+      return route.fulfill({ status: 503, json: { detail: "no sandbox" } });
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=poc`);
+    const run = page.getByTestId("poc-run-sandbox");
+    await expect(run).toBeEnabled(AFTER_ACTION);
+
+    // The wizard is replying, so the press outside the tab waits.
+    const send = (type: string, detail: unknown) =>
+      page.evaluate(([t, d]) => window.dispatchEvent(new CustomEvent(t as string, { detail: d })), [type, detail]);
+    await send("gaik-wizard:chat-replying", true);
+    await send("gaik-wizard:workspace-show", "run-test");
+    expect(started).toBe(0);
+    await run.click();
+    await expect.poll(() => started, AFTER_ACTION).toBe(1);
+
+    await send("gaik-wizard:chat-replying", false);
+    await page.waitForTimeout(1500);
+    expect(started).toBe(1);
+  });
+
+  test("a run found after a reload answers the press, and the bar says it is going", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      testedPackage: "d1",
+      packageDigest: "d1",
+      latestRun: "run-2",
+      reviewWaiting: 2,
+      reviewDecided: 2,
+    });
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+          reviewWaiting: 2,
+          reviewDecided: 2,
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) => route.fulfill({ json: { files: [] } }));
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    let started = 0;
+    await page.route(`**/api/sessions/${SESSION}/runs`, (route) => {
+      started += 1;
+      return route.fulfill({ status: 503, json: { detail: "no sandbox" } });
+    });
+    // The page hears late that the run is going, and the run ends when told to.
+    let tell = () => {};
+    const told = new Promise<void>((resolve) => (tell = resolve));
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => (end = resolve));
+    await page.route(`**/api/sessions/${SESSION}/runs/run-2`, async (route) => {
+      await told;
+      await route.fulfill({ json: { run_id: "run-2", phase: "running", finished: false, message: null } });
+    });
+    await page.route(`**/api/sessions/${SESSION}/runs/run-2/stream`, async (route) => {
+      await ended;
+      await route.fulfill({
+        contentType: "text/event-stream",
+        body: `data: ${JSON.stringify({ done: true, phase: "failed", message: null, reason: "stopped" })}\n\n`,
+      });
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    const box = page.getByTestId("gate-review-waiting");
+    const again = box.getByRole("button", { name: "Aja testi uudelleen" });
+    await again.click();
+    await expect(page.getByRole("tab", { name: "PoC" })).toHaveAttribute("aria-selected", "true");
+    await page.waitForTimeout(1000);
+    expect(started).toBe(0);
+
+    tell();
+    await expect(again).toHaveCount(0);
+    // From another tab of the workspace too.
+    await selectWorkspaceTab(page, "Blueprint");
+    await page.waitForTimeout(500);
+    await expect(again).toHaveCount(0);
+
+    await selectWorkspaceTab(page, "PoC");
+    end();
+    await expect(again).toBeVisible(AFTER_ACTION);
+    await page.waitForTimeout(1500);
+    expect(started).toBe(0);
+  });
+
+  test("a second run that handled none of its files keeps the approval closed and says so", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      testedPackage: "d1",
+      packageDigest: "d1",
+      reviewWaiting: 2,
+      reviewDecided: 2,
+    });
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+          reviewWaiting: 2,
+          reviewDecided: 2,
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "review_decision.json", bytes: 10 }] } }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/runs`, (route) =>
+      route.fulfill({ status: 201, json: { run_id: "run-2", phase: "pending", inputs: ["a.txt", "b.txt"] } }),
+    );
+    const frames = [
+      { log: "SKIPPED a.txt: APIConnectionError" },
+      { log: "INPUTS: processed 0 of 2" },
+      { done: true, phase: "failed", message: null, reason: "The run processed none", nothing_processed: 2 },
+    ];
+    await page.route(`**/api/sessions/${SESSION}/runs/run-2/stream`, (route) =>
+      route.fulfill({
+        contentType: "text/event-stream",
+        body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join(""),
+      }),
+    );
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=poc`);
+    const box = page.getByTestId("gate-review-waiting");
+    await box.getByRole("button", { name: "Aja testi uudelleen" }).click();
+
+    const told = page.getByTestId("poc-run-nothing-processed");
+    await expect(told).toContainText("Testi ei käsitellyt yhtään tiedostoa (2 jäi käsittelemättä)", AFTER_ACTION);
+    await expect(told).toContainText("Aja testi uudelleen");
+    await expect(approve(page)).toBeDisabled();
+    // The decision is still saved, and one press tries again.
+    await expect(box.getByRole("button", { name: "Aja testi uudelleen" })).toBeEnabled();
+  });
+
+  test("the user can go on without a decision", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", { reviewWaiting: 2 });
+    await loginAsDev(page);
+    const chat = await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    await page.getByRole("button", { name: "Hyväksy ilman päätöstä" }).click();
+    await expect(page.getByText("VAIHE 12 / 13")).toBeVisible(AFTER_ACTION);
+    await expect.poll(() => chat.sent, AFTER_ACTION).toEqual(["Gate 3 hyväksytty paneelista, jatka."]);
   });
 });

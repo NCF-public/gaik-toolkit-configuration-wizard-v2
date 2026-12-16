@@ -287,11 +287,22 @@ export function runEndMessage(evt: {
   return reason ?? message;
 }
 
+/**
+ * How many inputs a run had when it processed none of them, else 0. Such a run
+ * exits without an error, and the api tells it as failed: nothing was tested.
+ */
+export function nothingProcessed(evt: { nothing_processed?: unknown }): number {
+  const n = evt.nothing_processed;
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0;
+}
+
 /** A run the PoC tab picks up again after a reload: where it got to and what to say. */
 export type RestoredRun = {
   phase: "running" | "succeeded" | "failed" | "timeout";
   message: string | null;
   finished: boolean;
+  /** Only for a run that processed none of its inputs: how many it had. */
+  nothingProcessed?: number;
 };
 
 /**
@@ -313,6 +324,7 @@ export function restoredRun(body: unknown): RestoredRun | null {
       phase,
       message: runEndMessage({ phase, reason: b.reason, message: b.message }),
       finished: true,
+      nothingProcessed: nothingProcessed(b) || undefined,
     };
   }
   return null;
@@ -332,7 +344,7 @@ export const BROKEN_STREAM_POLL_MS = 3000;
  * be read is called an interruption (#36).
  */
 export type BrokenStreamOutcome =
-  | { kind: "finished"; phase: "succeeded" | "failed" | "timeout"; message: string | null }
+  | { kind: "finished"; phase: "succeeded" | "failed" | "timeout"; message: string | null; nothingProcessed?: number }
   | { kind: "running" }
   | { kind: "unreadable" };
 
@@ -355,5 +367,5 @@ export function brokenStreamOutcome(body: unknown): BrokenStreamOutcome {
   const run = restoredRun(body);
   if (!run) return { kind: "unreadable" };
   if (!run.finished || run.phase === "running") return { kind: "running" };
-  return { kind: "finished", phase: run.phase, message: run.message };
+  return { kind: "finished", phase: run.phase, message: run.message, nothingProcessed: run.nothingProcessed };
 }

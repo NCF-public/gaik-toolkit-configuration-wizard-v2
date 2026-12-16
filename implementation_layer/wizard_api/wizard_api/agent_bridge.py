@@ -13,6 +13,10 @@ api's database address, service token or cluster credentials.
     wizard-agent-bridge [--socket PATH]      # the agent container's command
     wizard-agent-cli <CLI arguments>         # what the SDK runs in the api container
 
+The request names which CLI to start (``cli``): Claude Code, or OpenCode for an
+agent on a user's own key of another provider (``services/opencode_agent.py``).
+The client reads it from ``WIZARD_AGENT_CLI_KIND``.
+
 Frames on the socket after the request: one byte for the kind, four bytes of
 length, the payload. From the client: ``i`` stdin bytes, ``e`` end of stdin,
 ``s`` a signal name. From the bridge: ``o`` stdout, ``r`` stderr, ``x`` the exit
@@ -32,8 +36,14 @@ from pathlib import Path
 
 SOCKET_ENV = "WIZARD_AGENT_BRIDGE_SOCKET"
 CLI_ENV = "WIZARD_AGENT_CLI"
+OPENCODE_CLI_ENV = "WIZARD_OPENCODE_CLI"
+KIND_ENV = "WIZARD_AGENT_CLI_KIND"
 ROOTS_ENV = "WIZARD_AGENT_ROOTS"
 DEFAULT_SOCKET = "/run/wizard-agent/agent.sock"
+
+CLAUDE = "claude"
+OPENCODE = "opencode"
+KINDS = frozenset({CLAUDE, OPENCODE})
 
 #: Variables the api may hand to the CLI. Everything else the CLI sees comes from
 #: the agent container's own environment.
@@ -42,22 +52,80 @@ PASSED_NAMES = frozenset(
     {"API_TIMEOUT_MS", "DISABLE_TELEMETRY", "MAX_THINKING_TOKENS", "TRACEPARENT", "TRACESTATE"}
 )
 
+#: Settings that would send a provider's requests, and the user's key with them,
+#: elsewhere than the provider's own API. The api empties them for OpenCode.
+OPENCODE_BLANKED = (
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_BASE",
+    "OPENAI_ORGANIZATION",
+    "OPENAI_PROJECT",
+    "AZURE_BASE_URL",
+    "AZURE_RESOURCE_NAME",
+    "GOOGLE_GENERATIVE_AI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    "OPENROUTER_BASE_URL",
+    "MISTRAL_BASE_URL",
+    "GROQ_BASE_URL",
+    "XAI_BASE_URL",
+    "DEEPSEEK_BASE_URL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NODE_EXTRA_CA_CERTS",
+)
+#: What OpenCode is given besides those: its settings and folders, the guard's
+#: address and token, and the api's tracing settings (emptied).
+OPENCODE_PREFIXES = ("OPENCODE_", "XDG_", "OTEL_")
+OPENCODE_NAMES = frozenset(
+    {
+        "HOME",
+        "WIZARD_AGENT_GUARD_URL",
+        "WIZARD_AGENT_TOOLS_URL",
+        "WIZARD_AGENT_TOKEN",
+        *OPENCODE_BLANKED,
+    }
+)
+
 _HEADER = struct.Struct("!cI")
 _MAX_REQUEST = 1 << 20
 _SIGNALS = {"TERM": signal.SIGTERM, "INT": signal.SIGINT, "KILL": signal.SIGKILL}
 
 
-def passed_env(env: dict[str, str]) -> dict[str, str]:
-    """The part of the api's environment the bridge lets through to the CLI."""
+def without_emptied(env: dict[str, str]) -> dict[str, str]:
+    """OpenCode's environment with every emptied name removed.
+
+    The api empties a name to override the agent container's value, but OpenCode's
+    providers read an empty base URL or key as one ("" is a URL to them), so for
+    OpenCode an empty name is no name at all.
+    """
+    return {key: value for key, value in env.items() if value != ""}
+
+
+def passed_env(env: dict[str, str], kind: str = CLAUDE) -> dict[str, str]:
+    """The part of the api's environment the bridge lets through to the CLI.
+
+    OpenCode's own names pass only to OpenCode: Claude Code is not given a home
+    folder or another agent's settings.
+    """
+    opencode = kind == OPENCODE
     return {
         key: value
         for key, value in env.items()
-        if key.startswith(PASSED_PREFIXES) or key in PASSED_NAMES
+        if key.startswith(PASSED_PREFIXES)
+        or key in PASSED_NAMES
+        or (opencode and (key.startswith(OPENCODE_PREFIXES) or key in OPENCODE_NAMES))
     }
 
 
-def cli_path() -> str:
-    """The real agent CLI in this container: the one the SDK bundles, unless set."""
+def cli_path(kind: str = CLAUDE) -> str:
+    """The real agent CLI in this container: the one the SDK bundles, unless set;
+    for OpenCode its binary (``WIZARD_OPENCODE_CLI``, else ``opencode`` on PATH)."""
+    if kind == OPENCODE:
+        return os.getenv(OPENCODE_CLI_ENV, "").strip() or shutil.which("opencode") or "opencode"
     explicit = os.getenv(CLI_ENV, "").strip()
     if explicit:
         return explicit
@@ -102,9 +170,12 @@ async def _receive(reader: asyncio.StreamReader) -> tuple[bytes, bytes]:
 # --------------------------------------------------------------------------- bridge
 
 
-def _check_request(request: object) -> tuple[list[str], str, dict[str, str]]:
+def _check_request(request: object) -> tuple[str, list[str], str, dict[str, str]]:
     if not isinstance(request, dict):
         raise ValueError("the request is not an object")
+    kind = request.get("cli", CLAUDE)
+    if kind not in KINDS:
+        raise ValueError("cli must be claude or opencode")
     argv = request.get("argv")
     if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
         raise ValueError("argv must be a list of strings")
@@ -119,7 +190,8 @@ def _check_request(request: object) -> tuple[list[str], str, dict[str, str]]:
         isinstance(k, str) and isinstance(v, str) for k, v in env.items()
     ):
         raise ValueError("env must map strings to strings")
-    return argv, str(folder), {**os.environ, **passed_env(env), "PWD": str(folder)}
+    cli_env = {**os.environ, **passed_env(env, kind), "PWD": str(folder)}
+    return kind, argv, str(folder), without_emptied(cli_env) if kind == OPENCODE else cli_env
 
 
 async def _relay_out(stream: asyncio.StreamReader, kind: bytes, writer, lock) -> None:
@@ -135,9 +207,9 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
         size = struct.unpack("!I", await reader.readexactly(4))[0]
         if size > _MAX_REQUEST:
             raise ValueError("the request is too large")
-        argv, cwd, env = _check_request(json.loads(await reader.readexactly(size)))
+        kind, argv, cwd, env = _check_request(json.loads(await reader.readexactly(size)))
         process = await asyncio.create_subprocess_exec(
-            cli_path(),
+            cli_path(kind),
             *argv,
             cwd=cwd,
             env=env,
@@ -211,8 +283,9 @@ def server_main(argv: list[str] | None = None) -> None:
 async def _client(argv: list[str]) -> int:
     socket_path = os.getenv(SOCKET_ENV, DEFAULT_SOCKET)
     reader, writer = await asyncio.open_unix_connection(socket_path)
+    kind = os.getenv(KIND_ENV, "").strip() or CLAUDE
     request = json.dumps(
-        {"argv": argv, "cwd": os.getcwd(), "env": passed_env(dict(os.environ))}
+        {"cli": kind, "argv": argv, "cwd": os.getcwd(), "env": passed_env(dict(os.environ), kind)}
     ).encode()
     writer.write(struct.pack("!I", len(request)) + request)
     await writer.drain()

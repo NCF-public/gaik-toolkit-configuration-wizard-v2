@@ -351,7 +351,8 @@ class Cases(unittest.TestCase):
             {"invoice-1001.pdf", "invoice-1002.pdf", "condition-earlier-report.pdf"}
             | {"condition-notes.txt", "sales-rows.xlsx"}
             | {"policy-leave.pdf", "policy-remote-work.pdf", "policy-questions.txt"}
-            | {"sales-questions.txt"},
+            | {"sales-questions.txt"}
+            | {"road-works-2026-041.pdf", "road-works-2026-042.pdf", "road-works-2026-043.pdf"},
         )
         for name, data in files.items():
             with self.subTest(name):

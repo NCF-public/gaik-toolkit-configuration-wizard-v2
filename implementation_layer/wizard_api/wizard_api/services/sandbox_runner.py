@@ -41,6 +41,8 @@ except ImportError:  # pragma: no cover - the common case in unit tests
 
 import yaml
 
+from wizard_api.telemetry import run_ref
+
 _HERE = Path(__file__).resolve()
 _MANIFEST_RELATIVE = Path("deploy") / "openshift" / "sandbox-job.yaml"
 
@@ -338,14 +340,13 @@ def sandbox_namespace() -> str | None:
 CREATE_TIMEOUT_S = 30
 
 
-def new_run_id(session_id: str, now: datetime | None = None) -> str:
-    """A DNS-1123-safe run id, of the same shape as submit-sandbox-job.sh makes.
+def new_run_id(now: datetime | None = None) -> str:
+    """A DNS-1123-safe run id, matching submit-sandbox-job.sh: the start time and
+    eight random hex digits.
 
-    The time it was made and eight random characters; nothing of the session's
-    id. A run's id is stored in the monitoring stack (on the session's trace and
-    on the run's own spans), where the session is known only by a pseudonym: the
-    last characters of the real id, which this used to end in, would have told
-    the two apart. Which session a run belongs to is in the Job's session label.
+    Nothing of the session id is in it: a run id leaves the pod on spans and in
+    log lines, where the session id may only appear pseudonymised. The Job's
+    labels tie it to its session.
     """
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%d%H%M%S")
     return f"{stamp}-{secrets.token_hex(4)}"
@@ -505,7 +506,9 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
         # With one process namespace the run could read the relay's environment.
         logger.warning("run %s starts unmonitored: its pod shares a process namespace", run_id)
         return
-    attributes = [f"gaik.run.id={run_id}"]
+    # The digest the wizard's own spans name the run by (``gaik.sandbox.run_id``),
+    # so the two are matched; the run's id itself stays in the cluster.
+    attributes = [f"gaik.run.id={run_ref(run_id)}"]
     if blueprint_version and _OTLP_WORD.match(blueprint_version):
         attributes.append(f"gaik.config.blueprint_version={blueprint_version}")
     environment = deployment_environment()
@@ -899,7 +902,7 @@ class SandboxRunner:
         """
         self._require_config()
         self._load_clients()
-        rid = run_id or new_run_id(session_id)
+        rid = run_id or new_run_id()
         if kind == CHECK_KIND and not rid.endswith("-chk"):
             rid = f"{rid}-chk"
 

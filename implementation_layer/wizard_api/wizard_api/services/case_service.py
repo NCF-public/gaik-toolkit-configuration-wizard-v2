@@ -26,11 +26,13 @@ import re
 import shutil
 import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from wizard_api import config
 from wizard_api.services import poc_service
 
 CASES_DIR = "cases"
@@ -201,7 +203,9 @@ def max_cases_per_session() -> int:
 
 
 def max_session_input_bytes() -> int:
-    return _limit("WIZARD_MAX_SESSION_INPUT_MB", MAX_SESSION_INPUT_BYTES, 1024 * 1024)
+    bound = _limit("WIZARD_MAX_SESSION_INPUT_MB", MAX_SESSION_INPUT_BYTES, 1024 * 1024)
+    chosen = config.override("session_input_mb")
+    return bound if chosen is None else min(bound, int(chosen * 1024 * 1024))
 
 
 def _open_case_dirs(output_dir: str) -> list[Path]:
@@ -740,16 +744,32 @@ def finish_run(
             if phase == "succeeded"
             else None
         )
-        if result and result.get("record") is not None:
+        waiting = int((result or {}).get("pending_items") or 0)
+        if result and result.get("record") is not None and (review_needed or not waiting):
             case.update(
                 status="review" if review_needed else "completed",
                 result=result,
                 record=result["record"],
                 run_message=None,
+                # What the run asked a person, for the review screen to show.
+                open_points=result.get("open_points") or [],
             )
             _event(case, "ai", "result")
         else:
-            if phase == "succeeded" and result and result.get("truncated"):
+            if phase == "succeeded" and waiting:
+                # The run's own review step waits for a person. With no reviewer in the
+                # process nobody could answer it from the case (#296), so say so.
+                asked = "; ".join((result or {}).get("open_points") or [])
+                reason = (
+                    f"the run stopped with {waiting} item(s) waiting for a person's decision"
+                    + (
+                        ", and this process has no review step to give it in"
+                        if result and result.get("record") is not None
+                        else ", and proposed no values to review"
+                    )
+                    + (f": {asked}" if asked else "")
+                )
+            elif phase == "succeeded" and result and result.get("truncated"):
                 cut = ", ".join(f"output/{n}" for n in result["truncated"])
                 reason = (
                     f"the result {cut} is larger than the {OUTPUT_FILE_LIMIT // 1024} KB the run "
@@ -1182,6 +1202,24 @@ def failure_reason(log: str) -> str | None:
     return None
 
 
+def is_failure_line(line: str) -> bool:
+    """True for an exception line or an ``ERROR:`` line, as ``failure_reason`` reads them."""
+    line = line.rstrip()
+    return bool(line.strip()) and bool(_EXCEPTION_LINE.match(line) or _ERROR_LINE.match(line))
+
+
+def failure_lines(log: str, limit: int = 50) -> list[str]:
+    """The last ``limit`` exception and ``ERROR:`` lines before the output markers, uncut.
+
+    What a run said about its failure, without its output or the rest of its
+    log, for counting a provider block (ops_metrics.provider_block_in). Uncut,
+    unlike ``failure_reason``: a provider's error can name itself late in a long
+    line.
+    """
+    body = log.split(OUTPUT_BEGIN, 1)[0]
+    return [line.strip() for line in body.splitlines() if is_failure_line(line)][-limit:]
+
+
 def _shorten(line: str) -> str:
     line = line.strip()
     return line if len(line) <= _REASON_CHARS else line[: _REASON_CHARS - 1].rstrip() + "…"
@@ -1220,6 +1258,83 @@ def without_internal_paths(text: str) -> str:
     for root in _RUN_ROOTS:
         text = text.replace(root, "")
     return _ABSOLUTE_PATH.sub(lambda m: m.group(1) or "/", text)
+
+
+#: What a package prints near its end (SKILL.md Phase 10), one line a run.
+_INPUTS_LINE = re.compile(r"^INPUTS: processed (\d+) of (\d+)\b", re.MULTILINE)
+
+
+def inputs_not_processed(log: str) -> int:
+    """How many inputs a run was given when it processed none of them, else 0.
+
+    A package skips an input it cannot process and goes on, so a run whose every
+    model call failed ends with exit code 0 and an empty result. Seen in 2 of the
+    273 runs of the maintainers' nine cases (14 Dec 2026: "INPUTS: processed 0 of
+    4", each blocked by the provider): the run was recorded as passed and opened
+    Gate 3. The last such line before the output counts; a package that prints
+    none, as the fixed ones do, is never judged by this, and neither is a run whose
+    reviewer only rejected: it left nothing on purpose.
+    """
+    found = _INPUTS_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    if not found:
+        return 0
+    processed, given = int(found[-1][0]), int(found[-1][1])
+    return given if processed == 0 and not _only_rejected(log) else 0
+
+
+#: A line a package prints for an input, or a question in one, it could not handle.
+_GAVE_UP_LINE = re.compile(r"^(?:ERROR|SKIPPED)\b", re.MULTILINE)
+_REVIEW_APPLIED_LINE = re.compile(
+    r"^REVIEW APPLIED: (\d+) approved, (\d+) corrected, (\d+) rejected", re.MULTILINE
+)
+
+
+def _decisions_applied(log: str) -> tuple[int, int, int]:
+    """How many items the run says it approved, corrected and rejected."""
+    applied = _REVIEW_APPLIED_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    if not applied:
+        return 0, 0, 0
+    approved, corrected, rejected = (int(n) for n in applied[-1])
+    return approved, corrected, rejected
+
+
+def _only_rejected(log: str) -> bool:
+    """Whether the reviewer rejected every item the run applied a decision to."""
+    approved, corrected, rejected = _decisions_applied(log)
+    return rejected > 0 and not approved and not corrected
+
+
+def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int:
+    """How many inputs a run read when it left no result for any of them, else 0.
+
+    A package can read every file and fail on every question in them: it counted
+    "INPUTS: processed 5 of 5", answered 0 of 4 questions and left only a decision
+    template with no items, and Gate 3 opened (16 Dec 2026, the HR policy case).
+    Only such a run counts: its log says what it gave up on, and the empty template
+    is all it wrote. One whose reviewer rejected every item left nothing on purpose.
+    ``files`` are the texts the run printed, ``names`` every file it wrote.
+    """
+    if set(names) != {REVIEW_TEMPLATE_FILE}:
+        return 0
+    try:
+        template = json.loads(files.get(REVIEW_TEMPLATE_FILE, ""))
+    except ValueError:
+        return 0
+    if not isinstance(template, dict) or template.get("items") != []:
+        return 0
+    said = log.split(OUTPUT_BEGIN, 1)[0]
+    if not _GAVE_UP_LINE.search(said) or any(_decisions_applied(log)):
+        return 0
+    found = _INPUTS_LINE.findall(said)
+    return max(1, int(found[-1][1])) if found else 1
+
+
+def nothing_processed_message(given: int, log: str) -> str:
+    """Why a run that processed none of its inputs is told as failed."""
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    skipped = next((ln for ln in said if ln.startswith(("SKIPPED ", "ERROR "))), "")
+    why = f" {without_internal_paths(_shorten(skipped))}" if skipped else ""
+    return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
 
 
 def run_failure_message(phase: str, log: str | None, message: str | None) -> str:
@@ -1304,6 +1419,64 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
     return files, skipped
 
 
+#: What a PoC's own review step writes (SKILL.md Phase 10); never the result itself.
+PENDING_REVIEW_FILE = "pending_review.json"
+REVIEW_TEMPLATE_FILE = "review_decision.template.json"
+_REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, REVIEW_TEMPLATE_FILE})
+
+
+#: How many of a run's questions and conflicts are kept, and how long each may be.
+MAX_OPEN_POINTS = 20
+MAX_OPEN_POINT_CHARS = 300
+
+
+def _pending_items(data: Any) -> list[dict[str, Any]]:
+    """The items a run left waiting for a person's decision."""
+    items = data.get("items") if isinstance(data, dict) else None
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+#: What a run says it left waiting (SKILL.md Phase 10); the last one counts.
+_PENDING_LINE = re.compile(r"^PENDING REVIEW: (\d+)\b", re.MULTILINE)
+
+
+def items_left_waiting(
+    log: str, files: dict[str, str], downloads: dict[str, bytes], names: Iterable[str]
+) -> int:
+    """How many items a run left for a person to decide, 0 when it left no review file.
+
+    ``files`` are the texts the run printed, which are cut at OUTPUT_FILE_LIMIT: a
+    review of some sixty invoices did not parse any more and counted as none, which
+    opened Gate 3. So the whole file (``downloads``) is read first, and where neither
+    can be read the run's own line says how many. ``names`` is every file it wrote.
+    """
+    if PENDING_REVIEW_FILE not in names:
+        return 0
+    whole = downloads.get(PENDING_REVIEW_FILE, b"").decode("utf-8", "replace")
+    for text in (whole, files.get(PENDING_REVIEW_FILE, "")):
+        try:
+            return len(_pending_items(json.loads(text)))
+        except (ValueError, RecursionError):
+            continue
+    told = _PENDING_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    return max(1, int(told[-1])) if told else 1
+
+
+def _open_points(items: list[dict[str, Any]]) -> list[str]:
+    """Each question and conflict the run left for a person, with the item it is about."""
+    points: list[str] = []
+    for item in items:
+        name = " ".join(str(item.get("item") or "").split())[:80]
+        for kind in ("questions", "conflicts"):
+            told = item.get(kind)
+            for text in told if isinstance(told, list) else []:
+                text = " ".join(text.split()) if isinstance(text, str) else ""
+                if text:
+                    points.append((f"{name}: {text}" if name else text)[:MAX_OPEN_POINT_CHARS])
+    more = len(points) - MAX_OPEN_POINTS
+    return points[:MAX_OPEN_POINTS] + ([f"and {more} more"] if more > 0 else [])
+
+
 def parse_run_output(
     log: str,
     spec: dict[str, Any] | None,
@@ -1329,6 +1502,7 @@ def parse_run_output(
     # record and the real one could not be approved.
     candidates: list[tuple[int, int, Any]] = []
     truncated: list[str] = []
+    pending: list[dict[str, Any]] = []
     printed = sum(len(body.encode("utf-8")) for body in files.values())
     for name, body in files.items():
         body = body.strip()
@@ -1341,6 +1515,10 @@ def parse_run_output(
                 size = len(body.encode("utf-8"))
                 if size >= OUTPUT_FILE_LIMIT or printed >= OUTPUT_TOTAL_LIMIT:
                     truncated.append(name)
+                continue
+            if name.rsplit("/", 1)[-1] in _REVIEW_FILES:
+                if name.rsplit("/", 1)[-1] == PENDING_REVIEW_FILE:
+                    pending = _pending_items(data)
                 continue
             first = data[0] if isinstance(data, list) and data else data
             if not isinstance(first, dict):
@@ -1365,8 +1543,24 @@ def parse_run_output(
         # A report written only as Markdown is still the result: read as the
         # same sections a JSON report has, so review and approval work as usual.
         record = markdown_document(document)
+    proposed = [
+        item["proposed"]
+        for item in pending
+        if isinstance(item.get("proposed"), dict) and item["proposed"]
+    ]
+    pending_review = record is None and bool(proposed)
+    if pending_review:
+        # The run stopped for a person's decision: what it proposes is the record the
+        # case's own review step approves or corrects.
+        record = proposed[0] if len(proposed) == 1 else proposed
     return {
         "record": record,
+        # The record is what a stopped run proposes, not a result a decision was applied to.
+        "pending_review": pending_review,
+        # How many items the run left waiting, also beside a result for the others.
+        "pending_items": len(pending),
+        # What the run asked a person and the conflicts it found, for whoever decides.
+        "open_points": _open_points(pending),
         "validation": validation,
         "transcript": transcript,
         "document": document,
@@ -1579,6 +1773,9 @@ def output_warnings(
       model asks for its input or says it was given none. "No attachments were
       provided" alone is a value about the source and is not told; nor is any
       text of a field the spec gives allowed values or a type other than text.
+    - ``pending_review``: the run left items waiting for a person's decision
+      (``pending_review.json``), with what it asked: either the record is only
+      what the run proposes, or the result lacks those items.
     - ``answer_blocked``: a record the PoC wrote for a reply the model provider
       blocked or declined (gaik's ``ContentBlockedError``; ``"blocked"`` names
       the reason and the answer is that reason's text). It has no answer, so the
@@ -1600,6 +1797,22 @@ def output_warnings(
         if field is not None:
             warning["field"] = field
         warnings.append(warning)
+
+    waiting = int((result or {}).get("pending_items") or 0)
+    if waiting:
+        points = [p for p in (result or {}).get("open_points") or [] if isinstance(p, str)]
+        asked = f" It asked: {'; '.join(points)}." if points else ""
+        if (result or {}).get("pending_review"):
+            told = (
+                "The run stopped for a person's decision: these are the values it proposes, "
+                "not a final result. The second run, with the decision, has not been made."
+            )
+        else:
+            told = (
+                f"{waiting} item(s) of the run still wait for a person's decision and are "
+                "not in this result."
+            )
+        warn("pending_review", list(range(1, total + 1)), told + asked)
 
     empty = [i for i, r in enumerate(records, 1) if _is_blank(r)]
     if empty:

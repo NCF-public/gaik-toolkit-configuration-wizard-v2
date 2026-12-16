@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from wizard_api import audit, telemetry
+from wizard_api import audit, ops_metrics, telemetry
 from wizard_api.db import get_db
 from wizard_api.errors import api_error, internal_error, public_run_message
 from wizard_api.ownership import requesting_user, session_belongs_to_requester
@@ -109,7 +109,7 @@ def _bpmn(db: Session, session, session_id: uuid.UUID) -> str | None:
     to the roles of a diagram the user never saw. That file is now only the
     fallback for when the diagram cannot be generated.
     """
-    from wizard_api.services import bpmn_service
+    from wizard_api.services import ai_marking, bpmn_service
 
     detail = session_service.session_detail(db, session)
     try:
@@ -118,6 +118,7 @@ def _bpmn(db: Session, session, session_id: uuid.UUID) -> str | None:
             session_id=str(session_id),
             agent_draft=read_draft_blueprint(session.output_dir),
             extra_lane_ids=user_lanes(session.session_metadata),
+            model=ai_marking.model(session),
         )
     except Exception:  # noqa: BLE001 - fall back to the agent's diagram, see the docstring
         logger.warning("diagram for session %s could not be generated", session_id, exc_info=True)
@@ -376,6 +377,15 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
         if status.phase == "succeeded":
             raise
         logger.warning("log of failed case run %s could not be read", case["run_id"], exc_info=True)
+    if log is not None and status.phase == "failed":
+        # A provider block, from the error lines before the output markers;
+        # once per run (a second read of a case settled meanwhile is not one).
+        try:
+            ops_metrics.provider_block_of_run(
+                case["run_id"], "poc_case", case_service.failure_lines(log)
+            )
+        except Exception:  # noqa: BLE001 - a metric never breaks settling the case
+            logger.warning("could not read a case run's log for a provider block", exc_info=True)
     if log is not None and status.phase != "succeeded":
         # Only the end is read for the reason, as the PoC tab does (run_context).
         log = case_service.failure_log_tail(log)
@@ -437,9 +447,7 @@ async def upload_case_input(
             await malware_scan.check_upload(data)
             # An image is stored without the text its file carries besides the
             # pixels, so neither the agent nor the PoC's model reads that text.
-            data, removed = await asyncio.to_thread(
-                input_content.without_image_metadata, kind, data
-            )
+            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
             # Waits on the session's and the case's file locks and writes the file:
             # off the event loop, so one session's uploads do not stall the worker.
             name = await asyncio.to_thread(
@@ -525,11 +533,11 @@ async def reuse_poc_input(
                 raise input_content.UnsupportedInputError(
                     "the session's input contract has no file types for this step"
                 )
-            kind = await asyncio.to_thread(input_content.check, safe_name, data, allowed)
+            kind = await input_content.check_in_pool(safe_name, data, allowed)
             await malware_scan.check_upload(data)
             # Also a test file stored before images were cleaned, or one the wizard
             # made: the case gets the picture without its file's text.
-            data, _ = await asyncio.to_thread(input_content.without_image_metadata, kind, data)
+            data, _ = await input_content.without_image_metadata_in_pool(kind, data)
             name = await asyncio.to_thread(
                 case_service.save_input,
                 session.output_dir,
@@ -672,7 +680,7 @@ def submit_case(
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc
     runner = sandbox_runner.SandboxRunner()
-    run_id = sandbox_runner.new_run_id(str(session_id))
+    run_id = sandbox_runner.new_run_id()
     try:
         from wizard_api.routers.sessions import _run_monitoring
 

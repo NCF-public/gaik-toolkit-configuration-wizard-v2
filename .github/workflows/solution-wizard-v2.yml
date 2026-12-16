@@ -463,11 +463,6 @@ jobs:
         with:
           python-version: "3.11"
       - name: Apply policy
-        # Report-only still: what blocks here is in the base images and their
-        # package managers (zlib, setuptools, wheel, npm's own dependencies),
-        # fixed by rebuilding on patched bases. Remove this line once the
-        # images are rebuilt and the gate's first run is clean.
-        continue-on-error: true
         run: >-
           python .github/security/check_findings.py
           --allowlist .github/security/allowlist.toml

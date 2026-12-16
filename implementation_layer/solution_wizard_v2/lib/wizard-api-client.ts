@@ -1,5 +1,6 @@
 import { TRACE_HEADER, getIncomingTraceId, getTraceId } from "@/lib/request-context";
 import { withoutStartLines } from "@/lib/chat-background";
+import { accountHeaders, type OwnAccount } from "@/lib/providers";
 
 const DEFAULT_API_URL = "http://localhost:8100";
 
@@ -24,7 +25,10 @@ export const SERVICE_TOKEN_HEADER = "X-Wizard-Service-Token";
  */
 export const USER_ID_HEADER = "X-Wizard-User-Id";
 
-async function currentUserIdForUpstream(): Promise<string | null> {
+/** Says that this user is the installation's admin, as their sign-in named them (lib/admin.ts). */
+export const USER_ADMIN_HEADER = "X-Wizard-User-Admin";
+
+async function currentUserForUpstream(): Promise<{ id: string; admin: boolean } | null> {
   try {
     // Lazy import: this module is also loaded where no request (and no cookie
     // store) exists — build steps, tests — and must not drag auth in there.
@@ -32,7 +36,7 @@ async function currentUserIdForUpstream(): Promise<string | null> {
     const user = await getCurrentUser();
     if (!user?.email) return null;
     const { ownerId } = await import("@/lib/owner-id");
-    return ownerId(user.email);
+    return { id: ownerId(user.email), admin: user.admin === true };
   } catch {
     return null;
   }
@@ -51,8 +55,11 @@ export async function outgoingHeaders(): Promise<Record<string, string>> {
   };
   const token = process.env.WIZARD_API_TOKEN?.trim();
   if (token) headers[SERVICE_TOKEN_HEADER] = token;
-  const userId = await currentUserIdForUpstream();
-  if (userId) headers[USER_ID_HEADER] = userId;
+  const user = await currentUserForUpstream();
+  if (user) {
+    headers[USER_ID_HEADER] = user.id;
+    if (user.admin) headers[USER_ADMIN_HEADER] = "1";
+  }
   return headers;
 }
 
@@ -87,6 +94,35 @@ export async function getApiVersion(): Promise<string | null> {
   }
 }
 
+/**
+ * The agent harnesses wizard_api can run a user's own key on (`/health`,
+ * agent_harnesses): Claude Code, and OpenCode when the api's image has it. OpenCode
+ * is what runs a key of a provider other than Anthropic. Only what the api lists
+ * counts: an api that lists none, such as one from before own keys, ignores the
+ * account and answers on the deployment's own, and one that does not answer is
+ * taken as listing none. Without a wizard_api (the in-memory mock store) no agent
+ * runs, and every choice can be tried. Read at most once a minute.
+ */
+export async function getAgentHarnesses({ fresh = false }: { fresh?: boolean } = {}): Promise<string[]> {
+  const base = getWizardApiUrl();
+  if (!base) return ["claude-code", "opencode"];
+  try {
+    // `fresh` is for a check that lets a turn or an account through: a cached
+    // answer would outlive a rollback to an api that ignores the account and
+    // bills the deployment. The menu's offer can be a minute old.
+    const res = await fetch(`${base}/health`, {
+      ...(fresh ? { cache: "no-store" as const } : { next: { revalidate: 60 } }),
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { agent_harnesses?: unknown };
+    const listed = Array.isArray(data.agent_harnesses) ? data.agent_harnesses : [];
+    return ["claude-code", "opencode"].filter((harness) => listed.includes(harness));
+  } catch {
+    return [];
+  }
+}
+
 // --- Agent chat (#29 frontend half) -----------------------------------------
 //
 // The live V1 agent runs in wizard_api (#29, backend — owned by wizard_api).
@@ -118,6 +154,9 @@ export async function openAgentChatStream(
   locale?: string,
   /** Files attached to the message, by the names the upload gave them. */
   attachments: string[] = [],
+  ownKey?: OwnAccount | null,
+  /** The gate, approved by another person, that this message tells the agent of. */
+  wake?: number,
 ): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   // A session's first message starts with the app's own lines (lib/chat-background.ts).
@@ -131,15 +170,20 @@ export async function openAgentChatStream(
       "Content-Type": "application/json",
       Accept: "text/event-stream",
       ...(await outgoingHeaders()),
+      // The user's own model account (lib/own-key.ts): the agent runs on it.
+      ...(ownKey ? accountHeaders(ownKey) : {}),
     },
     // `locale` pins the agent's reply language to the UI locale (fi/en).
     body: JSON.stringify({
       message,
       ...(locale ? { locale } : {}),
+      ...(wake ? { wake } : {}),
       ...(written && written !== message ? { written } : {}),
       ...(attachments.length ? { attachments } : {}),
     }),
     cache: "no-store",
+    // The request may carry the user's key: it goes to wizard_api or nowhere.
+    redirect: "error",
   });
 }
 
@@ -204,7 +248,8 @@ async function wizardFetch<T>(path: string, init?: RequestInit): Promise<T> {
     const text = await res.text().catch(() => "");
     throw new WizardApiError(res.status, path, text);
   }
-  return res.json() as Promise<T>;
+  // A 204 has nothing to read.
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
 /**
@@ -261,6 +306,8 @@ export type ApiSessionDetail = {
   active_version: number;
   /** "stored", "not_stored" or "not_asked"; missing from an API older than the question. */
   aiops_recording?: string;
+  /** The recording wording this deployment asks with; missing from an older API. */
+  aiops_notice_offered?: number;
   versions: ApiBlueprintVersion[];
   blueprint: {
     name: string;
@@ -315,6 +362,12 @@ export type ApiSessionDetail = {
   pending_turn?: { user_message: string; started_at: string; attachments?: string[] } | null;
   /** Whether a wizard process is held for the session, or is starting, right now. */
   agent_live?: boolean;
+  /** How many items the test run that passed left waiting for a person's decision. */
+  review_waiting?: number;
+  /** How many of them have a decision saved since; the next run applies it. */
+  review_decided?: number;
+  /** Who approves the session's gates, and what has been decided (wizard_api gate_approval.view). */
+  approval?: ApiApproval;
   created_at: string;
   updated_at: string;
 };
@@ -335,12 +388,20 @@ export type ApiSessionSummary = {
 export type SessionRecording = "stored" | "not_stored";
 
 /** The session starts as not asked: its chat asks the recording question (apiAnswerRecording). */
-export async function apiCreateSession(userId: string, title: string) {
+export async function apiCreateSession(userId: string, title: string, choice: AgentChoice = {}) {
   return wizardFetch<ApiSessionDetail>("/sessions", {
     method: "POST",
-    body: JSON.stringify({ user_id: userId, title }),
+    body: JSON.stringify({
+      user_id: userId,
+      title,
+      ...(choice.model ? { agent_model: choice.model } : {}),
+      ...(choice.effort ? { agent_effort: choice.effort } : {}),
+    }),
   });
 }
+
+/** What a session runs on; left out, the organisation's default. */
+export type AgentChoice = { model?: string | null; effort?: string | null };
 
 /** Raw Response: the caller tells a refusal (409) from a failure by its status. */
 export async function apiDeleteSession(id: string): Promise<Response> {
@@ -390,6 +451,8 @@ export async function apiPatchSession(
     step?: number;
     gate_statuses?: Record<string, string>;
     metadata?: Record<string, unknown>;
+    /** With Gate 3's approval: how many waiting items the user leaves undecided. */
+    accept_waiting_items?: number;
   },
 ) {
   return wizardFetch<ApiSessionDetail>(`/sessions/${encodeURIComponent(id)}`, {
@@ -839,4 +902,224 @@ export async function apiGetFullBlueprint(id: string): Promise<Response> {
  */
 export async function apiPutFullBlueprint(id: string, body: unknown): Promise<Response> {
   return sendJson(sessionPath(id, "blueprint/full"), "PUT", body);
+}
+
+// --- Usage tiers, the admin's settings and a second person's approval ------------
+
+export type UsageTier = "advanced" | "normal" | "lite";
+export type GateApprovalMode = "self" | "second" | "poc";
+
+export type ApiApproval = {
+  mode?: GateApprovalMode;
+  /** "gate_1"…: the gates that need a second person. */
+  needs_second?: string[];
+  /** How many users may approve this session's gates. */
+  approvers?: number;
+  request?: { gate: string; at: string; fingerprint: string } | null;
+  maker_name?: string | null;
+  history?: Array<{
+    gate: string;
+    action: "requested" | "approved" | "overridden";
+    by_name: string | null;
+    at: string;
+    reason?: string;
+  }>;
+  /** A gate another person approved that the wizard has not been told of. */
+  wake?: number | null;
+};
+
+export type ApiProfile = {
+  tier: UsageTier;
+  admin: boolean;
+  approver: boolean;
+  models: Array<{ id: string; effort: boolean }>;
+  default_model: string;
+  efforts: string[];
+  preferences: { model: string | null; effort: string | null };
+  /** Whether the tier has an own key; the key itself is this app's (lib/own-key.ts). */
+  own_key: { allowed: boolean };
+  caps: {
+    user_usd: number | null;
+    session_usd: number | null;
+    given_usd: number | null;
+    own_usd: number | null;
+  };
+  used_usd: number;
+  /** The day (UTC, YYYY-MM-DD) `used_usd` starts again from zero; null is never. */
+  cap_resets_on: string | null;
+  warn_ratio: number;
+  usd_eur_rate: number | null;
+  gate_approval: GateApprovalMode;
+  awaiting_approval: number;
+};
+
+/** Says that the user is here; what their tier gives them comes back. */
+export async function apiSignIn(email: string) {
+  return wizardFetch<ApiProfile>("/me", { method: "POST", body: JSON.stringify({ email }) });
+}
+
+export async function apiSavePreferences(body: {
+  model?: string | null;
+  effort?: string | null;
+  own_cap_usd?: number | null;
+}) {
+  return wizardFetch<ApiProfile>("/me/preferences", { method: "PUT", body: JSON.stringify(body) });
+}
+
+export type ApiMyUsage = {
+  session_cap_usd: number | null;
+  sessions: Array<{ id: string; title: string; used_usd: number }>;
+  max_sessions: number | null;
+  live_agents: number;
+  max_live_agents: number;
+};
+
+export async function apiMyUsage() {
+  return wizardFetch<ApiMyUsage>("/me/usage");
+}
+
+export type ApiUser = {
+  owner_id: string;
+  email: string | null;
+  tier: UsageTier;
+  admin: boolean;
+  approver: boolean;
+  cap_usd: number | null;
+  cap_in_force_usd: number | null;
+  tier_cap_usd: number | null;
+  used_usd: number;
+  signed_in: boolean;
+};
+
+export async function apiListUsers() {
+  return wizardFetch<{
+    users: ApiUser[];
+    approvers: number;
+    gate_approval: GateApprovalMode;
+    highest_cap_usd: number | null;
+    caps_locked: boolean;
+  }>("/admin/users");
+}
+
+export async function apiInviteUser(body: { owner_id: string; email: string; tier: UsageTier }) {
+  return wizardFetch<ApiUser>("/admin/users", { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function apiChangeUser(
+  ownerId: string,
+  body: { tier?: UsageTier; approver?: boolean; cap_usd?: number | null },
+) {
+  return wizardFetch<ApiUser>(`/admin/users/${encodeURIComponent(ownerId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function apiRemoveUser(ownerId: string) {
+  return wizardFetch<void>(`/admin/users/${encodeURIComponent(ownerId)}`, { method: "DELETE" });
+}
+
+export type ApiSetting = {
+  name: string;
+  env: string;
+  kind: string;
+  choices: string[];
+  value: unknown;
+  default: unknown;
+  bound: unknown;
+  changed: boolean;
+  locked: boolean;
+};
+
+export type ApiSettings = {
+  settings: ApiSetting[];
+  /** The provider a key is stored for; it is not used with another. */
+  provider_key_for: string | null;
+  keys_can_be_stored: boolean;
+};
+
+export async function apiGetSettings() {
+  return wizardFetch<ApiSettings>("/admin/settings");
+}
+
+export async function apiChangeSettings(values: Record<string, unknown>) {
+  return wizardFetch<ApiSettings>("/admin/settings", {
+    method: "PUT",
+    body: JSON.stringify({ values }),
+  });
+}
+
+export async function apiSaveProviderKey(provider: string, key: string) {
+  return wizardFetch<void>("/admin/settings/provider-key", {
+    method: "PUT",
+    body: JSON.stringify({ provider, key }),
+  });
+}
+
+export async function apiRemoveProviderKey() {
+  return wizardFetch<void>("/admin/settings/provider-key", { method: "DELETE" });
+}
+
+export type ApiUsage = {
+  month: string;
+  deployment_used_usd: number;
+  deployment_cap_usd: number | null;
+  warn_ratio: number;
+  usd_eur_rate: number | null;
+  /** The day (UTC, YYYY-MM-DD) the users' amounts start again from zero; null is never. */
+  cap_resets_on: string | null;
+  users: Array<{
+    owner_id: string;
+    email: string | null;
+    tier: UsageTier;
+    used_usd: number;
+    cap_usd: number | null;
+  }>;
+  sessions: Array<{
+    id: string;
+    title: string;
+    email: string | null;
+    used_usd: number;
+    cap_usd: number | null;
+  }>;
+  more_sessions: boolean;
+};
+
+export async function apiUsage() {
+  return wizardFetch<ApiUsage>("/admin/usage");
+}
+
+export type ApiWaiting = {
+  id: string;
+  title: string;
+  gate: number;
+  /** "override": no approver could, and the reader is an admin. */
+  role: "approver" | "override";
+  maker: string | null;
+  asked_at: string | null;
+};
+
+export async function apiListWaiting() {
+  return (await wizardFetch<{ waiting: ApiWaiting[] }>("/approvals")).waiting;
+}
+
+export async function apiApprove(body: {
+  session_id: string;
+  gate: number;
+  fingerprint: string;
+  reason?: string;
+}) {
+  return wizardFetch<{ approved: boolean }>("/approvals", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Sends the gate the session stands on to the organisation's approvers. */
+export async function apiRequestApproval(id: string, gate: number, acceptWaiting?: number) {
+  const query = acceptWaiting ? `?accept_waiting_items=${acceptWaiting}` : "";
+  return wizardFetch<ApiSessionDetail>(
+    `/sessions/${encodeURIComponent(id)}/gates/${gate}/request-approval${query}`,
+    { method: "POST" },
+  );
 }

@@ -25,7 +25,7 @@ chat to the API's agent instead of a mock reply.
 The chat needs a model. Copy `.env.example` to `.env` and fill in the three Azure
 Foundry variables (`CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_API_KEY`,
 `ANTHROPIC_FOUNDRY_RESOURCE`, the resource's name, not a URL). The Foundry resource
-needs a deployment named `claude-sonnet-4-6`, or set `ANTHROPIC_MODEL` to the
+needs a deployment named `claude-sonnet-5-5`, or set `ANTHROPIC_MODEL` to the
 deployment's name. Compose passes these four names, and no other line of the file,
 to `wizard-api`; `docker compose up -d wizard-api` picks up a change.
 `WIZARD_AGENT_CHAT=false` in the same file brings back the UI's mock reply.
@@ -340,18 +340,32 @@ not the provider's bill, which keeps its own cap as the hard limit.
 | Variable | Default | What it limits |
 |---|---|---|
 | `WIZARD_SESSION_MAX_COST_USD` | `5.4` (about 5 €) | what one session may spend in all, across agent restarts |
-| `WIZARD_USER_MAX_COST_USD` | `10.8` (about 10 €) | what one user may spend across all their sessions |
+| `WIZARD_USER_MAX_COST_USD` | `10.8` (about 10 €) | what one user may spend across all their sessions in one period (`WIZARD_CAP_RESET`) |
 | `WIZARD_DEPLOYMENT_MAX_COST_USD` | `2000` | what the deployment may spend in one calendar month (UTC) |
 | `WIZARD_MAX_SESSIONS_PER_USER` | `3` | sessions one user may have in progress at a time; one with all four gates approved is done and holds no place |
+| `WIZARD_ADVANCED_SESSION_MAX_COST_USD` | `21.6` (about 20 €) | `WIZARD_SESSION_MAX_COST_USD` for the Advanced tier |
+| `WIZARD_ADVANCED_USER_MAX_COST_USD` | `54` (about 50 €) | `WIZARD_USER_MAX_COST_USD` for the Advanced tier |
+| `WIZARD_CAP_RESET` | `monthly` | how often the users' spend starts again from zero: `weekly`, `monthly`, `quarterly` or `never` |
+| `WIZARD_CAP_RESET_WEEKDAY` | `1` (Monday) | the day of a weekly reset, `1` to `7` |
+| `WIZARD_CAP_RESET_DAY` | `1` | the day of the month of a monthly or quarterly reset, `1` to `28`; a quarter starts in January, April, July and October |
 | `WIZARD_COST_WARN_RATIO` | `0.8` | share of a session's or user's cap after which the chat says so, once; kept between 0 and 1, so `0` gives the default |
 
 - After each chat turn its cost is added to the session (`metadata.usage_cost_usd`,
   which only the server writes), to the user's and to the month's row of
   `usage_totals`. Finishing a session (all four gates approved) or removing it gives
   back its place, not its spend. The
-  user's spend never resets; the month's starts again each calendar month. To
-  start a user or the deployment again (between two events, say), delete their
-  rows from `usage_totals`, by `scope` and `key`.
+  user's spend starts again from zero each period, at 00:00 UTC on the reset day
+  (`WIZARD_CAP_RESET` and the two after it; an admin can change them in the
+  interface). Nothing runs on that day: the row keeps the period its spend is of
+  (`period_start`), and spend of an earlier period counts as nothing. The
+  deployment's starts again each calendar month whatever the setting, and a
+  session's never does. Changing the setting starts users again at once when the
+  new period began after the one their spend is of (monthly to weekly, say).
+  Under `never` a new user's row names no period, so a later change to a period
+  starts that user again, also in the same month.
+  Revision 009 counts all earlier spend for the month it is applied in. To
+  start a user or the deployment again before that (between two events, say),
+  delete their rows from `usage_totals`, by `scope` and `key`.
 - A resumed agent's CLI goes on from the cost in its transcript, so what the
   conversation cost before is taken off what it reports (`transcript_cost`): it was
   charged already.
@@ -396,6 +410,117 @@ not the provider's bill, which keeps its own cap as the hard limit.
 - The values are read when a message or a session comes in, so a changed variable
   applies once the process has it (a restart, on Kubernetes and Azure).
 
+**Own Anthropic API key.** A user on the Advanced tier, while the admin allows
+own keys, can run the agent on their own Anthropic account: the web app's account
+menu takes the key, checks it with Anthropic (`GET /v1/models`) and keeps it
+sealed in an HttpOnly cookie of that browser (`solution_wizard_v2/lib/own-key.ts`),
+and its chat route sends it with each message in `X-Wizard-Anthropic-Key`
+(`own_key.py`). The wizard's database never holds it. A malformed key is refused
+with `400 own_key_invalid`, without the value, and a key from a user whose tier
+has none with `403 own_key_not_allowed`. On such a message:
+
+- The agent's environment empties the deployment's provider settings (Foundry,
+  Bedrock, Vertex and their model mappings), base URL, custom headers and other
+  credentials (`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`), also those
+  only the agent container has, `ANTHROPIC_API_KEY` included: the CLI calls
+  Anthropic's API with the user's key alone, which it reads from
+  `CLAUDE_WIZARD_OWN_KEY` through its `apiKeyHelper` setting. A key in
+  `ANTHROPIC_API_KEY` would also make the CLI fetch the server-managed settings
+  and policy limits of the key's organization, apply them in the agent without
+  asking (hooks and `env` included; `setting_sources=[]` does not stop it) and
+  cache them in the state directory all sessions share; a key from
+  `apiKeyHelper` does not. As the CLI retries a refused helper key with its
+  whole retry budget, the agent gets `CLAUDE_CODE_MAX_RETRIES=4`, so a refused
+  key is said so in the chat in about twenty seconds, not four minutes. The
+  model is the one the user chose, else Anthropic's default in `own_key.PROVIDERS`
+  (as on OpenCode), not the session's; `ANTHROPIC_MODEL`,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL` and the fallback model are not used, as they
+  may name Foundry deployments.
+- The user's and the session's usage caps neither refuse nor charge the message,
+  and the agent gets no cap budget (`WIZARD_AGENT_MAX_BUDGET_USD` still applies).
+  The deployment's cap still refuses it, as the scripts below bill the deployment. The agent, rate and
+  metered-call limits apply as before, and the PoC test runs and
+  `generate_schema.py` still call the deployment's own provider.
+- An idle agent started on another key, or on none, is ended and resumed from
+  its transcript on this one. One in use on another key is never used for the
+  message, which is refused as busy (409).
+- When Anthropic refuses the key (status 401, 403 or 404, or the CLI's words for
+  a revoked key, no credit or no access to the model), the error frame carries
+  `"code": "own_key_refused"` and the chat says so; the turn is not retried on
+  the deployment's key, is not counted as a failed turn, the agent is ended and
+  its CLI session is not remembered. The log names only the status or the kind
+  of refusal, never the key, and the `wizard.turn` span marks the turn with
+  `gaik.own_key`.
+
+**Own key for another provider (OpenCode).** The account menu also takes a key
+for OpenAI, Google Gemini, Azure OpenAI (with its resource name), OpenRouter,
+Mistral, Groq, xAI or DeepSeek. The dialog chooses the harness first: Claude Code
+runs Anthropic's models only, so choosing another provider chooses OpenCode. A
+model is picked from the provider's list of current models with tool use and a
+price in OpenCode's catalog, the provider's default preselected; an Azure OpenAI
+deployment is typed (`solution_wizard_v2/lib/providers.ts`, `own_key.py`). The web
+app checks the key with the provider's models endpoint and sends the account in
+`X-Wizard-Agent-Provider`, `-Key`, `-Model`, `-Harness` and `-Resource`;
+`X-Wizard-Anthropic-Key` alone still means an Anthropic key on Claude Code. Such
+an account runs the agent on OpenCode (`opencode acp`, the version pinned by
+`OPENCODE_VERSION` in the Dockerfile; `services/opencode_agent.py`), and an
+Anthropic key may choose it too. `/health` lists `agent_harnesses`, and the web
+app offers only what the api runs; `WIZARD_OPENCODE_ENABLED=0` turns OpenCode off.
+
+- The guard is the same: OpenCode's plugin (`opencode/plugin/wizard-guard.ts`)
+  asks `POST /agent/guard` before every tool call, and the wizard's own tools
+  (`opencode/tools/`) call `POST /agent/tools/{name}`, each with a token that
+  lives as long as its agent (`routers/agent_callbacks.py`). The configuration
+  folder with the plugin is installed when the image is built and is read-only,
+  and OpenCode is offered only where the plugin is there. The plugin reports
+  itself when OpenCode loads it, and an agent whose plugin has not reported within
+  30 seconds is ended before its first prompt.
+  Web fetch and search, subagents, skills, questions, permission prompts, the
+  formatter and the language servers are off.
+- The api does not trust the plugin to have run: the guard records each call it
+  allowed under OpenCode's call id, and an agent whose call completes without one
+  is ended at once. `test_the_real_opencode_asks_the_guard_before_every_tool_call`
+  runs the image's OpenCode against a stand-in provider (it skips where OpenCode is
+  not installed, as in CI's pytest job; `scripts/docker-test.sh` runs it): run it
+  after changing `OPENCODE_VERSION`.
+- The limits hold outside the model too. OpenCode's own step limit only asks the
+  model to stop, so the plugin counts the model calls, the prompt's and the
+  session's (a compacted conversation starts the prompt's count anew), and the
+  session's cost, and sends them with every guard call: a tool call of the last
+  allowed model call (`WIZARD_AGENT_MAX_TURNS`), or one past the spending limit,
+  is refused, and the refusal waits until the api has cancelled the prompt, so
+  that no model call follows it; an agent that has not ended the prompt within 10
+  seconds is killed. A tool call while no prompt is being answered is refused.
+  Twice as many tool calls as the turn limit end a prompt as well. OpenCode's
+  title agent and its automatic compaction are off, so it makes no model call
+  outside the guard: a turn that fills the model's context fails instead of being
+  summarised. An agent killed at a limit is ended after the turn, so the next
+  message starts a new one. The cost is the catalog's price, so a model without one, such
+  as an Azure deployment named by its owner, counts as free: the turn limit and
+  the message rate limit still hold, but the spending limit does not.
+- The chosen model is listed in OpenCode's configuration, so a model OpenCode does
+  not know fails at the provider instead of giving way to the provider's default,
+  and the api checks the model the new session reports.
+- `opencode acp` also serves its HTTP API on a loopback port, which every process
+  in the pod reaches: each agent gets a random `OPENCODE_SERVER_PASSWORD`.
+- OpenCode's configuration enables the user's provider alone, with the user's
+  key; the deployment's Foundry and Anthropic settings, provider base URLs,
+  proxies and tracing settings are removed from its environment (through the
+  bridge, over the agent container's own). The wizard's own scripts still get the
+  deployment's Azure OpenAI settings they call, as on an Anthropic own key. An
+  Azure deployment is configured to read images and PDFs. Its state, a
+  database of the conversation, is a folder per agent under the session root,
+  removed when the agent ends and when the api starts.
+- A refused key ends the turn with `own_key_refused` naming the provider, as
+  above, and so does a model the provider does not serve; a reply the provider's
+  content filter blocked, or one cut at its output limit, ends the turn as an
+  error. A key that needs OpenCode where the api has none gets
+  `own_key_unavailable`, and the web app does not send such a turn to an api whose
+  `/health` lacks OpenCode. Caps, limits and the idle-agent rules are those of an
+  Anthropic own key.
+- The wizard was built and tested on Claude: other models may answer and build
+  packages less well, and the dialog says so.
+
 **Fallback model.** With `WIZARD_AGENT_FALLBACK_MODEL` set to a model other than
 the agent's own (see Model below), the SDK's `fallback_model` lets the CLI
 switch to it when the agent's model is not found, not permitted, overloaded or
@@ -434,6 +559,78 @@ stopped, and whether a tool call was running. An agent that does not take the
 interrupt within 10 seconds, or whose turn has not ended 20 seconds after it,
 is ended instead; the next message starts it again.
 
+## Usage tiers and settings
+
+Beside the ownership check, every user has a usage tier (`services/user_tiers.py`,
+table `wizard_users`). A user the admin has given none has `WIZARD_DEFAULT_TIER`.
+
+| Tier | Model | Reasoning level | Own key | Caps |
+|---|---|---|---|---|
+| `advanced` | any allowed model | yes, where the model has one | yes | `WIZARD_ADVANCED_*_MAX_COST_USD` |
+| `normal` (default) | the admin's shorter list | no | no | `WIZARD_USER_MAX_COST_USD`, `WIZARD_SESSION_MAX_COST_USD` |
+| `lite` | the default model | no | no | as `normal` |
+
+- **Admin** is a mark of the sign-in, not of this database: the web app sends
+  `X-Wizard-User-Admin: 1` under the service token for a user whose sign-in names
+  them one (`solution_wizard_v2/lib/admin.ts`). `/admin/*` answers 403 without it.
+  An admin has a tier of their own, `advanced` until it is changed.
+- The session keeps the model and the reasoning level it was started with
+  (`agent_model`, `agent_effort` on `POST /sessions`, `403 choice_not_allowed`
+  outside the tier). A choice the tier has since lost falls back to the default.
+- The caps in force are, in this order: the deployment's month, then the cap the
+  admin gave the user or else the tier's, then the user's own lower one.
+
+Routes: `POST /me` (who the user is and what the tier gives), `PUT
+/me/preferences`, `GET /me/usage`; for an admin
+`/admin/users`, `/admin/settings`, `/admin/settings/provider-key` and
+`/admin/usage` (amounts and sessions' names, never messages).
+
+**Settings** (`services/org_settings.py`, table `wizard_settings`). What an admin
+changes in the interface lies over the environment variables. A variable is the
+default, and for a limit and own keys also the upper bound: an admin can lower it
+or switch it off, never raise it. Whether message text goes to the monitoring stack
+(`WIZARD_AIOPS_RECORD_TEXT`) is no admin setting at all: whoever installs the
+wizard sets it once. The process that stored a change
+uses it at once, another within ten seconds.
+
+| Variable | Default | Setting |
+|---|---|---|
+| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users, `provider` locks its key and resource too, and `cap_reset` its days |
+| `WIZARD_DEFAULT_TIER` | `normal` | not in the interface |
+| `WIZARD_ALLOWED_MODELS` | the agent's own model | the models an admin may allow, separated by commas; unset, an admin may name any |
+| `WIZARD_NORMAL_MODELS` | the agent's own model | the Normal tier's list |
+| `WIZARD_EFFORT_MODELS` | the allowed ones but Haiku | models whose reasoning level an Advanced user may choose |
+| `WIZARD_OWN_KEYS` | on | `0`: no own keys on any tier |
+| `WIZARD_GATE_APPROVAL` | `self` | who approves a gate (below); an unknown value is `second` |
+
+An admin can also choose the model provider: the environment's account, Anthropic's
+API or an Azure Foundry resource, with a key that is stored encrypted and never
+shown. A chosen provider without a usable key answers messages with 503, never on
+the environment's account. A key is used only with the provider, and the Foundry
+resource, it was saved for. It is the agent's provider only: PoC test runs and
+`generate_schema.py` call the one in the environment.
+
+**Who approves a gate** (`services/gate_approval.py`). With `second` (every gate)
+or `poc` (Gate 3) the maker's own approval is refused (`403
+second_approver_required`). The maker sends the gate (`POST
+/sessions/{id}/gates/{n}/request-approval`), which asks the same readiness as an
+approval. While it waits:
+
+- users with the approver mark see it in `GET /approvals` and may read the
+  session (`READ_ROUTES`, `GET` only); anything else of it stays 404 for them;
+- `POST /approvals` approves it, with the fingerprint of what the approver was
+  shown. A change to the session takes the request back, so nothing is approved
+  unseen (`409 approval_changed`);
+- when no user but the maker has the mark, an admin may approve with a written
+  reason, also their own gate. The reason goes to the session's history and to the
+  audit record `gate.override`.
+
+Changes to users, settings and keys, and an admin's override with its reason,
+always leave an audit record (`audit.py`); a key's value is in none. A request, an
+approval and a read by an approver leave one that names the session only where the
+session's user was told of such records (recording notice 3), like every record of
+a session; the session's own history has the requests and approvals in any case.
+
 ## Telemetry for the WP5 stack
 
 With `OTEL_EXPORTER_OTLP_ENDPOINT` set (for example `http://<collector>:4318`), the API
@@ -445,7 +642,8 @@ nothing is sent:
   Each of these, and each request that passes the session ownership check, names the
   session's active blueprint version as `gaik.config.blueprint_version`: a turn the
   version it ended with, a request that makes a version the one it made. A sandbox
-  result has it on its start span, matched by `gaik.sandbox.run_id`. The stack makes the
+  result has it on its start span, matched by `gaik.sandbox.run_id` (a digest of the
+  run's id, not the id itself). The stack makes the
   request span's version an MLflow trace tag, so the trace search can filter one
   version: ``tags.`gaik.config.blueprint_version` = '2'``. The number is the session's
   active version row, not an identity of the content: an undo makes a new number with an
@@ -543,8 +741,9 @@ exported log records, in which ids and addresses are replaced before they leave,
 the audit records (`wizard_api/audit.py`). An audit record is kept for a session whose
 user answered the question from notice version 3 on, with either answer; a session
 that answered an earlier notice, or that nobody has asked (`not_asked`), is named in
-none, since its user was told that nothing with its id is kept unless allowed. Only
-the operator's `session.import` is recorded regardless. A record says who did what in
+none, since its user was told that nothing with its id is kept unless allowed. The
+operator's `session.import` is recorded regardless, and the records of the account's use
+leave such a session's id out ("Audit events" below). A record says who did what in
 which session (the session id, the requester's owner id, the step, the gate and its
 status, the outcome and a refusal's code) and never has message text, a file name or
 anything read from a file. The collector turns its session id and owner id into keyed
@@ -563,7 +762,9 @@ all of these hold:
   or 3. Version 1 is the first wording of the question, which said the text of messages
   and replies is not stored; a session that answered it never has its text sent.
   Version 3 says of the text what version 2 says, and adds that audit records are kept
-  with either answer. What
+  with either answer. Version 4 says the text is not stored, and the same of the audit
+  records: the session detail's `aiops_notice_offered` is 3 where
+  `WIZARD_AIOPS_RECORD_TEXT=1` and 4 elsewhere, and the web app asks with that one. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
@@ -606,11 +807,11 @@ other span, and lets them through from `wizard-v2-api` on the chat turn and the 
 request. It does not take the service name as proof of who sends: the text passes only
 when the API sends to the collector's way in for the wizard API alone, with that way
 in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
-port 4321; the maintainers' Rahti deployment guide for the AIOps stack, "The wizard API's
-own way in"). Sent to the way in every producer shares, the API's numbers and traces
-arrive as before and the text is dropped. Only the api container gets that token, and
-the API takes the OTLP header variables out of its environment once its exporters have
-read them, so the agent does not inherit the token where it runs in the api container.
+port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
+the order of the switch-over). Sent to the way in every producer shares, the API's numbers
+and traces arrive as before and the text is dropped. Only the api container gets that
+token, and the API takes the OTLP header variables out of its environment once its
+exporters have read them, so the agent's processes do not get them as variables.
 The collector also knows those spans by two names the API must keep sending:
 the service name `wizard-v2-api` and the request span's name
 `POST /sessions/{session_id}/chat`. An `OTEL_SERVICE_NAME` set to something else drops
@@ -631,6 +832,45 @@ already on the root (a `basicConfig`, a uvicorn `--log-config`), so no line is
 printed twice. The collector's handler keeps its own level: an `INFO` line
 reaches the collector only with `WIZARD_OTEL_LOG_LEVEL=INFO`, which now works for
 the API's lines even where the pod prints warnings only.
+
+### Audit events
+
+`wizard_api/audit.py` writes the audit records, through the same log export
+(`gaik.event.class=audit` and `event.name`, which the collection sink needs to keep them
+apart from the logs, for the audit retention period, and unchangeable:
+`gaik-aiops/shared/collection`). Each carries `gaik.audit.outcome` (`success`, `denied`,
+`error`), who acted as `gaik.audit.caller` (`user`, `service`, `agent`, `system`,
+`operator`, `unknown`) with the user's owner id as `enduser.id`, the session as
+`gaik.session.id` (the collector pseudonymises both ids), a refusal's code as
+`gaik.audit.code` and `gaik.trace_id` (the request's `x-trace-id`, which the web app's
+own log lines carry too, for following one request across both). Values are fixed codes,
+ids and numbers: never an address, a title, a file name or anything a user or the agent
+wrote.
+
+Two kinds of record:
+
+- **What is decided inside a session** (`audit.write`): a gate approved, rejected or
+  reopened and an input file stored or refused. Written only for a session whose user
+  answered the storing question from notice version 3 on (see "Not covered by the choice"
+  above).
+- **The account's use** (`audit.write_account`): the events below. Written for every
+  session and for requests that have none; the record names the session only where its
+  user was told, and otherwise says who and what without the session.
+
+| Event | When | Fields |
+|---|---|---|
+| `session.create` | created, or refused at the session limit | code `session_limit` when denied |
+| `session.delete` | removed, or the removal failed | `gaik.audit.reason`: `owner`, `data-subject-request`, `owner-left`, `retention`, `other` |
+| `authz.denied` | a session asked for by someone else | the requester as `enduser.id`; code `not_owner`, `gaik.http.method` |
+| `auth.token_rejected` | a request without the service token | code `missing_token` or `bad_token`, `gaik.http.method`; no user and no session |
+| `usage.cost` | each turn's cost added to the caps | `gaik.cost.usd`, the session's, user's and month's totals, `gaik.cost.period` |
+| `usage.cap_reached` | a message refused at a cap | code: `session`, `user` or `deployment` |
+| `usage.budget_stop` | the agent stopped at its budget | `gaik.usage.limit`: `agent` or `usage_cap`; no session |
+| `operator.session_admin` | each `session_admin` command | `gaik.operator.command`, `gaik.operator.apply`, `gaik.audit.reason` (delete reason, protect on/off); no session |
+
+The pod's log gets one `INFO` line per record (`audit.<event>`) where its log level lets
+INFO through. `session_admin` prints and sends its own records from the pod with the
+container's OTLP settings; who ran the command is not known to the pod.
 
 No metric or log label carries an e-mail address or what anyone wrote. Checks that read
 the database or walk the sessions volume run at most every `WIZARD_OPS_CHECK_SECONDS`
@@ -708,6 +948,8 @@ uv run --with-editable ../solution_wizard pytest -q tests/test_agent_sdk_contrac
 
 - `wizard_sessions` — step, gates, metadata (title, messages, status), `active_version`, `output_dir`
 - `blueprint_versions` — versioned blueprint JSON per session, each with its `author`: `user` (a save or edit through the API; `author_id` is the user named in `X-Wizard-User-Id` when that is the session's owner id, else empty, and never an e-mail address), `agent` (the agent's own file) or `system` (a new session's seed). Versions stored before migration 007 have none and `GET /sessions/{id}` lists them as `unknown`.
+- `wizard_users` — a user's tier, approver mark, caps and choices, with the address encrypted (an own API key stays in the web app)
+- `wizard_settings` — the settings an admin changed, with the provider's key encrypted
 
 ## Deleting a session
 
@@ -743,7 +985,7 @@ the address, which needs the web app's key in the command's environment
 
 Deleting a session does not remove what was stored of it for monitoring (its traces in MLflow, where the user
 allowed storing). When a user asks for that too, note the session's id before deleting: the removal goes by it
-(the maintainers' Rahti deployment guide for the AIOps stack, "Removing one session's traces"), and once the
+(`gaik-aiops/deploy/k8s/stack/README.md`, "Removing one session's traces"), and once the
 session is gone the account no longer leads to the id.
 
 `--reason` is one of `data-subject-request`, `owner-left` or `other`, and it goes to the log with the session id. Deleting removes the database row and blueprint versions, the session folder, the session's sandbox Jobs and the agent's conversation files. It does not reach backups or logs already written. A session in mid-turn or a protected session is refused.

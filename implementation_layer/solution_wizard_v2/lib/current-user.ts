@@ -6,12 +6,17 @@
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
+import { isAdminEmail, isDevAdmin } from "@/lib/admin";
 import { DEV_COOKIE } from "@/lib/auth";
 import { devAuthActive, hasWizardAccess } from "@/lib/supabase-auth";
 import { verifyDevSession } from "@/lib/dev-session";
 import { ACCESS_TOKEN_HEADER, proxyAuthEnabled, verifyAccessToken } from "@/lib/proxy-auth";
 
-export type CurrentUser = { email: string };
+export type CurrentUser = {
+  email: string;
+  /** The sign-in names them the installation's admin (lib/admin.ts). */
+  admin: boolean;
+};
 
 // One lookup per request: the shell's layout and the page under it both ask.
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
@@ -20,13 +25,13 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   // then signs nobody in.
   if (proxyAuthEnabled()) {
     const user = await verifyAccessToken((await headers()).get(ACCESS_TOKEN_HEADER));
-    return user ? { email: user.email } : null;
+    return user ? { email: user.email, admin: user.admin } : null;
   }
 
   if (devAuthActive()) {
     const cookieStore = await cookies();
     const email = await verifyDevSession(cookieStore.get(DEV_COOKIE)?.value);
-    return email ? { email } : null;
+    return email ? { email, admin: isDevAdmin(email) } : null;
   }
 
   const supabase = await createClient();
@@ -34,5 +39,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   // A Supabase account alone is not enough: only confirmed accounts with access
   // to the wizard (lib/supabase-auth).
   const user = data.user;
-  return user?.email && (await hasWizardAccess(supabase, user)) ? { email: user.email } : null;
+  return user?.email && (await hasWizardAccess(supabase, user))
+    ? { email: user.email, admin: isAdminEmail(user.email) }
+    : null;
 });
