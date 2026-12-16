@@ -1097,7 +1097,8 @@ passes with these file names, and no other way:
    `reviewed=True` in `write_pdf_report`, so that it does not say that nobody has checked it:
    only when every record in it was approved or corrected by the person, never for a
    `TEST DECISION`. The question says that this answer is
-   possible. Only the person gives it, never the run, and a field a later step cannot do
+   possible. Only the person gives it, or a test decision
+   they permitted (Phase 11.2), never the run, and a field a later step cannot do
    without (an amount to pay, the record's own number) does not take it. The run prints
    `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`. While anything
    is pending (a file added after the decision, a stale item, an empty decision), the run

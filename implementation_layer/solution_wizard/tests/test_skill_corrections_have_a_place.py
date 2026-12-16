@@ -33,7 +33,10 @@ def test_a_corrected_value_is_not_worked_out_again() -> None:
 
 def test_a_value_nobody_has_does_not_hold_the_item_forever() -> None:
     assert 'the answer `"not available"` in `answers` leaves the field empty' in SKILL
-    assert "Only the person gives it, never the run" in SKILL
+    assert (
+        "Only the person gives it, or a test decision they permitted (Phase 11.2), never the run"
+        in SKILL
+    )
 
 
 def test_a_file_of_corrections_belongs_to_the_review() -> None:
