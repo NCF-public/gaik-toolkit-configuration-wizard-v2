@@ -60,3 +60,7 @@ def test_not_available_is_never_written_as_a_value() -> None:
 
 def test_a_test_decision_does_not_invent_a_value_nobody_has() -> None:
     assert 'a value no input has gets the answer "not available" (Phase 10)' in SKILL
+
+
+def test_going_on_adds_the_missing_field() -> None:
+    assert '"go on" is a yes, and the changed fields still go to Gate 1' in SKILL
