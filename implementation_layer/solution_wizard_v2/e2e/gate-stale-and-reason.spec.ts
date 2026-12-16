@@ -584,4 +584,56 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     );
     await expect(history.getByRole("listitem").last()).not.toContainText("Päättämättä");
   });
+
+  const secondPerson = { mode: "poc" as const, needs_second: ["gate_3"], approvers: 1, history: [] };
+
+  test("the tick to leave items undecided is for the number it was made on", async ({ page, request, baseURL }) => {
+    const same = { testedPackage: "d1", packageDigest: "d1" };
+    let waiting = 2;
+    const at = (reviewWaiting: number) => {
+      waiting = reviewWaiting;
+      return setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+        ...same,
+        reviewWaiting,
+        approval: secondPerson,
+      });
+    };
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+          reviewWaiting: waiting,
+          reviewDecided: 0,
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) => route.fulfill({ json: { files: [] } }));
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    await at(2);
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=poc`);
+    const bar = page.getByTestId("gate3-actions");
+    const tick = bar.getByRole("checkbox", { name: "Lähetä, vaikka testiajon kohtia on päättämättä" });
+    const send = bar.getByRole("button", { name: "Lähetä hyväksyttäväksi" });
+    await tick.check();
+    await expect(send).toBeEnabled();
+
+    // Another run leaves three; the page hears of it with the wizard's next reply.
+    await at(3);
+    await page.getByRole("textbox", { name: "Viesti wizardille" }).fill("Hei");
+    await page.keyboard.press("Enter");
+    await expect(bar).toContainText("3 kohtaa odottaa", AFTER_ACTION);
+    await expect(tick).not.toBeChecked();
+    await expect(send).toBeDisabled();
+  });
 });
