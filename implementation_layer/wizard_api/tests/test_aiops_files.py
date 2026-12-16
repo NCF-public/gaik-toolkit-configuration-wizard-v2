@@ -6,6 +6,7 @@ session's user allow it, cleaned of contact details and cut to size.
 """
 
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -209,3 +210,9 @@ def test_a_key_in_a_file_is_removed(file_spans, switches_on):
     aiops_files.record_file(_session(), "package", "config.yaml", f"api_key: {key}\n".encode())
     (span,) = file_spans()
     assert span[telemetry.FILE_CONTENT] == "api_key: [key removed]\n"
+
+
+def test_a_long_run_of_backslashes_is_cleaned_at_once(file_spans, switches_on):
+    started = time.monotonic()
+    aiops_files.record_file(_session(), "run_log", "run.log", b"\\" * 200_000)
+    assert time.monotonic() - started < 5

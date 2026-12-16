@@ -68,9 +68,10 @@ CUT_MARKER = "\n[cut: the rest of this file was not sent]"
 #: the cut is still seen whole.
 _CLEAN_MARGIN = 256
 #: A character written as an escape in JSON or code, also inside a string inside JSON.
-_UNICODE_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
+_UNICODE_ESCAPE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
+#: Only from a run of backslashes' first one: a long run is then read once.
 #: An escape that ends a word: a line break, a tab, or a character not written out above.
-_BREAK_ESCAPE = re.compile(r"(\\+(?:[abfnrtv]|u[0-9a-fA-F]{4}))")
+_BREAK_ESCAPE = re.compile(r"((?<!\\)\\+(?:[abfnrtv]|u[0-9a-fA-F]{4}))")
 #: A line of base64 as the sandbox prints a file (76 characters, or one long line).
 _BASE64_LINE = re.compile(r"^[A-Za-z0-9+/]{60,}={0,2}$\n?", re.MULTILINE)
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}$")
