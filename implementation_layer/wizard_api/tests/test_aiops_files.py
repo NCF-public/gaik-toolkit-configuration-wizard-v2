@@ -5,6 +5,7 @@ span says of a file, and that its text goes only where the deployment and the
 session's user allow it, cleaned of contact details and cut to size.
 """
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -159,3 +160,34 @@ def test_a_run_file_names_its_run(file_spans, switches_on):
 def test_an_unknown_kind_is_refused(switches_on):
     with pytest.raises(ValueError):
         aiops_files.record_file(_session(), "chat", "x.txt", b"x")
+
+
+CONTACT = "Matti M\u00e4kinen\n040\u00a0123\u00a04567\n131052-308T\tmatti.m\u00e4kinen@example.fi\r+358 40 765 4321"
+
+
+@pytest.mark.parametrize("ascii_only", [True, False])
+@pytest.mark.parametrize("nested", [False, True])
+def test_contact_details_after_an_escape_in_json_are_removed(
+    file_spans, switches_on, ascii_only, nested
+):
+    """In JSON a line break is a backslash and an n, which is no part of the number after it."""
+    data = json.dumps({"contact": CONTACT, "order": "B-5001"}, ensure_ascii=ascii_only)
+    if nested:
+        data = json.dumps({"reply": data}, ensure_ascii=ascii_only)
+    aiops_files.record_file(_session(), "run_output", "result.json", data.encode())
+    (span,) = file_spans()
+    content = span[telemetry.FILE_CONTENT]
+    for detail in ("4567", "4321", "308T", "kinen@"):
+        assert detail not in content
+    assert "B-5001" in content
+    json.loads(content)
+
+
+def test_a_number_at_the_cut_of_a_text_that_cleaning_shortened_is_not_sent(file_spans, switches_on):
+    address = "a-long-first-name.and-a-long-last-name@department.example.fi "
+    size = aiops_files.CONTENT_MAX_CHARS + aiops_files._CLEAN_MARGIN
+    head = (address * (size // len(address) + 1))[: size - 8] + " "
+    aiops_files.record_file(_session(), "run_log", "run.log", (head + "040 123 4567").encode())
+    (span,) = file_spans()
+    assert "040 12" not in span[telemetry.FILE_CONTENT]
+    assert span[telemetry.FILE_CONTENT].endswith(aiops_files.CUT_MARKER)

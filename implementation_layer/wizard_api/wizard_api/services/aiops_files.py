@@ -64,6 +64,10 @@ CUT_MARKER = "\n[cut: the rest of this file was not sent]"
 #: How far past the cut the text is cleaned first, so a phone number that straddles
 #: the cut is still seen whole.
 _CLEAN_MARGIN = 256
+#: A character written as an escape in JSON or code, also inside a string inside JSON.
+_UNICODE_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
+#: An escape that ends a word: a line break, a tab, or a character not written out above.
+_BREAK_ESCAPE = re.compile(r"(\\+(?:[abfnrtv]|u[0-9a-fA-F]{4}))")
 #: A line of base64 as the sandbox prints a file (76 characters, or one long line).
 _BASE64_LINE = re.compile(r"^[A-Za-z0-9+/]{60,}={0,2}$\n?", re.MULTILINE)
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}$")
@@ -114,13 +118,37 @@ def _shown_name(kind: str, name: str, with_content: bool) -> str | None:
     return f"file{extension.group(0).lower()}" if extension else None
 
 
+def _written_out(escape: re.Match[str]) -> str:
+    """The character of a ``\\uXXXX`` escape, or the escape where it must stay one."""
+    character = chr(int(escape[1], 16))
+    readable = character.isprintable() or character in "\u00a0\u2009\u202f"
+    return character if readable and character not in "\"'\\" else escape[0]
+
+
+def _without_contact_details(text: str) -> str:
+    """``text`` as ``remove_contact_details`` leaves it, also where it is JSON or code.
+
+    There a line break is a backslash and an ``n``, and the filter takes the ``n``
+    right before a number for a part of a word and keeps the number. So the text
+    between two such escapes is cleaned on its own.
+    """
+    parts = _BREAK_ESCAPE.split(text)
+    parts[::2] = [remove_contact_details(part) for part in parts[::2]]
+    return "".join(parts)
+
+
 def _content(text: str, limit: int) -> tuple[str, bool]:
     """``text`` cleaned of contact details and cut at ``limit`` characters."""
-    window = text[: limit + _CLEAN_MARGIN]
-    cleaned = remove_contact_details(window)
-    if len(cleaned) <= limit and len(window) == len(text):
-        return cleaned, False
-    return cleaned[:limit] + CUT_MARKER, True
+    size = limit + _CLEAN_MARGIN
+    # Six characters of an escape become one.
+    written = _UNICODE_ESCAPE.sub(_written_out, text[: 6 * size])
+    window = written[:size]
+    cleaned = _without_contact_details(window)
+    if len(window) == len(written) and len(text) <= 6 * size:
+        return (cleaned, False) if len(cleaned) <= limit else (cleaned[:limit] + CUT_MARKER, True)
+    # The window's end can hold the first half of a number, which the filter keeps:
+    # cleaning made the text shorter, so that end is cut by its own length.
+    return cleaned[: max(0, min(limit, len(cleaned) - _CLEAN_MARGIN))] + CUT_MARKER, True
 
 
 def record_file(
