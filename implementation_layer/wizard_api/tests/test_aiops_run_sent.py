@@ -71,3 +71,13 @@ def test_a_run_of_a_session_that_is_not_stored_sends_nothing(
 ):
     _run(client, db_session, monkeypatch, answer="not_stored")
     assert file_spans() == []
+
+
+@requires_postgres
+def test_a_run_followed_in_two_tabs_is_sent_once(
+    client, db_session, monkeypatch, file_spans, switches_on
+):
+    sid = _run(client, db_session, monkeypatch)
+    once = len(file_spans())
+    assert client.get(f"/sessions/{sid}/runs/{RUN}/stream").status_code == 200
+    assert len(file_spans()) == once == 3

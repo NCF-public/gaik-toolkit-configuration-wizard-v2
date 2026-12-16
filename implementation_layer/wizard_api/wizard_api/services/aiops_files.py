@@ -244,6 +244,10 @@ def record_approved_plan(session: Any) -> SentFile | None:
     )
 
 
+#: The runs this process sent, oldest first: a run followed in two tabs is sent once.
+_sent_runs: dict[str, None] = {}
+_SENT_RUNS_MAX = 10_000
+
 #: On a run's log span: how many items of the run wait for a person's decision.
 RUN_PENDING_ITEMS = "gaik.run.pending_items"
 
@@ -255,6 +259,12 @@ def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) ->
 
     if not session_stored(session) or run_context.saved(session.output_dir, run_id) is None:
         return []
+    key = f"{getattr(session, 'id', '')}/{run_id}"
+    if key in _sent_runs:
+        return []
+    _sent_runs[key] = None
+    while len(_sent_runs) > _SENT_RUNS_MAX:
+        _sent_runs.pop(next(iter(_sent_runs)))
     with open(os.path.join(run_context.run_dir(session.output_dir, run_id), "log.txt"), "rb") as fh:
         log = fh.read()
     texts, downloads = run_context.saved_output(session.output_dir, run_id) or ({}, {})
