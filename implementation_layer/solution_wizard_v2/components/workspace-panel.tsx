@@ -79,6 +79,7 @@ import {
   packageChangedSinceRun,
   publishResultStale,
   publishReviewWaiting,
+  publishRunActive,
   publishRunWarnings,
   resultIsStale,
   runNeedsReview,
@@ -1350,6 +1351,10 @@ export function WorkspacePanel({
   const [runFocus, setRunFocus] = useState(0);
   // "Run the test again" pressed outside the tab: started once the tab has read the package.
   const [runAsked, setRunAsked] = useState(false);
+  // Whether a run is going, also one followed after a reload, and whether the page
+  // knows yet how the session's latest run stands.
+  const runActiveRef = useRef(false);
+  const [latestRunRead, setLatestRunRead] = useState(!latestRun);
   const pocLockedRef = useRef(pocLocked);
   pocLockedRef.current = pocLocked;
   useEffect(() => {
@@ -1359,7 +1364,7 @@ export function WorkspacePanel({
       setTab("poc");
       setRunFocus((n) => n + 1);
       // A run already going is the answer to the press, not one more after it.
-      if (place === "run-test" && !runInFlightRef.current) setRunAsked(true);
+      if (place === "run-test" && !runInFlightRef.current && !runActiveRef.current) setRunAsked(true);
     };
     window.addEventListener(WORKSPACE_SHOW_EVENT, onShow);
     return () => window.removeEventListener(WORKSPACE_SHOW_EVENT, onShow);
@@ -1480,6 +1485,7 @@ export function WorkspacePanel({
   // being written, now and then once it is ready (a rewrite is a new version,
   // which starts a new preflight). See lib/poc-package-poll.ts.
   const runActive = runPhase === "pending" || runPhase === "running";
+  runActiveRef.current = runActive;
   // When the run in this view started, for the elapsed time beside it; a
   // run followed after a reload has none and shows its phase instead.
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
@@ -1923,6 +1929,9 @@ export function WorkspacePanel({
         setRunMessage(run.message);
         setRunNothingProcessed(run.nothingProcessed ?? 0);
         if (!run.finished) {
+          // It answers a press made before the page knew of it.
+          setRunAsked(false);
+          setLatestRunRead(true);
           await followRun(runId, true);
           return;
         }
@@ -1938,6 +1947,8 @@ export function WorkspacePanel({
         if (run.phase === "succeeded") await loadRunOutput(runId);
       } catch {
         // Nothing to show; the tab stays as a fresh one.
+      } finally {
+        setLatestRunRead(true);
       }
     })();
     // followRun and loadRunOutput read only refs and setters.
@@ -2118,7 +2129,7 @@ export function WorkspacePanel({
   }, [autoRun, pocVersion]);
   // The run the decision bar asked for: after the package has been read, and
   // not while the wizard may still be writing it.
-  const askedRunReady = runAsked && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
+  const askedRunReady = runAsked && latestRunRead && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
   useEffect(() => {
     if (!askedRunReady) return;
     void runInSandbox();
@@ -2202,8 +2213,17 @@ export function WorkspacePanel({
   useEffect(() => () => publishResultStale(sessionId, false), [sessionId]);
   // Gate 3 waits for the decisions a run asked for (the decision bar says so).
   useEffect(() => {
-    publishReviewWaiting(sessionId, pocActive && !packageStale && review ? { ...review, running: runActive } : null);
-  }, [sessionId, pocActive, packageStale, review, runActive]);
+    publishReviewWaiting(sessionId, pocActive && !packageStale ? review : null);
+  }, [sessionId, pocActive, packageStale, review]);
+  // On every tab of the workspace: the bar never asks for a run that is going.
+  const wasActiveRef = useRef(false);
+  useEffect(() => {
+    publishRunActive(sessionId, runActive);
+    // What waits now is the run's to say, and on another tab only the page reads it.
+    if (wasActiveRef.current && !runActive && !pocActive) router.refresh();
+    wasActiveRef.current = runActive;
+  }, [sessionId, runActive, pocActive, router]);
+  useEffect(() => () => publishRunActive(sessionId, false), [sessionId]);
   useEffect(() => () => publishReviewWaiting(sessionId, null), [sessionId]);
   const hasRunWarnings = runNeedsReview(runWarningList, runOutput?.validation);
   // The run in view succeeded and said what to check: the last step and the

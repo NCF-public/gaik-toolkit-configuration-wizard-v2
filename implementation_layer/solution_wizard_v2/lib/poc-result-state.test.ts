@@ -10,6 +10,8 @@ import {
   publishRunWarnings,
   resultIsStale,
   publishReviewWaiting,
+  publishRunActive,
+  runActiveFor,
   resultStaleFor,
   reviewWaitingFor,
   reviewWaitingNow,
@@ -280,5 +282,15 @@ describe("runNeedsReview", () => {
     expect(runNeedsReview([], null)).toBe(false);
     expect(runNeedsReview([], { passed: false })).toBe(true);
     expect(runNeedsReview([{ code: "empty", message: "Empty answer", records: [1] }], { passed: true })).toBe(true);
+  });
+});
+
+describe("a test run that is going", () => {
+  it("is told for its own session only, and until it ends", () => {
+    publishRunActive("run-a", true);
+    expect(runActiveFor("run-a")).toBe(true);
+    expect(runActiveFor("run-b")).toBe(false);
+    publishRunActive("run-a", false);
+    expect(runActiveFor("run-a")).toBe(false);
   });
 });

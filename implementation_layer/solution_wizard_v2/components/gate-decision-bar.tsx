@@ -6,7 +6,7 @@ import { askInChat, CHAT_REPLYING_EVENT, GATE_BAR_ATTRIBUTE, GATE_POINT_EVENT } 
 import { fillTemplate } from "@/lib/chat-template";
 import { decisionReference, gateReference } from "@/lib/gate-guide";
 import type { Dict } from "@/lib/i18n";
-import { gate3Waits, NO_REVIEW, packageReadFor, resultStaleFor, subscribeResultStale, type ReviewWaiting } from "@/lib/poc-result-state";
+import { gate3Waits, NO_REVIEW, packageReadFor, resultStaleFor, runActiveFor, subscribeResultStale, type ReviewWaiting } from "@/lib/poc-result-state";
 import { PendingSubmitButton } from "./pending-submit-button";
 import { ShowInWorkspaceButton } from "./show-in-workspace-button";
 import { useReviewWaiting } from "./use-review-waiting";
@@ -120,7 +120,12 @@ export function GateDecisionBar({
   // A changed package needs a new run first, which asks for its own decisions.
   const waiting = gate === 3 && !stale ? reviewNow.waiting : 0;
   const decided = Math.min(reviewNow.decided, waiting);
-  const running = Boolean(reviewNow.running);
+  // A test run is going: its result is what counts next.
+  const running = useSyncExternalStore(
+    subscribeResultStale,
+    () => runActiveFor(sessionId),
+    () => false,
+  );
   const waitingId = useId();
   // The wizard's reply at a gate ends with "approve it in the panel". The
   // approve button draws the eye once as the bar appears, and again each time

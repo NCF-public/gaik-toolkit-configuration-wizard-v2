@@ -93,8 +93,6 @@ export function gate3Waits(
 export type ReviewWaiting = {
   waiting: number;
   decided: number;
-  /** A test run is going in the PoC tab: its result is what counts next. */
-  running?: boolean;
 };
 
 export const NO_REVIEW: ReviewWaiting = { waiting: 0, decided: 0 };
@@ -194,9 +192,7 @@ const listeners = new Set<() => void>();
 /** The PoC tab's word on the items that wait for a decision; null when it has none to give. */
 export function publishReviewWaiting(sessionId: string, review: ReviewWaiting | null): void {
   const now = reviewWaitingBySession.get(sessionId) ?? null;
-  if (now?.waiting === review?.waiting && now?.decided === review?.decided && now?.running === review?.running) {
-    return;
-  }
+  if (now?.waiting === review?.waiting && now?.decided === review?.decided) return;
   if (review === null) reviewWaitingBySession.delete(sessionId);
   else reviewWaitingBySession.set(sessionId, review);
   for (const listener of listeners) listener();
@@ -205,6 +201,21 @@ export function publishReviewWaiting(sessionId: string, review: ReviewWaiting | 
 /** The PoC tab's word, or null; told through subscribeResultStale. */
 export function reviewWaitingFor(sessionId: string): ReviewWaiting | null {
   return reviewWaitingBySession.get(sessionId) ?? null;
+}
+
+const runActiveBySession = new Set<string>();
+
+/** The workspace's word that a test run is going, whichever of its tabs is open. */
+export function publishRunActive(sessionId: string, active: boolean): void {
+  if (runActiveBySession.has(sessionId) === active) return;
+  if (active) runActiveBySession.add(sessionId);
+  else runActiveBySession.delete(sessionId);
+  for (const listener of listeners) listener();
+}
+
+/** Whether a test run is going; told through subscribeResultStale. */
+export function runActiveFor(sessionId: string): boolean {
+  return runActiveBySession.has(sessionId);
 }
 
 /**
