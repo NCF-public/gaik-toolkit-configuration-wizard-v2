@@ -14,7 +14,7 @@ import re
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -66,6 +66,10 @@ class ReviewRequest(BaseModel):
     comment: str = Field(default="", max_length=2000)
     record: dict[str, Any] | list[dict[str, Any]] | None = None
     return_to: str | None = Field(default=None, max_length=200)
+    # Required fields nobody has a value for, by path (case_service.record_problems).
+    unavailable: list[Annotated[str, Field(max_length=300)]] = Field(
+        default_factory=list, max_length=500
+    )
 
 
 class ReusePocInputRequest(BaseModel):
@@ -766,6 +770,7 @@ def review_case(
             comment=payload.comment,
             spec=output_spec(db, session),
             return_to=payload.return_to,
+            unavailable=payload.unavailable,
         )
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc

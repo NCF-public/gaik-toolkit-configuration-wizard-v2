@@ -49,6 +49,30 @@ BLOCKED = [
             "INPUTS: processed 0 of 2",
             0,
         ),
+        (
+            "REVIEW APPLIED: 0 approved, 0 corrected, 1 rejected, 0 pending\n"
+            "SKIPPED a.txt: rejected by the reviewer\nINPUTS: processed 0 of 1",
+            0,
+        ),
+        # An optional service the run went on without is no failed input.
+        (
+            "SKIPPED Tavily web search: no key. The run goes on without it.\n"
+            "REVIEW APPLIED: 0 approved, 0 corrected, 2 rejected, 0 pending\n"
+            "INPUTS: processed 0 of 2",
+            0,
+        ),
+        (
+            "REVIEW APPLIED: 0 approved, 0 corrected, 1 rejected, 0 pending\n"
+            "ERROR on my questions.txt:2: NotImplementedError\nINPUTS: processed 0 of 2",
+            2,
+        ),
+        # One was rejected, and the other failed: the rejection does not hide that.
+        (
+            "REVIEW APPLIED: 0 approved, 0 corrected, 1 rejected, 0 pending\n"
+            "SKIPPED a.txt: rejected\nSKIPPED b.txt: APIConnectionError\n"
+            "INPUTS: processed 0 of 2",
+            2,
+        ),
         # An approved item it did not process is no result either.
         (
             "REVIEW APPLIED: 1 approved, 0 corrected, 1 rejected, 0 pending\n"
@@ -73,6 +97,12 @@ def test_the_wizard_is_told_the_run_failed_and_why(tmp_path) -> None:
     assert "run-1 failed" in told
     assert "processed none of its 2 test input(s)" in told
     assert "APIConnectionError" in told
+
+
+def test_the_reason_told_is_the_failure_not_the_rejection() -> None:
+    log = "SKIPPED a.txt: rejected\nSKIPPED b.txt: APIConnectionError"
+
+    assert case_service.nothing_processed_message(2, log).endswith("b.txt: APIConnectionError")
 
 
 class _Runner(_RunnerOfOneSession):
@@ -160,6 +190,46 @@ def test_any_other_run_is_recorded_as_before(client, monkeypatch, last: str) -> 
     assert done["phase"] == "succeeded"
     assert "nothing_processed" not in done
     assert _recorded(client, sid) == "run-1"
+
+
+@requires_postgres
+def test_a_run_that_could_not_be_saved_does_not_open_gate_3(client, monkeypatch) -> None:
+    """The count of items waiting for a decision is kept with the saved run."""
+
+    def full(*_args, **_kwargs):
+        raise OSError("no space left on device")
+
+    declined = BLOCKED[0].replace("SKIPPED", "ERROR on")
+    with monkeypatch.context() as broken:
+        broken.setattr(run_context, "save", full)
+        sid, done = _run(client, broken, lines=[declined, "PENDING REVIEW: 2 item(s)"])
+        assert (done["phase"], done["reason"]) == ("failed", sessions_router.RUN_NOT_SAVED)
+        # One input was declined, but that is not why the run counts as failed.
+        assert "provider_refused" not in done
+        assert _recorded(client, sid) is None
+
+    # The Job is still there: reading its stream again saves the run and records it.
+    monkeypatch.setattr(
+        sandbox_runner, "SandboxRunner", type("R", (_Runner,), {"owner": sid, "lines": ["done"]})
+    )
+    client.get(f"/sessions/{sid}/runs/run-1/stream")
+    assert _recorded(client, sid) == "run-1"
+
+
+@requires_postgres
+def test_a_second_tab_is_not_told_that_a_saved_run_was_lost(client, monkeypatch) -> None:
+    """The first tab's stream saves the run and removes its Job, and its log with it."""
+    sid, done = _run(client, monkeypatch, lines=["done"])
+    assert done["phase"] == "succeeded"
+
+    def gone(self, run_id):
+        raise RuntimeError("the Job is gone")
+
+    runner = type("R", (_Runner,), {"owner": sid, "lines": ["done"], "read_log": gone})
+    monkeypatch.setattr(sandbox_runner, "SandboxRunner", runner)
+    told = client.get(f"/sessions/{sid}/runs/run-1/stream").text
+    assert '"phase": "succeeded"' in told
+    assert sessions_router.RUN_NOT_SAVED not in told
 
 
 TEMPLATE = "review_decision.template.json"

@@ -345,6 +345,8 @@ def create_case(output_dir: str, *, created_by: str) -> dict[str, Any]:
         "return_to": None,
         # Whether it came back to its input to be run again (review "rerun").
         "rerun": False,
+        # The required fields the reviewer said nobody has a value for.
+        "unavailable": [],
     }
     return _write(output_dir, case)
 
@@ -361,6 +363,7 @@ def get_case(output_dir: str, case_id: str) -> dict[str, Any]:
         ("notes", {}),
         ("return_to", None),
         ("rerun", False),
+        ("unavailable", []),
     ):
         case.setdefault(key, default)
     case["inputs"] = [
@@ -796,6 +799,7 @@ def review(
     comment: str,
     spec: dict[str, Any] | None,
     return_to: str | None = None,
+    unavailable: list[str] | None = None,
 ) -> dict[str, Any]:
     with _locked(output_dir, case_id):
         case = get_case(output_dir, case_id)
@@ -804,12 +808,17 @@ def review(
         comment = comment.strip()
         if action == "approve":
             record = record if record is not None else case["record"]
-            problems = record_problems(record, spec)
+            waived: list[str] = []
+            problems = record_problems(record, spec, frozenset(unavailable or ()), waived)
             if problems:
                 raise CaseStateError("; ".join(problems))
             record = _mark_approved(record, spec)
-            case.update(status="approved", record=record)
-            _event(case, role, "approve", _changes(case["result"]["record"], record))
+            case.update(status="approved", record=record, unavailable=waived)
+            detail = _changes(case["result"]["record"], record)
+            if waived:
+                told = f"not available: {', '.join(waived)}"
+                detail = f"{detail}; {told}" if detail else told
+            _event(case, role, "approve", detail)
         elif action in ("return", "rerun"):
             # "return" is the reviewer sending the case back, and says why.
             # "rerun" is the person trying the solution choosing to run it
@@ -905,14 +914,26 @@ def is_document(record: Any) -> bool:
     )
 
 
-def record_problems(record: Any, spec: dict[str, Any] | None) -> list[str]:
-    """What stops a reviewed record from being approved: the same checks the form makes."""
+def record_problems(
+    record: Any,
+    spec: dict[str, Any] | None,
+    unavailable: frozenset[str] = frozenset(),
+    waived: list[str] | None = None,
+    at: str = "",
+) -> list[str]:
+    """What stops a reviewed record from being approved: the same checks the form makes.
+
+    ``unavailable`` names the required fields the reviewer said nobody has a value for,
+    by path (``site``, ``line_items[1].serial``, ``[0].site`` in a list of records,
+    counting from 0). Such a field may stay empty; it is added to ``waived``. A value
+    that is there is checked as ever.
+    """
     if isinstance(record, list):
         # One record per item (answers to several questions): each is checked.
         return [
             f"#{i + 1}: {problem}"
             for i, item in enumerate(record)
-            for problem in record_problems(item, spec)
+            for problem in record_problems(item, spec, unavailable, waived, f"[{i}].")
         ]
     if not isinstance(record, dict):
         return ["the record is not an object"]
@@ -926,21 +947,30 @@ def record_problems(record: Any, spec: dict[str, Any] | None) -> list[str]:
     if not spec:
         return []
     problems = []
+
+    def excused(problem: str, path: str) -> bool:
+        if problem != _REQUIRED or path not in unavailable:
+            return False
+        if waived is not None:
+            waived.append(path)
+        return True
+
     for field in spec.get("fields") or []:
         if "." in field:
             continue  # a column of a table field, checked per row below
         problem = _value_problem(spec, field, record.get(field))
-        if problem:
+        if problem and not excused(problem, f"{at}{field}"):
             problems.append(f"{field} {problem}")
     for field in spec.get("fields") or []:
         if "." not in field:
             continue
         table, column = field.split(".", 1)
-        rows = record.get(_table_of(spec, table, record))
+        name = _table_of(spec, table, record)
+        rows = record.get(name)
         for i, row in enumerate(rows if isinstance(rows, list) else []):
             if isinstance(row, dict):
                 problem = _value_problem(spec, field, row.get(column))
-                if problem:
+                if problem and not excused(problem, f"{at}{name}[{i}].{column}"):
                     problems.append(f"{table} {i + 1}: {column} {problem}")
     return problems
 
@@ -953,12 +983,16 @@ def _table_of(spec: dict[str, Any], prefix: str, record: dict[str, Any]) -> str:
     return prefix
 
 
+#: What an empty required field is told with; the reviewer may say nobody has the value.
+_REQUIRED = "is required"
+
+
 def _value_problem(spec: dict[str, Any], field: str, value: Any) -> str | None:
     # An empty list is a value given ("no citations" for a refused answer);
     # missing is null or blank text.
     empty = value is None or (isinstance(value, str) and not value.strip())
     if field in (spec.get("required_fields") or []) and empty:
-        return "is required"
+        return _REQUIRED
     if empty or not isinstance(value, str):
         return None
     allowed = (spec.get("allowed_values") or {}).get(field)
@@ -1273,7 +1307,7 @@ def inputs_not_processed(log: str) -> int:
     4", each blocked by the provider): the run was recorded as passed and opened
     Gate 3. The last such line before the output counts; a package that prints
     none, as the fixed ones do, is never judged by this, and neither is a run whose
-    reviewer only rejected: it left nothing on purpose.
+    reviewer only rejected: it left nothing on purpose, unless an input failed too.
     """
     found = _INPUTS_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
     if not found:
@@ -1298,10 +1332,23 @@ def _decisions_applied(log: str) -> tuple[int, int, int]:
     return approved, corrected, rejected
 
 
+#: How a package tells an input left out because its item was rejected.
+_REJECTED_LINE = re.compile(r"^SKIPPED [^:(]+[:(][^:]*\breject", re.IGNORECASE)
+#: Such a line on an input file (``SKIPPED a.pdf: ...``, ``ERROR on b.txt:2: ...``), not
+#: on an optional service the run went on without (``SKIPPED Tavily web search: ...``).
+_INPUT_FAILED_LINE = re.compile(r"^(?:SKIPPED|ERROR)\b(?: on)? [^:(]*\.\w{1,5}\b(?::\d+)?\s*[:(]")
+
+
+def _failures(log: str) -> list[str]:
+    """The lines on inputs the run could not handle; a rejected item's line is none."""
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    return [ln for ln in said if _INPUT_FAILED_LINE.match(ln) and not _REJECTED_LINE.match(ln)]
+
+
 def _only_rejected(log: str) -> bool:
-    """Whether the reviewer rejected every item the run applied a decision to."""
+    """Whether rejected items are all that kept the run from a result: no input failed."""
     approved, corrected, rejected = _decisions_applied(log)
-    return rejected > 0 and not approved and not corrected
+    return rejected > 0 and not approved and not corrected and not _failures(log)
 
 
 def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int:
@@ -1332,7 +1379,8 @@ def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int
 def nothing_processed_message(given: int, log: str) -> str:
     """Why a run that processed none of its inputs is told as failed."""
     said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
-    skipped = next((ln for ln in said if ln.startswith(("SKIPPED ", "ERROR "))), "")
+    gave_up = [ln for ln in said if ln.startswith(("SKIPPED ", "ERROR "))]
+    skipped = next(iter(_failures(log) or gave_up), "")
     why = f" {without_internal_paths(_shorten(skipped))}" if skipped else ""
     return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
 
@@ -1448,17 +1496,31 @@ def items_left_waiting(
     ``files`` are the texts the run printed, which are cut at OUTPUT_FILE_LIMIT: a
     review of some sixty invoices did not parse any more and counted as none, which
     opened Gate 3. So the whole file (``downloads``) is read first, and where neither
-    can be read the run's own line says how many. ``names`` is every file it wrote.
+    can be read the run's own line says how many. So it does for a file that holds its
+    items in another shape than the agreed one (a bare list, another key), which counted
+    as none too; without the line such a file counts as one item. ``names`` is every
+    file it wrote.
     """
     if PENDING_REVIEW_FILE not in names:
         return 0
-    whole = downloads.get(PENDING_REVIEW_FILE, b"").decode("utf-8", "replace")
+    told = _PENDING_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    whole = downloads.get(PENDING_REVIEW_FILE, b"").decode("utf-8-sig", "replace")
     for text in (whole, files.get(PENDING_REVIEW_FILE, "")):
         try:
-            return len(_pending_items(json.loads(text)))
+            data = json.loads(text)
         except (ValueError, RecursionError):
             continue
-    told = _PENDING_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+        if items := _pending_items(data):
+            return len(items)
+        if told:
+            return int(told[-1])
+        # Whatever it calls its lists, with nothing in any of them nothing waits.
+        held = (
+            [v for v in data.values() if isinstance(v, list | dict)]
+            if isinstance(data, dict)
+            else []
+        )
+        return 0 if not data or (held and not any(held)) else 1
     return max(1, int(told[-1])) if told else 1
 
 

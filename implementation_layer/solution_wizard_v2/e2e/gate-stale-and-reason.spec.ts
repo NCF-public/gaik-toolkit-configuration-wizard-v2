@@ -562,4 +562,106 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     await expect(page.getByText("VAIHE 12 / 13")).toBeVisible(AFTER_ACTION);
     await expect.poll(() => chat.sent, AFTER_ACTION).toEqual(["Gate 3 hyväksytty paneelista, jatka."]);
   });
+
+  test("the approval history says how many items were left undecided", async ({ page, request, baseURL }) => {
+    const entry = { gate: "gate_3", by_name: "maija@example.com", at: "2026-12-16T10:00:00Z" };
+    await setMockSessionStep(request, baseURL as string, SESSION, 12, "run-1", {
+      approval: {
+        mode: "self",
+        history: [
+          { ...entry, action: "approved", waiting: 2 },
+          { ...entry, gate: "gate_2", action: "approved" },
+        ],
+      },
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}`);
+    const history = page.getByTestId("approval-history");
+    await history.getByText("Hyväksynnät").click();
+    await expect(history.getByRole("listitem").first()).toContainText(
+      "Gate 3 hyväksytty: maija@example.com (Päättämättä jätettyjä testiajon kohtia: 2)",
+    );
+    await expect(history.getByRole("listitem").last()).not.toContainText("Päättämättä");
+  });
+
+  const secondPerson = { mode: "poc" as const, needs_second: ["gate_3"], approvers: 1, history: [] };
+
+  test("the tick to leave items undecided is for the number it was made on", async ({ page, request, baseURL }) => {
+    const same = { testedPackage: "d1", packageDigest: "d1" };
+    let waiting = 2;
+    const at = (reviewWaiting: number) => {
+      waiting = reviewWaiting;
+      return setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+        ...same,
+        reviewWaiting,
+        approval: secondPerson,
+      });
+    };
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+          reviewWaiting: waiting,
+          reviewDecided: 0,
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) => route.fulfill({ json: { files: [] } }));
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    await at(2);
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=poc`);
+    const bar = page.getByTestId("gate3-actions");
+    const tick = bar.getByRole("checkbox", { name: "Lähetä, vaikka testiajon kohtia on päättämättä" });
+    const send = bar.getByRole("button", { name: "Lähetä hyväksyttäväksi" });
+    await tick.check();
+    await expect(send).toBeEnabled();
+
+    // Another run leaves three; the page hears of it with the wizard's next reply.
+    // Neither that run nor one that leaves two others takes the earlier tick.
+    for (const n of [3, 2]) {
+      await at(n);
+      await page.getByRole("textbox", { name: "Viesti wizardille" }).fill("Hei");
+      await page.keyboard.press("Enter");
+      await expect(bar).toContainText(`${n} kohtaa odottaa`, AFTER_ACTION);
+      await expect(tick).not.toBeChecked();
+      await expect(send).toBeDisabled();
+    }
+  });
+
+  test("once sent to a second person, the bar no longer says it cannot be approved", async ({ page, request, baseURL }) => {
+    const asked = { gate: "gate_3", at: "2026-12-16T10:00:00Z", fingerprint: "f1", waiting: 2 };
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      reviewWaiting: 2,
+      approval: { ...secondPerson, request: asked },
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    const box = page.getByTestId("gate-review-waiting");
+    await expect(box).toContainText("Päättämättä jätettyjä testiajon kohtia: 2.");
+    await expect(box).not.toContainText("ei voi vielä hyväksyä");
+    await expect(page.getByTestId("approval-sent")).toContainText("Odottaa toisen henkilön hyväksyntää");
+    await expect(page.getByText("Testiajo on toisen henkilön tarkistettavana.")).toBeVisible();
+    await expect(page.getByText("Testiajo pysähtyi odottamaan päätöstäsi")).toHaveCount(0);
+    // The decision can still be given.
+    await expect(box.getByRole("button", { name: "Kerro päätöksesi" })).toBeEnabled();
+
+    // A later run left another number: that is not what was sent.
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-2", { reviewWaiting: 3 });
+    await page.reload();
+    await expect(box).toContainText("3 kohtaa odottaa päätöstäsi");
+    await expect(box).not.toContainText("Päättämättä jätettyjä");
+  });
 });

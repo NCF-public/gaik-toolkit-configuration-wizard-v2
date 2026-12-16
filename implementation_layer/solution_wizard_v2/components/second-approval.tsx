@@ -52,6 +52,12 @@ export function SecondApproval({
   const tabWaiting = useReviewWaiting(sessionId, review).waiting;
   const waiting = gateStep === GATE_STEPS[2] ? tabWaiting : 0;
   const [leave, setLeave] = useState(false);
+  // The tick is on the number it was made on: a run that leaves another asks again.
+  const [tickedOn, setTickedOn] = useState(waiting);
+  if (tickedOn !== waiting) {
+    setTickedOn(waiting);
+    setLeave(false);
+  }
   const blocked = pageBlocked || (waiting > 0 && !leave);
   const error = result.error ? (labels.errors[result.error] ?? labels.errors.failed) : null;
   const hidden = (

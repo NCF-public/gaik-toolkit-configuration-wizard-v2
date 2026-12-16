@@ -93,6 +93,28 @@ def test_the_whole_review_file_is_counted_when_the_printed_one_is_cut() -> None:
     assert count == 2
 
 
+@pytest.mark.parametrize(
+    ("body", "said", "waiting"),
+    [
+        ([{"item": "a"}, {"item": "b"}], "PENDING REVIEW: 2 item(s)", 2),
+        ({"pending": [{"item": "a"}] * 3}, "PENDING REVIEW: 3 item(s)", 3),
+        ({"items": {"a": {}, "b": {}}}, "PENDING REVIEW: 2 item(s)", 2),
+        # No line to go by: something waits, and one is the least it can be.
+        ([{"item": "a"}, {"item": "b"}], "done", 1),
+        # Nothing waits.
+        ({"package": "abc", "items": []}, "done", 0),
+        ([], "done", 0),
+        ({"package": "abc", "pending": []}, "done", 0),
+        ({"package": "abc", "pending": [{"item": "a"}], "items": []}, "done", 1),
+        ({"package": "abc", "items": []}, "PENDING REVIEW: 0 item(s)", 0),
+    ],
+)
+def test_a_review_file_in_another_shape_still_counts(tmp_path, body, said, waiting) -> None:
+    log = f"{said}\n" + _log(("pending_review.json", json.dumps(body)))
+
+    assert _save_run(tmp_path, "run-1", log)["pending_items"] == waiting
+
+
 def test_a_run_that_stopped_for_review_keeps_gate_3_closed(tmp_path, sandbox) -> None:  # noqa: F811
     session = _tested_session(tmp_path)
     _save_run(tmp_path, "run-1", _log(("pending_review.json", _pending(RECORD))))
@@ -266,7 +288,9 @@ def test_the_whole_way_through_gate_3(client, monkeypatch, sandbox) -> None:  # 
 
     _finish_run(sid, out, "run-2", _log(("invoices.json", json.dumps([RECORD]))))
     assert client.get(f"/sessions/{sid}").json()["review_waiting"] == 0
-    assert _approve(client, sid).json()["gate_statuses"]["gate_3"] == "approved"
+    approved = _approve(client, sid).json()
+    assert approved["gate_statuses"]["gate_3"] == "approved"
+    assert not approved["approval"].get("history")
 
 
 @requires_postgres
@@ -282,6 +306,9 @@ def test_the_user_goes_on_with_the_items_left_undecided(client, monkeypatch, san
     assert answer.status_code == 200
     assert answer.json()["gate_statuses"]["gate_3"] == "approved"
     assert client.patch(f"/sessions/{sid}", json={"step": 12}).status_code == 200
+    # The history says what the approval left open.
+    entry = answer.json()["approval"]["history"][-1]
+    assert (entry["gate"], entry["action"], entry["waiting"]) == ("gate_3", "approved", 2)
 
 
 def _finish_run(sid: str, output_dir: str, run_id: str, log: str) -> None:
@@ -325,6 +352,8 @@ def test_a_second_person_approves_what_the_maker_left_undecided(
         headers={"X-Wizard-User-Id": approver},
     )
     assert answer.status_code == 200, answer.text
+    history = client.get(f"/sessions/{sid}", headers=as_maker).json()["approval"]["history"]
+    assert [(e["action"], e["waiting"]) for e in history] == [("requested", 1), ("approved", 1)]
 
 
 NEW_RUN = "20261215154858-555c1228"

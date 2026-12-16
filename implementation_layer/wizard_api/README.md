@@ -792,9 +792,25 @@ themselves in the chat request's `written`, and those are recorded when the mess
 ends with them, otherwise the whole message is. The reply is what the transcript keeps when the turn ends, the server's own
 notes in it (a restart, a reopened gate, a stop) included. A usage-limit notice the
 server adds to the stored reply after the turn is not in it. Each is cut at 20 000 characters, with
-`gaik.content.message.truncated` or `gaik.content.reply.truncated` set when it was. Nothing else anyone wrote is on a span: not a
-tool's input or output, a file's content or the reason given for reopening a gate, and
-the `chat <model>` spans stay numbers only.
+`gaik.content.message.truncated` or `gaik.content.reply.truncated` set when it was. Nothing else anyone wrote is on these
+spans: not a tool's input or output or the reason given for reopening a gate, and the
+`chat <model>` spans stay numbers only. A session's files have spans of their own:
+
+### A session's files
+
+For a session whose answer is `stored`, each of these sends one `wizard.file` span a
+file (`services/aiops_files.py`): the blueprint when Gate 1 or 2 is approved, an
+uploaded test file, the log and output files of a finished test run, and the package
+when it changed. The span has the file's kind, size, SHA-256 hash and whether it is
+text. The name of a test, output or package file goes only where its text may; without
+that only its extension does.
+
+The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set and
+all the conditions for message text above hold, except the last one: these spans are
+sent for the session, whoever made the request. Keys and passwords, phone numbers, email addresses and
+personal identity codes are removed, and a file is cut at 32 000 characters. A PDF, an
+image or a recording never sends its content. The wording of the question names
+messages and not files, so the switch is off unless whoever installs the wizard sets it.
 
 The web app shows the wording that names the text wherever it is deployed, also where
 the switch is off: a user is then told more is stored than is. Switching it on later
