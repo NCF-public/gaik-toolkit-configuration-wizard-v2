@@ -1092,7 +1092,10 @@ passes with these file names, and no other way:
    `answers` leaves the field empty (this one answer is never written into the record, also
    with `correct`) and no longer holds the item back, and every output a
    person reads shows the field as "not available" (make the PDF and the page's view from a
-   copy of the record with those words in the field). The question says that this answer is
+   copy of the record with those words in the field). A PDF made after the decision gets
+   `reviewed=True` in `write_pdf_report`, so that it does not say that nobody has checked it:
+   only when every record in it was approved or corrected by the person, never for a
+   `TEST DECISION`. The question says that this answer is
    possible. Only the person gives it, never the run, and a field a later step cannot do
    without (an amount to pay, the record's own number) does not take it. The run prints
    `REVIEW APPLIED: <a> approved, <c> corrected, <r> rejected, <p> pending`. While anything

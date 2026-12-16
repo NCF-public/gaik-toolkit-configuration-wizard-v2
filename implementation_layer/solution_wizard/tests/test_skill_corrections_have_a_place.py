@@ -87,3 +87,8 @@ def test_a_reader_sees_that_a_value_is_not_available() -> None:
 
 def test_a_value_is_worked_out_again_without_a_model() -> None:
     assert "is worked out again in code after the corrections, never by a new model call" in SKILL
+
+
+def test_only_a_persons_decision_makes_a_report_reviewed() -> None:
+    assert "gets `reviewed=True` in `write_pdf_report`" in SKILL
+    assert "approved or corrected by the person, never for a `TEST DECISION`" in SKILL
