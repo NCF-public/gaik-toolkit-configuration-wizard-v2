@@ -69,3 +69,7 @@ def test_going_on_adds_the_missing_field() -> None:
 def test_the_schema_generator_does_not_close_an_assumed_list() -> None:
     assert 'Introduce them with "for example" there and in `extraction_requirements.md`' in SKILL
     assert "generated field is `str` and not a `Literal`" in SKILL
+
+
+def test_a_report_gets_no_section_for_the_reviewer() -> None:
+    assert "not a report, whose `fields` are its sections: add none of these there" in SKILL

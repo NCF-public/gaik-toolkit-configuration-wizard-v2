@@ -277,7 +277,8 @@ how many rows a document can have if it is not obvious; the answer is almost nev
 "one". Rows are one level deep: a row cannot hold rows of its own.
 
 **Room for the reviewer's corrections** -- when `human_review` is yes or conditional and the
-output has fields, a correction can only be written to a field that exists. Before Gate 1, see
+output is extracted into fields (not a report, whose `fields` are its sections: add none of
+these there), a correction can only be written to a field that exists. Before Gate 1, see
 that the fields take what the reviewer may say:
 
 - A check, test or measurement has an optional text field for the measured value with its unit
