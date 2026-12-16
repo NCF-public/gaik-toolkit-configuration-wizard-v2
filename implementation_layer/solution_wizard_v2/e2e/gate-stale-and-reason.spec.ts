@@ -636,4 +636,21 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     await expect(tick).not.toBeChecked();
     await expect(send).toBeDisabled();
   });
+
+  test("once sent to a second person, the bar no longer says it cannot be approved", async ({ page, request, baseURL }) => {
+    const asked = { gate: "gate_3", at: "2026-12-16T10:00:00Z", fingerprint: "f1" };
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      reviewWaiting: 2,
+      approval: { ...secondPerson, request: asked },
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=blueprint`);
+    const box = page.getByTestId("gate-review-waiting");
+    await expect(box).toContainText("Lähetit testiajon hyväksyttäväksi. Päättämättä jätettyjä kohtia: 2.");
+    await expect(box).not.toContainText("ei voi vielä hyväksyä");
+    await expect(page.getByTestId("approval-sent")).toContainText("Odottaa toisen henkilön hyväksyntää");
+    // The decision can still be given.
+    await expect(box.getByRole("button", { name: "Kerro päätöksesi" })).toBeEnabled();
+  });
 });

@@ -217,13 +217,14 @@ export default async function SessionPage({
   const needsSecond = decisionGate > 0 && approval?.needs_second?.includes(`gate_${decisionGate}`) === true;
   const sentGate = needsSecond && approval?.request?.gate === `gate_${decisionGate}`;
   const unattended = approval?.approvers === 0;
+  const approvalState = unattended && user?.admin ? "override" : sentGate ? (unattended ? "unattended" : "sent") : "open";
   const secondApproval = needsSecond && decisionStep && (
     <SecondApproval
       // A new gate, or the same one sent or taken back, starts anew.
       key={`${decisionStep}-${sentGate}`}
       sessionId={session.id}
       gateStep={decisionStep}
-      state={unattended && user?.admin ? "override" : sentGate ? (unattended ? "unattended" : "sent") : "open"}
+      state={approvalState}
       blocked={missing.length > 0 || packageChanged}
       review={review}
       labels={{
@@ -411,6 +412,7 @@ export default async function SessionPage({
               hadNotice={Boolean(noticeText)}
               packageChanged={packageChanged}
               review={review}
+              sent={approvalState === "sent" || approvalState === "unattended"}
               placement="top"
               dismissible
               decision={secondApproval || undefined}
@@ -513,6 +515,7 @@ export default async function SessionPage({
               hadNotice={Boolean(noticeText)}
               packageChanged={packageChanged}
               review={review}
+              sent={approvalState === "sent" || approvalState === "unattended"}
               decision={secondApproval || undefined}
               labels={decisionLabels}
             />

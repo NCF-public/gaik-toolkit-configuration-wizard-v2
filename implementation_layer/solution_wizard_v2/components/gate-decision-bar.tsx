@@ -73,6 +73,7 @@ export function GateDecisionBar({
   hadNotice = false,
   packageChanged = false,
   review = NO_REVIEW,
+  sent = false,
   placement = "bottom",
   dismissible = false,
   decision,
@@ -94,6 +95,8 @@ export function GateDecisionBar({
   packageChanged?: boolean;
   /** As the page read it: the items of that run that wait for a person's decision. */
   review?: ReviewWaiting;
+  /** A second person has been asked to approve the gate, with those items undecided. */
+  sent?: boolean;
   /** "top" places the compact panel right beside/above the structure being reviewed (#251). */
   placement?: "bottom" | "top";
   /** Allows collapsing the panel out of the way while keeping actions reachable (#251). */
@@ -126,6 +129,8 @@ export function GateDecisionBar({
     () => runActiveFor(sessionId),
     () => false,
   );
+  // Sent as it is: it can be approved, so the bar says what was left open instead.
+  const sentAsIs = sent && decided === 0 && !running;
   const waitingId = useId();
   // The wizard's reply at a gate ends with "approve it in the panel". The
   // approve button draws the eye once as the bar appears, and again each time
@@ -239,6 +244,8 @@ export function GateDecisionBar({
             <span>
               {running
                 ? labels.waiting.running
+                : sentAsIs
+                ? fillTemplate(labels.waiting.sent, { n: String(waiting) })
                 : decided > 0
                 ? fillTemplate(labels.waiting.saved, { d: String(decided), n: String(waiting) })
                 : waiting === 1
@@ -246,7 +253,7 @@ export function GateDecisionBar({
                   : fillTemplate(labels.waiting.many, { n: String(waiting) })}
             </span>
           </p>
-          <p className="mt-1 pl-6">{running ? labels.waiting.runningSteps : decided > 0 ? labels.waiting.savedSteps : labels.waiting.steps}</p>
+          <p className="mt-1 pl-6">{running ? labels.waiting.runningSteps : sentAsIs ? labels.waiting.sentSteps : decided > 0 ? labels.waiting.savedSteps : labels.waiting.steps}</p>
           {!running && <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 pl-6">
             {decided > 0 && (
               <ShowInWorkspaceButton place="run-test" label={labels.waiting.rerun} className="btn-brand" />
@@ -257,7 +264,7 @@ export function GateDecisionBar({
               onClick={() =>
                 askInChat(decisionReference({ chip: labels.waiting.chip, prefix: labels.waiting.prefix }, gateStep))
               }
-              className={decided > 0 ? "btn-secondary" : "btn-brand"}
+              className={decided > 0 || sentAsIs ? "btn-secondary" : "btn-brand"}
             >
               <Icon name="messageSquareText" size={16} />
               {labels.waiting.answer}
