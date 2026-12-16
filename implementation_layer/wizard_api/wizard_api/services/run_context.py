@@ -257,19 +257,26 @@ def complete_decision(output_dir: str, run_id: str) -> int:
     values, so the next run made the four items anew and would have waited for
     the same four decisions again. They are in the run the decision is on, so
     they are copied from there before the next run starts. A value the decision
-    has is never replaced. Returns how many entries were completed.
+    has is never replaced. One entry an item is completed, and nothing is written
+    that is too large to be read again. Returns how many entries were completed.
     """
     decision, usable = _usable_decisions(output_dir, run_id)
-    incomplete = [(item, missing) for item, missing in usable if missing]
+    incomplete: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for item, missing in usable:
+        if missing:
+            incomplete.setdefault(str(item.get("item")), (item, missing))
     if not incomplete:
         return 0
-    for item, missing in incomplete:
+    for item, missing in incomplete.values():
         item.update(missing)
+    text = json.dumps(decision, ensure_ascii=False, indent=2).encode("utf-8")
+    if len(text) > MAX_REVIEW_FILE_BYTES:
+        raise ValueError(f"the completed decision would be {len(text)} bytes")
     path = _decision_path(output_dir)
     descriptor, beside = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".review_decision.")
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as fh:
-            json.dump(decision, fh, ensure_ascii=False, indent=2)
+        with os.fdopen(descriptor, "wb") as fh:
+            fh.write(text)
         # Its time too: the decision is as old as it was, and a new time could read
         # as a decision made after the run that is about to start.
         shutil.copystat(path, beside)

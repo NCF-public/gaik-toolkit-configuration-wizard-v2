@@ -464,8 +464,9 @@ def test_a_decision_that_cannot_be_written_again_is_left_as_it_is(tmp_path, sand
 
 
 def test_a_completed_decision_is_not_taken_as_one_made_after_the_next_run(
-    tmp_path, sandbox
-) -> None:  # noqa: F811
+    tmp_path,
+    sandbox,  # noqa: F811
+) -> None:
     session = _waiting_session(tmp_path)
     # run.json's time of the run, and a decision made a little later.
     _decide(tmp_path, "approve")
@@ -476,6 +477,39 @@ def test_a_completed_decision_is_not_taken_as_one_made_after_the_next_run(
 
     assert _saved_decision(tmp_path)["items"][0]["proposed"] == RECORD
     assert os.path.getmtime(path) == pytest.approx(made, abs=0.01)
+
+
+def test_only_one_entry_of_an_item_is_completed(tmp_path, sandbox) -> None:  # noqa: F811
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path)
+    path = os.path.join(str(tmp_path), "poc", "sample_input", "review_decision.json")
+    entry = {"item": "invoice0.pdf", "decision": "approve"}
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"package": "abc", "items": [entry] * 3}, fh)
+    session_service.complete_review_decision(session)
+
+    assert _saved_decision(tmp_path)["items"] == [{**entry, "proposed": RECORD}, entry, entry]
+
+
+def test_a_decision_too_large_to_be_read_again_is_not_written(
+    tmp_path,
+    sandbox,  # noqa: F811
+    monkeypatch,
+) -> None:
+    session = _waiting_session(tmp_path)
+    _decide(tmp_path, "approve")
+    path = os.path.join(str(tmp_path), "poc", "sample_input", "review_decision.json")
+    pending = run_context._pending_path(str(tmp_path), NEW_RUN)
+    before = _saved_decision(tmp_path)
+    data = json.loads(_pending({**RECORD, "note": "x" * 2000}))
+    with open(pending, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    limit = os.path.getsize(pending) + 1
+    assert os.path.getsize(path) < limit
+    monkeypatch.setattr(run_context, "MAX_REVIEW_FILE_BYTES", limit)
+    session_service.complete_review_decision(session)
+
+    assert _saved_decision(tmp_path) == before
 
 
 def test_two_records_of_one_file_never_get_each_others_values(tmp_path, sandbox) -> None:  # noqa: F811
