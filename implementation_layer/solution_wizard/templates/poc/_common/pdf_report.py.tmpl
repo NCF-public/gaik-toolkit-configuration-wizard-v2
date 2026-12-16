@@ -8,7 +8,8 @@ Every report says that an AI system produced it: a notice under the title, a lin
 in every page footer and the PDF's own subject and creator fields. A closing
 "Not verified" section lists what the report cannot vouch for: the fields the
 model left empty, anything the caller passes as `unverified`, and that no person
-has checked the content against the sources.
+has checked the content against the sources. With `reviewed=True` (a person approved or
+corrected the values) a "Review" section says so in place of that last line.
 
 Pure ReportLab (platypus); no GAIK or network dependencies. Input-agnostic:
 
@@ -321,17 +322,34 @@ def _empty_fields(data: Any, prefix: str = "") -> list[str]:
     return names
 
 
-def _unverified_section(data: Any, unverified: list[str] | None) -> list:
-    """What the report cannot vouch for, always rendered last."""
+def _unverified_section(
+    data: Any, unverified: list[str] | None, reviewed: bool = False
+) -> list:
+    """What the report cannot vouch for and whether a person reviewed it, rendered last."""
     items = [str(item) for item in (unverified or []) if not _is_blank(item)]
     empty = _empty_fields(data)
     if empty:
         items.append("Not found in the source, left empty: " + ", ".join(empty))
-    items.append(
-        "Nobody has checked this report against the source material. "
-        "Every value above is the model's reading of it."
-    )
+    review: list = []
+    if reviewed:
+        review = [
+            Spacer(1, 8),
+            Paragraph("Review", _H2),
+            Paragraph(
+                "A person reviewed the values in this report and approved or corrected them "
+                "before it was made.",
+                _BODY,
+            ),
+        ]
+        if not items:
+            return review
+    else:
+        items.append(
+            "Nobody has checked this report against the source material. "
+            "Every value above is the model's reading of it."
+        )
     return [
+        *review,
         Spacer(1, 8),
         Paragraph("Not verified", _H2),
         ListFlowable(
@@ -362,6 +380,7 @@ def write_pdf_report(
     subtitle: str | None = None,
     metadata: dict | None = None,
     unverified: list[str] | None = None,
+    reviewed: bool = False,
 ) -> Path:
     """Render `data` as a formatted PDF at `output_path`.
 
@@ -369,7 +388,9 @@ def write_pdf_report(
     data is rendered as key/value tables (nested objects become sub-tables, or
     sections of their own when they are too tall for a table row); string data is rendered as titled sections. `unverified` lists what a check
     of the pipeline flagged (an unmatched citation, an unresolved conflict); it
-    goes into the closing "Not verified" section. Returns the written Path.
+    goes into the closing "Not verified" section. `reviewed` is True only when a
+    person, not a test decision, approved or corrected every record in `data`.
+    Returns the written Path.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -379,7 +400,7 @@ def write_pdf_report(
         story += _render_unstructured(data)
     else:
         story += _render_structured(data)
-    story += _unverified_section(data, unverified)
+    story += _unverified_section(data, unverified, reviewed)
 
     doc = SimpleDocTemplate(
         str(output_path), pagesize=A4,

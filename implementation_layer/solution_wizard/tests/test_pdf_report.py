@@ -408,6 +408,29 @@ def test_not_verified_lists_the_empty_fields_the_callers_flags_and_the_missing_r
     assert any("Nobody has checked" in t for t in texts)
 
 
+def test_a_reviewed_report_does_not_say_that_nobody_checked_it(tmp_path):
+    mod = _load_module(tmp_path)
+
+    def texts(data):
+        story = mod._unverified_section(data, None, reviewed=True)
+        plain = [f.getPlainText() for f in story if hasattr(f, "getPlainText")]
+        return plain + _texts([f for f in story if not hasattr(f, "getPlainText")])
+
+    complete = texts({"total": 10})
+    assert any("A person reviewed the values" in t for t in complete)
+    assert "Not verified" not in complete
+    gap = texts({"total": None})
+    assert any(t.startswith("Not found in the source") for t in gap)
+    assert not any("Nobody has checked" in t for t in complete + gap)
+
+
+def test_a_reviewed_report_renders(tmp_path):
+    write = _load_renderer(tmp_path)
+    out = tmp_path / "reviewed.pdf"
+    write({"total": 10}, out, title="Reviewed", reviewed=True)
+    assert out.read_bytes().startswith(b"%PDF")
+
+
 def test_empty_reviewer_notes_are_not_reported_as_missing_from_the_source(tmp_path):
     mod = _load_module(tmp_path)
     texts = _texts(mod._unverified_section({"total": 10, "reviewer_notes": ""}, None))
