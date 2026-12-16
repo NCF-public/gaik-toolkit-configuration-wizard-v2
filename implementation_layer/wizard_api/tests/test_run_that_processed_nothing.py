@@ -49,6 +49,18 @@ BLOCKED = [
             "INPUTS: processed 0 of 2",
             0,
         ),
+        (
+            "REVIEW APPLIED: 0 approved, 0 corrected, 1 rejected, 0 pending\n"
+            "SKIPPED a.txt: rejected by the reviewer\nINPUTS: processed 0 of 1",
+            0,
+        ),
+        # One was rejected, and the other failed: the rejection does not hide that.
+        (
+            "REVIEW APPLIED: 0 approved, 0 corrected, 1 rejected, 0 pending\n"
+            "SKIPPED a.txt: rejected\nSKIPPED b.txt: APIConnectionError\n"
+            "INPUTS: processed 0 of 2",
+            2,
+        ),
         # An approved item it did not process is no result either.
         (
             "REVIEW APPLIED: 1 approved, 0 corrected, 1 rejected, 0 pending\n"
@@ -73,6 +85,12 @@ def test_the_wizard_is_told_the_run_failed_and_why(tmp_path) -> None:
     assert "run-1 failed" in told
     assert "processed none of its 2 test input(s)" in told
     assert "APIConnectionError" in told
+
+
+def test_the_reason_told_is_the_failure_not_the_rejection() -> None:
+    log = "SKIPPED a.txt: rejected\nSKIPPED b.txt: APIConnectionError"
+
+    assert case_service.nothing_processed_message(2, log).endswith("b.txt: APIConnectionError")
 
 
 class _Runner(_RunnerOfOneSession):

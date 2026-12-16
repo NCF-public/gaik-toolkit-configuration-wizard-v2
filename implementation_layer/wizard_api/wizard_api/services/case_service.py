@@ -1273,7 +1273,7 @@ def inputs_not_processed(log: str) -> int:
     4", each blocked by the provider): the run was recorded as passed and opened
     Gate 3. The last such line before the output counts; a package that prints
     none, as the fixed ones do, is never judged by this, and neither is a run whose
-    reviewer only rejected: it left nothing on purpose.
+    reviewer only rejected: it left nothing on purpose, unless an input failed too.
     """
     found = _INPUTS_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
     if not found:
@@ -1298,10 +1298,20 @@ def _decisions_applied(log: str) -> tuple[int, int, int]:
     return approved, corrected, rejected
 
 
+#: How a package tells an input left out because its item was rejected.
+_REJECTED_LINE = re.compile(r"^SKIPPED [^:(]+[:(][^:]*\breject", re.IGNORECASE)
+
+
+def _failures(log: str) -> list[str]:
+    """The lines on what the run could not handle; a rejected item's line is none."""
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    return [ln for ln in said if _GAVE_UP_LINE.match(ln) and not _REJECTED_LINE.match(ln)]
+
+
 def _only_rejected(log: str) -> bool:
-    """Whether the reviewer rejected every item the run applied a decision to."""
+    """Whether rejected items are all that kept the run from a result: no input failed."""
     approved, corrected, rejected = _decisions_applied(log)
-    return rejected > 0 and not approved and not corrected
+    return rejected > 0 and not approved and not corrected and not _failures(log)
 
 
 def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int:
@@ -1331,8 +1341,7 @@ def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int
 
 def nothing_processed_message(given: int, log: str) -> str:
     """Why a run that processed none of its inputs is told as failed."""
-    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
-    skipped = next((ln for ln in said if ln.startswith(("SKIPPED ", "ERROR "))), "")
+    skipped = next(iter(_failures(log)), "")
     why = f" {without_internal_paths(_shorten(skipped))}" if skipped else ""
     return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
 
