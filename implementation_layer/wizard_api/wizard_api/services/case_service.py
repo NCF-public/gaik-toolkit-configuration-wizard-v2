@@ -1421,6 +1421,32 @@ def _pending_items(data: Any) -> list[dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
 
+#: What a run says it left waiting (SKILL.md Phase 10); the last one counts.
+_PENDING_LINE = re.compile(r"^PENDING REVIEW: (\d+)\b", re.MULTILINE)
+
+
+def items_left_waiting(
+    log: str, files: dict[str, str], downloads: dict[str, bytes], names: Iterable[str]
+) -> int:
+    """How many items a run left for a person to decide, 0 when it left no review file.
+
+    ``files`` are the texts the run printed, which are cut at OUTPUT_FILE_LIMIT: a
+    review of some sixty invoices did not parse any more and counted as none, which
+    opened Gate 3. So the whole file (``downloads``) is read first, and where neither
+    can be read the run's own line says how many. ``names`` is every file it wrote.
+    """
+    if PENDING_REVIEW_FILE not in names:
+        return 0
+    whole = downloads.get(PENDING_REVIEW_FILE, b"").decode("utf-8", "replace")
+    for text in (whole, files.get(PENDING_REVIEW_FILE, "")):
+        try:
+            return len(_pending_items(json.loads(text)))
+        except (ValueError, RecursionError):
+            continue
+    told = _PENDING_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    return max(1, int(told[-1])) if told else 1
+
+
 def _open_points(items: list[dict[str, Any]]) -> list[str]:
     """Each question and conflict the run left for a person, with the item it is about."""
     points: list[str] = []

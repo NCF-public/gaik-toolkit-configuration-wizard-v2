@@ -92,8 +92,8 @@ def save(
 
     phase = getattr(status, "phase", "unknown")
     unprocessed = 0
+    wrote = {*downloads, *files, *(str(s["name"]) for s in skipped)}
     if phase == "succeeded":
-        wrote = {*downloads, *files, *(str(s["name"]) for s in skipped)}
         unprocessed = case_service.inputs_not_processed(log) or case_service.left_no_result(
             log, files, wrote
         )
@@ -115,7 +115,7 @@ def save(
         "skipped": skipped,
         # How many items the run left waiting for a person's decision
         # (``pending_review.json``): Gate 3 stays closed while there are any.
-        "pending_items": int(result.get("pending_items") or 0),
+        "pending_items": case_service.items_left_waiting(log, files, downloads, wrote),
         "warnings": case_service.output_warnings(result, spec),
         # How many inputs a run had that processed none of them; 0 for any other.
         "nothing_processed": unprocessed,

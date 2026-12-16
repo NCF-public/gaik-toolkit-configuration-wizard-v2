@@ -26,7 +26,13 @@ from test_run_package import (  # noqa: F401
 from wizard_api.db import SessionLocal
 from wizard_api.routers import sessions as sessions_router
 from wizard_api.schemas.session import SessionUpdate
-from wizard_api.services import agent_service, run_context, session_service, user_tiers
+from wizard_api.services import (
+    agent_service,
+    case_service,
+    run_context,
+    session_service,
+    user_tiers,
+)
 from wizard_api.services.sandbox_runner import RunStatus
 
 PASSED_PACKAGE = session_service.SUCCESSFUL_RUN_PACKAGE_KEY
@@ -67,6 +73,24 @@ def test_a_saved_run_says_how_many_items_wait_for_a_decision(tmp_path) -> None:
     assert waiting["pending_items"] == 2
     assert done["pending_items"] == 0
     assert run_context.saved(str(tmp_path), "run-1")["pending_items"] == 2
+
+
+@pytest.mark.parametrize(("said", "waiting"), [("PENDING REVIEW: 60 item(s)", 60), ("done", 1)])
+def test_a_review_file_cut_in_the_log_still_counts(tmp_path, said: str, waiting: int) -> None:
+    """The printed copy is cut at 64 KB: it did not parse and counted as nothing waiting."""
+    whole = _pending(*({**RECORD, "note": "x" * 2000} for _ in range(60)))
+    cut = whole[: case_service.OUTPUT_FILE_LIMIT]
+    saved = _save_run(tmp_path, "run-1", f"{said}\n" + _log(("pending_review.json", cut)))
+
+    assert saved["pending_items"] == waiting
+
+
+def test_the_whole_review_file_is_counted_when_the_printed_one_is_cut() -> None:
+    whole = _pending(RECORD, RECORD)
+    name = "pending_review.json"
+    count = case_service.items_left_waiting("", {name: whole[:20]}, {name: whole.encode()}, {name})
+
+    assert count == 2
 
 
 def test_a_run_that_stopped_for_review_keeps_gate_3_closed(tmp_path, sandbox) -> None:  # noqa: F811
