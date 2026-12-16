@@ -412,7 +412,7 @@ export default async function SessionPage({
               hadNotice={Boolean(noticeText)}
               packageChanged={packageChanged}
               review={review}
-              sent={approvalState === "sent" || approvalState === "unattended"}
+              sentWaiting={sentGate && approvalState !== "override" ? approval?.request?.waiting : undefined}
               placement="top"
               dismissible
               decision={secondApproval || undefined}
@@ -515,7 +515,7 @@ export default async function SessionPage({
               hadNotice={Boolean(noticeText)}
               packageChanged={packageChanged}
               review={review}
-              sent={approvalState === "sent" || approvalState === "unattended"}
+              sentWaiting={sentGate && approvalState !== "override" ? approval?.request?.waiting : undefined}
               decision={secondApproval || undefined}
               labels={decisionLabels}
             />

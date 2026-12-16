@@ -915,7 +915,8 @@ export type ApiApproval = {
   needs_second?: string[];
   /** How many users may approve this session's gates. */
   approvers?: number;
-  request?: { gate: string; at: string; fingerprint: string } | null;
+  /** `waiting`: the items of the test run the maker left undecided. */
+  request?: { gate: string; at: string; fingerprint: string; waiting?: number } | null;
   maker_name?: string | null;
   history?: Array<{
     gate: string;

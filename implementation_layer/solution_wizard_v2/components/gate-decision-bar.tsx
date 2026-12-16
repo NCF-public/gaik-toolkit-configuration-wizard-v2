@@ -73,7 +73,7 @@ export function GateDecisionBar({
   hadNotice = false,
   packageChanged = false,
   review = NO_REVIEW,
-  sent = false,
+  sentWaiting,
   placement = "bottom",
   dismissible = false,
   decision,
@@ -95,8 +95,8 @@ export function GateDecisionBar({
   packageChanged?: boolean;
   /** As the page read it: the items of that run that wait for a person's decision. */
   review?: ReviewWaiting;
-  /** A second person has been asked to approve the gate, with those items undecided. */
-  sent?: boolean;
+  /** How many items were left undecided when a second person was asked to approve the gate. */
+  sentWaiting?: number;
   /** "top" places the compact panel right beside/above the structure being reviewed (#251). */
   placement?: "bottom" | "top";
   /** Allows collapsing the panel out of the way while keeping actions reachable (#251). */
@@ -130,7 +130,8 @@ export function GateDecisionBar({
     () => false,
   );
   // Sent as it is: it can be approved, so the bar says what was left open instead.
-  const sentAsIs = sent && decided === 0 && !running;
+  // Another number is another run's, and the request was not about that one.
+  const sentAsIs = sentWaiting === waiting && decided === 0 && !running;
   const waitingId = useId();
   // The wizard's reply at a gate ends with "approve it in the panel". The
   // approve button draws the eye once as the bar appears, and again each time
