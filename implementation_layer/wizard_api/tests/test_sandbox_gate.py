@@ -41,7 +41,7 @@ OTHER_SESSION = "1c5b7b2b-a9ce-4896-b224-8d73614a9bb8"
 CASE = "2d5b7b2b-a9ce-4896-b224-8d73614a9bb9"
 
 
-class Gone(Exception):
+class GoneError(Exception):
     status = 404
 
 
@@ -68,7 +68,7 @@ class FakeCluster:
 
     def read_namespaced_job_status(self, *, name, namespace, **_):
         if name not in self.jobs:
-            raise Gone
+            raise GoneError
         return self.jobs[name]
 
     def list_namespaced_job(self, *, namespace, label_selector, **_):
@@ -79,7 +79,7 @@ class FakeCluster:
 
     def delete_namespaced_job(self, *, name, namespace, propagation_policy):
         if name not in self.jobs:
-            raise Gone
+            raise GoneError
         del self.jobs[name]
 
     # core
@@ -450,15 +450,15 @@ def test_a_session_stays_when_the_gate_cannot_remove_its_runs(cluster, monkeypat
 
 
 def test_a_cluster_error_is_named_without_its_text(api, cluster):
-    class Forbidden(Exception):
+    class ForbiddenError(Exception):
         status = 403
 
     def refuse(**_):
-        raise Forbidden("what the cluster wrote")
+        raise ForbiddenError("what the cluster wrote")
 
     cluster.create_namespaced_job = refuse
 
     with pytest.raises(sandbox_runner.SandboxGateError) as failed:
         api.create_run(SESSION)
-    assert "Forbidden 403" in str(failed.value)
+    assert "ForbiddenError 403" in str(failed.value)
     assert "what the cluster wrote" not in str(failed.value)
