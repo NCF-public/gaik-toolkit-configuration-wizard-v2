@@ -408,6 +408,12 @@ def test_not_verified_lists_the_empty_fields_the_callers_flags_and_the_missing_r
     assert any("Nobody has checked" in t for t in texts)
 
 
+def test_empty_reviewer_notes_are_not_reported_as_missing_from_the_source(tmp_path):
+    mod = _load_module(tmp_path)
+    texts = _texts(mod._unverified_section({"total": 10, "reviewer_notes": ""}, None))
+    assert not any(t.startswith("Not found in the source") for t in texts)
+
+
 def test_not_verified_is_there_for_free_text_too(tmp_path):
     mod = _load_module(tmp_path)
     texts = _texts(mod._unverified_section("# Summary\nAll fine.", None))

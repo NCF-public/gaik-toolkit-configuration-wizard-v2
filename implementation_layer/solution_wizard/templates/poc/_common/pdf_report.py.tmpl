@@ -307,6 +307,8 @@ def _empty_fields(data: Any, prefix: str = "") -> list[str]:
     names: list[str] = []
     if isinstance(data, dict):
         for key, value in data.items():
+            if key == "reviewer_notes":  # the reviewer's to fill, never the source's
+                continue
             name = f"{prefix}{_humanize(key)}"
             if _is_blank(value) or (isinstance(value, (list, tuple, dict)) and not value):
                 names.append(name)
