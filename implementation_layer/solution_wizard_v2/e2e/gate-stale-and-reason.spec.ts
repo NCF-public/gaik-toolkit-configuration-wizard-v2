@@ -562,4 +562,26 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     await expect(page.getByText("VAIHE 12 / 13")).toBeVisible(AFTER_ACTION);
     await expect.poll(() => chat.sent, AFTER_ACTION).toEqual(["Gate 3 hyväksytty paneelista, jatka."]);
   });
+
+  test("the approval history says how many items were left undecided", async ({ page, request, baseURL }) => {
+    const entry = { gate: "gate_3", by_name: "maija@example.com", at: "2026-12-16T10:00:00Z" };
+    await setMockSessionStep(request, baseURL as string, SESSION, 12, "run-1", {
+      approval: {
+        mode: "self",
+        history: [
+          { ...entry, action: "approved", waiting: 2 },
+          { ...entry, gate: "gate_2", action: "approved" },
+        ],
+      },
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}`);
+    const history = page.getByTestId("approval-history");
+    await history.getByText("Hyväksynnät").click();
+    await expect(history.getByRole("listitem").first()).toContainText(
+      "Gate 3 hyväksytty: maija@example.com (Päättämättä jätettyjä testiajon kohtia: 2)",
+    );
+    await expect(history.getByRole("listitem").last()).not.toContainText("Päättämättä");
+  });
 });

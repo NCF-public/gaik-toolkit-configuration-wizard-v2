@@ -923,6 +923,8 @@ export type ApiApproval = {
     by_name: string | null;
     at: string;
     reason?: string;
+    /** Gate 3: how many items of the test run the approval left undecided. */
+    waiting?: number;
   }>;
   /** A gate another person approved that the wizard has not been told of. */
   wake?: number | null;

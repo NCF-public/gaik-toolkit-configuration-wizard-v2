@@ -132,6 +132,8 @@ export type TierStrings = {
     sent: string;
     sentNone: string;
     leaveWaiting: string;
+    /** In the history, after an entry that left {n} items undecided. */
+    leftUndecided: string;
     waitingItems: string;
     approve: string;
     approving: string;
@@ -362,6 +364,7 @@ const fi: TierStrings = {
     sent: "Odottaa toisen henkilön hyväksyntää. Muutos sessioon peruu pyynnön.",
     sentNone: "Organisaatiossa ei ole hyväksyjää tälle gatelle. Pyydä adminia merkitsemään hyväksyjä tai hyväksymään gate ohituksella.",
     leaveWaiting: "Lähetä, vaikka testiajon kohtia on päättämättä",
+    leftUndecided: "(Päättämättä jätettyjä testiajon kohtia: {n})",
     waitingItems: "Tekijä jätti päättämättä näin monta testiajon kohtaa: {n}. Ne jäävät testaamatta loppuun.",
     approve: "Hyväksy",
     approving: "Hyväksytään…",
@@ -603,6 +606,7 @@ const en: TierStrings = {
     sent: "Awaiting a second person's approval. A change to the session withdraws the request.",
     sentNone: "The organisation has no approver for this gate. Ask an admin to mark one or to approve the gate with an override.",
     leaveWaiting: "Send with items of the test run left undecided",
+    leftUndecided: "(Items of the test run left undecided: {n})",
     waitingItems: "Items of the test run the maker left undecided: {n}. They are not fully tested.",
     approve: "Approve",
     approving: "Approving…",
