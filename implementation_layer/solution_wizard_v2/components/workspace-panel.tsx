@@ -1681,6 +1681,8 @@ export function WorkspacePanel({
   /** Start a sandbox run and follow it (#94). Nothing here simulates: a run
    * that did not happen cannot report that it did. */
   async function runInSandbox(byItself = false) {
+    // Any run answers a press that still waited for the tab: not one more after it.
+    setRunAsked(false);
     if (runInFlightRef.current) return;
     runInFlightRef.current = true;
     ranVersionRef.current = pocVersion;
@@ -2119,7 +2121,6 @@ export function WorkspacePanel({
   const askedRunReady = runAsked && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
   useEffect(() => {
     if (!askedRunReady) return;
-    setRunAsked(false);
     void runInSandbox();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- started once per press, with the state of that render
   }, [askedRunReady]);

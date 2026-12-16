@@ -373,6 +373,56 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     expect(started).toBe(1);
   });
 
+  test("a press that waits for the wizard is answered by the run started meanwhile", async ({ page, request, baseURL }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
+      testedPackage: "d1",
+      packageDigest: "d1",
+    });
+    await page.route(`**/api/sessions/${SESSION}/poc/files`, (route) =>
+      route.fulfill({
+        json: {
+          generated: true,
+          ready: true,
+          problems: [],
+          files: ["run_poc.py"],
+          version: "v1",
+          package_digest: "d1",
+          recordedRun: "run-1",
+          testedPackage: "d1",
+        },
+      }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "a.txt", bytes: 10 }] } }),
+    );
+    await page.route(`**/api/sessions/${SESSION}/poc/check`, (route) =>
+      route.fulfill({ status: 503, json: { detail: "no sandbox" } }),
+    );
+    let started = 0;
+    await page.route(`**/api/sessions/${SESSION}/runs`, (route) => {
+      started += 1;
+      return route.fulfill({ status: 503, json: { detail: "no sandbox" } });
+    });
+    await loginAsDev(page);
+    await fakeChat(page);
+    await page.goto(`/sessions/${SESSION}?tab=poc`);
+    const run = page.getByTestId("poc-run-sandbox");
+    await expect(run).toBeEnabled(AFTER_ACTION);
+
+    // The wizard is replying, so the press outside the tab waits.
+    const send = (type: string, detail: unknown) =>
+      page.evaluate(([t, d]) => window.dispatchEvent(new CustomEvent(t as string, { detail: d })), [type, detail]);
+    await send("gaik-wizard:chat-replying", true);
+    await send("gaik-wizard:workspace-show", "run-test");
+    expect(started).toBe(0);
+    await run.click();
+    await expect.poll(() => started, AFTER_ACTION).toBe(1);
+
+    await send("gaik-wizard:chat-replying", false);
+    await page.waitForTimeout(1500);
+    expect(started).toBe(1);
+  });
+
   test("a second run that handled none of its files keeps the approval closed and says so", async ({ page, request, baseURL }) => {
     await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1", {
       testedPackage: "d1",
