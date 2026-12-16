@@ -412,9 +412,7 @@ def test_a_reviewed_report_does_not_say_that_nobody_checked_it(tmp_path):
     mod = _load_module(tmp_path)
 
     def texts(data):
-        story = mod._unverified_section(data, None, reviewed=True)
-        plain = [f.getPlainText() for f in story if hasattr(f, "getPlainText")]
-        return plain + _texts([f for f in story if not hasattr(f, "getPlainText")])
+        return _texts(mod._unverified_section(data, None, reviewed=True))
 
     complete = texts({"total": 10})
     assert any("A person reviewed the values" in t for t in complete)
