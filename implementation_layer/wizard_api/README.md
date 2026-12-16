@@ -802,7 +802,7 @@ For a session whose answer is `stored`, each of these sends one `wizard.file` sp
 file (`services/aiops_files.py`): the blueprint when Gate 1 or 2 is approved, an
 uploaded test file, the log and output files of a finished test run, and the package
 when it changed. The span has the file's kind, size, SHA-256 hash and whether it is
-text. The name of a test file or an output file goes only where its text may; without
+text. The name of a test, output or package file goes only where its text may; without
 that only its extension does.
 
 The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set and

@@ -8,8 +8,8 @@ What a span carries, by what the deployment and the session's user allow:
 
 - nothing at all, for a session whose user did not allow storing;
 - otherwise the file's kind, size and SHA-256 hash, and whether it is text;
-- its name, except for a test file the user uploaded and a run's output file, often
-  named after one: that name is the user's own words (``cv-matti-virtanen.pdf``), so
+- its name, except for a test file the user uploaded and a run's output or package
+  file, which can be named after one: that name is the user's own words (``cv-matti-virtanen.pdf``), so
   it goes only where its text may;
 - its text only where the deployment switched on both chat text
   (``WIZARD_AIOPS_RECORD_TEXT``) and file text (``WIZARD_AIOPS_RECORD_FILE_CONTENT``,
@@ -51,8 +51,9 @@ logger = logging.getLogger(__name__)
 
 KINDS = ("plan", "input", "run_log", "run_output", "package")
 #: Kinds whose file names the user wrote, sent only where the text may be. A run's
-#: output file is often named after the test file it was made from.
-_NAMED_BY_USER = frozenset({"input", "run_output"})
+#: output file is often named after the test file it was made from, and so can a file
+#: of the package be (an expected answer in ``evals/ground_truth``).
+_NAMED_BY_USER = frozenset({"input", "run_output", "package"})
 
 #: The most text one file sends, in characters (at most 4 bytes each in UTF-8).
 CONTENT_MAX_CHARS = 32_000
