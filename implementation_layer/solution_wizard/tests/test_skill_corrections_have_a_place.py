@@ -52,3 +52,7 @@ def test_an_input_never_writes_the_reviewer_notes() -> None:
 
 def test_a_customers_reply_stays_an_input() -> None:
     assert "A file from anyone else (a customer's reply, agreed details" in SKILL
+
+
+def test_not_available_is_never_written_as_a_value() -> None:
+    assert "this one answer is never written into the record, also with `correct`" in SKILL

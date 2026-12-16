@@ -1084,7 +1084,8 @@ passes with these file names, and no other way:
    `approve` on an item whose record lacks a required field does not go through: the
    item stays pending with a question that names the field. The person can settle that
    question by saying that the value is not available: the answer `"not available"` in
-   `answers` leaves the field empty and no longer holds the item back, and every output a
+   `answers` leaves the field empty (this one answer is never written into the record, also
+   with `correct`) and no longer holds the item back, and every output a
    person reads shows the field as "not available". The question says that this answer is
    possible. Only the person gives it, never the run, and a field a later step cannot do
    without (an amount to pay, the record's own number) does not take it. The run prints
