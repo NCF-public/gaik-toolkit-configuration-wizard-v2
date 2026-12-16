@@ -83,6 +83,13 @@ def test_a_test_file_keeps_its_name_only_where_its_text_may_go(file_spans, monke
     assert span[telemetry.FILE_NAME] == "file.pdf"
 
 
+def test_an_output_named_after_a_test_file_keeps_that_name_back_too(file_spans, monkeypatch):
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", raising=False)
+    aiops_files.record_file(_session(), "run_output", "cv-matti-virtanen_result.json", b"{}")
+    (span,) = file_spans()
+    assert span[telemetry.FILE_NAME] == "file.json"
+
+
 def test_a_phone_number_and_an_address_are_removed(file_spans, switches_on):
     data = b"Call 040 123 4567 or write to matti@example.fi\n"
     aiops_files.record_file(_session(), "run_output", "approval_report.txt", data)
