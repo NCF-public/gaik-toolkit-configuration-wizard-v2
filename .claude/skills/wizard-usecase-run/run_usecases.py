@@ -281,8 +281,6 @@ class Api:
     ):
         """JSON in, JSON out. An HTTP error comes back as {"_error": code, "_body": text}."""
         headers = {"X-Wizard-User-Id": self.user}
-        if self.token:
-            headers["X-Wizard-Service-Token"] = self.token
         data = None
         if raw is not None:
             data, headers["Content-Type"] = raw
@@ -292,6 +290,9 @@ class Api:
         request = urllib.request.Request(
             self.base + path, data=data, method=method, headers=headers
         )
+        if self.token:
+            # Unredirected, as the account below: a redirect does not take the token along.
+            request.add_unredirected_header("X-Wizard-Service-Token", self.token)
         if self.account and method == "POST" and CHAT.fullmatch(path):
             # Only a chat message carries the account, as in the web app. Unredirected:
             # a redirect does not take the key along (the web app's fetch refuses one).

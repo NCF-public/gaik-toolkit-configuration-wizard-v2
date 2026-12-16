@@ -691,7 +691,7 @@ class FakeResponse(io.BytesIO):
 
 
 class AccountOnTheWire(unittest.TestCase):
-    def sent(self, account, method, path):
+    def sent(self, account, method, path, token=None):
         """The request Api.call made: its headers, and those a redirect would not take on."""
         seen = []
 
@@ -700,7 +700,7 @@ class AccountOnTheWire(unittest.TestCase):
             return FakeResponse(b"{}")
 
         with mock.patch.object(run_usecases.urllib.request, "urlopen", urlopen):
-            api = run_usecases.Api("http://localhost:8100", "u", None, account)
+            api = run_usecases.Api("http://localhost:8100", "u", token, account)
             api.call(method, path, {"message": "m"} if method != "GET" else None)
         return seen[0]
 
@@ -727,6 +727,14 @@ class AccountOnTheWire(unittest.TestCase):
         moved = urllib_redirect(chat, "http://elsewhere.example/chat")
         self.assertNotIn(ANTHROPIC_KEY, json.dumps(moved.header_items()))
         self.assertIn("X-wizard-user-id", dict(moved.header_items()))
+
+    def test_a_redirect_does_not_take_the_service_token_along(self):
+        token = "service-token-" + "t" * 24
+        for method, path in (("GET", "/sessions/s1"), ("POST", "/sessions/s1/chat")):
+            sent = self.sent(None, method, path, token=token)
+            self.assertEqual(dict(sent.header_items())["X-wizard-service-token"], token)
+            moved = urllib_redirect(sent, "http://elsewhere.example/sessions/s1")
+            self.assertNotIn(token, json.dumps(moved.header_items()), path)
 
     def test_no_account_sends_no_account_headers(self):
         chat = self.sent(None, "POST", "/sessions/s1/chat")
