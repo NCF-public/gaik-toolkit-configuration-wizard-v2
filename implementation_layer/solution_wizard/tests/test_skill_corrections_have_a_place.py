@@ -92,3 +92,7 @@ def test_a_value_is_worked_out_again_without_a_model() -> None:
 def test_only_a_persons_decision_makes_a_report_reviewed() -> None:
     assert "gets `reviewed=True` in `write_pdf_report`" in SKILL
     assert "approved or corrected by the person, never for a `TEST DECISION`" in SKILL
+
+
+def test_the_generated_pdf_call_is_told_of_the_review() -> None:
+    assert "its `write_pdf_report` call gets `reviewed` (Phase 10)" in SKILL

@@ -1305,7 +1305,9 @@ The page is the same fixed code in every package that has one:
 **PDF report (when `technical_spec.output_types` includes `"pdf"`):** the scaffolder
 automatically copies `poc/pdf_report.py` (a ReportLab renderer), adds `reportlab` to
 `poc/requirements.txt`, and injects a block in `run_poc.py` that writes `output/result_report.pdf`
-alongside the JSON. No manual wiring is needed — just verify the block is present. The renderer
+alongside the JSON. No manual wiring is needed — just verify the block is present. Only with a
+`human_review` step do you change it: the block runs in the second pass, after the decision is
+applied, and its `write_pdf_report` call gets `reviewed` (Phase 10). The renderer
 handles structured (dict / list[dict] → tables) and unstructured (str → titled sections) output;
 the `_pdf_source` variable set in `run_poc.py` is what gets rendered (defaults to the extracted
 fields, falling back to the grounding text).
