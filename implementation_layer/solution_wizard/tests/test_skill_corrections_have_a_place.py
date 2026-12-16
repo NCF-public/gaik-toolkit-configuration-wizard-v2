@@ -39,3 +39,8 @@ def test_a_value_nobody_has_does_not_hold_the_item_forever() -> None:
 def test_a_file_of_corrections_belongs_to_the_review() -> None:
     assert "is that person's answer at the review, not an input of the draft" in SKILL
     assert "The draft is made without it, so the review shows what is missing" in SKILL
+
+
+def test_no_correction_is_silently_left_out() -> None:
+    assert "A correction that no field takes is `not met`, not a side remark" in SKILL
+    assert "Never make the second pass with a correction silently left out." in SKILL
