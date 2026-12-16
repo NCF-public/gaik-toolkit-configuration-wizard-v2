@@ -3679,21 +3679,6 @@ async def stream_poc_run(
                 if unprocessed
                 else None
             )
-            with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
-                span.set_attributes(
-                    {
-                        "gaik.session.id": str(session_id),
-                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
-                        "gaik.sandbox.kind": kind or "run",
-                        "gaik.sandbox.phase": phase,
-                    }
-                )
-                if status.exit_code is not None:
-                    span.set_attribute("gaik.sandbox.exit_code", status.exit_code)
-                if phase != "succeeded":
-                    span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
-            ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": phase})
-            _count_provider_block(run_id, kind, phase, errors)
             saved = False
             if status.finished and kind is None and session.output_dir:
                 # For the same reason the run's log and files are saved for the
@@ -3710,6 +3695,24 @@ async def stream_poc_run(
                     unprocessed = kept.get("nothing_processed") or 0
                     if unprocessed:
                         phase, why_failed = "failed", kept.get("failure_reason")
+            # Counted once the saved run has had its say: it can still turn out failed.
+            with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
+                span.set_attributes(
+                    {
+                        "gaik.session.id": str(session_id),
+                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
+                        "gaik.sandbox.kind": kind or "run",
+                        "gaik.sandbox.phase": phase,
+                    }
+                )
+                if status.exit_code is not None:
+                    span.set_attribute("gaik.sandbox.exit_code", status.exit_code)
+                if phase != "succeeded":
+                    span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
+            ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": phase})
+            # What a run skipped its inputs for is told on their SKIPPED lines.
+            said = [*errors, *inputs] if unprocessed else errors
+            _count_provider_block(run_id, kind, phase, said)
             # Only a run of the package itself: a preflight calls no model, and a
             # case run ran on one case's inputs, so neither proves the package.
             if phase == "succeeded" and kind is None:
@@ -3739,8 +3742,6 @@ async def stream_poc_run(
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
                 done["reason"] = case_service.run_failure_message(phase, "\n".join(tail), public)
-            # What a run skipped its inputs for is told on their SKIPPED lines.
-            said = [*errors, *inputs] if unprocessed else errors
             if phase == "failed" and kind in (None, "run") and _provider_refused(said):
                 # The model provider's content rules stopped a call: the
                 # package did not crash, and trying again with the same

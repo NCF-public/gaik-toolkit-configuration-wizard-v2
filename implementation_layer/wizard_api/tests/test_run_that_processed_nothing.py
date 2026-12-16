@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from tests.conftest import requires_postgres
 from tests.test_poc_endpoints import _RunnerOfOneSession
+from wizard_api.routers import sessions as sessions_router
 from wizard_api.services import case_service, run_context, sandbox_runner
 
 SKIPPED = [
@@ -193,7 +194,12 @@ def test_a_run_with_a_result_or_nothing_to_give_is_not(tmp_path, lines: list[str
 
 @requires_postgres
 def test_the_unanswered_run_does_not_prove_the_package(client, monkeypatch) -> None:
+    counted = []
+    counter = SimpleNamespace(add=lambda n, attributes: counted.append(attributes))
+    monkeypatch.setattr(sessions_router.ops_metrics, "sandbox_runs", counter)
     sid, done = _run(client, monkeypatch, lines=_unanswered())
 
     assert (done["phase"], done["nothing_processed"]) == ("failed", 5)
+    # Monitoring says what the user was told.
+    assert counted == [{"kind": "run", "phase": "failed"}]
     assert _recorded(client, sid) is None
