@@ -3162,6 +3162,8 @@ def _save_run_for_agent(
 
     if not os.path.isdir(output_dir):  # the session was deleted during the run
         return False
+    if run_context.saved(output_dir, run_id) is not None:
+        return True  # another tab's stream saved it, and may have removed its Job since
     try:
         run_context.save(output_dir, run_id, status, runner.read_log(run_id), spec)
     except Exception:  # noqa: BLE001
