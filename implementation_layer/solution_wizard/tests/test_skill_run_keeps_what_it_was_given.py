@@ -23,6 +23,12 @@ def test_a_reference_list_reaches_the_model_with_every_column() -> None:
     assert "Do not write your own description of a category" in SKILL
 
 
+def test_a_list_has_limits_for_length_and_personal_data() -> None:
+    assert "is left out of what the model gets" in SKILL
+    assert "Never cut the list at its first rows." in SKILL
+    assert "`LIST <file>: <n> of <m> rows given`" in SKILL
+
+
 def test_a_matched_line_takes_its_code_from_the_list() -> None:
     assert "takes its code, name and unit from that row, in every output" in SKILL
 

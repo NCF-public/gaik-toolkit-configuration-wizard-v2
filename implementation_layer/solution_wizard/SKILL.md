@@ -923,7 +923,17 @@ routing list, a catalogue, a price list, a policy table), the run reads the list
 file and gives the model every column of every row, never only the names it returns: a column
 such as `typical_requests` or `description` is the user's own rule for choosing. Do not write
 your own description of a category or a code into the schema or the prompt, and do not copy
-the list's values there: the list changes, and your wording would overrule it. An input line
+the list's values there: the list changes, and your wording would overrule it. Two limits:
+- **Personal data** that does not help the choice (a contact's name, email, phone or address
+  in a routing list) is left out of what the model gets; the code adds it to the result from
+  the chosen row when the output needs it. Say in the README which columns are left out.
+- **A long list** (more than about 200 rows) is first narrowed in code: search the input's
+  words, codes and names in every column, and give the model the rows that match best, at most
+  200, each with its columns. The log says `LIST <file>: <n> of <m> rows given`, and an input
+  no row matches becomes a question for the person, never a guess. Never cut the list at its
+  first rows.
+
+An input line
 matched to a row takes its code, name and unit from that row, in every output.
 
 **What was open stays on the record after it is settled.** The first result is made from the
