@@ -1256,6 +1256,22 @@ def test_a_case_is_run_again_over_the_api_with_no_comment(client, db_session, mo
     assert refused.status_code == 409
 
 
+@requires_postgres
+def test_a_value_nobody_has_is_told_over_the_api(client, db_session, monkeypatch):
+    sid = _session_with_package(client, db_session)
+    case = _submitted_case(client, sid, monkeypatch)
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    review = f"/sessions/{sid}/cases/{case['id']}/review"
+    decision = {"action": "approve", "record": {**RECORD, "location": ""}}
+
+    assert client.post(review, json=decision).status_code == 409
+    res = client.post(review, json={**decision, "unavailable": ["location"]})
+
+    assert res.status_code == 200
+    assert (res.json()["status"], res.json()["unavailable"]) == ("approved", ["location"])
+
+
 def test_returning_or_rejecting_needs_a_reason(out):
     case = _in_review(out)
 
