@@ -101,7 +101,6 @@ export type Dict = {
     savedSteps: string;
     /** Sent to a second person with {n} items left undecided. */
     sent: string;
-    sentSteps: string;
     running: string;
     runningSteps: string;
     answer: string;
@@ -1343,8 +1342,7 @@ const fi: Dict = {
     steps: "1. Kerro chatissa, hyväksytkö ehdotetut arvot vai mitä pitää korjata. 2. Aja testi uudelleen.",
     saved: "Päätös on tallennettu ({d}/{n} kohtaa).",
     savedSteps: "Aja testi vielä kerran, niin päätös otetaan käyttöön. Sen jälkeen voit hyväksyä testiajon.",
-    sent: "Lähetit testiajon hyväksyttäväksi. Päättämättä jätettyjä kohtia: {n}.",
-    sentSteps: "Voit yhä kertoa päätöksesi chatissa. Se peruu pyynnön, ja testi pitää ajaa uudelleen.",
+    sent: "Päättämättä jätettyjä testiajon kohtia: {n}.",
     running: "Testi on käynnissä.",
     runningSteps: "Odota, että se valmistuu. Tämä laatikko kertoo sitten, mitä tehdä seuraavaksi.",
     answer: "Kerro päätöksesi",
@@ -2550,8 +2548,7 @@ const en: Dict = {
     steps: "1. Say in the chat whether you accept the proposed values or what to correct. 2. Run the test again.",
     saved: "The decision is saved ({d} of {n} items).",
     savedSteps: "Run the test once more to use the decision. Then you can approve the test run.",
-    sent: "You sent the test run for approval. Items left undecided: {n}.",
-    sentSteps: "You can still give your decision in the chat. That cancels the request, and the test must be run again.",
+    sent: "Items of the test run left undecided: {n}.",
     running: "The test is running.",
     runningSteps: "Wait for it to finish. This box then says what to do next.",
     answer: "Give your decision",

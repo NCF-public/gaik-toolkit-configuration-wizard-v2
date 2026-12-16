@@ -650,7 +650,7 @@ test.describe("Gate 3 while the test run waits for a decision", () => {
     await fakeChat(page);
     await page.goto(`/sessions/${SESSION}?tab=blueprint`);
     const box = page.getByTestId("gate-review-waiting");
-    await expect(box).toContainText("Lähetit testiajon hyväksyttäväksi. Päättämättä jätettyjä kohtia: 2.");
+    await expect(box).toContainText("Päättämättä jätettyjä testiajon kohtia: 2.");
     await expect(box).not.toContainText("ei voi vielä hyväksyä");
     await expect(page.getByTestId("approval-sent")).toContainText("Odottaa toisen henkilön hyväksyntää");
     // The decision can still be given.

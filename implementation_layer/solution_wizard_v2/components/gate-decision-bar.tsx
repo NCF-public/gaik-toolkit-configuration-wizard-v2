@@ -254,7 +254,10 @@ export function GateDecisionBar({
                   : fillTemplate(labels.waiting.many, { n: String(waiting) })}
             </span>
           </p>
-          <p className="mt-1 pl-6">{running ? labels.waiting.runningSteps : sentAsIs ? labels.waiting.sentSteps : decided > 0 ? labels.waiting.savedSteps : labels.waiting.steps}</p>
+          {/* Once sent, the status beside the buttons says what it waits for. */}
+          {!sentAsIs && (
+            <p className="mt-1 pl-6">{running ? labels.waiting.runningSteps : decided > 0 ? labels.waiting.savedSteps : labels.waiting.steps}</p>
+          )}
           {!running && <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 pl-6">
             {decided > 0 && (
               <ShowInWorkspaceButton place="run-test" label={labels.waiting.rerun} className="btn-brand" />
