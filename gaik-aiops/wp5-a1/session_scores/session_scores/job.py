@@ -64,7 +64,8 @@ GROUP_TAG = "gaik.session_scores.group"
 VERSION_RUN_TAG = "gaik.session_scores.version_run"
 FIRST_TRACE_TAG = "gaik.session_scores.first_trace"
 SESSION_TAG = "gaik.session.id"
-#: The run's artifact with its test runs' ratings and comments.
+#: The run's artifact with its test runs' ratings, and whether each has a comment (the
+#: comment itself is on the first trace's feedback only).
 RATINGS_FILE = "ratings.json"
 SESSION_KEY = "mlflow.trace.session"
 
@@ -321,9 +322,11 @@ def write_version(
         # A number the version no longer has (no cost recorded) is written as NaN, so
         # the run does not go on showing the last value it had.
         metrics={name: found.metrics.get(name, math.nan) for name in facts.VERSION_METRICS},
+        # No comment text here: a run outlives the session's traces (retention, removal), and the
+        # comment is a person's own words. It stays on the first trace's feedback, deleted with it.
         ratings=json.dumps(
             [
-                {"run": run, "rating": rating.value, "comment": rating.comment}
+                {"run": run, "rating": rating.value, "commented": rating.comment is not None}
                 for run, rating in sorted(found.ratings.items())
             ],
             ensure_ascii=False,
