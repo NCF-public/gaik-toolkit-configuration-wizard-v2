@@ -3027,6 +3027,19 @@ export function WorkspacePanel({
           {t.pocResultFrom.replace("{files}", runInputs.join(", "))}
         </p>
       )}
+      {/* The user's thumb on this run, kept with its comment where they allowed
+          storing: at the top, where it is seen without scrolling a long result. */}
+      {runRatingAsked && runOutput?.runId && (
+        <div className="px-4 pb-3" data-testid="poc-result-rating">
+          <RunRating
+            key={runOutput.runId}
+            sessionId={sessionId}
+            runId={runOutput.runId}
+            labels={t.runRating}
+            checkRecording={runRatingAsked === "check"}
+          />
+        </div>
+      )}
 
       {/* The material changed after the run: the result is of what it read. */}
       {inputsChanged && !resultStale && (
@@ -3368,16 +3381,6 @@ export function WorkspacePanel({
             </div>
           )}
 
-          {/* The user's thumb on this run, kept with its comment where they allowed storing. */}
-          {runRatingAsked && runOutput.runId && (
-            <RunRating
-              key={runOutput.runId}
-              sessionId={sessionId}
-              runId={runOutput.runId}
-              labels={t.runRating}
-              checkRecording={runRatingAsked === "check"}
-            />
-          )}
         </div>
       )}
 
