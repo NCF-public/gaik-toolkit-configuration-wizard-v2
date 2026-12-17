@@ -46,6 +46,19 @@ describe("privacy notice", () => {
     expect(text("fi")).toContain("Skeeman luonti ja PoC:n testiajot käyttävät edelleen");
   });
 
+  it("says what a run rating stores: the thumb, the comment without phone numbers and e-mail addresses, the session and its blueprint version", () => {
+    const item = (locale: "fi" | "en", start: string) =>
+      privacyNotice(locale, {}).sections.flatMap((s) => s.items ?? []).find((i) => i.startsWith(start)) ?? "";
+    const en = item("en", "A rating you give a test run");
+    for (const part of ["if you allowed storing", "thumb", "comment", "phone numbers and e-mail addresses removed", "session", "blueprint version"]) {
+      expect(en).toContain(part);
+    }
+    const fi = item("fi", "Testiajolle antamasi arvio");
+    for (const part of ["jos sallit tallennuksen", "peukku", "kommenttisi", "puhelinnumerot ja sähköpostiosoitteet on poistettu", "sessioon", "blueprint-versioon"]) {
+      expect(fi).toContain(part);
+    }
+  });
+
   it("has the same sections in both languages", () => {
     const shape = (locale: "fi" | "en") =>
       privacyNotice(locale, {}).sections.map((s) => [Boolean(s.text), s.items?.length ?? 0]);
