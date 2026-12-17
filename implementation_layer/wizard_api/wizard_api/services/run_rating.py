@@ -12,12 +12,16 @@ record or an exception message.
 from __future__ import annotations
 
 import logging
+import math
+import threading
+import time
+from collections import deque
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
 
-from wizard_api import telemetry
+from wizard_api import config, telemetry
 from wizard_api.schemas.session import SessionUpdate
 from wizard_api.services import session_service
 from wizard_api.services.contact_details import remove_contact_details
@@ -33,6 +37,67 @@ MAX_RATINGS = 100
 COMMENT_MAX_CHARS = 1000
 #: The two answers a rating can have.
 VALUES = ("up", "down")
+
+
+#: The sliding window the per-user limit counts in, in seconds.
+_WINDOW_SECONDS = 60.0
+#: Users whose ratings are counted at most; the oldest go first.
+_MAX_USERS = 10_000
+_counts: dict[str, deque[float]] = {}
+_counts_lock = threading.Lock()
+
+
+class RatingRateLimitError(RuntimeError):
+    """This user gave ``WIZARD_MAX_RATINGS_PER_MINUTE`` ratings in the last minute."""
+
+    def __init__(self, message: str, retry_after_s: int) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+def check_rate(user_id: str, now: float | None = None) -> None:
+    """Raise RatingRateLimitError when ``user_id`` is at the per-minute limit.
+
+    Only reads: ``count_rating`` counts a rating once it is stored, so a refused
+    one does not use one up."""
+    limit = config.max_ratings_per_minute()
+    if limit <= 0:
+        return
+    now = time.monotonic() if now is None else now
+    with _counts_lock:
+        rated = _counts.get(user_id)
+        if rated is None:
+            return
+        while rated and rated[0] <= now - _WINDOW_SECONDS:
+            rated.popleft()
+        if not rated:
+            del _counts[user_id]
+            return
+        if len(rated) < limit:
+            return
+        wait = max(1, math.ceil(rated[0] + _WINDOW_SECONDS - now))
+    raise RatingRateLimitError(
+        f"You are rating test runs faster than the wizard allows. Try again in {wait} seconds.",
+        wait,
+    )
+
+
+def count_rating(user_id: str, now: float | None = None) -> None:
+    """Count one stored rating for ``user_id`` (no-op while the limit is off)."""
+    if config.max_ratings_per_minute() <= 0:
+        return
+    with _counts_lock:
+        rated = _counts.pop(user_id, None) or deque()
+        rated.append(time.monotonic() if now is None else now)
+        _counts[user_id] = rated
+        while len(_counts) > _MAX_USERS:
+            _counts.pop(next(iter(_counts)))
+
+
+def forget_counts() -> None:
+    """Forget every count (for tests)."""
+    with _counts_lock:
+        _counts.clear()
 
 
 def ratings(session: Any) -> list[dict[str, Any]]:

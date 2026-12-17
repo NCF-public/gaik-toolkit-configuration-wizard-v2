@@ -4168,6 +4168,17 @@ def rate_run(
         )
     if _saved_run(session, run_id) is None:
         raise HTTPException(status_code=404, detail="run not found")
+    # Per owner: the session's user, checked against X-Wizard-User-Id above.
+    owner = str(session.user_id)
+    try:
+        run_rating.check_rate(owner)
+    except run_rating.RatingRateLimitError as exc:
+        raise api_error(
+            429,
+            "rating_rate_limited",
+            str(exc),
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from exc
 
     active = blueprint_service.get_active_version(db, session)
     entry = run_rating.store(
@@ -4178,6 +4189,7 @@ def rate_run(
         comment=payload.comment,
         blueprint_version=active.version if active else None,
     )
+    run_rating.count_rating(owner)
     run_rating.record_span(session, entry)
     return entry
 
