@@ -23,6 +23,8 @@ from wizard_api.services import session_service
 RATINGS_KEY = "ratings"
 #: The most ratings one session keeps; the oldest go first.
 MAX_RATINGS = 100
+#: The longest comment accepted, in characters.
+COMMENT_MAX_CHARS = 1000
 #: The two answers a rating can have.
 VALUES = ("up", "down")
 

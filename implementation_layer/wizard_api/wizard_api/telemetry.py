@@ -918,6 +918,8 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _RUN + "/files/{name}"): "Test run file downloaded",
     ("POST", _RUN + "/feedback"): "Feedback on a test run given",
     ("GET", _SESSION + "/refinements"): "Refinements listed",
+    ("POST", _RUN + "/rating"): "Test run rated",
+    ("GET", _SESSION + "/ratings"): "Test run ratings listed",
     ("GET", _SESSION + "/cases/model"): "Case form read",
     ("GET", _SESSION + "/cases"): "Cases listed",
     ("POST", _SESSION + "/cases"): "Case created",
