@@ -840,6 +840,11 @@ export async function apiRateRun(id: string, runId: string, body: RatingBody): P
   );
 }
 
+/** Takes the user's rating of one run back (204, also when it had none). */
+export async function apiRemoveRating(id: string, runId: string): Promise<Response> {
+  return sendJson(sessionPath(id, `runs/${encodeURIComponent(runId)}/rating`), "DELETE");
+}
+
 /** The session's run ratings, as a list. */
 export async function apiListRatings(id: string): Promise<Response> {
   return sendJson(sessionPath(id, "ratings"), "GET");

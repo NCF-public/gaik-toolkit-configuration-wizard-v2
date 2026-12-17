@@ -15,6 +15,7 @@ import {
   apiGetSession,
   apiGetSessionBpmn,
   apiListRatings,
+  apiRemoveRating,
   apiListSessions,
   apiRateRun,
   apiPatchBlueprint,
@@ -123,6 +124,14 @@ describe("wizardFetch-backed API helpers", () => {
     expect(init.headers["Content-Type"]).toBe("application/json");
     expect(init.headers["X-Wizard-Service-Token"]).toBe("svc-token");
     expect(JSON.parse(init.body)).toEqual({ rating: "down", comment: "Väärä summa" });
+  });
+
+  it("apiRemoveRating DELETEs the run's rating with no body, both ids escaped", async () => {
+    await apiRemoveRating("s 1", "run/1");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://api.test/sessions/s%201/runs/run%2F1/rating");
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBeUndefined();
   });
 
   it("apiListRatings GETs the session's ratings, with no body", async () => {
