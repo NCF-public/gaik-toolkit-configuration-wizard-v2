@@ -85,7 +85,7 @@ updated, never made twice (it is found by `gaik.session_scores.version_run`, the
 | `cost_eur`, `cost_usd` | the version's turns' cost; NaN where none was recorded |
 | `duration_min` | from the version's first span to its last |
 | `thumbs_up`, `thumbs_down` | its test runs' latest ratings |
-| artifact `ratings.json` | each rated run's rating and comment |
+| artifact `ratings.json` | each rated run's rating and whether it has a comment; the comment itself is the `User rating` feedback's rationale on the first trace |
 
 A span belongs to the blueprint version it names (`gaik.config.blueprint_version`), else to the
 version its request's root span names (the trace's tag of that name). Spans of no version, such as
@@ -102,9 +102,9 @@ those before the first blueprint, are in no version's run.
   nobody watched leaves no result, and the session then has no `PoC run passed`.
 - A group none of whose sessions are inside the window any more shows 0 sessions and `-` for its rates.
 - A number a group has no session for (no finished PoC yet, say) is written as NaN and shown as `-`.
-- A blueprint version's run, with its `ratings.json`, stays when the session's traces are deleted
-  (the 90-day trace retention, `remove_session_traces.py`). Delete the run by its tag
-  `gaik.session.id` too when a session's data is to be removed.
+- A blueprint version's run stays when the session's traces are deleted (the 90-day trace
+  retention, `remove_session_traces.py`). It holds numbers and thumbs only: a comment is kept on the
+  first trace's feedback alone, so it goes with the traces.
 - The job reads traces one at a time and stops starting new sessions after 1500 traces in a pass;
   the next pass goes on from there. MLflow builds each trace in memory to answer, and a client that
   asks for hundreds at once can get the server killed.

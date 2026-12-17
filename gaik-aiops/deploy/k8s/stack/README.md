@@ -118,9 +118,10 @@ text of a message.
 The id is needed: once the session is removed in the wizard, by its user or by the 90-day clean-up, its
 traces can no longer be found this way.
 
-The script removes traces only. The session's blueprint version runs, which the `session-scores` job
-writes with the ratings and their comments (`ratings.json`), stay: delete them in MLflow too, found by
-the tag `gaik.session.id` with the session's pseudonym, which the script prints.
+The script removes traces only; a rating's comment goes with them (it is the feedback on the session's
+first trace). The session's blueprint version runs, which the `session-scores` job writes, stay: they
+hold numbers and thumbs, no comment text, and are found by the tag `gaik.session.id` with the session's
+pseudonym, which the script prints.
 
 ## Changing Secrets
 
