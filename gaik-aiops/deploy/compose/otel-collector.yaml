@@ -83,6 +83,9 @@ processors:
           - set(log.cache["gen_ai.conversation.id"], SHA256(Concat(["${env:PSEUDONYM_KEY}", "session:", log.attributes["gen_ai.conversation.id"]], ""))) where log.attributes["gen_ai.conversation.id"] != nil
           - delete_matching_keys(log.attributes, "^gen_ai\\.conversation\\.id$$")
           - set(log.attributes["gen_ai.conversation.id"], log.cache["gen_ai.conversation.id"]) where log.cache["gen_ai.conversation.id"] != nil
+          # A rating's comment is kept on the wizard API's wizard.rating span alone (transform/text-wizard-api)
+          # and never in a log record, from any way in: the log and audit store keeps no text a user wrote.
+          - delete_matching_keys(log.attributes, "^gaik\\.rating\\.comment$$")
     # The same rules for spans, which go on to MLflow. Prompt and response content is dropped here too,
     # as a second line of defence behind the producer's own default (content off). Span inputs and
     # outputs (mlflow.spanInputs/Outputs) on a span are not this processor's: they are dropped or kept
@@ -119,6 +122,7 @@ processors:
           - delete_matching_keys(spanevent.attributes, "^gen_ai\\.(input|output)\\.messages$$")
           - delete_matching_keys(spanevent.attributes, "^gen_ai\\.(prompt|completion)")
           - delete_matching_keys(spanevent.attributes, "^mlflow\\.span(Inputs|Outputs)$$")
+          - delete_matching_keys(spanevent.attributes, "^gaik\\.rating\\.comment$$")
   # The text of chat messages and replies (mlflow.spanInputs/Outputs on a span), by the way in a trace
   # came. From the shared ways in it is dropped, whatever the data says about itself: a service name is
   # the sender's own word. From the wizard API's own way in, which asks for a token no other producer
