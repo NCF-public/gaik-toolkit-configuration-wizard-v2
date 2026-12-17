@@ -182,6 +182,19 @@ def test_a_run_rated_again_keeps_its_latest_rating_and_each_run_has_its_own():
     assert rated == {"run-1": facts.Rating("up", "Fine now"), "run-2": facts.Rating("down")}
 
 
+def test_a_rating_taken_back_leaves_its_run_unrated_until_it_is_rated_again():
+    taken_back = [
+        _rating(5, "down", **{"gaik.rating.comment": "Wrong total"}),
+        _rating(7, "removed"),
+    ]
+    assert facts.ratings(taken_back) == {}
+    assert facts.ratings([*taken_back, _rating(9, "up")]) == {"run-1": facts.Rating("up")}
+    # A removal names its run alone: another run keeps its rating.
+    assert facts.ratings([_rating(5, "up", run="run-2"), _rating(7, "removed")]) == {
+        "run-2": facts.Rating("up")
+    }
+
+
 def test_what_is_no_rating_is_left_out():
     assert (
         facts.ratings(

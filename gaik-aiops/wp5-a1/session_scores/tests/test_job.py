@@ -540,6 +540,19 @@ def test_a_rating_changed_later_replaces_the_feedback_and_an_unchanged_one_is_le
     ]
 
 
+def test_a_rating_taken_back_later_removes_its_feedback():
+    store = FakeStore()
+    store.add("t1", "s", 300, [_rating("down", comment="Wrong total"), _rating("up", run="run-2")])
+    _pass(store)
+    store.writes.clear()
+    store.add("t2", "s", 60, [_rating("removed", at=2)])
+
+    _pass(store)
+
+    assert store.rated("t1") == {"run-2": facts.Rating("up")}
+    assert [w for w in store.writes if w[0] in ("rate", "unrate")] == [("unrate", "run-1")]
+
+
 def test_ratings_move_with_the_scores_when_an_earlier_trace_turns_up():
     store = FakeStore()
     store.add("late", "s", 40, [_rating("down")])
