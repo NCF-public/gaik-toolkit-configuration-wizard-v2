@@ -158,6 +158,25 @@ processors:
           - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$") where resource.attributes["service.name"] != "wizard-v2-api"
           - delete_matching_keys(span.attributes, "^gaik\\.file\\.(content|name)$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.file"
           - delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.rating"
+  # A second net under the wizard API's own cleaning of a rating's comment
+  # (wizard_api/services/contact_details.py), for the comment kept above: an e-mail address and a phone
+  # number are replaced by the API's own markers, so a comment cleaned there passes unchanged. A phone
+  # number here is seven digits or more that start with + or 0, with spaces, hyphens or brackets
+  # between them. One that starts with + is not right after a digit or a +; one that starts with 0 is
+  # not right after a letter, a digit or one of _ # / + - (PO-0045001234 is an identifier's number). The
+  # net is coarser than the API's rule, which this regular expression
+  # language cannot follow: a Finnish business ID (0123456-7) and an amount whose group starts with 0
+  # (1 050 000 12) are taken for phone numbers too. A comment that is not text is removed: the patterns
+  # read text only. A failed statement refuses the data instead of passing it on unchecked.
+  transform/rating-comment:
+    error_mode: propagate
+    trace_statements:
+      - context: span
+        statements:
+          - delete_key(span.attributes, "gaik.rating.comment") where span.attributes["gaik.rating.comment"] != nil and not IsString(span.attributes["gaik.rating.comment"])
+          - replace_pattern(span.attributes["gaik.rating.comment"], "[\\pL\\pN._%+-]+@[\\pL\\pN-]+(\\.[\\pL\\pN-]+)*\\.\\pL{2,}", "[email address removed]") where span.attributes["gaik.rating.comment"] != nil
+          - replace_pattern(span.attributes["gaik.rating.comment"], "(^|[^\\pN+])\\+[0-9]([ ()-]{0,2}[0-9]){6,}", "$${1}[phone number removed]") where span.attributes["gaik.rating.comment"] != nil
+          - replace_pattern(span.attributes["gaik.rating.comment"], "(^|[^\\pL\\pN_#/+-])0([ ()-]{0,2}[0-9]){6,}", "$${1}[phone number removed]") where span.attributes["gaik.rating.comment"] != nil
   # What comes in by the toolkit's own way in is a toolkit run, whatever it calls itself: a service name
   # is the sender's own word, and the people who hold the toolkit's token run it from their own
   # machines under any name, or none. So the name is set here, to gaik-toolkit, which is what MLflow's
@@ -381,7 +400,7 @@ service:
       exporters: [forward/traces]
     traces/in-wizard-api:
       receivers: [otlp/wizard-api]
-      processors: [memory_limiter, transform/text-wizard-api]
+      processors: [memory_limiter, transform/text-wizard-api, transform/rating-comment]
       exporters: [forward/traces]
     traces/in-toolkit:
       receivers: [otlp/toolkit]
