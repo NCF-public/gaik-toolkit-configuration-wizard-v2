@@ -216,6 +216,23 @@ for (const { name, width, height } of [
       expect(thumbs && record && thumbs.y < record.y).toBe(true);
     });
 
+    test("a thumb whose saving failed is not shown as given once the box is closed", async ({ page, baseURL }) => {
+      await openSession(page, baseURL as string, "stored");
+      // The last route added answers first: every rating is refused as too many.
+      await page.route(`${API}/runs/*/rating`, (route) =>
+        route.fulfill({ status: 429, json: { error: "rate_limited" } }),
+      );
+      await thumb(page, "Hyvä tulos").click();
+      await expect(page.getByTestId("run-rating-error")).toHaveText(
+        "Liian monta arviota lyhyessä ajassa. Yritä hetken päästä uudelleen.",
+      );
+
+      await ratingButton(page, "Sulje").click();
+
+      await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "false");
+      await expect(page.getByTestId("run-rating-thanks")).toHaveCount(0);
+    });
+
     test("a comment over 1000 characters is not sent", async ({ page, baseURL }) => {
       const fake = await openSession(page, baseURL as string, "stored");
       await thumb(page, "Hyvä tulos").click();
