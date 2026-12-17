@@ -2,8 +2,9 @@
 
 A rating is kept on the session (``session_metadata["ratings"]``), which is stored
 encrypted at rest like the rest of the metadata (``data_crypto``). A session keeps
-one rating per run: a new rating of the same run replaces the old one. The list is
-capped at ``MAX_RATINGS``, the oldest going first.
+one rating per run: a new rating of the same run replaces the old one, and the user
+can take a rating back (``remove``). The list is capped at ``MAX_RATINGS``, the
+oldest going first.
 
 The comment is the user's own words. It is never written to a log line, an audit
 record or an exception message.
@@ -142,6 +143,35 @@ def store(
         db, session, SessionUpdate(metadata={RATINGS_KEY: kept[-MAX_RATINGS:]})
     )
     return entry
+
+
+def remove(db: Session, session: Any, *, run_id: str) -> dict[str, Any] | None:
+    """Take back the rating of ``run_id``: the entry it had, None when it had none.
+
+    What a ``record_span`` of the removal sends: ``removed_entry`` of the returned entry."""
+    session_service.lock_fresh(db, session)
+    kept = ratings(session)
+    gone = next((item for item in kept if item.get("run_id") == run_id), None)
+    if gone is None:
+        return None
+    session_service.update_session(
+        db,
+        session,
+        SessionUpdate(
+            metadata={RATINGS_KEY: [item for item in kept if item.get("run_id") != run_id]}
+        ),
+    )
+    return gone
+
+
+def removed_entry(gone: dict[str, Any]) -> dict[str, Any]:
+    """The span-side entry for a rating taken back: its run and version, no comment."""
+    return {
+        "run_id": gone["run_id"],
+        "rating": telemetry.RATING_REMOVED,
+        "comment": None,
+        "blueprint_version": gone.get("blueprint_version"),
+    }
 
 
 def span_attributes(session: Any, entry: dict[str, Any]) -> dict[str, Any] | None:

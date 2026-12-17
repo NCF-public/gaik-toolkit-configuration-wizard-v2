@@ -4194,6 +4194,38 @@ def rate_run(
     return entry
 
 
+@router.delete("/{session_id}/runs/{run_id}/rating", status_code=204)
+def remove_run_rating(
+    session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db)
+) -> Response:
+    """Take back the user's rating of a test run. A run with no rating stays so.
+
+    Refused like a rating for a session that does not store its data, and counted in
+    the same per-user limit."""
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.aiops_recording != RECORDING_STORED:
+        raise api_error(
+            409, "rating_not_asked", "this session does not store ratings of its test runs"
+        )
+    owner = str(session.user_id)
+    try:
+        run_rating.check_rate(owner)
+    except run_rating.RatingRateLimitError as exc:
+        raise api_error(
+            429,
+            "rating_rate_limited",
+            str(exc),
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from exc
+    gone = run_rating.remove(db, session, run_id=run_id)
+    if gone is not None:
+        run_rating.count_rating(owner)
+        run_rating.record_span(session, run_rating.removed_entry(gone))
+    return Response(status_code=204)
+
+
 @router.get("/{session_id}/ratings")
 def list_ratings(session_id: uuid.UUID, db: Session = Depends(get_db)) -> list[dict]:
     """The session's run ratings, oldest first."""

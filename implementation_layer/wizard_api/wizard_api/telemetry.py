@@ -855,6 +855,9 @@ RATING_SPAN = "wizard.rating"
 RATING_VALUE = "gaik.rating.value"
 RATING_RUN_ID = "gaik.rating.run_id"
 RATING_COMMENT = "gaik.rating.comment"
+#: The value of a ``wizard.rating`` span whose user took their rating back: the run
+#: has no rating from then on.
+RATING_REMOVED = "removed"
 
 
 #: A short fixed name for what a request did ("Test file uploaded"), on the
@@ -929,6 +932,7 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("POST", _RUN + "/feedback"): "Feedback on a test run given",
     ("GET", _SESSION + "/refinements"): "Refinements listed",
     ("POST", _RUN + "/rating"): "Test run rated",
+    ("DELETE", _RUN + "/rating"): "Test run rating removed",
     ("GET", _SESSION + "/ratings"): "Test run ratings listed",
     ("GET", _SESSION + "/cases/model"): "Case form read",
     ("GET", _SESSION + "/cases"): "Cases listed",
