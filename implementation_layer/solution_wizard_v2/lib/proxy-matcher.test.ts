@@ -24,4 +24,9 @@ describe("which requests the proxy sees", () => {
     expect(runs("/api/sessions/abc/cases/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/inputs/a.wav")).toBe(true);
     expect(runs("/api/sessions/abc/cases/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/submit")).toBe(true);
   });
+
+  it("guards the run ratings like every other session route", () => {
+    expect(runs("/api/sessions/abc/runs/r1/rating")).toBe(true);
+    expect(runs("/api/sessions/abc/ratings")).toBe(true);
+  });
 });

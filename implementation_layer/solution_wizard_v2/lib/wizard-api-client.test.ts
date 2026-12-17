@@ -14,7 +14,9 @@ import {
   apiUploadPocInput,
   apiGetSession,
   apiGetSessionBpmn,
+  apiListRatings,
   apiListSessions,
+  apiRateRun,
   apiPatchBlueprint,
   apiPatchSession,
   apiPostMessages,
@@ -109,6 +111,26 @@ describe("wizardFetch-backed API helpers", () => {
     expect(url).toBe("http://api.test/sessions/s1/recording");
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body)).toEqual({ aiops_recording: "stored", notice_version: 2 });
+  });
+
+  it("apiRateRun POSTs the thumb and the comment to the run's rating, as the user", async () => {
+    vi.stubEnv("WIZARD_API_TOKEN", "svc-token");
+    await apiRateRun("s 1", "run/1", { rating: "down", comment: "Väärä summa" });
+    const [url, init] = fetchMock.mock.calls[0];
+    // Both ids are escaped: neither reaches another api path.
+    expect(url).toBe("http://api.test/sessions/s%201/runs/run%2F1/rating");
+    expect(init.method).toBe("POST");
+    expect(init.headers["Content-Type"]).toBe("application/json");
+    expect(init.headers["X-Wizard-Service-Token"]).toBe("svc-token");
+    expect(JSON.parse(init.body)).toEqual({ rating: "down", comment: "Väärä summa" });
+  });
+
+  it("apiListRatings GETs the session's ratings, with no body", async () => {
+    await apiListRatings("s1");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://api.test/sessions/s1/ratings");
+    expect(init.method).toBe("GET");
+    expect(init.body).toBeUndefined();
   });
 
   it("apiListSessions GETs /sessions?user_id=... and unwraps the sessions array", async () => {

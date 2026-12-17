@@ -475,6 +475,8 @@ export default async function SessionPage({
                 targetOutputSpec={session.targetOutputSpec ?? null}
                 extractionProposal={session.extractionProposal ?? null}
                 initialTab={parseTabParam(tab)}
+                // A run is rated only where the user allowed storing (M4).
+                runRatingAsked={session.recording === "stored"}
                 t={t}
               />
             )}
