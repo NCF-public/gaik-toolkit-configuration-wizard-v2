@@ -28,6 +28,7 @@ import { approvedGateIn, asChatReference } from "@/lib/chat-reference";
 import { GATE_STEPS } from "@/lib/wizard-state-machine";
 import {
   dropFirstMessage,
+  keepRefused,
   markFirstMessageSent,
   pendingFirstMessage,
   type PendingFirstMessage,
@@ -170,6 +171,8 @@ export function ChatDock({
   // not send it again.
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   // Files the start view's message took that the session refused (lib/first-message).
+  // Kept here, with the ones taken off gone: the panel is new each time the
+  // chat is opened.
   const [openingRefused, setOpeningRefused] = useState<RefusedAttachment[] | undefined>(undefined);
   // A reply is arriving. The panel holds the conversation, so a chat closed
   // in the middle of a reply keeps its panel, out of sight, until the reply
@@ -383,18 +386,19 @@ export function ChatDock({
       dropFirstMessage(sessionId);
       return;
     }
-    if (first.sentBefore) {
-      // This page was loaded again after the turn was refused: the user's
-      // words are in the field, as they were under the warning, to send again.
-      setChatInput((current) => (current.trim() ? current : withoutStartLines(first.text)));
-      return;
-    }
     if (first.refused?.length) {
       // The session refused a file the message was to take: the message waits
       // in the field, with the files that arrived (the session's drafts) and
       // the refused ones saying why, to be sent once the user has seen them.
+      // Also after a reload: it is kept until the wizard starts on a turn.
       setChatInput((current) => (current.trim() ? current : withoutStartLines(first.text)));
       setOpeningRefused(first.refused);
+      return;
+    }
+    if (first.sentBefore) {
+      // This page was loaded again after the turn was refused: the user's
+      // words are in the field, as they were under the warning, to send again.
+      setChatInput((current) => (current.trim() ? current : withoutStartLines(first.text)));
       return;
     }
     queuedCount.current += 1;
@@ -656,6 +660,10 @@ export function ChatDock({
             errorLabels={errorLabels}
             attachLabels={attachLabels}
             openingRefused={openingRefused}
+            onOpeningRefusedChange={(refused) => {
+              setOpeningRefused(refused);
+              keepRefused(sessionId, refused);
+            }}
             questionLabels={questionLabels}
             activityLabels={activityLabels}
             hideChatLabel={hideChatLabel}

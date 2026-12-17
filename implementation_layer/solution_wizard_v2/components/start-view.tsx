@@ -279,7 +279,13 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
           </label>
           {/* Over the field, as in the session's chat. */}
           {attach && (
-            <AttachmentChips labels={attach} attached={attached} note={attachNote} onRemove={removeAttachment} />
+            <AttachmentChips
+              labels={attach}
+              attached={attached}
+              note={attachNote}
+              onRemove={removeAttachment}
+              locked={pending}
+            />
           )}
           {/* The view's one control, and the one thing on it that is lifted off
               the page: the field, the two choices, and the send button. */}

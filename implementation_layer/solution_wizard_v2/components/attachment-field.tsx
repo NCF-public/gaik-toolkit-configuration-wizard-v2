@@ -73,12 +73,15 @@ export function AttachmentChips({
   attached,
   note,
   onRemove,
+  locked = false,
 }: {
   labels: ChatAttachLabels;
   attached: PendingAttachment[];
   /** A line about the files as a whole (too many for one message, say). */
   note: string | null;
   onRemove: (item: PendingAttachment) => void;
+  /** The files are on their way with the message: none can be taken off. */
+  locked?: boolean;
 }) {
   return (
     <div className={attached.length > 0 || note ? "mb-2" : undefined} data-testid="chat-attachments">
@@ -107,10 +110,11 @@ export function AttachmentChips({
               <button
                 type="button"
                 onClick={() => onRemove(a)}
+                disabled={locked}
                 aria-label={`${labels.remove}: ${a.label}`}
                 title={labels.remove}
                 data-testid="chat-attachment-remove"
-                className="hit-area inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors duration-150 hover:bg-text/10 active:bg-text/20"
+                className="hit-area inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors duration-150 hover:bg-text/10 active:bg-text/20 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
               >
                 <Icon name="x" size={13} />
               </button>

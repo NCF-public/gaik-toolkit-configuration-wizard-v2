@@ -118,6 +118,29 @@ export function pendingFirstMessage(
   sessionId: string,
   { hold = false }: { hold?: boolean } = {},
 ): PendingFirstMessage | null {
+  const kept = readKept(sessionId);
+  if (!kept) return null;
+  const sentBefore = kept.sent === true;
+  if (!sentBefore && !hold) store(sessionId, { ...kept, sent: true });
+  // Held back: it waits unsent, but where the start view's field stood is for
+  // this reading only. A page loaded again has no start view to arrive from.
+  if (!sentBefore && hold && kept.fieldTop !== undefined) store(sessionId, { text: kept.text, ...filesOf(kept) });
+  const { text, fieldTop } = kept;
+  return { text, ...(fieldTop === undefined ? {} : { fieldTop }), ...filesOf(kept), sentBefore };
+}
+
+/**
+ * The refused files the user has not taken off: a reload shows only these. The
+ * message is in the field by then, so it counts as handed over: a reload puts
+ * it there again and never sends it by itself.
+ */
+export function keepRefused(sessionId: string, refused: RefusedAttachment[]): void {
+  const kept = readKept(sessionId);
+  if (kept) store(sessionId, { ...kept, refused, sent: true });
+}
+
+/** The kept message as storage (or, where storage is blocked, memory) has it. */
+function readKept(sessionId: string): Kept | null {
   let kept = inMemory.get(sessionId) ?? null;
   try {
     const stored = window.sessionStorage.getItem(pendingKey(sessionId));
@@ -134,14 +157,7 @@ export function pendingFirstMessage(
   } catch {
     // Storage blocked: the copy in memory stands.
   }
-  if (!kept) return null;
-  const sentBefore = kept.sent === true;
-  if (!sentBefore && !hold) store(sessionId, { ...kept, sent: true });
-  // Held back: it waits unsent, but where the start view's field stood is for
-  // this reading only. A page loaded again has no start view to arrive from.
-  if (!sentBefore && hold && kept.fieldTop !== undefined) store(sessionId, { text: kept.text, ...filesOf(kept) });
-  const { text, fieldTop } = kept;
-  return { text, ...(fieldTop === undefined ? {} : { fieldTop }), ...filesOf(kept), sentBefore };
+  return kept;
 }
 
 /** The message a reading held back is on its way to the wizard now. */

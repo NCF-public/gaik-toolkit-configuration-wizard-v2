@@ -340,6 +340,7 @@ export function ChatPanel({
   onRecordingAnswered,
   attachLabels,
   openingRefused = NO_REFUSED,
+  onOpeningRefusedChange,
 }: {
   id: string;
   sessionId: string;
@@ -414,6 +415,8 @@ export function ChatPanel({
   /** Files the start view's message took that the session refused
    *  (lib/first-message): they are in the field as refused chips, with why. */
   openingRefused?: RefusedAttachment[];
+  /** The refused files left once the user took one off. */
+  onOpeningRefusedChange?: (refused: RefusedAttachment[]) => void;
 }) {
   const panel = activityLabels?.panel;
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -691,10 +694,10 @@ export function ChatPanel({
   // session already and go with that message from the queue: the drafts read
   // as the chat opens leave them out of the field, which they come back to only
   // if that message never reaches the wizard. Noted as the message is queued,
-  // which the dock does after this panel's first render, before the drafts
-  // have come back.
+  // which the dock does after this panel's first render: in the same commit,
+  // so before the drafts asked for by the first render can have come back.
   const openingFiles = useRef(new Set<string>());
-  useEffect(() => {
+  useLayoutEffect(() => {
     for (const m of queue) if (m.restoreOnFail) m.attachments?.forEach((name) => openingFiles.current.add(name));
   }, [queue]);
 
@@ -800,15 +803,15 @@ export function ChatPanel({
   }
 
   // Files the start view's message took that the session refused: refused
-  // chips in front of the field's own, each until it is taken off.
-  const [refusedTakenOff, setRefusedTakenOff] = useState<ReadonlySet<number>>(() => new Set());
-  const refusedChips = openingRefused.flatMap((r, i): PendingAttachment[] =>
-    refusedTakenOff.has(i) ? [] : [{ key: -1 - i, label: r.label, state: "failed", error: r.error }],
+  // chips in front of the field's own, each until it is taken off (the dock
+  // keeps the list).
+  const refusedChips = openingRefused.map(
+    (r, i): PendingAttachment => ({ key: -1 - i, label: r.label, state: "failed", error: r.error }),
   );
 
   function removeAttachment(item: PendingAttachment) {
     if (item.key < 0) {
-      setRefusedTakenOff((prev) => new Set(prev).add(-1 - item.key));
+      onOpeningRefusedChange?.(openingRefused.filter((_, i) => i !== -1 - item.key));
       focusInput();
       return;
     }
@@ -828,21 +831,38 @@ export function ChatPanel({
     // in the field with the words, as the session's drafts.
     const files = next.restoreOnFail ? (next.attachments ?? []) : [];
     files.forEach((name) => openingFiles.current.add(name));
-    const filesBack = () => {
+    // Back in the field as they went, so a failed request for the drafts
+    // cannot lose them. As the session lists them when one is gone, or when
+    // the conversation began elsewhere, which may have taken them.
+    const filesBack = (asListed: boolean) => {
       setSendingFiles(0);
       if (!files.length) return;
       files.forEach((name) => openingFiles.current.delete(name));
-      void restoreAttachments();
+      if (asListed || attachmentsMissing.current) {
+        void restoreAttachments();
+        return;
+      }
+      setAttached((prev) => {
+        const shown = new Set(prev.flatMap((a) => (a.name ? [a.name] : [])));
+        const back = files
+          .filter((name) => !shown.has(name))
+          .map((name) => ({ key: ++attachmentKey.current, label: name, state: "ready" as const, name }));
+        return [...back, ...prev];
+      });
     };
     // A first message that waited while the conversation began in another tab was
     // not written for it: the user's words wait in the field instead of going out.
     if (next.restoreOnFail && (initialMessages.length > 0 || pendingTurn)) {
       dropFirstMessage(sessionId);
       if (!latestInput.current.trim()) onInputChange(withoutStartLines(next.text));
-      filesBack();
+      filesBack(true);
       return;
     }
-    if (files.length) setSendingFiles(files.length);
+    if (files.length) {
+      setSendingFiles(files.length);
+      // They are the message's: none stays a chip as well.
+      setAttached((prev) => prev.filter((a) => !a.name || !files.includes(a.name)));
+    }
     void sendText(
       next.text,
       next.restoreOnFail
@@ -856,14 +876,14 @@ export function ChatPanel({
             onStarted: () => setSendingFiles(0),
             onFailed: () => {
               onInputChange(withoutStartLines(next.text));
-              filesBack();
+              filesBack(false);
             },
             // Begun in another tab while this page still showed it empty (the
             // server knows; this page's messages may be old): the words wait
             // in the field, as above.
             onConversationBegun: () => {
               if (!latestInput.current.trim()) onInputChange(withoutStartLines(next.text));
-              filesBack();
+              filesBack(true);
             },
           }
         : { retryWhileBusy: true, fromPage: true },
@@ -1180,13 +1200,20 @@ export function ChatPanel({
         notDelivered(busyLabel);
         return false;
       }
-      if (res.status === 422 && typedHere && attachLabels) {
+      if (res.status === 422 && attachLabels) {
         const refused = (await res.clone().json().catch(() => null)) as { error?: unknown } | null;
         if (refused?.error === "attachment_missing") {
           // A file the message named is gone from the session: only the ones
           // it still holds come back.
           attachmentsMissing.current = true;
-          refuseTyped(attachLabels.missing);
+          if (typedHere) {
+            refuseTyped(attachLabels.missing);
+            return false;
+          }
+          // The start view's message (the only one from elsewhere with files).
+          const missing = attachLabels.missing;
+          setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: `⚠︎ ${missing}` } : m)));
+          notDelivered(missing);
           return false;
         }
       }
@@ -1683,6 +1710,7 @@ export function ChatPanel({
         {needsAnswer && queue[0] && (
           <MessageRow role="user" assistantLabel={assistantLabel}>
             {withoutStartLines(queue[0].text) || queue[0].text}
+            {queue[0].attachments?.length ? <AttachedFiles names={queue[0].attachments} /> : null}
           </MessageRow>
         )}
         </div>

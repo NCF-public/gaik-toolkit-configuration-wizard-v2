@@ -128,6 +128,7 @@ test.describe("files attached on the start view", () => {
   });
 
   test("a message takes at most five files, and one taken off is gone before the send", async ({ page }) => {
+    const sent = await fakeChat(page);
     await picker(page).setInputFiles(["a", "b", "c", "d", "e", "f"].map((n) => file(`${n}.txt`)));
     await expect(chips(page)).toHaveCount(5);
     await expect(page.getByTestId("chat-attachments")).toContainText("enintään 5");
@@ -135,6 +136,75 @@ test.describe("files attached on the start view", () => {
 
     await page.getByRole("button", { name: "Poista liite: c.txt" }).click();
     await expect(chips(page)).toHaveCount(4);
+    await expect(page.getByTestId("chat-attachments")).not.toContainText("c.txt");
     await expect(start(page).getByTestId("chat-attach")).toBeEnabled();
+
+    await startField(page).fill("Tiivistä muistiot.");
+    await startField(page).press("Enter");
+    await page.waitForURL(/\/sessions\/[^/]+$/, AFTER_ACTION);
+    await answerRecordingChoice(page);
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0].attachments).toEqual(["a.txt", "b.txt", "d.txt", "e.txt"]);
+  });
+
+  test("a first message the wizard refuses is back in the field with its files, to send again", async ({ page }) => {
+    const sent: Sent[] = [];
+    let refuse = true;
+    const reply = [{ delta: "Selvä." }, { done: true }].map((e) => `data: ${JSON.stringify(e)}\n\n`).join("");
+    // The wizard has no room for another session at first. Without wizard_api
+    // the session lists no drafts, so the files come back from the page itself.
+    await page.route("**/api/sessions/*/chat", (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      sent.push(route.request().postDataJSON() as Sent);
+      return refuse
+        ? route.fulfill({ status: 503, body: "" })
+        : route.fulfill({ status: 200, contentType: "text/event-stream", body: reply });
+    });
+
+    await picker(page).setInputFiles([file("sopimus.pdf")]);
+    await startField(page).fill("Poimi sopimuksista irtisanomisajat.");
+    await startField(page).press("Enter");
+    await page.waitForURL(/\/sessions\/[^/]+$/, AFTER_ACTION);
+    await answerRecordingChoice(page);
+
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0].attachments).toEqual(["sopimus.pdf"]);
+    await expect(field(page)).toHaveValue("Poimi sopimuksista irtisanomisajat.");
+    await expect(chips(page)).toHaveCount(1);
+    await expect(chips(page).first()).toHaveAttribute("data-state", "ready");
+    await expect(chips(page).first()).toContainText("sopimus.pdf");
+
+    refuse = false;
+    await field(page).press("Enter");
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent[1].attachments).toEqual(["sopimus.pdf"]);
+    await expect(chips(page)).toHaveCount(0);
+  });
+
+  test("refused files stay after a reload until taken off, and the message is never sent by itself", async ({
+    page,
+  }) => {
+    const sent = await fakeChat(page);
+    await picker(page).setInputFiles([file("ohjelma.exe"), file("asennus.bat"), file("kuva.png")]);
+    await startField(page).fill("Tunnista kuvista viat.");
+    await startField(page).press("Enter");
+    await page.waitForURL(/\/sessions\/[^/]+$/, AFTER_ACTION);
+    await answerRecordingChoice(page);
+    const refused = page.locator('[data-testid="chat-attachment"][data-state="failed"]');
+    await expect(refused).toHaveCount(2);
+
+    await page.reload();
+    await hydrated(page);
+    await expect(refused).toHaveCount(2);
+    await expect(field(page)).toHaveValue("Tunnista kuvista viat.");
+
+    await page.getByRole("button", { name: "Poista liite: ohjelma.exe" }).click();
+    await expect(refused).toHaveCount(1);
+    await page.reload();
+    await hydrated(page);
+    await expect(refused).toHaveCount(1);
+    await expect(refused.first()).toContainText("asennus.bat");
+    await expect(field(page)).toHaveValue("Tunnista kuvista viat.");
+    expect(sent).toHaveLength(0);
   });
 });

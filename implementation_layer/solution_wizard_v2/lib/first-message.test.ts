@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dropFirstMessage, keepFirstMessage, markFirstMessageSent, pendingFirstMessage } from "./first-message";
+import {
+  dropFirstMessage,
+  keepFirstMessage,
+  keepRefused,
+  markFirstMessageSent,
+  pendingFirstMessage,
+} from "./first-message";
 
 const SESSION = "2fa204b7";
 const KEY = `gaik-wizard:pending-first-message:${SESSION}`;
@@ -138,6 +144,40 @@ describe("the first message kept for the session page", () => {
     const reloaded = await import("./first-message");
     expect(reloaded.pendingFirstMessage(SESSION)).toEqual({ text: "Katso liitteet.", ...files, sentBefore: true });
     reloaded.dropFirstMessage(SESSION);
+  });
+
+  it("keeps only the refused files not taken off, and counts the message as handed over", async () => {
+    keepFirstMessage(SESSION, {
+      text: "Katso liitteet.",
+      attachments: ["kuva.png"],
+      refused: [
+        { label: "ohjelma.exe", error: "Ei käy." },
+        { label: "asennus.bat", error: "Ei käy." },
+      ],
+    });
+    // Held for the recording answer: the reading did not hand it over.
+    expect(pendingFirstMessage(SESSION, { hold: true })?.sentBefore).toBe(false);
+
+    keepRefused(SESSION, [{ label: "asennus.bat", error: "Ei käy." }]);
+    vi.resetModules();
+    const reloaded = await import("./first-message");
+    expect(reloaded.pendingFirstMessage(SESSION)).toEqual({
+      text: "Katso liitteet.",
+      attachments: ["kuva.png"],
+      refused: [{ label: "asennus.bat", error: "Ei käy." }],
+      sentBefore: true,
+    });
+    // All taken off: the message is the field's, not one to send.
+    reloaded.keepRefused(SESSION, []);
+    expect(reloaded.pendingFirstMessage(SESSION)).toEqual({
+      text: "Katso liitteet.",
+      attachments: ["kuva.png"],
+      sentBefore: true,
+    });
+    reloaded.dropFirstMessage(SESSION);
+    // Nothing kept: nothing to change.
+    reloaded.keepRefused(SESSION, []);
+    expect(reloaded.pendingFirstMessage(SESSION)).toBeNull();
   });
 
   it("takes only file names and refusals that are what they say, at most a message's worth", () => {
