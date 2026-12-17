@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from wizard_api.schemas.session import SessionUpdate
 from wizard_api.services import session_service
+from wizard_api.services.contact_details import remove_contact_details
 
 #: Session metadata key the ratings are kept under (server-owned: a PATCH cannot set it).
 RATINGS_KEY = "ratings"
@@ -35,6 +36,13 @@ def ratings(session: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in kept if isinstance(item, dict)] if isinstance(kept, list) else []
 
 
+def cleaned_comment(comment: str | None) -> str | None:
+    """The comment as it is kept and sent: phone numbers, e-mail addresses and
+    identity codes removed (``remove_contact_details``); None when it is blank."""
+    text = (comment or "").strip()
+    return remove_contact_details(text) if text else None
+
+
 def store(
     db: Session,
     session: Any,
@@ -44,13 +52,15 @@ def store(
     comment: str | None,
     blueprint_version: int | None,
 ) -> dict[str, Any]:
-    """Keep a rating of ``run_id``, in place of an earlier rating of the same run."""
+    """Keep a rating of ``run_id``, in place of an earlier rating of the same run.
+
+    ``comment`` is cleaned here (``cleaned_comment``), before anything keeps it."""
     if rating not in VALUES:
         raise ValueError("a rating is up or down")
     entry = {
         "run_id": run_id,
         "rating": rating,
-        "comment": comment,
+        "comment": cleaned_comment(comment),
         "blueprint_version": blueprint_version,
         "rated_at": datetime.now(UTC).isoformat(),
     }

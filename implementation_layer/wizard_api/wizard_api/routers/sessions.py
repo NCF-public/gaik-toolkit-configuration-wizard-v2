@@ -4170,13 +4170,12 @@ def rate_run(
         raise HTTPException(status_code=404, detail="run not found")
 
     active = blueprint_service.get_active_version(db, session)
-    comment = (payload.comment or "").strip() or None
     return run_rating.store(
         db,
         session,
         run_id=run_id,
         rating=payload.rating,
-        comment=comment,
+        comment=payload.comment,
         blueprint_version=active.version if active else None,
     )
 
