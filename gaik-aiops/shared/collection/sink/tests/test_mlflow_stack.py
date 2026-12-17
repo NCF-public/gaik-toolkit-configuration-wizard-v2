@@ -1209,7 +1209,7 @@ def test_a_name_on_a_span_inside_a_request_is_not_made_its_text():
 
 # A rating of a test run: the wizard API's request and its wizard.rating span, with the comment
 # (gaik.rating.comment) the API sends for a session whose user allowed text.
-RATING_ROUTE = ("POST /sessions/{session_id}/runs/{run_id}/feedback", "/sessions/{session_id}/runs/{run_id}/feedback",
+RATING_ROUTE = ("POST /sessions/{session_id}/runs/{run_id}/rating", "/sessions/{session_id}/runs/{run_id}/rating",
                 "wizard_api.routers.sessions.rate_run")
 
 
