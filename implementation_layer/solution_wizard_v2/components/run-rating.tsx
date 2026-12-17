@@ -113,7 +113,12 @@ export function RunRating({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ rating: chosen, comment: withComment ? comment.trim() || null : null }),
+          // Skip changes the thumb only: a comment given earlier stays, as the API
+          // replaces the whole rating.
+          body: JSON.stringify({
+            rating: chosen,
+            comment: withComment ? comment.trim() || null : (saved?.comment ?? null),
+          }),
         },
       );
       if (res.status === 409) {
