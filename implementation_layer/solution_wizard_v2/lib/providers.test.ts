@@ -50,6 +50,12 @@ describe("the providers", () => {
       expect(PROVIDERS[id].keyFormat.test(`${"a".repeat(40)}\\`)).toBe(false);
     }
   });
+
+  it("takes both kinds of Google key: AI Studio's and a Google Cloud key with a dot", () => {
+    expect(PROVIDERS.google.keyFormat.test("AIza" + "b".repeat(35))).toBe(true);
+    expect(PROVIDERS.google.keyFormat.test("AQ." + "Ab8RN6" + "c".repeat(44))).toBe(true);
+    expect(PROVIDERS.google.keyFormat.test("AQ." + "c".repeat(40) + " ")).toBe(false);
+  });
 });
 
 describe("an account", () => {
