@@ -7,13 +7,12 @@ the Phase 10 service example, which is run."""
 import re
 import sys
 import types
-from pathlib import Path
 
-SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+from wizard_instructions import instructions_text
 
 
 def _text() -> str:
-    return SKILL.read_text(encoding="utf-8")
+    return instructions_text()
 
 
 def _section(start: str, end: str) -> str:
