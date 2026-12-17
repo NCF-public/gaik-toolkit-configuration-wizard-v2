@@ -474,8 +474,9 @@ def _bootstrap_prompt(
     command = "/solution-wizard\n\n" if skill_command else ""
     return f"""\
 {command}You are running an interactive GAIK Solution Configuration Wizard session in a
-web chat. Load and follow the complete wizard instructions from ./SKILL.md (you
-are already in the wizard directory).
+web chat. Load and follow the wizard instructions in ./SKILL.md, and read each
+phase's file in ./phases/ when SKILL.md says to (you are already in the wizard
+directory).
 
 The output directory is pre-selected and managed by the server:
 {output_dir}
