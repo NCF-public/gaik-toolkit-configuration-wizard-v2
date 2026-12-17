@@ -106,7 +106,7 @@ when a step needs something outside it, stop and ask the user, saying what it wo
   The user installs the PoC's requirements and runs `poc/run_poc.py` themselves (Phase 10).
 - **Writing and editing files:** only inside the output directory from Step 1.1 and its
   subfolders. Never the GAIK repository, the user's home folder as a whole or a drive root.
-  Never edit the wizard's own files (`SKILL.md`, `CLAUDE.md`, `scripts/`, `src/`,
+  Never edit the wizard's own files (`SKILL.md`, `phases/`, `CLAUDE.md`, `scripts/`, `src/`,
   `registries/`, `templates/`, `schemas/`, `examples/`) unless the user asks for that change.
 - **Reading files:** this folder's instructions, registries, reference cards, templates and
   examples, and the output directory. Anything else only when the user names it, such as a
