@@ -11,9 +11,15 @@ import type { RunRating as SavedRating } from "./run-rating";
 // and a keyboard get, and the saved thumb marked. Clicking, the comment box and
 // sending are in e2e/run-rating.spec.ts.
 
-const render = (locale: "fi" | "en", initial: SavedRating | null = null) =>
+const render = (locale: "fi" | "en", initial: SavedRating | null = null, checkRecording = false) =>
   renderToStaticMarkup(
-    createElement(RunRating, { sessionId: "s1", runId: "run-1", labels: dictionary(locale).runRating, initial }),
+    createElement(RunRating, {
+      sessionId: "s1",
+      runId: "run-1",
+      labels: dictionary(locale).runRating,
+      initial,
+      checkRecording,
+    }),
   );
 
 const saved: SavedRating = {
@@ -45,6 +51,10 @@ describe("RunRating", () => {
     const html = render("fi", saved);
     expect(html).toMatch(/aria-pressed="true"[^>]*aria-label="Huono tulos"/);
     expect(html).toMatch(/aria-pressed="false"[^>]*aria-label="Hyvä tulos"/);
+  });
+
+  it("shows nothing until it has read the storing answer, where the page did not know it", () => {
+    expect(render("fi", null, true)).toBe("");
   });
 
   it("is shown by the PoC tab only where the user allowed storing", () => {
