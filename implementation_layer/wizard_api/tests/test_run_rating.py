@@ -240,3 +240,94 @@ def test_a_blank_comment_is_kept_as_none(client, db_session):
     sid = _session(client, db_session)
 
     assert _rate(client, sid, "up", "   ").json()["comment"] is None
+
+
+# --- the wizard.rating span ---------------------------------------------------
+
+
+def _one_span(rating_spans) -> dict:
+    (span,) = rating_spans()
+    return span
+
+
+@requires_postgres
+def test_a_rating_is_one_span_with_its_value_run_session_and_version(
+    client, db_session, rating_spans, monkeypatch
+):
+    from wizard_api import telemetry
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    sid = _session(client, db_session, notice=3)
+    client.post(f"/sessions/{sid}/versions", json={"note": "v2"})
+
+    _rate(client, sid, "down", "Totals wrong, call 040-1234567")
+
+    span = _one_span(rating_spans)
+    assert span[telemetry.RATING_VALUE] == "down"
+    assert span[telemetry.RATING_RUN_ID] == telemetry.run_ref(RUN)
+    assert span["gaik.session.id"] == sid
+    assert span[telemetry.BLUEPRINT_VERSION] == 2
+    # The text is allowed here: the comment goes, cleaned like the stored one.
+    assert span[telemetry.RATING_COMMENT] == "Totals wrong, call [phone number removed]"
+    # The run's own id never leaves the pod, nor does the number.
+    assert RUN not in json.dumps(span)
+    assert "1234567" not in json.dumps(span)
+
+
+@requires_postgres
+def test_without_the_text_switch_the_span_has_no_comment(
+    client, db_session, rating_spans, monkeypatch
+):
+    from wizard_api import telemetry
+
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    sid = _session(client, db_session, notice=3)
+
+    _rate(client, sid, "up", "Looks right")
+
+    span = _one_span(rating_spans)
+    assert span[telemetry.RATING_VALUE] == "up"
+    assert telemetry.RATING_COMMENT not in span
+    assert "Looks right" not in json.dumps(span)
+
+
+@requires_postgres
+def test_under_the_notice_without_text_the_span_has_no_comment(
+    client, db_session, rating_spans, monkeypatch
+):
+    from wizard_api import telemetry
+    from wizard_api.session_state import NOTICE_WITH_AUDIT_WITHOUT_TEXT
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    sid = _session(client, db_session, notice=NOTICE_WITH_AUDIT_WITHOUT_TEXT)
+
+    _rate(client, sid, "up", "Looks right")
+
+    span = _one_span(rating_spans)
+    assert span[telemetry.RATING_VALUE] == "up"
+    assert telemetry.RATING_COMMENT not in span
+    # The comment is still kept on the session for its user.
+    assert client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER).json()[0]["comment"] == (
+        "Looks right"
+    )
+
+
+@requires_postgres
+def test_a_refused_rating_sends_no_span(client, db_session, rating_spans):
+    sid = _session(client, db_session, answer="not_stored")
+
+    assert _rate(client, sid, "up", "Fine").status_code == 409
+    assert _rate(client, _session(client, db_session), run="..").status_code == 404
+
+    assert rating_spans() == []
+
+
+def test_a_session_not_stored_gets_no_span_attributes():
+    from types import SimpleNamespace
+
+    from wizard_api.services import run_rating
+
+    session = SimpleNamespace(id=uuid.uuid4(), aiops_recording="not_stored", aiops_notice_version=3)
+    entry = {"run_id": RUN, "rating": "up", "comment": "x", "blueprint_version": 1}
+
+    assert run_rating.span_attributes(session, entry) is None
