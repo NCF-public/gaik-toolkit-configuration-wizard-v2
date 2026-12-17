@@ -408,6 +408,53 @@ def test_only_the_advanced_tier_may_use_an_own_key(client, db_session, monkeypat
     assert not [c for c in columns if "key" in c]
 
 
+def test_only_the_advanced_tier_searches_the_web_and_only_where_it_is_allowed(
+    client, db_session, monkeypatch
+) -> None:
+    """Off unless the deployment sets WIZARD_WEB_SEARCH=1; then for the Advanced
+    tier's sessions, never on OpenCode, and an admin can turn it off again."""
+    from wizard_api.own_key import OPENCODE, OwnAccount
+    from wizard_api.routers import sessions as sessions_router
+
+    monkeypatch.delenv("WIZARD_WEB_SEARCH", raising=False)
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier="advanced")
+    created = new_session(client, MATTI, title="Haku")
+    assert created.status_code == 201, created.text
+    row = db_session.get(WizardSession, uuid.UUID(created.json()["id"]))
+    choice = lambda account=None: sessions_router._runs_on(db_session, row, account)[1]  # noqa: E731
+
+    # Off in the deployment: nobody searches, and an admin cannot turn it on.
+    assert not user_tiers.web_search_allowed(db_session, MATTI)
+    assert not choice().web_search
+    refused = put(client, web_search=True)
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["error"] == "above_bound"
+
+    monkeypatch.setenv("WIZARD_WEB_SEARCH", "1")
+    assert user_tiers.web_search_allowed(db_session, MATTI)
+    assert choice().web_search
+    # Not on OpenCode, whose agent keeps its own search denied: the setting is no
+    # change for it either.
+    on_opencode = OwnAccount("anthropic", KEY, harness=OPENCODE)
+    assert not choice(on_opencode).web_search
+    assert choice(OwnAccount("anthropic", KEY)).web_search
+
+    # The Normal and Lite tiers never search.
+    for tier in ("normal", "lite"):
+        give(client, MATTI, tier=tier)
+        assert not user_tiers.web_search_allowed(db_session, MATTI)
+        assert not choice().web_search
+    give(client, MATTI, tier="advanced")
+
+    # The admin turns it off, and on again within the deployment's bound.
+    assert put(client, web_search=False).status_code == 200
+    assert not user_tiers.web_search_allowed(db_session, MATTI)
+    assert not choice().web_search
+    assert put(client, web_search=True).status_code == 200
+    assert user_tiers.web_search_allowed(db_session, MATTI)
+
+
 def test_without_a_data_key_no_credential_is_stored(client, db_session, monkeypatch) -> None:
     monkeypatch.delenv("WIZARD_DATA_KEYS", raising=False)
     config.forget_consumed_secret("WIZARD_DATA_KEYS")

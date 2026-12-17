@@ -601,6 +601,7 @@ uses it at once, another within ten seconds.
 | `WIZARD_NORMAL_MODELS` | the agent's own model | the Normal tier's list |
 | `WIZARD_EFFORT_MODELS` | the allowed ones but Haiku | models whose reasoning level an Advanced user may choose |
 | `WIZARD_OWN_KEYS` | on | `0`: no own keys on any tier |
+| `WIZARD_WEB_SEARCH` | off | `1`: the Advanced tier's agent may search the web (Claude Code's WebSearch, run by the model provider; not on Bedrock, nor on OpenCode); an admin can turn it off. WebFetch never runs. A search is a metered call, and its query must hold no personal data (`agent_service.WEB_SEARCH_RULES`) |
 | `WIZARD_GATE_APPROVAL` | `self` | who approves a gate (below); an unknown value is `second` |
 
 An admin can also choose the model provider: the environment's account, Anthropic's

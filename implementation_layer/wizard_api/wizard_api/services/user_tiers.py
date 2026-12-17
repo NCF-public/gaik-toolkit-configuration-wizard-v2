@@ -176,6 +176,16 @@ def own_key_allowed(db: Session, owner_id: str) -> bool:
     return config.own_keys_allowed() and tier_of(user_row(db, owner_id)) == "advanced"
 
 
+# --- web search --------------------------------------------------------------------
+
+
+def web_search_allowed(db: Session, owner_id: str) -> bool:
+    """Whether the user's agent may search the web: on the Advanced tier, while the
+    deployment allows it and the admin has not turned it off (``web_search``)."""
+    org_settings.refresh(db)
+    return config.web_search_allowed() and tier_of(user_row(db, owner_id)) == "advanced"
+
+
 def ensure_row(db: Session, owner_id: str, *, admin: bool = False) -> WizardUser:
     """The user's row, locked; made without a tier of its own when there is none."""
     from sqlalchemy.dialects.postgresql import insert

@@ -2567,7 +2567,8 @@ def _runs_on(
     """The user's own account, if the message runs on one, and what the agent runs on.
 
     The web app keeps the own key and sends it with each message
-    (``wizard_api.own_key``); the user's tier decides whether they may use one.
+    (``wizard_api.own_key``); the user's tier decides whether they may use one,
+    and whether the agent may search the web.
     """
     if own_account is not None and not user_tiers.own_key_allowed(db, session.user_id):
         raise api_error(403, "own_key_not_allowed", "Your usage tier has no key of its own.")
@@ -2578,7 +2579,11 @@ def _runs_on(
         raise internal_error(
             503, "agent_unavailable", "The wizard is not available right now.", exc
         ) from exc
-    return own_account, agent_service.AgentChoice(model, effort, provider)
+    # Never on OpenCode (agent_service.session_guard): turning the setting on or
+    # off is then no change for its agent, which would lose its context if ended.
+    on_opencode = own_account is not None and own_account.on_opencode
+    web_search = not on_opencode and user_tiers.web_search_allowed(db, session.user_id)
+    return own_account, agent_service.AgentChoice(model, effort, provider, web_search)
 
 
 def _append_usage_notice(open_db, session_id: uuid.UUID, text: str) -> None:

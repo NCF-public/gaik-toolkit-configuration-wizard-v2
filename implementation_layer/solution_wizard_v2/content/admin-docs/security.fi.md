@@ -19,6 +19,7 @@ Miten wizard suojaa käyttäjiä, heidän tietojaan ja ympäristöä, jossa se t
 
 - Agentilla on rajattu joukko työkaluja, ja jokainen kutsu tarkistetaan ennen suoritusta.
 - Tiedostojen sisältö on dataa. Se ei anna agentille uusia oikeuksia, mutta ihmisen pitää silti tarkistaa tulos ennen hyväksyntää.
+- Verkkohaku on pois päältä, ellei asennus salli sitä (`WIZARD_WEB_SEARCH=1`). Silloin Advanced-tason agentti voi hakea verkosta, ja admin voi kytkeä haun pois. Hakulause lähtee mallin tarjoajan hakupalveluun, ja agentin ohje kieltää laittamasta siihen henkilötietoja tai session tiedostojen sisältöä. Haut lasketaan mitattuihin kutsuihin samoin kuin muut niihin kuuluvat kutsut, kuten skeeman luonti. Sivuja agentti ei avaa itse.
 - Tuotettu koodi ajetaan sandboxissa ilman pääkäyttäjän oikeuksia ja aikarajalla. Asennuksen verkkosäännöt rajaavat, mihin ajo saa yhteyden.
 
 ## Tallennetut tiedot
