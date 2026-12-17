@@ -15,9 +15,12 @@ def _text() -> str:
     return instructions_text()
 
 
-def _section(start: str, end: str) -> str:
+def _section(start: str, end: str | None = None) -> str:
+    """From ``start`` to ``end``, or to the end of the phase file ``start`` is in."""
     text = _text()
-    return text[text.index(start) : text.index(end, text.index(start))]
+    begin = text.index(start)
+    stop = text.index(end, begin) if end else text.find("\n# ", begin)
+    return text[begin : stop if stop != -1 else len(text)]
 
 
 def _flat(text: str) -> str:
@@ -50,7 +53,7 @@ def test_the_skill_repeats_that_rule_where_artifacts_are_written() -> None:
     phase_10 = _flat(_section("## Phase 10", "## Phase 11"))
     assert "No values from the user's material in the code or its comments" in phase_10
     assert "with invented examples and nothing from the user's files" in phase_10
-    phase_13 = _flat(_section("## Phase 13", "## Assumption Recording Format"))
+    phase_13 = _flat(_section("## Phase 13"))
     assert "carries no customer content or personal data" in phase_13
 
 
