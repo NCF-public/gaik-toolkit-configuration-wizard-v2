@@ -964,6 +964,32 @@ export type Dict = {
   pocCheckFailed: string;
   pocCheckUnfinished: string;
   pocCheckAgain: string;
+  /** The thumbs under a test run's result (M4), shown only where the user allowed storing. */
+  runRating: {
+    /** Names the two thumbs for a screen reader, and stands beside them. */
+    question: string;
+    up: string;
+    down: string;
+    commentLabel: string;
+    /** Under the comment box: what is taken out of the comment before it is kept. */
+    commentHint: string;
+    /** Characters used of the limit: {n} and {max}. */
+    counter: string;
+    send: string;
+    /** Closes the comment box: the thumb is saved already, on its click. */
+    close: string;
+    thanks: string;
+    /** Beside the thanks: a click on the marked thumb takes the rating back. */
+    removeHint: string;
+    /** The marked thumb's tooltip. */
+    remove: string;
+    removed: string;
+    /** Opens the comment box again after it was closed. */
+    addComment: string;
+    editComment: string;
+    failed: string;
+    limited: string;
+  };
   pocResultTitle: string;
   pocResultNone: string;
   /** The grounding check passed. */
@@ -2105,6 +2131,24 @@ const fi: Dict = {
   pocCheckFailed: "Tarkistus löysi virheitä, jotka kaatavat ajon:",
   pocCheckUnfinished: "Tarkistus ei valmistunut",
   pocCheckAgain: "Tarkista paketti uudelleen",
+  runRating: {
+    question: "Oliko tulos hyödyllinen?",
+    up: "Hyvä tulos",
+    down: "Huono tulos",
+    commentLabel: "Kommentti (vapaaehtoinen)",
+    commentHint: "Puhelinnumerot ja sähköpostiosoitteet poistetaan kommentista.",
+    counter: "{n}/{max}",
+    send: "Lähetä",
+    close: "Sulje",
+    thanks: "Kiitos palautteesta.",
+    removeHint: "Voit poistaa arvion painamalla peukaloa uudelleen.",
+    remove: "Poista arvio",
+    removed: "Arvio poistettu.",
+    addComment: "Lisää kommentti",
+    editComment: "Muokkaa kommenttia",
+    failed: "Arviota ei voitu tallentaa. Yritä uudelleen.",
+    limited: "Liian monta arviota lyhyessä ajassa. Yritä hetken päästä uudelleen.",
+  },
   pocResultTitle: "Ajon tulos",
   pocResultNone: "Ajo onnistui, mutta se ei kirjoittanut tulostiedostoja output/-kansioon.",
   pocResultChecksOk: "Lähdetarkistus läpi",
@@ -3311,6 +3355,24 @@ const en: Dict = {
   pocCheckFailed: "The check found problems that would fail the run:",
   pocCheckUnfinished: "The check did not finish",
   pocCheckAgain: "Check the package again",
+  runRating: {
+    question: "Was the result useful?",
+    up: "Good result",
+    down: "Poor result",
+    commentLabel: "Comment (optional)",
+    commentHint: "Phone numbers and e-mail addresses are removed from the comment.",
+    counter: "{n}/{max}",
+    send: "Send",
+    close: "Close",
+    thanks: "Thank you for the feedback.",
+    removeHint: "Click the thumb again to remove your rating.",
+    remove: "Remove rating",
+    removed: "Rating removed.",
+    addComment: "Add a comment",
+    editComment: "Edit the comment",
+    failed: "The rating could not be saved. Try again.",
+    limited: "Too many ratings in a short time. Try again in a moment.",
+  },
   pocResultTitle: "Run result",
   pocResultNone: "The run succeeded but wrote no output files to output/.",
   pocResultChecksOk: "Grounding check passed",

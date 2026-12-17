@@ -48,6 +48,7 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
             "Technical logs",
             "Audit records, kept whatever you answer when the session's chat asks about storing: for each approval decision and each stored input file, who acted (your user id), in which session, the step and the approval status, the file's type and size, and the code of a refusal; and of the use of your account: a session started or removed, what a turn cost, a usage limit reached and a refused request. Never the text of messages, file names or file content. In the monitoring system the user id and the session id are pseudonymised. A session whose question did not yet mention audit records is not named in them: its approval decisions and input files are not recorded, and the records of the account's use leave the session out",
             "Usage data for monitoring the service, if you allow it when the session's chat asks: durations, token counts, costs and step statuses, and the text of your chat messages and the wizard's replies, under a pseudonymised session id. A session whose question did not yet mention the text is stored without it",
+            "A rating you give a test run, if you allowed storing: the thumb up or down and your comment, with phone numbers and e-mail addresses removed, tied to the session and its blueprint version",
           ],
         },
         {
@@ -105,6 +106,7 @@ export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNo
           "Tekniset lokit",
           "Audit-tapahtumat, jotka tallennetaan riippumatta siitä, mitä vastaat session chatin tallennuskysymykseen: jokaisesta hyväksyntäpäätöksestä ja tallennetusta syötetiedostosta kuka teki (käyttäjätunnisteesi), missä sessiossa, vaihe ja hyväksynnän tila, tiedoston tyyppi ja koko sekä hylkäyksen koodi; sekä tunnuksesi käytöstä: session aloitus ja poisto, vuoron kustannus, käyttökaton täyttyminen ja hylätty pyyntö. Ei koskaan viestien tekstiä, tiedostonimiä tai tiedostojen sisältöä. Seurantajärjestelmässä käyttäjätunniste ja sessiotunnus ovat pseudonymisoituja. Sessiota, jonka kysymyksessä audit-tapahtumia ei vielä mainittu, ei nimetä niissä: sen hyväksyntäpäätöksiä ja syötetiedostoja ei kirjata, ja tunnuksen käytön tapahtumista sessio jätetään pois",
           "Palvelun seurannan käyttötiedot, jos sallit sen, kun session chat kysyy: kestot, token-määrät, kustannukset ja vaiheiden tilat sekä chat-viestiesi ja wizardin vastausten teksti pseudonymisoidulla sessiotunnuksella. Sessiosta, jonka kysymyksessä tekstiä ei vielä mainittu, tekstiä ei tallenneta",
+          "Testiajolle antamasi arvio, jos sallit tallennuksen: peukku ylös tai alas ja kommenttisi, josta puhelinnumerot ja sähköpostiosoitteet on poistettu, liitettynä sessioon ja sen blueprint-versioon",
         ],
       },
       {

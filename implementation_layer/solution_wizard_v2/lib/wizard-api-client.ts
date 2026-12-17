@@ -1,6 +1,7 @@
 import { TRACE_HEADER, getIncomingTraceId, getTraceId } from "@/lib/request-context";
 import { withoutStartLines } from "@/lib/chat-background";
 import { accountHeaders, type OwnAccount } from "@/lib/providers";
+import type { RatingBody } from "@/lib/run-rating";
 
 const DEFAULT_API_URL = "http://localhost:8100";
 
@@ -824,6 +825,29 @@ export async function apiGetPocRun(id: string, runId: string): Promise<Response>
     `${base}/sessions/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`,
     { headers: await outgoingHeaders(), cache: "no-store" },
   );
+}
+
+/**
+ * The user's thumb on one run, with an optional comment (M4, lib/run-rating.ts).
+ * Raw Response: the route tells 201 from the api's refusals (409
+ * `rating_not_asked`, 404, 422, 429).
+ */
+export async function apiRateRun(id: string, runId: string, body: RatingBody): Promise<Response> {
+  return sendJson(
+    sessionPath(id, `runs/${encodeURIComponent(runId)}/rating`),
+    "POST",
+    body,
+  );
+}
+
+/** Takes the user's rating of one run back (204, also when it had none). */
+export async function apiRemoveRating(id: string, runId: string): Promise<Response> {
+  return sendJson(sessionPath(id, `runs/${encodeURIComponent(runId)}/rating`), "DELETE");
+}
+
+/** The session's run ratings, as a list. */
+export async function apiListRatings(id: string): Promise<Response> {
+  return sendJson(sessionPath(id, "ratings"), "GET");
 }
 
 /**

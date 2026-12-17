@@ -23,6 +23,7 @@ import {
   type WorkspaceTab,
 } from "@/lib/workspace-tab-follow";
 import { POC_STEP } from "@/lib/mock-sessions";
+import { RunRating } from "@/components/run-rating";
 import { blueprintKey } from "@/lib/blueprint-sync";
 import { shownGoal } from "@/lib/blueprint-goal";
 import {
@@ -834,6 +835,7 @@ export function WorkspacePanel({
   targetOutputSpec = null,
   extractionProposal = null,
   initialTab,
+  runRatingAsked = false,
   t,
 }: {
   sessionId: string;
@@ -868,6 +870,9 @@ export function WorkspacePanel({
   extractionProposal?: ExtractionProposal | null;
   /** The tab to open on (?tab=), e.g. "poc" when coming back from the case view. */
   initialTab?: Tab;
+  /** The session's user allowed storing, so a test run's result can be rated (M4); "check"
+   * while the storing question is open, so the thumbs read the answer given since. */
+  runRatingAsked?: boolean | "check";
   t: Dict;
 }) {
   // Työnkulku is a tab only once the diagram exists, and the PoC opens only
@@ -3022,6 +3027,19 @@ export function WorkspacePanel({
           {t.pocResultFrom.replace("{files}", runInputs.join(", "))}
         </p>
       )}
+      {/* The user's thumb on this run, kept with its comment where they allowed
+          storing: at the top, where it is seen without scrolling a long result. */}
+      {runRatingAsked && runOutput?.runId && (
+        <div className="px-4 pb-3" data-testid="poc-result-rating">
+          <RunRating
+            key={runOutput.runId}
+            sessionId={sessionId}
+            runId={runOutput.runId}
+            labels={t.runRating}
+            checkRecording={runRatingAsked === "check"}
+          />
+        </div>
+      )}
 
       {/* The material changed after the run: the result is of what it read. */}
       {inputsChanged && !resultStale && (
@@ -3362,6 +3380,7 @@ export function WorkspacePanel({
               ))}
             </div>
           )}
+
         </div>
       )}
 

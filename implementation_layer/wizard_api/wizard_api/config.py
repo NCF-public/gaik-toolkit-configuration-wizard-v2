@@ -216,6 +216,21 @@ def max_chat_turns_per_minute() -> int:
     return _lower("chat_turns_per_minute", max(value, 0) or None) or 0
 
 
+def max_ratings_per_minute() -> int:
+    """Test run ratings one user may give per minute (default 10); 0 turns the limit off.
+
+    A person rates a result after reading it, so a few a minute is plenty; the limit
+    keeps a script from filling the sessions' rating lists and the AIOps traces.
+    Counted in this API process, so with several replicas each counts its own.
+    """
+    raw = os.getenv("WIZARD_MAX_RATINGS_PER_MINUTE", "").strip()
+    try:
+        value = int(raw) if raw else 10
+    except ValueError:
+        value = 10
+    return max(value, 0)
+
+
 def agent_bridge_socket() -> str | None:
     """The agent container's socket, when the agent runs there (agent_bridge.py)."""
     return os.getenv("WIZARD_AGENT_BRIDGE_SOCKET", "").strip() or None
