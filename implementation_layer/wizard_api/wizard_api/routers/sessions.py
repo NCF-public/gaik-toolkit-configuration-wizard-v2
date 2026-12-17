@@ -63,6 +63,7 @@ from wizard_api.services import (
     chat_attachments,
     gate_approval,
     org_settings,
+    run_rating,
     session_service,
     usage_caps,
     user_tiers,
@@ -4133,6 +4134,73 @@ def list_refinements(session_id: uuid.UUID, db: Session = Depends(get_db)) -> di
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
     return {"refinements": list(session.session_metadata.get("refinements") or [])}
+
+
+# ---------------------------------------------------------------------------
+# Run rating (M4): a thumbs up or down on a test run's result
+# ---------------------------------------------------------------------------
+
+
+class RunRatingRequest(BaseModel):
+    rating: Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=run_rating.COMMENT_MAX_CHARS)
+
+
+@router.post("/{session_id}/runs/{run_id}/rating", status_code=201)
+def rate_run(
+    session_id: uuid.UUID,
+    run_id: str,
+    payload: RunRatingRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Keep the user's thumbs up or down on a test run's result, with their comment.
+
+    Only for a session whose user allowed storing (``aiops_recording`` is
+    ``stored``): any other session is never asked, and a rating is refused.
+    Rated against the blueprint version active now. The comment is never logged.
+    """
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.aiops_recording != RECORDING_STORED:
+        raise api_error(
+            409, "rating_not_asked", "this session does not store ratings of its test runs"
+        )
+    if _saved_run(session, run_id) is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    # Per owner: the session's user, checked against X-Wizard-User-Id above.
+    owner = str(session.user_id)
+    try:
+        run_rating.check_rate(owner)
+    except run_rating.RatingRateLimitError as exc:
+        raise api_error(
+            429,
+            "rating_rate_limited",
+            str(exc),
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from exc
+
+    active = blueprint_service.get_active_version(db, session)
+    entry = run_rating.store(
+        db,
+        session,
+        run_id=run_id,
+        rating=payload.rating,
+        comment=payload.comment,
+        blueprint_version=active.version if active else None,
+    )
+    run_rating.count_rating(owner)
+    run_rating.record_span(session, entry)
+    return entry
+
+
+@router.get("/{session_id}/ratings")
+def list_ratings(session_id: uuid.UUID, db: Session = Depends(get_db)) -> list[dict]:
+    """The session's run ratings, oldest first."""
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return run_rating.ratings(session)
 
 
 def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]]:

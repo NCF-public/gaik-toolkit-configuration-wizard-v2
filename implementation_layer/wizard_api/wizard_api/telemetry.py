@@ -846,6 +846,16 @@ FILE_IS_TEXT = "gaik.file.is_text"
 FILE_CONTENT = "gaik.file.content"
 FILE_CONTENT_TRUNCATED = "gaik.file.content.truncated"
 
+#: A user's thumbs up or down on a test run's result, one span per rating
+#: (``services/run_rating``), only for a session whose user allowed storing. Its
+#: value and its run (``run_ref``) always, with the session and the blueprint
+#: version it was given on; its comment, cleaned of contact details, only where the
+#: session's text may be recorded (``text_recorded``).
+RATING_SPAN = "wizard.rating"
+RATING_VALUE = "gaik.rating.value"
+RATING_RUN_ID = "gaik.rating.run_id"
+RATING_COMMENT = "gaik.rating.comment"
+
 
 #: A short fixed name for what a request did ("Test file uploaded"), on the
 #: request's own span. Only a chat turn has text, so MLflow's list of a session's
@@ -918,6 +928,8 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _RUN + "/files/{name}"): "Test run file downloaded",
     ("POST", _RUN + "/feedback"): "Feedback on a test run given",
     ("GET", _SESSION + "/refinements"): "Refinements listed",
+    ("POST", _RUN + "/rating"): "Test run rated",
+    ("GET", _SESSION + "/ratings"): "Test run ratings listed",
     ("GET", _SESSION + "/cases/model"): "Case form read",
     ("GET", _SESSION + "/cases"): "Cases listed",
     ("POST", _SESSION + "/cases"): "Case created",
