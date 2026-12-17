@@ -118,6 +118,10 @@ text of a message.
 The id is needed: once the session is removed in the wizard, by its user or by the 90-day clean-up, its
 traces can no longer be found this way.
 
+The script removes traces only. The session's blueprint version runs, which the `session-scores` job
+writes with the ratings and their comments (`ratings.json`), stay: delete them in MLflow too, found by
+the tag `gaik.session.id` with the session's pseudonym, which the script prints.
+
 ## Changing Secrets
 
 `create-secrets.sh` never replaces a Secret. The database passwords are set when Postgres first starts,
