@@ -80,8 +80,35 @@ NEXT_PUBLIC_DEV_AUTH=true
 | `POST` | `/sessions/{id}/versions` | New blueprint version |
 | `GET` | `/sessions/{id}/poc/file?path=` | One file of the package as UTF-8 text (up to 256 KB), with the digest a save names |
 | `PUT` | `/sessions/{id}/poc/file?path=` | Save `{content, base_digest}` over that file |
+| `POST` | `/sessions/{id}/runs/{run_id}/rating` | Thumbs `up` or `down` on a test run's result, with an optional `comment` (below) |
+| `GET` | `/sessions/{id}/ratings` | The session's run ratings, oldest first |
 
 Steps are **1–13** (matches V2 UI phase stepper). Gate keys: `gate_1` … `gate_4`.
+
+### Rating a test run (M4)
+
+`POST /sessions/{id}/runs/{run_id}/rating` takes `{"rating": "up" | "down", "comment": str | null}`
+and answers `201` with `{run_id, rating, comment, blueprint_version, rated_at}`;
+`GET /sessions/{id}/ratings` lists those. The comment is at most 1000 characters
+(`422` above) and is kept, answered and sent with its phone numbers, e-mail addresses
+and identity codes removed (`services/contact_details.py`); a blank one is `null`. A
+new rating of a run replaces the old one, and a session keeps at most 100.
+`blueprint_version` is the session's active version when the rating is given: a run
+does not record the version it ran.
+
+- `409 rating_not_asked` for a session whose `aiops_recording` is not `stored`: its
+  user is never asked.
+- `404` for a run the session has no saved result of.
+- `429 rating_rate_limited`, with `Retry-After`, over `WIZARD_MAX_RATINGS_PER_MINUTE`
+  (default `10`, `0` turns it off) ratings by one owner in a sliding minute, counted
+  per API process.
+
+Ratings are kept in the session's metadata (`ratings`, encrypted at rest with the
+rest of it; a `PATCH` cannot set them). Each rating is one `wizard.rating` span with
+`gaik.rating.value`, `gaik.rating.run_id` (a digest of the run id), the session and
+`gaik.config.blueprint_version`; `gaik.rating.comment` only where the session's text
+may be recorded (`WIZARD_AIOPS_RECORD_TEXT` and a notice that names the text). The
+comment is never in a log line, an audit record or an error message.
 
 ### One package file (the PoC tab's editor)
 
@@ -242,7 +269,7 @@ session made before owner ids keeps its folder path until it is removed.
 
 `output_dir` is no longer accepted on `POST /sessions`; the server derives it.
 `PATCH /sessions/{id}` refuses the metadata keys the server records itself
-(`messages`, `refinements`, `last_successful_run`) with `422
+(`messages`, `refinements`, `ratings`, `last_successful_run`) with `422
 server_owned_metadata`, so a successful run cannot be forged into existence.
 
 ## Case limits
