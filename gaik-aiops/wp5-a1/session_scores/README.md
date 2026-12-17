@@ -68,7 +68,7 @@ trace: value `up` or `down`, the comment as its rationale. Its source is the use
 (`HUMAN`, `wizard-v2-user`), not the job; the job marks it as its own in the feedback's metadata
 (`gaik.session_scores.written_by`, `gaik.session_scores.rated_run`) and changes no feedback without
 that mark, so feedback a person adds in MLflow is left alone. A run rated again replaces its
-feedback.
+feedback, and a rating the user takes back (a span that says `removed`) removes it.
 
 ## A blueprint version's run
 
