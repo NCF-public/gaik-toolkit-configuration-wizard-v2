@@ -7,8 +7,10 @@ One pass:
 2. For each session quiet for ``--settle-minutes``, read its traces one at a
    time, compute the scores (``facts.scores``) and write them as assessments
    on the session's first trace, where the Overview's Quality tab and the trace
-   search find them, with each test run's rating as the user's feedback. A
-   session that gets new traces later is scored again.
+   search find them, with each test run's rating as the user's feedback. Each
+   blueprint version of the session gets an MLflow run with its test runs, cost,
+   duration and ratings, found again and updated on a later pass. A session that
+   gets new traces later is scored again.
 3. Write one MLflow run per group of sessions with the same environment,
    wizard version, model and reasoning level, with the group's rates and
    averages as metrics, so groups can be compared side by side.
@@ -26,6 +28,7 @@ server killed.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import os
@@ -56,6 +59,13 @@ SEEN_TAG = "gaik.session_scores.seen"
 WATERMARK_TAG = "gaik.session_scores.watermark_ms"
 #: On a comparison run: the group it stands for.
 GROUP_TAG = "gaik.session_scores.group"
+#: On a blueprint version's run: the session and version it stands for, and the
+#: session's first trace, which carries its scores and ratings.
+VERSION_RUN_TAG = "gaik.session_scores.version_run"
+FIRST_TRACE_TAG = "gaik.session_scores.first_trace"
+SESSION_TAG = "gaik.session.id"
+#: The run's artifact with its test runs' ratings and comments.
+RATINGS_FILE = "ratings.json"
 SESSION_KEY = "mlflow.trace.session"
 
 #: The trace tags sessions are grouped by, with the name each has on a run.
@@ -95,6 +105,7 @@ class Summary:
     waiting: int = 0
     failed: int = 0
     groups: int = 0
+    versions: int = 0
 
 
 def _facts_only(attributes) -> dict:
@@ -217,6 +228,34 @@ class Store:
             if not token:
                 return found
 
+    def write_version(
+        self, key: str, name: str, tags: dict, metrics: dict, ratings: str, at_ms: int
+    ) -> None:
+        """Put a blueprint version's numbers and ratings on its run, making the run the first time.
+
+        The run is found by its tag, so a later pass updates it: the tags are set
+        again, the metrics logged again (their history is the version's), and the
+        ratings file is written over.
+        """
+        runs = self._client.search_runs(
+            [self._experiment_id],
+            filter_string=f"tags.`{VERSION_RUN_TAG}` = '{key}'",
+            max_results=1,
+        )
+        if runs:
+            run_id = runs[0].info.run_id
+        else:
+            run = self._client.create_run(
+                self._experiment_id, run_name=name, tags={VERSION_RUN_TAG: key}
+            )
+            run_id = run.info.run_id
+            self._client.set_terminated(run_id)
+        for tag, value in tags.items():
+            self._client.set_tag(run_id, tag, value)
+        for metric, value in metrics.items():
+            self._client.log_metric(run_id, metric, value, timestamp=at_ms, step=at_ms // 1000)
+        self._client.log_text(run_id, ratings, RATINGS_FILE)
+
     def write_group(self, group: str, name: str, params: dict, metrics: dict, at_ms: int) -> None:
         """Put the group's numbers on its run, making the run the first time."""
         runs = self._client.search_runs(
@@ -245,7 +284,8 @@ def _header(info) -> Header:
     ratings = {}
     for a in info.assessments or []:
         mark = getattr(a, "metadata", None) or {}
-        if a.name == facts.USER_RATING and mark.get(WRITTEN_BY) == SOURCE_ID and mark.get(RATED_RUN):
+        written_here = mark.get(WRITTEN_BY) == SOURCE_ID and mark.get(RATED_RUN)
+        if a.name == facts.USER_RATING and written_here:
             rating = facts.Rating(a.value, getattr(a, "rationale", None) or None)
             ratings[mark[RATED_RUN]] = (a.assessment_id, rating)
     return Header(
@@ -263,7 +303,37 @@ def _quoted(value: str) -> str:
     return value.replace("'", "")
 
 
-def score_session(store, session: str, summary: Summary, budget: list[int]) -> None:
+def write_version(
+    store, session: str, version: str, found: facts.Version, carrier: Header, now_ms: int
+) -> None:
+    """Write one blueprint version's run: its numbers, its labels and its ratings."""
+    labels = {tag: carrier.tags.get(tag) or UNKNOWN for tag in LABELS}
+    environment = labels["deployment.environment.name"]
+    store.write_version(
+        key=f"{_quoted(session)}|{_quoted(version)}",
+        name=f"blueprint v{version} · {environment} · session {session[:8]}",
+        tags={
+            facts.BLUEPRINT_VERSION: version,
+            SESSION_TAG: session,
+            FIRST_TRACE_TAG: carrier.trace_id,
+            **labels,
+        },
+        # A number the version no longer has (no cost recorded) is written as NaN, so
+        # the run does not go on showing the last value it had.
+        metrics={name: found.metrics.get(name, math.nan) for name in facts.VERSION_METRICS},
+        ratings=json.dumps(
+            [
+                {"run": run, "rating": rating.value, "comment": rating.comment}
+                for run, rating in sorted(found.ratings.items())
+            ],
+            ensure_ascii=False,
+            indent=2,
+        ),
+        at_ms=now_ms,
+    )
+
+
+def score_session(store, session: str, summary: Summary, budget: list[int], now_ms: int) -> None:
     """Compute one session's scores and make its first trace carry exactly them."""
     headers = list(store.headers(f"metadata.`{SESSION_KEY}` = '{_quoted(session)}'"))
     if not headers:
@@ -291,9 +361,11 @@ def score_session(store, session: str, summary: Summary, budget: list[int]) -> N
     if carrier.tags.get(SEEN_TAG) == seen:
         summary.unchanged += 1
         return
-    spans = []
+    spans, traces = [], []
     for header in headers:
-        spans.extend(store.spans(header.trace_id))
+        read = store.spans(header.trace_id)
+        spans.extend(read)
+        traces.append((header.tags.get(facts.BLUEPRINT_VERSION), read))
     budget[0] -= len(headers)
     started_ns = min(h.started_ms for h in headers) * 1_000_000
     ended_ns = max(h.started_ms + h.duration_ms for h in headers) * 1_000_000
@@ -311,6 +383,9 @@ def score_session(store, session: str, summary: Summary, budget: list[int]) -> N
     for run, rating in rated.items():
         if run not in carrier.ratings or carrier.ratings[run][1] != rating:
             store.log_rating(carrier.trace_id, run, rating)
+    for version, found in facts.by_version(traces).items():
+        write_version(store, session, version, found, carrier, now_ms)
+        summary.versions += 1
     store.set_trace_tag(carrier.trace_id, CARRIER_TAG, "true")
     # Last: a pass that fails half-way leaves the old mark, so the next one scores it again.
     store.set_trace_tag(carrier.trace_id, SEEN_TAG, seen)
@@ -339,7 +414,7 @@ def score_settled(store, now_ms: int, settle_ms: int, lookback_ms: int, max_trac
             summary.waiting += 1
             continue
         try:
-            score_session(store, session, summary, budget)
+            score_session(store, session, summary, budget, now_ms)
         except Exception:  # noqa: BLE001 - one session must not stop the others
             # The session id is a pseudonym already; the traceback names the call that failed.
             logger.exception("session %s could not be scored; the next pass tries again", session)
@@ -478,12 +553,13 @@ def main(argv: list[str] | None = None) -> int:
     summary.groups = write_groups(store, now_ms, args.window_days * 86_400_000)
     logger.info(
         "scored %d sessions, %d unchanged, %d not settled or left for the next pass, "
-        "%d failed, %d groups",
+        "%d failed, %d groups, %d blueprint versions",
         summary.scored,
         summary.unchanged,
         summary.waiting,
         summary.failed,
         summary.groups,
+        summary.versions,
     )
     # A failed session makes the pass a failed Job, so it shows without reading the log.
     return 1 if summary.failed else 0

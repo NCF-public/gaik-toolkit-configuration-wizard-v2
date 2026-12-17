@@ -212,3 +212,109 @@ def ratings(spans: list[Span]) -> dict[str, Rating]:
         if run not in found or found[run][0] <= span.end_ns:
             found[run] = (span.end_ns, Rating(value, comment))
     return {run: rating for run, (_at, rating) in found.items()}
+
+
+#: The blueprint version a span belongs to (the wizard API's ``telemetry.name_blueprint_version``).
+#: A request's own span names it; a span inside the request belongs to the request's version, which
+#: MLflow keeps as the trace's tag of the same name.
+BLUEPRINT_VERSION = "gaik.config.blueprint_version"
+
+#: The numbers of one blueprint version of a session, each a metric of its run.
+TEST_RUNS_PASSED = "test_runs_passed"
+TEST_RUNS_TOTAL = "test_runs_total"
+VERSION_COST_EUR = "cost_eur"
+VERSION_COST_USD = "cost_usd"
+VERSION_DURATION = "duration_min"
+THUMBS_UP = "thumbs_up"
+THUMBS_DOWN = "thumbs_down"
+VERSION_METRICS = (
+    TEST_RUNS_PASSED,
+    TEST_RUNS_TOTAL,
+    VERSION_COST_EUR,
+    VERSION_COST_USD,
+    VERSION_DURATION,
+    THUMBS_UP,
+    THUMBS_DOWN,
+)
+
+
+@dataclass(frozen=True)
+class Version:
+    """What one blueprint version of a session came to: its numbers and its runs' ratings."""
+
+    metrics: dict
+    ratings: dict
+
+
+def blueprint_version(value) -> str | None:
+    """A blueprint version, a whole number, as ``3`` whether it came as 3, 3.0 or "3".
+
+    None for none and for anything that is not a whole number.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    number = _number(text)
+    if number is not None and number.is_integer() and number >= 0:
+        return str(int(number))
+    return None
+
+
+def _settled_runs(spans: list[Span]) -> list[Span]:
+    """Each test run of the package that settled, once: a run's latest result, by its run id."""
+    latest: dict[str, Span] = {}
+    for index, span in enumerate(spans):
+        if (
+            span.name == SANDBOX_RESULT
+            and span.attributes.get("gaik.sandbox.kind") == "run"
+            and span.attributes.get("gaik.sandbox.phase") in SETTLED_PHASES
+        ):
+            run = str(span.attributes.get("gaik.sandbox.run_id") or f"#{index}")
+            if run not in latest or latest[run].end_ns <= span.end_ns:
+                latest[run] = span
+    return list(latest.values())
+
+
+def by_version(traces: list[tuple[object, list[Span]]]) -> dict[str, Version]:
+    """A session's numbers for each blueprint version it had, from its traces.
+
+    ``traces`` holds each trace's blueprint version tag and its spans. A span
+    belongs to the version it names itself, else to its trace's; a span of no
+    version is in none. For each version:
+
+    - ``test_runs_passed`` / ``test_runs_total``: the package's test runs that
+      settled, each run counted once by its latest result;
+    - ``cost_eur`` / ``cost_usd``: its turns' cost, left out when no turn has it;
+    - ``duration_min``: from its first span to its last;
+    - ``thumbs_up`` / ``thumbs_down``: its runs' latest ratings, which also come
+      with their comments in ``ratings``.
+    """
+    spans_of: dict[str, list[Span]] = {}
+    for trace_version, spans in traces:
+        for span in spans:
+            version = blueprint_version(span.attributes.get(BLUEPRINT_VERSION))
+            version = version or blueprint_version(trace_version)
+            if version is not None:
+                spans_of.setdefault(version, []).append(span)
+    found = {}
+    for version, spans in spans_of.items():
+        runs = _settled_runs(spans)
+        rated = ratings(spans)
+        metrics = {
+            TEST_RUNS_PASSED: float(
+                sum(1 for s in runs if s.attributes.get("gaik.sandbox.phase") == "succeeded")
+            ),
+            TEST_RUNS_TOTAL: float(len(runs)),
+            VERSION_DURATION: round(
+                max(0, max(s.end_ns for s in spans) - min(s.start_ns for s in spans)) / 60e9, 2
+            ),
+            THUMBS_UP: float(sum(1 for r in rated.values() if r.value == "up")),
+            THUMBS_DOWN: float(sum(1 for r in rated.values() if r.value == "down")),
+        }
+        eur, usd = _total(spans, "gaik.turn.cost.eur"), _total(spans, "gaik.turn.cost.usd")
+        if eur is not None:
+            metrics[VERSION_COST_EUR] = eur
+        if usd is not None:
+            metrics[VERSION_COST_USD] = usd
+        found[version] = Version(metrics, rated)
+    return found
