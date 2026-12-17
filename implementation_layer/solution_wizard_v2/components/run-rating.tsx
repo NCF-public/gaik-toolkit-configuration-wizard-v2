@@ -9,6 +9,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
+import { onRecordingAnswered } from "@/lib/recording-answer";
 import type { Dict } from "@/lib/i18n";
 import {
   RATING_COMMENT_MAX,
@@ -74,6 +75,15 @@ export function RunRating({
     };
   }, [sessionId, runId, initial]);
 
+  // The storing question may be answered in the chat while the result is shown.
+  const [answers, setAnswers] = useState(0);
+  useEffect(() => {
+    if (!checkRecording) return;
+    return onRecordingAnswered((answered) => {
+      if (answered === sessionId) setAnswers((n) => n + 1);
+    });
+  }, [sessionId, checkRecording]);
+
   useEffect(() => {
     if (!checkRecording) return;
     let gone = false;
@@ -88,7 +98,7 @@ export function RunRating({
     return () => {
       gone = true;
     };
-  }, [sessionId, checkRecording]);
+  }, [sessionId, checkRecording, answers]);
 
   useEffect(() => {
     if (open) field.current?.focus();
