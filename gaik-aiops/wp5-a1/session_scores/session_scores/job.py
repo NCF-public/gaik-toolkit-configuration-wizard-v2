@@ -7,14 +7,17 @@ One pass:
 2. For each session quiet for ``--settle-minutes``, read its traces one at a
    time, compute the scores (``facts.scores``) and write them as assessments
    on the session's first trace, where the Overview's Quality tab and the trace
-   search find them. A session that gets new traces later is scored again.
+   search find them, with each test run's rating as the user's feedback. A
+   session that gets new traces later is scored again.
 3. Write one MLflow run per group of sessions with the same environment,
    wizard version, model and reasoning level, with the group's rates and
    averages as metrics, so groups can be compared side by side.
 
-Only numbers and statuses are used: a span comes from MLflow whole, and anything
-on it that is not the wizard's own ``gaik.*`` attribute is dropped at once
-(``_facts_only``), the text of a message and its reply included. Traces are read
+Only numbers and statuses are used, and a rating's comment: a span comes from
+MLflow whole, and anything on it that is not the wizard's own ``gaik.*``
+attribute is dropped at once (``_facts_only``), the text of a message and its
+reply included. The comment is read from ``gaik.rating.comment`` alone
+(``facts.ratings``) and is never logged. Traces are read
 one at a time and a pass stops at ``--max-traces``: MLflow builds a whole trace
 in memory to answer, and a client that asks for hundreds at once can get the
 server killed.
@@ -39,6 +42,12 @@ logger = logging.getLogger("session_scores")
 EXPERIMENT = "wizard-v2-api"
 #: Who gave the assessments: this job. Its own are the only ones it changes.
 SOURCE_ID = "session-scores"
+#: Who gave a rating: the wizard's user. The job writes it, so it marks the
+#: feedback as its own in the metadata (WRITTEN_BY, and RATED_RUN for the run),
+#: and changes no feedback without that mark, a person's in MLflow among them.
+RATING_SOURCE_ID = "wizard-v2-user"
+WRITTEN_BY = "gaik.session_scores.written_by"
+RATED_RUN = "gaik.session_scores.rated_run"
 #: On a session's first trace: that it carries the session's scores, and what the
 #: scores were computed from: the scoring version and the traces (count and newest).
 CARRIER_TAG = "gaik.session_scores.carrier"
@@ -75,6 +84,8 @@ class Header:
     tags: dict
     #: This job's assessments on the trace: name -> (assessment id, value).
     scores: dict = field(default_factory=dict)
+    #: The ratings this job wrote on the trace: run -> (assessment id, facts.Rating).
+    ratings: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -167,6 +178,24 @@ class Store:
     def delete_score(self, trace_id: str, assessment_id: str) -> None:
         self._mlflow.delete_assessment(trace_id=trace_id, assessment_id=assessment_id)
 
+    def log_rating(self, trace_id: str, run: str, rating: facts.Rating) -> None:
+        """A test run's rating as the user's feedback, the comment as its rationale."""
+        from mlflow.entities import AssessmentSource, AssessmentSourceType
+
+        self._mlflow.log_feedback(
+            trace_id=trace_id,
+            name=facts.USER_RATING,
+            value=rating.value,
+            rationale=rating.comment,
+            source=AssessmentSource(
+                source_type=AssessmentSourceType.HUMAN, source_id=RATING_SOURCE_ID
+            ),
+            metadata={WRITTEN_BY: SOURCE_ID, RATED_RUN: run},
+        )
+
+    def delete_rating(self, trace_id: str, assessment_id: str) -> None:
+        self._mlflow.delete_assessment(trace_id=trace_id, assessment_id=assessment_id)
+
     def set_trace_tag(self, trace_id: str, key: str, value: str) -> None:
         self._client.set_trace_tag(trace_id, key, value)
 
@@ -213,6 +242,12 @@ def _header(info) -> Header:
         for a in info.assessments or []
         if getattr(a.source, "source_id", None) == SOURCE_ID
     }
+    ratings = {}
+    for a in info.assessments or []:
+        mark = getattr(a, "metadata", None) or {}
+        if a.name == facts.USER_RATING and mark.get(WRITTEN_BY) == SOURCE_ID and mark.get(RATED_RUN):
+            rating = facts.Rating(a.value, getattr(a, "rationale", None) or None)
+            ratings[mark[RATED_RUN]] = (a.assessment_id, rating)
     return Header(
         trace_id=info.trace_id,
         started_ms=info.request_time,
@@ -220,6 +255,7 @@ def _header(info) -> Header:
         session=(info.trace_metadata or {}).get(SESSION_KEY),
         tags=dict(info.tags or {}),
         scores=scores,
+        ratings=ratings,
     )
 
 
@@ -236,7 +272,9 @@ def score_session(store, session: str, summary: Summary, budget: list[int]) -> N
     # order the search does not promise.
     carrier = min(headers, key=lambda h: (h.started_ms, h.trace_id))
     for other in headers:
-        if other is not carrier and other.tags.get(CARRIER_TAG) == "true":
+        if other is not carrier and (
+            other.tags.get(CARRIER_TAG) == "true" or other.scores or other.ratings
+        ):
             # An earlier trace has arrived since, or one was deleted: the scores move,
             # so the session is not counted twice.
             # The carrier tag first: a pass that stops here leaves no trace that
@@ -247,6 +285,8 @@ def score_session(store, session: str, summary: Summary, budget: list[int]) -> N
                     store.delete_trace_tag(other.trace_id, tag)
             for assessment_id, _value in other.scores.values():
                 store.delete_score(other.trace_id, assessment_id)
+            for assessment_id, _rating in other.ratings.values():
+                store.delete_rating(other.trace_id, assessment_id)
     seen = f"v{facts.VERSION}:{len(headers)}:{max(h.started_ms for h in headers)}"
     if carrier.tags.get(SEEN_TAG) == seen:
         summary.unchanged += 1
@@ -264,6 +304,13 @@ def score_session(store, session: str, summary: Summary, budget: list[int]) -> N
     for name, value in wanted.items():
         if name not in carrier.scores or carrier.scores[name][1] != value:
             store.log_score(carrier.trace_id, name, value)
+    rated = facts.ratings(spans)
+    for run, (assessment_id, rating) in carrier.ratings.items():
+        if rated.get(run) != rating:
+            store.delete_rating(carrier.trace_id, assessment_id)
+    for run, rating in rated.items():
+        if run not in carrier.ratings or carrier.ratings[run][1] != rating:
+            store.log_rating(carrier.trace_id, run, rating)
     store.set_trace_tag(carrier.trace_id, CARRIER_TAG, "true")
     # Last: a pass that fails half-way leaves the old mark, so the next one scores it again.
     store.set_trace_tag(carrier.trace_id, SEEN_TAG, seen)
