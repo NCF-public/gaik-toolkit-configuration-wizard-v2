@@ -153,6 +153,7 @@ processors:
           - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")
           - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$") where resource.attributes["service.name"] != "wizard-v2-api"
           - delete_matching_keys(span.attributes, "^gaik\\.file\\.(content|name)$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.file"
+          - delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.rating"
   # What comes in by the toolkit's own way in is a toolkit run, whatever it calls itself: a service name
   # is the sender's own word, and the people who hold the toolkit's token run it from their own
   # machines under any name, or none. So the name is set here, to gaik-toolkit, which is what MLflow's
