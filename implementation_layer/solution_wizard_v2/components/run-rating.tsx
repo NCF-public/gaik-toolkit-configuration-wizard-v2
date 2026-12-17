@@ -1,0 +1,226 @@
+"use client";
+
+// The thumbs under a test run's result (M4). A thumb marks itself and opens an
+// optional comment box; Send keeps the thumb with the comment, Skip the thumb
+// alone. The saved thumb stays marked, after a reload too (read from the
+// session's ratings), and another click changes it: rating the run again
+// replaces the rating. The page shows this only in a session whose user allowed
+// storing; should the api say otherwise (409 rating_not_asked), it goes away.
+
+import { useEffect, useId, useRef, useState } from "react";
+import { Icon } from "@/components/icons";
+import type { Dict } from "@/lib/i18n";
+import {
+  RATING_COMMENT_MAX,
+  RATING_NOT_ASKED,
+  commentLength,
+  ratingsByRun,
+  runRating,
+  type RatingValue,
+  type RunRating as SavedRating,
+} from "@/lib/run-rating";
+
+type Status = "idle" | "sending" | "sent" | "failed" | "limited";
+
+const THUMBS: { value: RatingValue; icon: "thumbsUp" | "thumbsDown" }[] = [
+  { value: "up", icon: "thumbsUp" },
+  { value: "down", icon: "thumbsDown" },
+];
+
+export function RunRating({
+  sessionId,
+  runId,
+  labels,
+  initial = null,
+}: {
+  sessionId: string;
+  runId: string;
+  labels: Dict["runRating"];
+  /** The run's saved rating, where the caller has it; otherwise it is read here. */
+  initial?: SavedRating | null;
+}) {
+  const [saved, setSaved] = useState<SavedRating | null>(initial);
+  const [chosen, setChosen] = useState<RatingValue | null>(initial?.rating ?? null);
+  const [open, setOpen] = useState(false);
+  const [comment, setComment] = useState("");
+  const [status, setStatus] = useState<Status>("idle");
+  const [refused, setRefused] = useState(false);
+  const touched = useRef(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const uid = useId();
+
+  // The rating this run was given before, unless the user has already clicked.
+  useEffect(() => {
+    if (initial) return;
+    let gone = false;
+    fetch(`/api/sessions/${encodeURIComponent(sessionId)}/ratings`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        const mine = ratingsByRun(body)[runId];
+        if (gone || touched.current || !mine) return;
+        setSaved(mine);
+        setChosen(mine.rating);
+      })
+      .catch(() => {
+        // Not marked is all a failed read costs.
+      });
+    return () => {
+      gone = true;
+    };
+  }, [sessionId, runId, initial]);
+
+  useEffect(() => {
+    if (open) field.current?.focus();
+  }, [open]);
+
+  if (refused) return null;
+
+  function pick(value: RatingValue) {
+    touched.current = true;
+    if (!open) setComment(saved?.comment ?? "");
+    setChosen(value);
+    setOpen(true);
+    setStatus("idle");
+  }
+
+  async function send(withComment: boolean) {
+    if (!chosen || status === "sending") return;
+    setStatus("sending");
+    try {
+      const res = await fetch(
+        `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/rating`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rating: chosen, comment: withComment ? comment.trim() || null : null }),
+        },
+      );
+      if (res.status === 409) {
+        const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        if (body?.error === RATING_NOT_ASKED) {
+          setRefused(true);
+          return;
+        }
+      }
+      if (res.status === 429) {
+        setStatus("limited");
+        return;
+      }
+      const kept = res.ok ? runRating(await res.json().catch(() => null)) : null;
+      if (!kept) {
+        setStatus("failed");
+        return;
+      }
+      setSaved(kept);
+      setChosen(kept.rating);
+      setOpen(false);
+      setStatus("sent");
+    } catch {
+      setStatus("failed");
+    }
+  }
+
+  const length = commentLength(comment.trim());
+  const tooLong = length > RATING_COMMENT_MAX;
+  const sending = status === "sending";
+
+  return (
+    <div className="flex flex-col gap-2" data-testid="run-rating" data-run-id={runId}>
+      <div role="group" aria-labelledby={`${uid}-q`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <span id={`${uid}-q`} className="text-sm text-text-secondary">
+          {labels.question}
+        </span>
+        <span className="flex gap-1.5">
+          {THUMBS.map(({ value, icon }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={chosen === value}
+              aria-label={labels[value]}
+              title={labels[value]}
+              disabled={sending}
+              onClick={() => pick(value)}
+              data-testid={`run-rating-${value}`}
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-60 ${
+                chosen === value
+                  ? "border-brand bg-brand-soft text-brand-text"
+                  : "border-border bg-surface text-text-muted hover:border-brand hover:text-brand-text"
+              }`}
+            >
+              <Icon name={icon} size={16} />
+            </button>
+          ))}
+        </span>
+      </div>
+
+      {open && (
+        <form
+          className="flex flex-col gap-1.5"
+          data-testid="run-rating-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!tooLong) void send(true);
+          }}
+        >
+          <label htmlFor={`${uid}-c`} className="text-xs font-medium text-text-secondary">
+            {labels.commentLabel}
+          </label>
+          <textarea
+            ref={field}
+            id={`${uid}-c`}
+            rows={3}
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+            aria-describedby={`${uid}-h ${uid}-n`}
+            aria-invalid={tooLong || undefined}
+            className="input-field w-full resize-y"
+            data-testid="run-rating-comment"
+          />
+          <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 text-xs text-text-muted">
+            <span id={`${uid}-h`} className="min-w-0 flex-1 basis-48">
+              {labels.commentHint}
+            </span>
+            <span
+              id={`${uid}-n`}
+              className={tooLong ? "font-medium text-danger-text" : undefined}
+              data-testid="run-rating-counter"
+            >
+              {labels.counter.replace("{n}", String(length)).replace("{max}", String(RATING_COMMENT_MAX))}
+            </span>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => void send(false)}
+              disabled={sending}
+              className="btn-ghost px-3 py-1.5"
+              data-testid="run-rating-skip"
+            >
+              {labels.skip}
+            </button>
+            <button
+              type="submit"
+              disabled={sending || tooLong}
+              className="btn-secondary px-3 py-1.5"
+              data-testid="run-rating-send"
+            >
+              <Icon name="send" size={14} />
+              {labels.send}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {status === "sent" && (
+        <p role="status" className="text-xs text-text-muted" data-testid="run-rating-thanks">
+          {labels.thanks}
+        </p>
+      )}
+      {(status === "failed" || status === "limited") && (
+        <p role="alert" className="text-xs text-danger-text" data-testid="run-rating-error">
+          {status === "limited" ? labels.limited : labels.failed}
+        </p>
+      )}
+    </div>
+  );
+}
