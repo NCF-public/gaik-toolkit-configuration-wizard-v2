@@ -6,6 +6,7 @@ import { NextRequest } from "next/server";
 vi.mock("@/lib/session-access", () => ({ requireOwnedSession: vi.fn() }));
 vi.mock("@/lib/wizard-api-client", () => ({
   apiRateRun: vi.fn(),
+  apiRemoveRating: vi.fn(),
   wizardApiEnabled: vi.fn(() => true),
 }));
 vi.mock("@/lib/logger", () => {
@@ -13,9 +14,9 @@ vi.mock("@/lib/logger", () => {
   return { logger: { ...log, child: vi.fn(() => log) } };
 });
 
-import { POST } from "@/app/api/sessions/[id]/runs/[runId]/rating/route";
+import { DELETE, POST } from "@/app/api/sessions/[id]/runs/[runId]/rating/route";
 import { requireOwnedSession } from "@/lib/session-access";
-import { apiRateRun, wizardApiEnabled } from "@/lib/wizard-api-client";
+import { apiRateRun, apiRemoveRating, wizardApiEnabled } from "@/lib/wizard-api-client";
 import { logger } from "@/lib/logger";
 
 const COMMENT = "Soita 040 123 4567 tai maija@example.com";
@@ -154,6 +155,82 @@ describe("POST /sessions/[id]/runs/[runId]/rating", () => {
       owned(recording);
 
       const res = await post({ rating: "up" });
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: "rating_not_asked" });
+    });
+  });
+});
+
+function remove(runId = "run-1") {
+  const req = new NextRequest(`http://localhost/api/sessions/s1/runs/${runId}/rating`, { method: "DELETE" });
+  return DELETE(req, { params: Promise.resolve({ id: "s1", runId }) });
+}
+
+describe("DELETE /sessions/[id]/runs/[runId]/rating", () => {
+  // In braces: a mock returned from beforeEach would be called as its cleanup.
+  beforeEach(() => {
+    vi.mocked(apiRemoveRating).mockResolvedValue(new Response(null, { status: 204 }));
+  });
+
+  it("answers 404 for a session that is not the signed-in user's, and sends nothing", async () => {
+    vi.mocked(requireOwnedSession).mockResolvedValue(null as never);
+
+    const res = await remove();
+
+    expect(res.status).toBe(404);
+    expect(apiRemoveRating).not.toHaveBeenCalled();
+  });
+
+  it("takes the rating back through the api and answers 204", async () => {
+    const res = await remove();
+
+    expect(res.status).toBe(204);
+    expect(apiRemoveRating).toHaveBeenCalledWith("s1", "run-1");
+  });
+
+  it.each([
+    [409, { error: "rating_not_asked" }],
+    [404, { error: "run_not_found" }],
+    [500, { error: "upstream" }],
+  ])("turns the api's %s into its own answer, without the api's text", async (status, body) => {
+    vi.mocked(apiRemoveRating).mockResolvedValue(Response.json({ detail: "secret upstream text" }, { status }));
+
+    const res = await remove();
+
+    expect(await res.json()).toEqual(body);
+    expect(logged()).not.toContain("secret upstream text");
+  });
+
+  it("passes the api's Retry-After on with a 429", async () => {
+    vi.mocked(apiRemoveRating).mockResolvedValue(
+      Response.json({}, { status: 429, headers: { "Retry-After": "12" } }),
+    );
+
+    const res = await remove();
+
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("12");
+  });
+
+  it("answers 502 when the api cannot be reached", async () => {
+    vi.mocked(apiRemoveRating).mockRejectedValueOnce(new TypeError("fetch failed"));
+
+    expect((await remove()).status).toBe(502);
+  });
+
+  describe("in mock mode", () => {
+    beforeEach(() => vi.mocked(wizardApiEnabled).mockReturnValue(false));
+
+    it("answers 204 in a stored session and sends nothing", async () => {
+      expect((await remove()).status).toBe(204);
+      expect(apiRemoveRating).not.toHaveBeenCalled();
+    });
+
+    it("refuses with rating_not_asked where storing was not allowed", async () => {
+      owned("not_stored");
+
+      const res = await remove();
 
       expect(res.status).toBe(409);
       expect(await res.json()).toEqual({ error: "rating_not_asked" });
