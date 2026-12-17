@@ -306,3 +306,22 @@ def test_spans_of_no_blueprint_version_are_in_no_versions_numbers():
 def test_a_blueprint_version_is_a_whole_number_however_it_came():
     assert [facts.blueprint_version(v) for v in (3, 3.0, "3", " 3 ")] == ["3"] * 4
     assert [facts.blueprint_version(v) for v in (None, True, "v3", "3.5", -1, "")] == [None] * 6
+
+
+def test_a_rating_given_after_the_plan_moved_on_counts_on_the_version_its_run_ran_on():
+    found = facts.by_version(
+        [
+            ("1", [_result(1 * MIN, "succeeded", "run-a")]),
+            # Rated once the plan was at version 2: the rating names 2, its run ran on 1.
+            ("2", [_versioned(_rating(5 * MIN, "down", run="run-a"), 2), _turn(6 * MIN)]),
+        ]
+    )
+    assert found["1"].metrics[facts.THUMBS_DOWN] == 1.0
+    assert found["1"].ratings == {"run-a": facts.Rating("down")}
+    assert found["2"].metrics[facts.THUMBS_DOWN] == 0.0
+    assert found["2"].ratings == {}
+
+
+def test_a_rating_of_a_run_whose_result_is_not_among_the_spans_counts_on_its_own_version():
+    found = facts.by_version([("2", [_versioned(_rating(5 * MIN, "up", run="run-gone"), 2)])])
+    assert found["2"].ratings == {"run-gone": facts.Rating("up")}
