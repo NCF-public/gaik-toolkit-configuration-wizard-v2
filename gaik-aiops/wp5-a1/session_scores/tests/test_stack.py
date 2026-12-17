@@ -200,3 +200,158 @@ def test_the_group_has_a_run_with_its_rates(scored_session):
     assert metrics["finished_pct"] == 100.0
     assert metrics["poc_passed_pct"] == 100.0
     assert metrics["eur_per_finished_poc"] == 1.25
+
+
+# A rated session, sent as the wizard API sends it: by its own way in, with its token, under its
+# own name, so the collector keeps the rating's comment (and checks it again). It goes to the
+# wizard's experiment; its wizard version is made up, so its runs are told apart from any other.
+WIZARD_API_WAY_IN = "http://127.0.0.1:4321"
+WIZARD_API_TOKEN = "wizard-api-local-only"
+WIZARD_EXPERIMENT = "wizard-v2-api"
+PHONE_NUMBER = "+358 40 123 4567"
+
+
+def _wizard_request(
+    session: str, wizard_version: str, blueprint: int, name: str, child: dict
+) -> str:
+    trace_id, root_id, now = secrets.token_hex(16), secrets.token_hex(8), time.time_ns()
+    common = {"traceId": trace_id, "startTimeUnixNano": str(now - 2_000_000_000)}
+    spans = [
+        {
+            **common,
+            "spanId": root_id,
+            "name": "POST /sessions/{session_id}/chat",
+            "kind": 2,
+            "endTimeUnixNano": str(now),
+            "attributes": [
+                _attr("gaik.session.id", session),
+                {"key": facts.BLUEPRINT_VERSION, "value": {"intValue": str(blueprint)}},
+            ],
+        },
+        {
+            **common,
+            "spanId": secrets.token_hex(8),
+            "parentSpanId": root_id,
+            "name": name,
+            "kind": 1,
+            "endTimeUnixNano": str(now - 500_000_000),
+            "attributes": [
+                _attr("gaik.session.id", session),
+                *(_attr(k, v) for k, v in child.items()),
+            ],
+        },
+    ]
+    resource = [
+        _attr("service.name", WIZARD_EXPERIMENT),
+        _attr("service.version", wizard_version),
+        _attr("deployment.environment.name", "test"),
+    ]
+    body = {
+        "resourceSpans": [
+            {
+                "resource": {"attributes": resource},
+                "scopeSpans": [{"scope": {"name": "test"}, "spans": spans}],
+            }
+        ]
+    }
+    request = urllib.request.Request(
+        f"{WIZARD_API_WAY_IN}/v1/traces",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {WIZARD_API_TOKEN}"},
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        assert response.status == 200
+    return f"tr-{trace_id}"
+
+
+def _run_job_on_the_wizards_experiment() -> None:
+    argv = ["--experiment", WIZARD_EXPERIMENT, "--settle-minutes", "0", "--lookback-hours", "1"]
+    assert job.main(argv) == 0
+
+
+def _version_runs(wizard_version: str) -> list[dict]:
+    experiment = _get("/api/2.0/mlflow/experiments/get-by-name", experiment_name=WIZARD_EXPERIMENT)
+    body = {
+        "experiment_ids": [experiment["experiment"]["experiment_id"]],
+        "filter": f"tags.`service.version` = '{wizard_version}'"
+        f" AND tags.`{job.VERSION_RUN_TAG}` LIKE '%'",
+    }
+    request = urllib.request.Request(
+        f"{MLFLOW}/api/2.0/mlflow/runs/search",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response).get("runs", [])
+
+
+@pytest.fixture(scope="module")
+def rated_session() -> dict:
+    """One test run of blueprint version 2, rated down with a phone number in the comment."""
+    session, wizard_version = f"session-{secrets.token_hex(6)}", f"test-{secrets.token_hex(4)}"
+    first = _wizard_request(session, wizard_version, 2, facts.TURN, {"gaik.turn.cost.eur": 0.75})
+    time.sleep(0.05)
+    sent = [
+        first,
+        _wizard_request(
+            session,
+            wizard_version,
+            2,
+            facts.SANDBOX_RESULT,
+            {
+                "gaik.sandbox.kind": "run",
+                "gaik.sandbox.phase": "succeeded",
+                "gaik.sandbox.run_id": "run-0123456789abcdef",
+            },
+        ),
+        _wizard_request(
+            session,
+            wizard_version,
+            2,
+            facts.RATING,
+            {
+                "gaik.rating.value": "down",
+                "gaik.rating.run_id": "run-0123456789abcdef",
+                "gaik.rating.comment": f"Wrong total, call me on {PHONE_NUMBER}",
+            },
+        ),
+    ]
+    for trace_id in sent:
+        _stored(trace_id)
+    _run_job_on_the_wizards_experiment()
+    return {"first": first, "wizard_version": wizard_version}
+
+
+def test_the_rating_is_the_users_feedback_on_the_first_trace_without_the_phone_number(
+    rated_session,
+):
+    info = _stored(rated_session["first"])
+    [rating] = [a for a in info.get("assessments", []) if a["assessment_name"] == facts.USER_RATING]
+    assert rating["feedback"]["value"] == "down"
+    assert rating["rationale"] == "Wrong total, call me on [phone number removed]"
+    assert rating["source"] == {"source_type": "HUMAN", "source_id": job.RATING_SOURCE_ID}
+    assert "123 4567" not in json.dumps(info)
+
+
+def test_the_blueprint_version_has_one_run_with_its_checks_cost_and_feedback(rated_session):
+    _run_job_on_the_wizards_experiment()  # a second pass updates, and makes no other run
+    [run] = _version_runs(rated_session["wizard_version"])
+    tags = {t["key"]: t["value"] for t in run["data"]["tags"]}
+    metrics = {m["key"]: m["value"] for m in run["data"]["metrics"]}
+    assert tags[facts.BLUEPRINT_VERSION] == "2"
+    assert tags["deployment.environment.name"] == "test"
+    assert tags[job.FIRST_TRACE_TAG] == rated_session["first"]
+    assert (metrics[facts.TEST_RUNS_PASSED], metrics[facts.TEST_RUNS_TOTAL]) == (1.0, 1.0)
+    assert metrics[facts.VERSION_COST_EUR] == 0.75
+    assert (metrics[facts.THUMBS_UP], metrics[facts.THUMBS_DOWN]) == (0.0, 1.0)
+    assert metrics[facts.VERSION_DURATION] > 0
+    query = urllib.parse.urlencode({"run_id": run["info"]["run_id"], "path": job.RATINGS_FILE})
+    with urllib.request.urlopen(f"{MLFLOW}/get-artifact?{query}", timeout=10) as response:
+        ratings = json.load(response)
+    assert ratings == [
+        {
+            "run": "run-0123456789abcdef",
+            "rating": "down",
+            "comment": "Wrong total, call me on [phone number removed]",
+        }
+    ]

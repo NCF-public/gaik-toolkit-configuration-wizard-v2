@@ -3,7 +3,8 @@
 Says for every wizard session how it went, without anyone opening it: a job reads the facts the
 wizard already records on its spans and writes them to MLflow as scores. No prompt or response text
 is used: a span of a session whose user allowed storing its text carries it, MLflow hands the span
-over whole, and the job keeps only the span's `gaik.*` attributes.
+over whole, and the job keeps only the span's `gaik.*` attributes. The one text it reads is the
+comment a user gives with a rating, from `gaik.rating.comment` alone (below).
 
 ## What you see in MLflow
 
@@ -14,14 +15,19 @@ In the experiment `wizard-v2-api`:
 - **Evaluation runs**: one run per group of sessions with the same environment, wizard version, model
   and reasoning level, named `sessions: s4 · wizard-v2-0.5.2 · <model> · high`, with the group's numbers as
   columns. Sort or chart them to compare versions, models and reasoning levels.
+- **Evaluation runs**, also: one run per blueprint version of a session, named
+  `blueprint v2 · s4 · session 1a2b3c4d`, with that version's checks, cost, duration and ratings
+  ([A blueprint version's run](#a-blueprint-versions-run)).
 - **Traces**: the scores are assessments on each session's first trace, which has the tag
-  `gaik.session_scores.carrier`. Filter and save a view, for example:
+  `gaik.session_scores.carrier`, and so are the ratings of its test runs, as the user's feedback
+  `User rating` ([Ratings](#ratings)). Filter and save a view, for example:
 
 | View | Filter |
 |---|---|
 | Sessions of one environment | ``tags.`gaik.session_scores.carrier` = 'true' AND tags.`deployment.environment.name` = 'staging'`` |
 | Sessions whose PoC run failed | ``tags.`gaik.session_scores.carrier` = 'true' AND feedback.`PoC run passed` = '0.0'`` |
 | Sessions that did not finish | ``tags.`gaik.session_scores.carrier` = 'true' AND feedback.`Session finished` = '0.0'`` |
+| Sessions with a test run rated down | ``tags.`gaik.session_scores.carrier` = 'true' AND feedback.`User rating` = 'down'`` |
 
   Save one with the view menu left of the time range (*Save as new view*); a saved view has a share link.
 
@@ -47,6 +53,44 @@ A group's run has `sessions`, `finished_pct`, `poc_run_pct` (sessions that ran t
 `usd_per_session` and `gate_rejections_per_session`, over the sessions begun in the last 30 days. Each
 pass logs them again, so a metric's history is its trend.
 
+## Ratings
+
+A user gives a thumbs up or down on a test run, with a comment if they like. The wizard API sends it
+as a `wizard.rating` span (`gaik.rating.value`, `gaik.rating.run_id`, the blueprint version and,
+for a session whose user allowed text, `gaik.rating.comment`, already cleaned of phone numbers,
+e-mail addresses and identity codes). The collector keeps the comment only from the wizard API's
+own way in on that span, replaces phone numbers and e-mail addresses in it again, and never puts it
+in a log record (`deploy/compose/otel-collector.yaml`, `transform/text-wizard-api` and
+`transform/rating-comment`).
+
+The job writes each rated run's latest rating as feedback `User rating` on the session's first
+trace: value `up` or `down`, the comment as its rationale. Its source is the user
+(`HUMAN`, `wizard-v2-user`), not the job; the job marks it as its own in the feedback's metadata
+(`gaik.session_scores.written_by`, `gaik.session_scores.rated_run`) and changes no feedback without
+that mark, so feedback a person adds in MLflow is left alone. A run rated again replaces its
+feedback.
+
+## A blueprint version's run
+
+"Open a blueprint version" in MLflow: **Evaluation runs**, filtered by
+``tags.`gaik.session_scores.version_run` LIKE '%' AND tags.`gaik.config.blueprint_version` = '2'``,
+or by the session (``tags.`gaik.session.id` = '<pseudonym>'``, the session's id in MLflow's
+**Sessions**). One run per session and blueprint version, written each time the session is scored and
+updated, never made twice (it is found by `gaik.session_scores.version_run`, the session and version).
+
+| On the run | |
+|---|---|
+| tags | `gaik.config.blueprint_version`, `gaik.session.id`, `gaik.session_scores.first_trace` (the trace with the session's scores and feedback), `deployment.environment.name`, `service.version`, `gaik.agent.model`, `gaik.agent.reasoning` |
+| `test_runs_passed`, `test_runs_total` | the package's test runs of that version that settled, each run once by its latest result |
+| `cost_eur`, `cost_usd` | the version's turns' cost; NaN where none was recorded |
+| `duration_min` | from the version's first span to its last |
+| `thumbs_up`, `thumbs_down` | its test runs' latest ratings |
+| artifact `ratings.json` | each rated run's rating and comment |
+
+A span belongs to the blueprint version it names (`gaik.config.blueprint_version`), else to the
+version its request's root span names (the trace's tag of that name). Spans of no version, such as
+those before the first blueprint, are in no version's run.
+
 ## Limits
 
 - The labels are read from the session's first trace. Sessions recorded before the wizard sent its
@@ -58,6 +102,9 @@ pass logs them again, so a metric's history is its trend.
   nobody watched leaves no result, and the session then has no `PoC run passed`.
 - A group none of whose sessions are inside the window any more shows 0 sessions and `-` for its rates.
 - A number a group has no session for (no finished PoC yet, say) is written as NaN and shown as `-`.
+- A blueprint version's run, with its `ratings.json`, stays when the session's traces are deleted
+  (the 90-day trace retention, `remove_session_traces.py`). Delete the run by its tag
+  `gaik.session.id` too when a session's data is to be removed.
 - The job reads traces one at a time and stops starting new sessions after 1500 traces in a pass;
   the next pass goes on from there. MLflow builds each trace in memory to answer, and a client that
   asks for hundreds at once can get the server killed.
