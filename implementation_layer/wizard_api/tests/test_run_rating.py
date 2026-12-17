@@ -176,3 +176,31 @@ def test_the_ratings_cannot_be_set_with_a_patch(client, db_session):
 
     assert patched.status_code in (400, 403, 409, 422)
     assert client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER).json() == []
+
+
+# --- ownership --------------------------------------------------------------
+
+OTHER = {USER_HEADER: "someone-else@example.com"}
+
+
+@requires_postgres
+def test_another_user_can_neither_rate_nor_read_the_ratings(client, db_session):
+    sid = _session(client, db_session)
+    _rate(client, sid, "up", "Good")
+
+    refused = _rate(client, sid, "down", "Not mine", headers=OTHER)
+    listed = client.get(f"/sessions/{sid}/ratings", headers=OTHER)
+
+    # The 404 a missing session gets, so a caller cannot tell "not yours" from "none".
+    assert refused.status_code == 404
+    assert listed.status_code == 404
+    kept = client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER).json()
+    assert [(r["rating"], r["comment"]) for r in kept] == [("up", "Good")]
+
+
+@requires_postgres
+def test_a_session_that_does_not_exist_is_not_found(client):
+    missing = str(uuid.uuid4())
+
+    assert _rate(client, missing).status_code == 404
+    assert client.get(f"/sessions/{missing}/ratings", headers=AS_OWNER).status_code == 404
