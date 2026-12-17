@@ -81,6 +81,7 @@ NEXT_PUBLIC_DEV_AUTH=true
 | `GET` | `/sessions/{id}/poc/file?path=` | One file of the package as UTF-8 text (up to 256 KB), with the digest a save names |
 | `PUT` | `/sessions/{id}/poc/file?path=` | Save `{content, base_digest}` over that file |
 | `POST` | `/sessions/{id}/runs/{run_id}/rating` | Thumbs `up` or `down` on a test run's result, with an optional `comment` (below) |
+| `DELETE` | `/sessions/{id}/runs/{run_id}/rating` | Takes the user's rating of a test run back |
 | `GET` | `/sessions/{id}/ratings` | The session's run ratings, oldest first |
 
 Steps are **1–13** (matches V2 UI phase stepper). Gate keys: `gate_1` … `gate_4`.
@@ -102,6 +103,11 @@ does not record the version it ran.
 - `429 rating_rate_limited`, with `Retry-After`, over `WIZARD_MAX_RATINGS_PER_MINUTE`
   (default `10`, `0` turns it off) ratings by one owner in a sliding minute, counted
   per API process.
+
+`DELETE /sessions/{id}/runs/{run_id}/rating` takes a rating back and answers `204`, also
+for a run that had none; it is refused with the same `409` and `429`, and a rating taken
+back counts in the same limit. Its `wizard.rating` span says `removed` and carries no
+comment, so the AIOps scoring drops the rating.
 
 Ratings are kept in the session's metadata (`ratings`, encrypted at rest with the
 rest of it; a `PATCH` cannot set them). Each rating is one `wizard.rating` span with
