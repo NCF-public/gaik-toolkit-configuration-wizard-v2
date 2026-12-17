@@ -620,3 +620,60 @@ def test_a_filtered_application_that_is_not_listed_is_named():
     assert module.unfiltered(["wizard-v2-api", "gaik-poc"]) == []
     assert module.unfiltered(["gaik-poc"]) == ["wizard-v2-api"]
     assert module.unfiltered([]) == ["wizard-v2-api"]
+
+
+# A rating's comment (gaik.rating.comment): the wizard API puts it on its wizard.rating span, cleaned,
+# for a session whose user allowed text. It is kept by that way in on that span alone, checked again
+# there, and dropped from every other way in, span, span event and log record.
+RATING_SCRUB = "transform/rating-comment"
+LOG_RATING_COMMENT = r'delete_matching_keys(log.attributes, "^gaik\\.rating\\.comment$$")'
+EVENT_RATING_COMMENT = r'delete_matching_keys(spanevent.attributes, "^gaik\\.rating\\.comment$$")'
+
+
+def _rating_comment_statements(config: dict) -> dict[str, list[tuple[str, str]]]:
+    """Every statement that names the comment, as (context, statement), by the processor that holds it."""
+    found: dict[str, list[tuple[str, str]]] = {}
+    for name, processor in config["processors"].items():
+        groups = [*(processor or {}).get("trace_statements", []), *(processor or {}).get("log_statements", [])]
+        for group in groups:
+            for statement in group["statements"]:
+                if "gaik.rating.comment" in statement or r"gaik\\.rating\\.comment" in statement:
+                    found.setdefault(name, []).append((group["context"], statement))
+    return found
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_ratings_comment_is_kept_by_the_wizard_apis_own_way_in_on_its_rating_span_alone(name, config):
+    found = _rating_comment_statements(config)
+    assert set(found) == {"transform/text-drop", "transform/text-wizard-api", "transform/privacy", RATING_SCRUB}
+    # Dropped by the shared ways in without exception; by the wizard API's own unless it is its rating span.
+    assert found["transform/text-drop"] == [("span", RATING_COMMENT)]
+    assert found["transform/text-wizard-api"] == [("span", RATING_COMMENT + WIZARD_API_RATING_SPAN)]
+    pipelines = config["service"]["pipelines"]
+    assert "transform/text-drop" in pipelines["traces/in"]["processors"]
+    assert "transform/text-drop" in pipelines["traces/in-toolkit"]["processors"]
+    assert "transform/text-wizard-api" in pipelines["traces/in-wizard-api"]["processors"]
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_ratings_comment_never_reaches_a_log_record_or_a_span_event(name, config):
+    # No exception, whatever the way in: the rule has no condition.
+    assert sorted(_rating_comment_statements(config)["transform/privacy"]) == [
+        ("log", LOG_RATING_COMMENT), ("spanevent", EVENT_RATING_COMMENT)]
+    pipelines = config["service"]["pipelines"]
+    logs = {key: p for key, p in pipelines.items() if key.split("/")[0] == "logs"}
+    assert "logs" in logs
+    for key, pipeline in logs.items():
+        assert "transform/privacy" in pipeline["processors"], key
+    # Span events are dropped in the pipeline every way in for traces joins.
+    assert "transform/privacy" in pipelines["traces"]["processors"]
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_ratings_comment_is_checked_again_after_it_is_kept_and_nowhere_else(name, config):
+    pipelines = config["service"]["pipelines"]
+    processors = pipelines["traces/in-wizard-api"]["processors"]
+    assert processors.index("transform/text-wizard-api") < processors.index(RATING_SCRUB)
+    assert [key for key, p in pipelines.items() if RATING_SCRUB in p.get("processors", [])] == ["traces/in-wizard-api"]
+    # A statement that fails refuses the data instead of passing an unchecked comment on.
+    assert config["processors"][RATING_SCRUB]["error_mode"] == "propagate"
