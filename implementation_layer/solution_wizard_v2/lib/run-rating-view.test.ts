@@ -53,6 +53,14 @@ describe("RunRating", () => {
     expect(html).toMatch(/aria-pressed="false"[^>]*aria-label="Hyvä tulos"/);
   });
 
+  it("says how to take a saved rating back, and keeps the comment button out of that announcement", () => {
+    const html = render("fi", saved);
+    const status = html.match(/<span role="status"[^>]*>(.*?)<\/span>/)?.[1] ?? "";
+    expect(status).toBe("Voit poistaa arvion painamalla peukaloa uudelleen.");
+    expect(status).not.toContain("<button");
+    expect(html).toMatch(/<button[^>]*>Lisää kommentti<\/button>/);
+  });
+
   it("shows nothing until it has read the storing answer, where the page did not know it", () => {
     expect(render("fi", null, true)).toBe("");
   });
