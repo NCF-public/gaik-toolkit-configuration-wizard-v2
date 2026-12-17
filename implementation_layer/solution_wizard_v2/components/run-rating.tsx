@@ -189,6 +189,8 @@ export function RunRating({
 
   function closeBox() {
     setOpen(false);
+    // A thumb whose saving failed is not shown as given.
+    setChosen(saved?.rating ?? null);
   }
 
   const length = commentLength(comment.trim());
