@@ -4,9 +4,10 @@ import { setMockSessionStep } from "./helpers/dev-step";
 import { resetMockSessions } from "./helpers/mock";
 
 /**
- * Rating a test run (M4): under the run's result a thumb up and a thumb down;
- * a thumb opens an optional comment box with Send and Skip, the sent thumb
- * stays marked, after a reload too, and the user can change it. Only in a
+ * Rating a test run (M4): at the top of the run's result a thumb up and a thumb
+ * down; a click saves the thumb and opens an optional comment box with Send and
+ * Close, the thumb stays marked, after a reload too, the other thumb changes it
+ * and a click on the marked one takes it back. Only in a
  * session whose user allowed storing. The mock store has no runs and keeps no
  * ratings, so the session's latest run (run-1, ended and succeeded) and the
  * rating API are answered here; wizard_api's cleaning of the comment is played
@@ -27,7 +28,7 @@ type Kept = { run_id: string; rating: string; comment: string | null; blueprint_
 /** The session's latest run, run-1, has ended and succeeded; ratings are kept per run, as the api keeps them. */
 async function fakeRunAndRatings(page: Page) {
   const ratings = new Map<string, Kept>();
-  const sent: { rating: string; comment: string | null }[] = [];
+  const sent: ({ rating: string; comment: string | null } | { removed: string })[] = [];
   await page.route(`${API}/poc/files`, (route) =>
     route.fulfill({
       json: { generated: true, ready: true, problems: [], files: ["run_poc.py"], version: "v1", recordedRun: "run-1" },
@@ -68,9 +69,14 @@ async function fakeRunAndRatings(page: Page) {
   );
   await page.route(`${API}/ratings`, (route) => route.fulfill({ json: [...ratings.values()] }));
   await page.route(`${API}/runs/*/rating`, async (route) => {
+    const runId = route.request().url().split("/runs/")[1].split("/")[0];
+    if (route.request().method() === "DELETE") {
+      sent.push({ removed: runId });
+      ratings.delete(runId);
+      return route.fulfill({ status: 204 });
+    }
     const body = route.request().postDataJSON() as { rating: string; comment: string | null };
     sent.push(body);
-    const runId = route.request().url().split("/runs/")[1].split("/")[0];
     // As wizard_api cleans it: phone numbers and e-mail addresses replaced by a marker.
     const comment = body.comment?.replace(/\S+@\S+/g, "[poistettu]").replace(/\+?\d[\d ]{6,}\d/g, "[poistettu]") ?? null;
     const kept = { run_id: runId, rating: body.rating, comment, blueprint_version: 2, rated_at: "2026-12-17T10:00:00Z" };
@@ -99,8 +105,8 @@ async function openSession(
 const thumb = (page: Page, name: "Hyvä tulos" | "Huono tulos") =>
   page.getByTestId("run-rating").getByRole("button", { name });
 
-/** Send or Skip of the rating, not the chat's own send button. */
-const ratingButton = (page: Page, name: "Lähetä" | "Ohita") =>
+/** Send or Close of the rating, not the chat's own send button. */
+const ratingButton = (page: Page, name: "Lähetä" | "Sulje") =>
   page.getByTestId("run-rating").getByRole("button", { name, exact: true });
 
 /** Nothing reaches past the right edge of the page. */
@@ -120,22 +126,22 @@ for (const { name, width, height } of [
       await resetMockSessions(request);
     });
 
-    test("a thumb opens the comment box; the sent rating stays marked, after a reload too, and can be changed", async ({
+    test("a thumb is saved by its click and opens the comment box; Send adds the comment, and the rating stays marked after a reload", async ({
       page,
       baseURL,
     }) => {
       const fake = await openSession(page, baseURL as string, "stored");
       const rating = page.getByTestId("run-rating");
-      await rating.scrollIntoViewIfNeeded();
       await expect(rating).toContainText("Oliko tulos hyödyllinen?");
       await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "false");
       await expect(thumb(page, "Huono tulos")).toHaveAttribute("aria-pressed", "false");
       await expect(page.getByTestId("run-rating-comment")).toHaveCount(0);
 
-      // From the keyboard: the thumb takes focus and Enter presses it.
+      // From the keyboard: the thumb takes focus and Enter presses it, which saves it.
       await thumb(page, "Huono tulos").focus();
       await page.keyboard.press("Enter");
       await expect(thumb(page, "Huono tulos")).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(() => fake.sent).toEqual([{ rating: "down", comment: null }]);
       const comment = page.getByRole("textbox", { name: "Kommentti (vapaaehtoinen)" });
       await expect(comment).toBeFocused();
       await expect(rating).toContainText("Puhelinnumerot ja sähköpostiosoitteet poistetaan kommentista.");
@@ -147,27 +153,67 @@ for (const { name, width, height } of [
       await expect(page.getByTestId("run-rating-counter")).toHaveText(`${typed.length}/1000`);
       await ratingButton(page, "Lähetä").click();
 
-      await expect(page.getByTestId("run-rating-thanks")).toHaveText("Kiitos palautteesta. Voit muuttaa arviota.");
+      await expect(page.getByTestId("run-rating-thanks")).toContainText("Kiitos palautteesta.");
       await expect(page.getByTestId("run-rating-comment")).toHaveCount(0);
       await expect(thumb(page, "Huono tulos")).toHaveAttribute("aria-pressed", "true");
-      expect(fake.sent).toEqual([{ rating: "down", comment: "Summa väärin, soita 040 123 4567 tai maija@example.com" }]);
+      expect(fake.sent.at(-1)).toEqual({ rating: "down", comment: typed });
       await expectNoSideScroll(page);
 
-      // After a reload the saved thumb is marked again, and its comment is the one the api kept.
+      // After a reload the saved thumb is marked again, and its comment can be edited.
       await page.reload();
       await expect(page.getByTestId("poc-run-output")).toBeVisible({ timeout: 20_000 });
       await expect(thumb(page, "Huono tulos")).toHaveAttribute("aria-pressed", "true");
       await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "false");
+      await page.getByRole("button", { name: "Muokkaa kommenttia" }).click();
+      await expect(page.getByTestId("run-rating-comment")).toHaveValue("Summa väärin, soita [poistettu] tai [poistettu]");
+    });
 
-      // Changing it: the other thumb, with Skip, which keeps the comment the rating had.
+    test("the other thumb changes the rating and keeps its comment; Escape closes the box; the marked thumb takes it back", async ({
+      page,
+      baseURL,
+    }) => {
+      const fake = await openSession(page, baseURL as string, "stored");
+      await thumb(page, "Huono tulos").click();
+      await page.getByTestId("run-rating-comment").fill("Väärä summa");
+      await ratingButton(page, "Lähetä").click();
+      await expect(page.getByTestId("run-rating-thanks")).toBeVisible();
+
+      // The other thumb is saved at once, with the comment the rating had.
       await thumb(page, "Hyvä tulos").click();
       await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "true");
       await expect(thumb(page, "Huono tulos")).toHaveAttribute("aria-pressed", "false");
-      await expect(page.getByTestId("run-rating-comment")).toHaveValue("Summa väärin, soita [poistettu] tai [poistettu]");
-      await ratingButton(page, "Ohita").click();
-      await expect(page.getByTestId("run-rating-thanks")).toBeVisible();
-      expect(fake.sent.at(-1)).toEqual({ rating: "up", comment: "Summa väärin, soita [poistettu] tai [poistettu]" });
-      await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(() => fake.sent.at(-1)).toEqual({ rating: "up", comment: "Väärä summa" });
+      await expect(page.getByTestId("run-rating-comment")).toHaveValue("Väärä summa");
+
+      // Escape closes the box and sends nothing more; Close does the same.
+      const before = fake.sent.length;
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("run-rating-comment")).toHaveCount(0);
+      await page.getByRole("button", { name: "Muokkaa kommenttia" }).click();
+      await ratingButton(page, "Sulje").click();
+      await expect(page.getByTestId("run-rating-comment")).toHaveCount(0);
+      expect(fake.sent.length).toBe(before);
+      await expect(page.getByTestId("run-rating-thanks")).toContainText(
+        "Voit poistaa arvion painamalla peukaloa uudelleen.",
+      );
+
+      // A click on the marked thumb takes the rating back, also after a reload.
+      await thumb(page, "Hyvä tulos").click();
+      await expect(page.getByTestId("run-rating-removed")).toHaveText("Arvio poistettu.");
+      await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "false");
+      expect(fake.sent.at(-1)).toEqual({ removed: "run-1" });
+      await page.reload();
+      await expect(page.getByTestId("poc-run-output")).toBeVisible({ timeout: 20_000 });
+      await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "false");
+      await expect(thumb(page, "Huono tulos")).toHaveAttribute("aria-pressed", "false");
+      await expectNoSideScroll(page);
+    });
+
+    test("the thumbs stand above the result, seen without scrolling it", async ({ page, baseURL }) => {
+      await openSession(page, baseURL as string, "stored");
+      const thumbs = await page.getByTestId("run-rating").boundingBox();
+      const record = await page.getByTestId("poc-run-output").getByText("Lyreco Finland Oy").boundingBox();
+      expect(thumbs && record && thumbs.y < record.y).toBe(true);
     });
 
     test("a comment over 1000 characters is not sent", async ({ page, baseURL }) => {
@@ -178,7 +224,8 @@ for (const { name, width, height } of [
       await expect(page.getByTestId("run-rating-counter")).toHaveText("1001/1000");
       await expect(ratingButton(page, "Lähetä")).toBeDisabled();
       await expectNoSideScroll(page);
-      expect(fake.sent).toEqual([]);
+      // The thumb alone went, on its click.
+      expect(fake.sent).toEqual([{ rating: "up", comment: null }]);
     });
   });
 }
