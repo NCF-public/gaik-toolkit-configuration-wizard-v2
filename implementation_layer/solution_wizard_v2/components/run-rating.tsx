@@ -32,12 +32,15 @@ export function RunRating({
   runId,
   labels,
   initial = null,
+  checkRecording = false,
 }: {
   sessionId: string;
   runId: string;
   labels: Dict["runRating"];
   /** The run's saved rating, where the caller has it; otherwise it is read here. */
   initial?: SavedRating | null;
+  /** The page did not know the storing answer: show the thumbs only once the session says "stored". */
+  checkRecording?: boolean;
 }) {
   const [saved, setSaved] = useState<SavedRating | null>(initial);
   const [chosen, setChosen] = useState<RatingValue | null>(initial?.rating ?? null);
@@ -45,6 +48,8 @@ export function RunRating({
   const [comment, setComment] = useState("");
   const [status, setStatus] = useState<Status>("idle");
   const [refused, setRefused] = useState(false);
+  // Unknown while the session's storing answer is read; shown only for "stored".
+  const [allowed, setAllowed] = useState<boolean | null>(checkRecording ? null : true);
   const touched = useRef(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const uid = useId();
@@ -70,10 +75,26 @@ export function RunRating({
   }, [sessionId, runId, initial]);
 
   useEffect(() => {
+    if (!checkRecording) return;
+    let gone = false;
+    fetch(`/api/sessions/${encodeURIComponent(sessionId)}/recording`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { recording?: unknown } | null) => {
+        if (!gone) setAllowed(body?.recording === "stored");
+      })
+      .catch(() => {
+        if (!gone) setAllowed(false);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [sessionId, checkRecording]);
+
+  useEffect(() => {
     if (open) field.current?.focus();
   }, [open]);
 
-  if (refused) return null;
+  if (refused || !allowed) return null;
 
   function pick(value: RatingValue) {
     touched.current = true;

@@ -475,8 +475,12 @@ export default async function SessionPage({
                 targetOutputSpec={session.targetOutputSpec ?? null}
                 extractionProposal={session.extractionProposal ?? null}
                 initialTab={parseTabParam(tab)}
-                // A run is rated only where the user allowed storing (M4).
-                runRatingAsked={session.recording === "stored"}
+                // A run is rated only where the user allowed storing (M4). While the question is
+                // open the thumbs ask the session's answer themselves: it may be given in the chat
+                // without a reload.
+                runRatingAsked={
+                  session.recording === "stored" ? true : session.recording === "not_asked" ? "check" : false
+                }
                 t={t}
               />
             )}

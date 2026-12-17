@@ -52,7 +52,7 @@ describe("RunRating", () => {
     const root = join(__dirname, "..");
     const page = readFileSync(join(root, "app/(app)/sessions/[id]/page.tsx"), "utf8");
     const panel = readFileSync(join(root, "components/workspace-panel.tsx"), "utf8");
-    expect(page).toContain('runRatingAsked={session.recording === "stored"}');
+    expect(page).toMatch(/runRatingAsked=\{\s*session\.recording === "stored" \? true : session\.recording === "not_asked" \? "check" : false\s*\}/);
     expect(panel).toMatch(/\{runRatingAsked && runOutput\.runId && \(\s*<RunRating/);
   });
 });

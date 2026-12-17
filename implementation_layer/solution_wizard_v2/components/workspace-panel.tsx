@@ -870,8 +870,9 @@ export function WorkspacePanel({
   extractionProposal?: ExtractionProposal | null;
   /** The tab to open on (?tab=), e.g. "poc" when coming back from the case view. */
   initialTab?: Tab;
-  /** The session's user allowed storing, so a test run's result can be rated (M4). */
-  runRatingAsked?: boolean;
+  /** The session's user allowed storing, so a test run's result can be rated (M4); "check"
+   * while the storing question is open, so the thumbs read the answer given since. */
+  runRatingAsked?: boolean | "check";
   t: Dict;
 }) {
   // Työnkulku is a tab only once the diagram exists, and the PoC opens only
@@ -3369,7 +3370,13 @@ export function WorkspacePanel({
 
           {/* The user's thumb on this run, kept with its comment where they allowed storing. */}
           {runRatingAsked && runOutput.runId && (
-            <RunRating key={runOutput.runId} sessionId={sessionId} runId={runOutput.runId} labels={t.runRating} />
+            <RunRating
+              key={runOutput.runId}
+              sessionId={sessionId}
+              runId={runOutput.runId}
+              labels={t.runRating}
+              checkRecording={runRatingAsked === "check"}
+            />
           )}
         </div>
       )}
