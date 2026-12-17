@@ -290,9 +290,12 @@ export function RunRating({
       )}
 
       {saved && !open && (
-        <p role="status" className="text-xs text-text-muted" data-testid="run-rating-thanks">
-          {status === "sent" ? `${labels.thanks} ` : ""}
-          {labels.removeHint}{" "}
+        // The button stands outside the live region, which announces only the words.
+        <p className="text-xs text-text-muted">
+          <span role="status" data-testid="run-rating-thanks">
+            {status === "sent" ? `${labels.thanks} ` : ""}
+            {labels.removeHint}
+          </span>{" "}
           <button
             type="button"
             onClick={editComment}
