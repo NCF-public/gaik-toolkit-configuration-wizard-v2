@@ -204,3 +204,39 @@ def test_a_session_that_does_not_exist_is_not_found(client):
 
     assert _rate(client, missing).status_code == 404
     assert client.get(f"/sessions/{missing}/ratings", headers=AS_OWNER).status_code == 404
+
+
+# --- the comment is cleaned of contact details --------------------------------
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "+358 40 123 4567",
+        "040-1234567",
+        "0401234567",
+        "matti.meikalainen@example.com",
+    ],
+)
+@requires_postgres
+def test_contact_details_are_removed_before_the_comment_is_kept(client, db_session, written):
+    from wizard_api.services.contact_details import EMAIL_REMOVED, PHONE_REMOVED
+
+    sid = _session(client, db_session)
+
+    rated = _rate(client, sid, "down", f"Call me at {written} about invoice 4711")
+
+    marker = EMAIL_REMOVED if "@" in written else PHONE_REMOVED
+    expected = f"Call me at {marker} about invoice 4711"
+    assert rated.json()["comment"] == expected
+    stored = client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER).json()
+    assert [r["comment"] for r in stored] == [expected]
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    assert written not in json.dumps(session.session_metadata)
+
+
+@requires_postgres
+def test_a_blank_comment_is_kept_as_none(client, db_session):
+    sid = _session(client, db_session)
+
+    assert _rate(client, sid, "up", "   ").json()["comment"] is None
