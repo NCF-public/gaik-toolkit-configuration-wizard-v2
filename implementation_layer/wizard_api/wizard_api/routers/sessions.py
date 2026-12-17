@@ -4170,7 +4170,7 @@ def rate_run(
         raise HTTPException(status_code=404, detail="run not found")
 
     active = blueprint_service.get_active_version(db, session)
-    return run_rating.store(
+    entry = run_rating.store(
         db,
         session,
         run_id=run_id,
@@ -4178,6 +4178,8 @@ def rate_run(
         comment=payload.comment,
         blueprint_version=active.version if active else None,
     )
+    run_rating.record_span(session, entry)
+    return entry
 
 
 @router.get("/{session_id}/ratings")

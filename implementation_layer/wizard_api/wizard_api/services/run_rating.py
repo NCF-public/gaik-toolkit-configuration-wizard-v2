@@ -11,14 +11,19 @@ record or an exception message.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from wizard_api import telemetry
 from wizard_api.schemas.session import SessionUpdate
 from wizard_api.services import session_service
 from wizard_api.services.contact_details import remove_contact_details
+from wizard_api.session_state import RECORDING_STORED
+
+logger = logging.getLogger(__name__)
 
 #: Session metadata key the ratings are kept under (server-owned: a PATCH cannot set it).
 RATINGS_KEY = "ratings"
@@ -72,3 +77,39 @@ def store(
         db, session, SessionUpdate(metadata={RATINGS_KEY: kept[-MAX_RATINGS:]})
     )
     return entry
+
+
+def span_attributes(session: Any, entry: dict[str, Any]) -> dict[str, Any] | None:
+    """What a ``wizard.rating`` span says of ``entry``; None for a session whose
+    user did not allow storing."""
+    recording = getattr(session, "aiops_recording", None) or ""
+    if recording != RECORDING_STORED:
+        return None
+    attributes: dict[str, Any] = {
+        "gaik.session.id": str(session.id),
+        telemetry.RATING_VALUE: entry["rating"],
+        telemetry.RATING_RUN_ID: telemetry.run_ref(entry["run_id"]),
+    }
+    notice = getattr(session, "aiops_notice_version", None) or 0
+    if entry.get("comment") and telemetry.text_recorded(recording, notice):
+        attributes[telemetry.RATING_COMMENT] = entry["comment"]
+    return attributes
+
+
+def record_span(session: Any, entry: dict[str, Any]) -> None:
+    """Send the rating as one ``wizard.rating`` span, filed under its session like a
+    ``wizard.file`` span. A failure is logged without the comment and never fails
+    the rating, which is stored already."""
+    try:
+        attributes = span_attributes(session, entry)
+        if attributes is None:
+            return
+        # As for a file's span: the guard exports a span only for a session it
+        # knows as stored.
+        telemetry.recording.allow(attributes["gaik.session.id"])
+        with telemetry.tracer.start_as_current_span(telemetry.RATING_SPAN) as span:
+            span.set_attributes(attributes)
+            telemetry.name_blueprint_version(entry.get("blueprint_version"), span=span)
+    except Exception as exc:  # noqa: BLE001
+        # The kind of failure only: its text could quote the attributes.
+        logger.warning("A run rating was not sent to AIOps (%s)", type(exc).__name__)
