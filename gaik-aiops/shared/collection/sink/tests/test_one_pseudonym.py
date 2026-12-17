@@ -677,3 +677,69 @@ def test_a_ratings_comment_is_checked_again_after_it_is_kept_and_nowhere_else(na
     assert [key for key, p in pipelines.items() if RATING_SCRUB in p.get("processors", [])] == ["traces/in-wizard-api"]
     # A statement that fails refuses the data instead of passing an unchecked comment on.
     assert config["processors"][RATING_SCRUB]["error_mode"] == "propagate"
+
+
+def _as_python(pattern: str) -> str:
+    """An RE2 pattern of the scrub as Python's re reads it: \\pL and \\pN as letters and digits."""
+    out, in_class = [], False
+    for part in re.split(r"(\\p[LN]|\\.|\[|\])", pattern):
+        if part in (r"\pL", r"\pN"):
+            letters_or_digits = r"^\W\d_" if part == r"\pL" else r"0-9"
+            if in_class:
+                # Inside a class only a range can stand for them: the test's text is Latin.
+                part = "A-Za-zÀ-ÿ" if part == r"\pL" else "0-9"
+            else:
+                part = f"[{letters_or_digits}]"
+        elif part == "[":
+            in_class = True
+        elif part == "]":
+            in_class = False
+        out.append(part)
+    return "".join(out)
+
+
+def _scrub(text: str) -> str:
+    """The comment as the scrub on the wizard API's own way in leaves it, its statements in order."""
+    base = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())
+    [group] = base["processors"][RATING_SCRUB]["trace_statements"]
+    replaced = 0
+    for statement in group["statements"]:
+        found = re.fullmatch(r'replace_pattern\(span\.attributes\["gaik\.rating\.comment"\], "(.+)", "(.+)"\)'
+                             r' where span\.attributes\["gaik\.rating\.comment"\] != nil', statement)
+        if found is None:
+            continue
+        # The collector reads $$ as a dollar sign, and OTTL a string's \\ as a backslash.
+        pattern = found.group(1).replace("$$", "$").replace("\\\\", "\\")
+        with_ = found.group(2).replace("$${1}", r"\g<1>")
+        text = re.sub(_as_python(pattern), with_, text)
+        replaced += 1
+    assert replaced == 3, "an e-mail rule and two phone rules"
+    return text
+
+
+PHONE, EMAIL = "[phone number removed]", "[email address removed]"
+
+
+@pytest.mark.parametrize("comment,scrubbed", [
+    ("Call +358 40 123 4567 about this", f"Call {PHONE} about this"),
+    ("my number is 040-1234567.", f"my number is {PHONE}."),
+    ("0401234567", PHONE),
+    ("Mail matti.meikalainen@example.fi or ring (09) 123 4567",
+     f"Mail {EMAIL} or ring ({PHONE}"),
+    ("+358 (0)40 123 4567, ask for Anna", f"{PHONE}, ask for Anna"),
+    ("matti+358401234567", f"matti{PHONE}"),
+], ids=["international with spaces", "national with a hyphen", "national in one run", "e-mail address",
+        "the national 0 in brackets", "right after a word"])
+def test_a_ratings_comment_loses_its_phone_numbers_and_e_mail_addresses(comment, scrubbed):
+    assert _scrub(comment) == scrubbed
+
+
+@pytest.mark.parametrize("comment", [
+    "Good result, the totals 12,50 € and 1 234,00 € were right",
+    "dates 2026-01-12 and 01.12.2026, open 08.00-16.00, rate 0.25",
+    "order PO-0045001234 and #0045001234, ticket 123456789",
+    "only six digits: 040 123",
+    f"cleaned by the API already: {PHONE} and {EMAIL}",
+])
+def test_a_ratings_comment_keeps_what_is_no_contact_detail(comment):
+    assert _scrub(comment) == comment
