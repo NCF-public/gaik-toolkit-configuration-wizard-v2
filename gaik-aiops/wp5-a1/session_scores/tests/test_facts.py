@@ -159,3 +159,182 @@ def test_every_score_given_is_a_listed_one():
         _gate(3, "gate_4", "pending", "approved"),
     )
     assert set(got) == set(facts.SCORES)
+
+
+def _rating(at: int, value: str, run: str = "run-1", ok: bool = True, **more) -> Span:
+    attributes = {"gaik.rating.value": value, "gaik.rating.run_id": run, **more}
+    return Span(facts.RATING, at, at + 1, ok, attributes)
+
+
+def test_a_rated_runs_rating_comes_with_its_comment():
+    rated = facts.ratings([_rating(5, "down", **{"gaik.rating.comment": "  Wrong total  "})])
+    assert rated == {"run-1": facts.Rating("down", "Wrong total")}
+
+
+def test_a_run_rated_again_keeps_its_latest_rating_and_each_run_has_its_own():
+    rated = facts.ratings(
+        [
+            _rating(9, "up", **{"gaik.rating.comment": "Fine now"}),
+            _rating(5, "down", **{"gaik.rating.comment": "Wrong total"}),
+            _rating(7, "down", run="run-2"),
+        ]
+    )
+    assert rated == {"run-1": facts.Rating("up", "Fine now"), "run-2": facts.Rating("down")}
+
+
+def test_a_rating_taken_back_leaves_its_run_unrated_until_it_is_rated_again():
+    taken_back = [
+        _rating(5, "down", **{"gaik.rating.comment": "Wrong total"}),
+        _rating(7, "removed"),
+    ]
+    assert facts.ratings(taken_back) == {}
+    assert facts.ratings([*taken_back, _rating(9, "up")]) == {"run-1": facts.Rating("up")}
+    # A removal names its run alone: another run keeps its rating.
+    assert facts.ratings([_rating(5, "up", run="run-2"), _rating(7, "removed")]) == {
+        "run-2": facts.Rating("up")
+    }
+
+
+def test_what_is_no_rating_is_left_out():
+    assert (
+        facts.ratings(
+            [
+                _rating(5, "up", ok=False),  # the API failed it
+                _rating(5, "sideways"),
+                _rating(5, "up", run=""),
+                Span(
+                    facts.TURN,
+                    5,
+                    6,
+                    True,
+                    {"gaik.rating.value": "up", "gaik.rating.run_id": "run-1"},
+                ),
+            ]
+        )
+        == {}
+    )
+
+
+def test_a_ratings_comment_is_read_from_its_own_attribute_alone():
+    rated = facts.ratings(
+        [
+            _rating(
+                5,
+                "down",
+                **{
+                    "gaik.rating.comment": "   ",
+                    "mlflow.spanInputs": "what the user wrote in the chat",
+                    "gaik.file.content": "a file's text",
+                },
+            )
+        ]
+    )
+    assert rated == {"run-1": facts.Rating("down", None)}
+
+
+def _versioned(span: Span, version) -> Span:
+    return Span(
+        span.name,
+        span.start_ns,
+        span.end_ns,
+        span.ok,
+        {**span.attributes, facts.BLUEPRINT_VERSION: version},
+    )
+
+
+def _result(at: int, phase: str, run: str) -> Span:
+    span = _run(at, phase)
+    return Span(
+        span.name,
+        span.start_ns,
+        span.end_ns,
+        span.ok,
+        {**span.attributes, "gaik.sandbox.run_id": run},
+    )
+
+
+def test_each_blueprint_version_has_its_test_runs_cost_duration_and_ratings():
+    found = facts.by_version(
+        [
+            ("1", [_turn(0, **{"gaik.turn.cost.eur": 0.5}), _result(2 * MIN, "failed", "run-a")]),
+            ("2", [_turn(10 * MIN, **{"gaik.turn.cost.eur": 0.25, "gaik.turn.cost.usd": 0.3})]),
+            ("2", [_result(15 * MIN, "succeeded", "run-b"), _result(16 * MIN, "timeout", "run-c")]),
+            # A rating names the version of the run it is about, whatever the trace's version.
+            (
+                "2",
+                [
+                    _versioned(
+                        _rating(20 * MIN, "down", run="run-a", **{"gaik.rating.comment": "No"}), 1
+                    ),
+                    _rating(21 * MIN, "up", run="run-b"),
+                ],
+            ),
+        ]
+    )
+    assert set(found) == {"1", "2"}
+    assert found["1"].metrics == {
+        facts.TEST_RUNS_PASSED: 0.0,
+        facts.TEST_RUNS_TOTAL: 1.0,
+        facts.VERSION_COST_EUR: 0.5,
+        facts.VERSION_DURATION: 20.0,
+        facts.THUMBS_UP: 0.0,
+        facts.THUMBS_DOWN: 1.0,
+    }
+    assert found["1"].ratings == {"run-a": facts.Rating("down", "No")}
+    assert found["2"].metrics == {
+        facts.TEST_RUNS_PASSED: 1.0,
+        facts.TEST_RUNS_TOTAL: 2.0,
+        facts.VERSION_COST_EUR: 0.25,
+        facts.VERSION_COST_USD: 0.3,
+        facts.VERSION_DURATION: 11.0,
+        facts.THUMBS_UP: 1.0,
+        facts.THUMBS_DOWN: 0.0,
+    }
+    assert found["2"].ratings == {"run-b": facts.Rating("up")}
+
+
+def test_a_test_run_whose_result_was_recorded_twice_counts_once_by_its_latest_result():
+    found = facts.by_version(
+        [
+            (
+                "3",
+                [
+                    _result(1, "failed", "run-a"),
+                    _result(5, "succeeded", "run-a"),
+                    _run(6, "running"),
+                ],
+            )
+        ]
+    )
+    assert found["3"].metrics[facts.TEST_RUNS_TOTAL] == 1.0
+    assert found["3"].metrics[facts.TEST_RUNS_PASSED] == 1.0
+
+
+def test_spans_of_no_blueprint_version_are_in_no_versions_numbers():
+    assert facts.by_version([(None, [_turn(0, **{"gaik.turn.cost.eur": 1.0})])]) == {}
+    found = facts.by_version([("not-a-version", [_versioned(_turn(0), 4.0)])])
+    assert list(found) == ["4"]
+
+
+def test_a_blueprint_version_is_a_whole_number_however_it_came():
+    assert [facts.blueprint_version(v) for v in (3, 3.0, "3", " 3 ")] == ["3"] * 4
+    assert [facts.blueprint_version(v) for v in (None, True, "v3", "3.5", -1, "")] == [None] * 6
+
+
+def test_a_rating_given_after_the_plan_moved_on_counts_on_the_version_its_run_ran_on():
+    found = facts.by_version(
+        [
+            ("1", [_result(1 * MIN, "succeeded", "run-a")]),
+            # Rated once the plan was at version 2: the rating names 2, its run ran on 1.
+            ("2", [_versioned(_rating(5 * MIN, "down", run="run-a"), 2), _turn(6 * MIN)]),
+        ]
+    )
+    assert found["1"].metrics[facts.THUMBS_DOWN] == 1.0
+    assert found["1"].ratings == {"run-a": facts.Rating("down")}
+    assert found["2"].metrics[facts.THUMBS_DOWN] == 0.0
+    assert found["2"].ratings == {}
+
+
+def test_a_rating_of_a_run_whose_result_is_not_among_the_spans_counts_on_its_own_version():
+    found = facts.by_version([("2", [_versioned(_rating(5 * MIN, "up", run="run-gone"), 2)])])
+    assert found["2"].ratings == {"run-gone": facts.Rating("up")}

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   forgetRecordingAnswers,
+  onRecordingAnswered,
   recordingAnsweredHere,
   recordingAnsweredOnServer,
   rememberRecordingAnswered,
@@ -42,5 +43,15 @@ describe("the recording answer as the chat knows it", () => {
     }) as unknown as typeof fetch;
     expect(await recordingAnsweredOnServer("s1", failing)).toBe(false);
     expect(recordingAnsweredHere("s1")).toBe(false);
+  });
+
+  it("tells a listener each answer remembered here, until it stops listening", () => {
+    const heard: string[] = [];
+    const stop = onRecordingAnswered((sessionId) => heard.push(sessionId));
+    rememberRecordingAnswered("s1");
+    rememberRecordingAnswered("s2");
+    stop();
+    rememberRecordingAnswered("s3");
+    expect(heard).toEqual(["s1", "s2"]);
   });
 });

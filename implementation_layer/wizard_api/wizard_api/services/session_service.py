@@ -47,6 +47,8 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
     {
         "messages",
         "refinements",
+        # The runs' ratings (services/run_rating.py): only the rating route writes them.
+        "ratings",
         "last_successful_run",
         "latest_run",
         "latest_run_package",

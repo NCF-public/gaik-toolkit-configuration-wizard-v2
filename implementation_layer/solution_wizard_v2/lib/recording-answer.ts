@@ -11,10 +11,24 @@
  */
 
 const answeredHere = new Set<string>();
+const listeners = new Set<(sessionId: string) => void>();
 
 /** The answer was given (or found given) for this session in this document. */
 export function rememberRecordingAnswered(sessionId: string): void {
   answeredHere.add(sessionId);
+  for (const listener of listeners) listener(sessionId);
+}
+
+/**
+ * Call `listener` with the session's id whenever an answer is remembered here,
+ * for a part of the page that showed something before the answer (the run
+ * rating). Returns the function that stops it.
+ */
+export function onRecordingAnswered(listener: (sessionId: string) => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** True when this document already knows the session has its answer. */

@@ -1205,3 +1205,69 @@ def test_a_name_on_a_span_inside_a_request_is_not_made_its_text():
     trace = _find_trace(trace_id)
     assert "request_preview" not in trace["trace_info"]
     assert "mlflow.spanInputs" not in _span_attributes(trace, "fastapi.endpoint")
+
+
+# A rating of a test run: the wizard API's request and its wizard.rating span, with the comment
+# (gaik.rating.comment) the API sends for a session whose user allowed text.
+RATING_ROUTE = ("POST /sessions/{session_id}/runs/{run_id}/rating", "/sessions/{session_id}/runs/{run_id}/rating",
+                "wizard_api.routers.sessions.rate_run")
+
+
+def _rating_trace(comment: str, span_name: str = "wizard.rating") -> tuple[str, list[dict]]:
+    trace_id, spans = _request_trace(*RATING_ROUTE)
+    root = spans[0]
+    rating = {**root, "spanId": secrets.token_hex(8), "parentSpanId": root["spanId"], "name": span_name, "kind": 1,
+              "attributes": [_attr("gaik.rating.value", "down"), _attr("gaik.rating.run_id", "run-0123456789abcdef"),
+                             _attr("gaik.config.blueprint_version", 3), _attr("gaik.session.id", "rated-session"),
+                             _attr("gaik.rating.comment", comment)]}
+    return trace_id, [*spans, rating]
+
+
+@pytest.mark.parametrize("comment,stored", [
+    ("Wrong total, call me on +358 40 123 4567", "Wrong total, call me on [phone number removed]"),
+    ("Ring 040-1234567 or 0401234567", "Ring [phone number removed] or [phone number removed]"),
+    ("Write to matti.meikalainen@example.fi", "Write to [email address removed]"),
+    ("The dates 01.12.2026 were missed", "The dates 01.12.2026 were missed"),
+], ids=["international", "national", "e-mail address", "nothing to remove"])
+def test_a_ratings_comment_reaches_mlflow_from_the_wizard_api_without_contact_details(comment, stored):
+    trace_id, spans = _rating_trace(comment)
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    attributes = _span_attributes(_find_trace(trace_id), "wizard.rating")
+    assert attributes["gaik.rating.comment"] == stored
+    assert attributes["gaik.rating.value"] == "down"
+    assert attributes["gaik.rating.run_id"] == "run-0123456789abcdef"
+
+
+@pytest.mark.parametrize("service,own_way_in,span_name", [
+    ("wizard-v2-api", False, "wizard.rating"),
+    (f"synthetic-{secrets.token_hex(4)}", True, "wizard.rating"),
+    ("wizard-v2-api", True, "wizard.turn"),
+], ids=["the shared way in", "another service by the wizard API's way in", "another span of the wizard API"])
+def test_a_ratings_comment_is_dropped_anywhere_else(service, own_way_in, span_name):
+    trace_id, spans = _rating_trace("comment that must not be stored", span_name)
+    _post_spans(service, spans, own_way_in=own_way_in)
+    trace = _find_trace(trace_id)
+    assert "must not be stored" not in json.dumps(trace)
+    # The rating itself, which is no text, still arrives.
+    assert _span_attributes(trace, span_name)["gaik.rating.value"] == "down"
+
+
+def test_a_ratings_comment_is_not_stored_in_a_log_record():
+    psycopg = pytest.importorskip("psycopg")
+    service = f"own-way-in-{secrets.token_hex(4)}"
+    _post_own_way_in("logs", {"resourceLogs": [{
+        "resource": {"attributes": [_attr("service.name", service)]},
+        "scopeLogs": [{"logRecords": [{"severityNumber": 9, "attributes": [
+            _attr("gaik.rating.value", "up"),
+            _attr("gaik.rating.comment", "call +358 40 123 4567, comment that must not be stored")]}]}],
+    }]})
+    deadline = time.monotonic() + 30
+    row = None
+    while row is None and time.monotonic() < deadline:
+        with psycopg.connect(READER) as conn:
+            row = conn.execute("SELECT attributes::text FROM collection.log_events WHERE service_name = %s",
+                               (service,)).fetchone()
+        time.sleep(1)
+    assert row, "the log record did not reach the log store"
+    assert "gaik.rating.comment" not in row[0] and "123 4567" not in row[0] and "must not be stored" not in row[0]
+    assert '"gaik.rating.value": "up"' in row[0]
