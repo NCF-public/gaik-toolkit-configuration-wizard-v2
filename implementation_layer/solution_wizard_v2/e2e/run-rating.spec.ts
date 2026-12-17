@@ -159,14 +159,14 @@ for (const { name, width, height } of [
       await expect(thumb(page, "Huono tulos")).toHaveAttribute("aria-pressed", "true");
       await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "false");
 
-      // Changing it: the other thumb, sent without a comment.
+      // Changing it: the other thumb, with Skip, which keeps the comment the rating had.
       await thumb(page, "Hyvä tulos").click();
       await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "true");
       await expect(thumb(page, "Huono tulos")).toHaveAttribute("aria-pressed", "false");
       await expect(page.getByTestId("run-rating-comment")).toHaveValue("Summa väärin, soita [poistettu] tai [poistettu]");
       await ratingButton(page, "Ohita").click();
       await expect(page.getByTestId("run-rating-thanks")).toBeVisible();
-      expect(fake.sent.at(-1)).toEqual({ rating: "up", comment: null });
+      expect(fake.sent.at(-1)).toEqual({ rating: "up", comment: "Summa väärin, soita [poistettu] tai [poistettu]" });
       await expect(thumb(page, "Hyvä tulos")).toHaveAttribute("aria-pressed", "true");
     });
 
