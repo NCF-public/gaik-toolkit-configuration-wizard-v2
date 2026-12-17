@@ -47,7 +47,7 @@ items:
         spec:
           containers:
             - name: postgresql
-              image: docker.io/pgvector/pgvector:pg17
+              image: docker.io/pgvector/pgvector:pg17-trixie
               imagePullPolicy: IfNotPresent
               ports:
                 - containerPort: 5432
