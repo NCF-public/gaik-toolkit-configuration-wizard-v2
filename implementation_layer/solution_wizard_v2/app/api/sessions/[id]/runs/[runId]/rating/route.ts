@@ -14,13 +14,16 @@
 //
 // Mock mode has no runs to rate and nowhere to keep one: in a session whose
 // user allowed storing it answers as wizard_api would and keeps nothing.
+//
+// DELETE takes the rating back: 204, also for a run that had none; 409, 404 and
+// 429 as above.
 
 import { NextRequest } from "next/server";
 import { requireOwnedSession } from "@/lib/session-access";
 import { withLogging } from "@/lib/with-logging";
 import { logger } from "@/lib/logger";
 import { getTraceId, setContextUserId } from "@/lib/request-context";
-import { apiRateRun, wizardApiEnabled } from "@/lib/wizard-api-client";
+import { apiRateRun, apiRemoveRating, wizardApiEnabled } from "@/lib/wizard-api-client";
 import { RATING_NOT_ASKED, ratingBody, ratingJson, runRating } from "@/lib/run-rating";
 
 export const dynamic = "force-dynamic";
@@ -84,6 +87,51 @@ export const POST = withLogging(
       logger.error(
         { traceId: getTraceId(), sessionId: id, runId, err: err instanceof Error ? err.name : "unknown" },
         "poc.run.rating failed",
+      );
+      return Response.json({ error: "upstream" }, { status: 502 });
+    }
+  },
+);
+
+export const DELETE = withLogging(
+  "poc.run.rating.remove",
+  async (
+    _req: NextRequest,
+    { params }: { params: Promise<{ id: string; runId: string }> },
+  ) => {
+    const { id, runId } = await params;
+    const owned = await requireOwnedSession(id);
+    if (!owned) return new Response("Session not found", { status: 404 });
+    setContextUserId(owned.user.email);
+
+    if (!wizardApiEnabled()) {
+      if (owned.session.recording !== "stored") {
+        return Response.json({ error: RATING_NOT_ASKED }, { status: 409 });
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    try {
+      const upstream = await apiRemoveRating(id, runId);
+      if (upstream.status === 204 || upstream.ok) return new Response(null, { status: 204 });
+      if (upstream.status === 409) return Response.json({ error: RATING_NOT_ASKED }, { status: 409 });
+      if (upstream.status === 404) return Response.json({ error: "run_not_found" }, { status: 404 });
+      if (upstream.status === 429) {
+        const retry = upstream.headers.get("Retry-After");
+        return Response.json(
+          { error: "rate_limited" },
+          { status: 429, headers: retry ? { "Retry-After": retry } : {} },
+        );
+      }
+      logger.error(
+        { traceId: getTraceId(), sessionId: id, runId, upstreamStatus: upstream.status },
+        "poc.run.rating.remove upstream refused",
+      );
+      return Response.json({ error: "upstream" }, { status: 502 });
+    } catch (err) {
+      logger.error(
+        { traceId: getTraceId(), sessionId: id, runId, err: err instanceof Error ? err.name : "unknown" },
+        "poc.run.rating.remove failed",
       );
       return Response.json({ error: "upstream" }, { status: 502 });
     }
