@@ -348,10 +348,5 @@ def test_the_blueprint_version_has_one_run_with_its_checks_cost_and_feedback(rat
     query = urllib.parse.urlencode({"run_id": run["info"]["run_id"], "path": job.RATINGS_FILE})
     with urllib.request.urlopen(f"{MLFLOW}/get-artifact?{query}", timeout=10) as response:
         ratings = json.load(response)
-    assert ratings == [
-        {
-            "run": "run-0123456789abcdef",
-            "rating": "down",
-            "comment": "Wrong total, call me on [phone number removed]",
-        }
-    ]
+    # The comment is on the first trace's feedback only: the run outlives the traces.
+    assert ratings == [{"run": "run-0123456789abcdef", "rating": "down", "commented": True}]

@@ -633,9 +633,7 @@ def test_each_blueprint_version_of_a_session_gets_one_run_with_its_checks_cost_a
     assert run["metrics"][facts.VERSION_COST_EUR] == 0.5
     assert run["metrics"][facts.THUMBS_UP] == 1.0 and run["metrics"][facts.THUMBS_DOWN] == 0.0
     assert set(run["metrics"]) == set(facts.VERSION_METRICS)
-    assert json.loads(run["ratings"]) == [
-        {"run": "run-b", "rating": "up", "comment": "Right totals"}
-    ]
+    assert json.loads(run["ratings"]) == [{"run": "run-b", "rating": "up", "commented": True}]
     first = store.version_runs["s|1"]["metrics"]
     assert (first[facts.TEST_RUNS_PASSED], first[facts.TEST_RUNS_TOTAL]) == (0.0, 1.0)
 
@@ -661,7 +659,8 @@ def test_a_second_pass_updates_a_versions_run_and_makes_no_other():
     run = store.version_runs["s|1"]
     assert run["made"] == 1
     assert run["metrics"][facts.THUMBS_DOWN] == 1.0
-    assert json.loads(run["ratings"])[0]["comment"] == "Missed the dates"
+    assert json.loads(run["ratings"]) == [{"run": "run-a", "rating": "down", "commented": True}]
+    assert "Missed the dates" not in run["ratings"]
     # A pass with nothing new reads and writes nothing.
     before = dict(run)
     assert _pass(store).unchanged == 1
