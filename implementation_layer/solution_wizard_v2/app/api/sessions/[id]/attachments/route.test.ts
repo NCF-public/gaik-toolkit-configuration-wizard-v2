@@ -4,6 +4,10 @@ import { NextRequest } from "next/server";
 vi.mock("@/lib/session-access", () => ({
   requireOwnedSession: vi.fn(async () => ({ user: { email: "dev@gaik.local" } })),
 }));
+// Who is asking, for an address on the maintenance list (lib/maintenance-route).
+vi.mock("@/lib/current-user", () => ({
+  getCurrentUser: vi.fn(async () => ({ email: "dev@gaik.local" })),
+}));
 vi.mock("@/lib/wizard-api-client", () => ({
   wizardAgentChatEnabled: vi.fn(() => true),
   apiUploadAttachment: vi.fn(),
@@ -191,5 +195,36 @@ describe("taking a file off the message", () => {
     expect((await remove({})).status).toBe(400);
     expect((await remove({ name: "x".repeat(256) })).status).toBe(400);
     expect(apiDeleteAttachment).not.toHaveBeenCalled();
+  });
+});
+
+describe("attachments during a maintenance break", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("refuses the upload, the listing and the removal before the session lookup, which the proxy cannot do here", async () => {
+    vi.stubEnv("WIZARD_MAINTENANCE", "on");
+    for (const res of [
+      await upload(),
+      await GET(new NextRequest("http://localhost/api/sessions/s1/attachments"), params),
+      await remove({ name: "minutes.docx" }),
+    ]) {
+      expect(res.status).toBe(503);
+      expect(res.headers.get("x-wizard-maintenance")).toBe("on");
+      expect(res.headers.get("retry-after")).toBeTruthy();
+    }
+    expect(requireOwnedSession).not.toHaveBeenCalled();
+    expect(apiUploadAttachment).not.toHaveBeenCalled();
+    expect(apiListAttachments).not.toHaveBeenCalled();
+    expect(apiDeleteAttachment).not.toHaveBeenCalled();
+  });
+
+  it("lets an address on the maintenance list through, to its own session only", async () => {
+    vi.stubEnv("WIZARD_MAINTENANCE", "on");
+    vi.stubEnv("WIZARD_MAINTENANCE_ALLOW", "dev@gaik.local");
+    vi.mocked(apiListAttachments).mockResolvedValue(Response.json({ files: [] }));
+    const listed = await GET(new NextRequest("http://localhost/api/sessions/s1/attachments"), params);
+    expect(listed.status).toBe(200);
+    vi.mocked(requireOwnedSession).mockResolvedValueOnce(null);
+    expect((await upload()).status).toBe(404);
   });
 });
