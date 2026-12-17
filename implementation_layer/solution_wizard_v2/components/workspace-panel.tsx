@@ -23,6 +23,7 @@ import {
   type WorkspaceTab,
 } from "@/lib/workspace-tab-follow";
 import { POC_STEP } from "@/lib/mock-sessions";
+import { RunRating } from "@/components/run-rating";
 import { blueprintKey } from "@/lib/blueprint-sync";
 import { shownGoal } from "@/lib/blueprint-goal";
 import {
@@ -834,6 +835,7 @@ export function WorkspacePanel({
   targetOutputSpec = null,
   extractionProposal = null,
   initialTab,
+  runRatingAsked = false,
   t,
 }: {
   sessionId: string;
@@ -868,6 +870,8 @@ export function WorkspacePanel({
   extractionProposal?: ExtractionProposal | null;
   /** The tab to open on (?tab=), e.g. "poc" when coming back from the case view. */
   initialTab?: Tab;
+  /** The session's user allowed storing, so a test run's result can be rated (M4). */
+  runRatingAsked?: boolean;
   t: Dict;
 }) {
   // Työnkulku is a tab only once the diagram exists, and the PoC opens only
@@ -3361,6 +3365,11 @@ export function WorkspacePanel({
                 </p>
               ))}
             </div>
+          )}
+
+          {/* The user's thumb on this run, kept with its comment where they allowed storing. */}
+          {runRatingAsked && runOutput.runId && (
+            <RunRating key={runOutput.runId} sessionId={sessionId} runId={runOutput.runId} labels={t.runRating} />
           )}
         </div>
       )}
