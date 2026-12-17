@@ -43,6 +43,8 @@ FINISHED_POC_DURATION = "Finished PoC duration min"
 USER_RATING = "User rating"
 #: What a rating can be; a span that says anything else is not a rating.
 RATING_VALUES = ("up", "down")
+#: What a span says when the user took their rating back: the run has none from then on.
+RATING_REMOVED = "removed"
 
 #: Every score this module can give, for the ones a session no longer has.
 SCORES = (
@@ -194,24 +196,24 @@ class Rating:
 def ratings(spans: list[Span]) -> dict[str, Rating]:
     """Each rated test run's rating, by the run (``gaik.rating.run_id``).
 
-    A run rated again keeps its latest rating. A span the API failed (error
-    status), or that names no run or a value other than up or down, is no
-    rating. The comment is read from ``gaik.rating.comment`` and nowhere else;
-    an empty one is none.
+    A run rated again keeps its latest rating, and one whose latest span says
+    ``removed`` has none. A span the API failed (error status), or that names no
+    run or another value, is no rating. The comment is read from
+    ``gaik.rating.comment`` and nowhere else; an empty one is none.
     """
-    found: dict[str, tuple[int, Rating]] = {}
+    found: dict[str, tuple[int, Rating | None]] = {}
     for span in spans:
         if span.name != RATING or not span.ok:
             continue
         value = span.attributes.get("gaik.rating.value")
         run = str(span.attributes.get("gaik.rating.run_id") or "").strip()
-        if value not in RATING_VALUES or not run:
+        if (value not in RATING_VALUES and value != RATING_REMOVED) or not run:
             continue
         comment = span.attributes.get("gaik.rating.comment")
         comment = comment.strip() if isinstance(comment, str) and comment.strip() else None
         if run not in found or found[run][0] <= span.end_ns:
-            found[run] = (span.end_ns, Rating(value, comment))
-    return {run: rating for run, (_at, rating) in found.items()}
+            found[run] = (span.end_ns, None if value == RATING_REMOVED else Rating(value, comment))
+    return {run: rating for run, (_at, rating) in found.items() if rating is not None}
 
 
 #: The blueprint version a span belongs to (the wizard API's ``telemetry.name_blueprint_version``).
