@@ -976,8 +976,17 @@ export type Dict = {
     /** Characters used of the limit: {n} and {max}. */
     counter: string;
     send: string;
-    skip: string;
+    /** Closes the comment box: the thumb is saved already, on its click. */
+    close: string;
     thanks: string;
+    /** Beside the thanks: a click on the marked thumb takes the rating back. */
+    removeHint: string;
+    /** The marked thumb's tooltip. */
+    remove: string;
+    removed: string;
+    /** Opens the comment box again after it was closed. */
+    addComment: string;
+    editComment: string;
     failed: string;
     limited: string;
   };
@@ -2130,8 +2139,13 @@ const fi: Dict = {
     commentHint: "Puhelinnumerot ja sähköpostiosoitteet poistetaan kommentista.",
     counter: "{n}/{max}",
     send: "Lähetä",
-    skip: "Ohita",
-    thanks: "Kiitos palautteesta. Voit muuttaa arviota.",
+    close: "Sulje",
+    thanks: "Kiitos palautteesta.",
+    removeHint: "Voit poistaa arvion painamalla peukaloa uudelleen.",
+    remove: "Poista arvio",
+    removed: "Arvio poistettu.",
+    addComment: "Lisää kommentti",
+    editComment: "Muokkaa kommenttia",
     failed: "Arviota ei voitu tallentaa. Yritä uudelleen.",
     limited: "Liian monta arviota lyhyessä ajassa. Yritä hetken päästä uudelleen.",
   },
@@ -3349,8 +3363,13 @@ const en: Dict = {
     commentHint: "Phone numbers and e-mail addresses are removed from the comment.",
     counter: "{n}/{max}",
     send: "Send",
-    skip: "Skip",
-    thanks: "Thank you for the feedback. You can change your rating.",
+    close: "Close",
+    thanks: "Thank you for the feedback.",
+    removeHint: "Click the thumb again to remove your rating.",
+    remove: "Remove rating",
+    removed: "Rating removed.",
+    addComment: "Add a comment",
+    editComment: "Edit the comment",
     failed: "The rating could not be saved. Try again.",
     limited: "Too many ratings in a short time. Try again in a moment.",
   },
