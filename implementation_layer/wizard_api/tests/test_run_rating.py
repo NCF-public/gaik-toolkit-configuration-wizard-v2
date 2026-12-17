@@ -382,3 +382,55 @@ def test_the_limit_is_ten_a_minute_by_default_and_zero_turns_it_off(monkeypatch)
     for _ in range(50):
         run_rating.count_rating("u", now=1.0)
     run_rating.check_rate("u", now=1.0)
+
+
+# --- the comment stays out of the logs ----------------------------------------
+
+#: A comment no log line would hold by chance.
+SECRET_WORDS = "Kumquat-zebra remark"
+
+
+@requires_postgres
+def test_the_comment_is_in_no_log_line(client, db_session, rating_spans, monkeypatch, caplog):
+    from wizard_api import telemetry
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.setenv("WIZARD_MAX_RATINGS_PER_MINUTE", "1")
+    caplog.set_level("DEBUG")
+    sid = _session(client, db_session)
+    refused_sid = _session(client, db_session, answer="not_stored")
+
+    assert _rate(client, sid, "down", SECRET_WORDS).status_code == 201
+    assert _rate(client, sid, "down", SECRET_WORDS).status_code == 429
+    assert _rate(client, refused_sid, "down", SECRET_WORDS).status_code == 409
+    assert _rate(client, sid, "down", SECRET_WORDS, run="..").status_code == 404
+    assert _rate(client, sid, "down", SECRET_WORDS + "x" * 1000).status_code == 422
+    client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER)
+
+    assert caplog.records, "nothing was logged: the check would hold without a log"
+    assert SECRET_WORDS not in caplog.text
+    assert all(SECRET_WORDS not in str(r.args) for r in caplog.records)
+    assert rating_spans()[0][telemetry.RATING_COMMENT] == SECRET_WORDS
+
+
+def test_a_span_that_fails_is_logged_without_the_comment(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from wizard_api import telemetry
+    from wizard_api.services import run_rating
+
+    class Failing:
+        def start_as_current_span(self, name):
+            raise RuntimeError(f"could not send {SECRET_WORDS}")
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.setattr(telemetry, "tracer", Failing())
+    caplog.set_level("DEBUG")
+    session = SimpleNamespace(id=uuid.uuid4(), aiops_recording="stored", aiops_notice_version=3)
+    entry = {"run_id": RUN, "rating": "down", "comment": SECRET_WORDS, "blueprint_version": 1}
+
+    run_rating.record_span(session, entry)  # does not raise
+
+    assert "was not sent to AIOps (RuntimeError)" in caplog.text
+    assert SECRET_WORDS not in caplog.text
+    assert all(r.exc_info is None for r in caplog.records)
