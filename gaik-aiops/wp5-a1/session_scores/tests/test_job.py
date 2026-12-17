@@ -23,6 +23,7 @@ class FakeStore:
         self.traces: dict[str, dict] = {}
         self.experiment: dict[str, str] = {}
         self.runs: dict[str, dict] = {}
+        self.version_runs: dict[str, dict] = {}
         self.span_reads: list[str] = []
         self.writes: list[tuple] = []
         self._ids = 0
@@ -105,6 +106,13 @@ class FakeStore:
 
     def groups(self):
         return list(self.runs)
+
+    def write_version(self, key, name, tags, metrics, ratings, at_ms):
+        # Like the real store: found by its key, made once, its tags, metrics and file rewritten.
+        if key not in self.version_runs:
+            self.version_runs[key] = {"name": name, "made": 0}
+            self.version_runs[key]["made"] += 1
+        self.version_runs[key].update(tags=tags, metrics=metrics, ratings=ratings, at_ms=at_ms)
 
     def write_group(self, group, name, params, metrics, at_ms):
         # Like the real store: a run that exists keeps its name and params.
@@ -574,3 +582,106 @@ def test_a_header_lists_only_the_ratings_this_job_wrote():
     header = job._header(_Info(assessments=[mine, persons]))
     assert header.ratings == {"run-1": ("a-x", facts.Rating("down", "Wrong"))}
     assert header.scores == {}
+
+
+def _versioned_tags(version):
+    return {**LABELS, facts.BLUEPRINT_VERSION: version}
+
+
+def _result(phase, run):
+    return Span(
+        facts.SANDBOX_RESULT,
+        1,
+        2,
+        phase == "succeeded",
+        {"gaik.sandbox.kind": "run", "gaik.sandbox.phase": phase, "gaik.sandbox.run_id": run},
+    )
+
+
+def test_each_blueprint_version_of_a_session_gets_one_run_with_its_checks_cost_and_ratings():
+    import json
+
+    store = FakeStore()
+    store.add("t1", "s", 300, [_turn(1.0)], tags=_versioned_tags("1"))
+    store.add("t2", "s", 290, [_result("failed", "run-a")], tags=_versioned_tags("1"))
+    store.add(
+        "t3", "s", 280, [_turn(0.5), _result("succeeded", "run-b")], tags=_versioned_tags("2")
+    )
+    store.add(
+        "t4",
+        "s",
+        270,
+        [_rating("up", run="run-b", comment="Right totals")],
+        tags=_versioned_tags("2"),
+    )
+
+    summary = _pass(store)
+
+    assert summary.versions == 2
+    assert set(store.version_runs) == {"s|1", "s|2"}
+    run = store.version_runs["s|2"]
+    assert run["made"] == 1
+    assert run["name"] == "blueprint v2 · s4 · session s"
+    assert run["tags"] == {
+        facts.BLUEPRINT_VERSION: "2",
+        job.SESSION_TAG: "s",
+        job.FIRST_TRACE_TAG: "t1",
+        **LABELS,
+    }
+    assert run["metrics"][facts.TEST_RUNS_PASSED] == 1.0
+    assert run["metrics"][facts.TEST_RUNS_TOTAL] == 1.0
+    assert run["metrics"][facts.VERSION_COST_EUR] == 0.5
+    assert run["metrics"][facts.THUMBS_UP] == 1.0 and run["metrics"][facts.THUMBS_DOWN] == 0.0
+    assert set(run["metrics"]) == set(facts.VERSION_METRICS)
+    assert json.loads(run["ratings"]) == [
+        {"run": "run-b", "rating": "up", "comment": "Right totals"}
+    ]
+    first = store.version_runs["s|1"]["metrics"]
+    assert (first[facts.TEST_RUNS_PASSED], first[facts.TEST_RUNS_TOTAL]) == (0.0, 1.0)
+
+
+def test_a_second_pass_updates_a_versions_run_and_makes_no_other():
+    import json
+
+    store = FakeStore()
+    store.add("t1", "s", 300, [_result("failed", "run-a")], tags=_versioned_tags("1"))
+    _pass(store)
+    assert store.version_runs["s|1"]["metrics"][facts.THUMBS_DOWN] == 0.0
+    store.add(
+        "t2",
+        "s",
+        60,
+        [_rating("down", run="run-a", comment="Missed the dates")],
+        tags=_versioned_tags("1"),
+    )
+
+    _pass(store)
+
+    assert list(store.version_runs) == ["s|1"]
+    run = store.version_runs["s|1"]
+    assert run["made"] == 1
+    assert run["metrics"][facts.THUMBS_DOWN] == 1.0
+    assert json.loads(run["ratings"])[0]["comment"] == "Missed the dates"
+    # A pass with nothing new reads and writes nothing.
+    before = dict(run)
+    assert _pass(store).unchanged == 1
+    assert store.version_runs["s|1"] == before
+
+
+def test_a_number_a_version_has_none_of_is_written_as_not_a_number():
+    store = FakeStore()
+    store.add("t1", "s", 90, [_result("succeeded", "run-a")], tags=_versioned_tags("1"))
+
+    _pass(store)
+
+    metrics = store.version_runs["s|1"]["metrics"]
+    assert math.isnan(metrics[facts.VERSION_COST_EUR]) and math.isnan(
+        metrics[facts.VERSION_COST_USD]
+    )
+
+
+def test_a_session_without_blueprint_versions_gets_no_version_run():
+    store = FakeStore()
+    store.add("t1", "s", 90, [_turn(1.0)])
+    assert _pass(store).versions == 0
+    assert store.version_runs == {}
