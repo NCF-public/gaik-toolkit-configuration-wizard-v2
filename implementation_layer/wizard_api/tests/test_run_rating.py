@@ -331,3 +331,54 @@ def test_a_session_not_stored_gets_no_span_attributes():
     entry = {"run_id": RUN, "rating": "up", "comment": "x", "blueprint_version": 1}
 
     assert run_rating.span_attributes(session, entry) is None
+
+
+# --- the per-user rate limit --------------------------------------------------
+
+
+@requires_postgres
+def test_a_user_over_the_limit_is_refused_until_the_minute_has_passed(
+    client, db_session, monkeypatch
+):
+    monkeypatch.setenv("WIZARD_MAX_RATINGS_PER_MINUTE", "2")
+    sid = _session(client, db_session)
+
+    assert _rate(client, sid, "up").status_code == 201
+    assert _rate(client, sid, "down").status_code == 201
+    refused = _rate(client, sid, "up", "Third")
+
+    assert refused.status_code == 429
+    assert refused.json()["detail"]["error"] == "rating_rate_limited"
+    assert 1 <= int(refused.headers["Retry-After"]) <= 60
+    # The refused rating was not kept.
+    assert client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER).json()[0]["rating"] == "down"
+
+
+def test_the_limit_counts_a_sliding_minute_and_only_stored_ratings(monkeypatch):
+    from wizard_api.services import run_rating
+
+    monkeypatch.setenv("WIZARD_MAX_RATINGS_PER_MINUTE", "2")
+    run_rating.count_rating("u", now=100.0)
+    run_rating.check_rate("u", now=100.0)  # a check alone counts nothing
+    run_rating.count_rating("u", now=130.0)
+
+    with pytest.raises(run_rating.RatingRateLimitError) as refused:
+        run_rating.check_rate("u", now=150.0)
+    assert refused.value.retry_after_s == 10
+    run_rating.check_rate("other", now=150.0)  # per user
+    run_rating.check_rate("u", now=160.5)  # the first one has left the minute
+
+
+def test_the_limit_is_ten_a_minute_by_default_and_zero_turns_it_off(monkeypatch):
+    from wizard_api import config
+    from wizard_api.services import run_rating
+
+    monkeypatch.delenv("WIZARD_MAX_RATINGS_PER_MINUTE", raising=False)
+    assert config.max_ratings_per_minute() == 10
+    monkeypatch.setenv("WIZARD_MAX_RATINGS_PER_MINUTE", "not a number")
+    assert config.max_ratings_per_minute() == 10
+
+    monkeypatch.setenv("WIZARD_MAX_RATINGS_PER_MINUTE", "0")
+    for _ in range(50):
+        run_rating.count_rating("u", now=1.0)
+    run_rating.check_rate("u", now=1.0)
