@@ -159,3 +159,55 @@ def test_every_score_given_is_a_listed_one():
         _gate(3, "gate_4", "pending", "approved"),
     )
     assert set(got) == set(facts.SCORES)
+
+
+def _rating(at: int, value: str, run: str = "run-1", ok: bool = True, **more) -> Span:
+    attributes = {"gaik.rating.value": value, "gaik.rating.run_id": run, **more}
+    return Span(facts.RATING, at, at + 1, ok, attributes)
+
+
+def test_a_rated_runs_rating_comes_with_its_comment():
+    rated = facts.ratings([_rating(5, "down", **{"gaik.rating.comment": "  Wrong total  "})])
+    assert rated == {"run-1": facts.Rating("down", "Wrong total")}
+
+
+def test_a_run_rated_again_keeps_its_latest_rating_and_each_run_has_its_own():
+    rated = facts.ratings(
+        [
+            _rating(9, "up", **{"gaik.rating.comment": "Fine now"}),
+            _rating(5, "down", **{"gaik.rating.comment": "Wrong total"}),
+            _rating(7, "down", run="run-2"),
+        ]
+    )
+    assert rated == {"run-1": facts.Rating("up", "Fine now"), "run-2": facts.Rating("down")}
+
+
+def test_what_is_no_rating_is_left_out():
+    assert (
+        facts.ratings(
+            [
+                _rating(5, "up", ok=False),  # the API failed it
+                _rating(5, "sideways"),
+                _rating(5, "up", run=""),
+                Span(facts.TURN, 5, 6, True, {"gaik.rating.value": "up", "gaik.rating.run_id": "run-1"}),
+            ]
+        )
+        == {}
+    )
+
+
+def test_a_ratings_comment_is_read_from_its_own_attribute_alone():
+    rated = facts.ratings(
+        [
+            _rating(
+                5,
+                "down",
+                **{
+                    "gaik.rating.comment": "   ",
+                    "mlflow.spanInputs": "what the user wrote in the chat",
+                    "gaik.file.content": "a file's text",
+                },
+            )
+        ]
+    )
+    assert rated == {"run-1": facts.Rating("down", None)}

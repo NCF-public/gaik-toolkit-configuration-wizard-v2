@@ -34,6 +34,7 @@ class FakeStore:
             "spans": list(spans),
             "tags": dict(LABELS if tags is None else tags),
             "scores": {},
+            "ratings": {},
         }
 
     def experiment_tag(self, key):
@@ -60,6 +61,7 @@ class FakeStore:
                     t["session"],
                     dict(t["tags"]),
                     dict(t["scores"]),
+                    dict(t["ratings"]),
                 )
             )
         # One at a time, like the real store: nothing may count on a list.
@@ -79,6 +81,20 @@ class FakeStore:
         (name,) = [n for n, (i, _v) in scores.items() if i == assessment_id]
         del scores[name]
         self.writes.append(("delete", name))
+
+    def log_rating(self, trace_id, run, rating):
+        self._ids += 1
+        self.traces[trace_id]["ratings"][run] = (f"a-{self._ids}", rating)
+        self.writes.append(("rate", run, rating))
+
+    def delete_rating(self, trace_id, assessment_id):
+        ratings = self.traces[trace_id]["ratings"]
+        (run,) = [r for r, (i, _v) in ratings.items() if i == assessment_id]
+        del ratings[run]
+        self.writes.append(("unrate", run))
+
+    def rated(self, trace_id):
+        return {run: rating for run, (_id, rating) in self.traces[trace_id]["ratings"].items()}
 
     def set_trace_tag(self, trace_id, key, value):
         self.traces[trace_id]["tags"][key] = value
@@ -474,3 +490,87 @@ def test_a_sessions_scores_are_the_same_without_what_is_not_the_wizards_own():
     assert scored[facts.FINISHED] == 1.0 and scored[facts.POC_PASSED] == 1.0
     assert scored[facts.COST_EUR] == 0.75
     assert not [key for span in read for key in span.attributes if not key.startswith("gaik.")]
+
+
+def _rating(value, run="run-1", comment=None, at=1):
+    attributes = {"gaik.rating.value": value, "gaik.rating.run_id": run}
+    if comment is not None:
+        attributes["gaik.rating.comment"] = comment
+    return Span(facts.RATING, at, at + 1, True, attributes)
+
+
+def test_each_runs_rating_is_written_as_feedback_on_the_sessions_first_trace():
+    store = FakeStore()
+    store.add("t1", "s", 90, [_turn(1.0)])
+    store.add("t2", "s", 60, [_rating("down", comment="Wrong total"), _rating("up", run="run-2")])
+
+    _pass(store)
+
+    assert store.rated("t1") == {
+        "run-1": facts.Rating("down", "Wrong total"),
+        "run-2": facts.Rating("up"),
+    }
+    assert store.rated("t2") == {}
+
+
+def test_a_rating_changed_later_replaces_the_feedback_and_an_unchanged_one_is_left():
+    store = FakeStore()
+    store.add("t1", "s", 300, [_rating("down", comment="Wrong total"), _rating("up", run="run-2")])
+    _pass(store)
+    store.writes.clear()
+    store.add("t2", "s", 60, [_rating("up", comment="Right after the fix", at=2)])
+
+    _pass(store)
+
+    assert store.rated("t1") == {
+        "run-1": facts.Rating("up", "Right after the fix"),
+        "run-2": facts.Rating("up"),
+    }
+    assert [w for w in store.writes if w[0] in ("rate", "unrate")] == [
+        ("unrate", "run-1"),
+        ("rate", "run-1", facts.Rating("up", "Right after the fix")),
+    ]
+
+
+def test_ratings_move_with_the_scores_when_an_earlier_trace_turns_up():
+    store = FakeStore()
+    store.add("late", "s", 40, [_rating("down")])
+    _pass(store)
+    store.add("early", "s", 50)
+
+    _pass(store)
+
+    assert store.rated("early") == {"run-1": facts.Rating("down")}
+    assert store.rated("late") == {}
+
+
+def test_a_rating_is_feedback_from_the_user_that_the_job_marks_as_written_by_itself():
+    written = []
+
+    class _MLflow:
+        @staticmethod
+        def log_feedback(**kwargs):
+            written.append(kwargs)
+
+    store = job.Store.__new__(job.Store)
+    store._mlflow = _MLflow()
+
+    store.log_rating("tr-1", "run-1", facts.Rating("down", "Wrong total"))
+
+    [feedback] = written
+    assert feedback["name"] == facts.USER_RATING == "User rating"
+    assert (feedback["value"], feedback["rationale"]) == ("down", "Wrong total")
+    assert feedback["source"].source_type == "HUMAN"
+    assert feedback["source"].source_id == job.RATING_SOURCE_ID != job.SOURCE_ID
+    assert feedback["metadata"] == {job.WRITTEN_BY: job.SOURCE_ID, job.RATED_RUN: "run-1"}
+
+
+def test_a_header_lists_only_the_ratings_this_job_wrote():
+    # A person's feedback of the same name in MLflow has no mark, and is never changed.
+    mine = _Assessment(facts.USER_RATING, "down", job.RATING_SOURCE_ID)
+    mine.metadata, mine.rationale = {job.WRITTEN_BY: job.SOURCE_ID, job.RATED_RUN: "run-1"}, "Wrong"
+    persons = _Assessment(facts.USER_RATING, "up", "someone")
+    persons.metadata, persons.rationale = {}, None
+    header = job._header(_Info(assessments=[mine, persons]))
+    assert header.ratings == {"run-1": ("a-x", facts.Rating("down", "Wrong"))}
+    assert header.scores == {}
