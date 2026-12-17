@@ -112,6 +112,53 @@ describe("the first message kept for the session page", () => {
     expect(pendingFirstMessage(SESSION)).toEqual({ text: "Hei", sentBefore: false });
   });
 
+  it("carries the start view's files, and those the session refused, through every reading", async () => {
+    keepFirstMessage(SESSION, {
+      text: "Katso liitteet.",
+      fieldTop: 320,
+      attachments: ["laskut.xlsx", "ohje.pdf"],
+      refused: [{ label: "ohjelma.exe", error: "Tiedostotyyppi ei käy." }],
+    });
+    const files = {
+      attachments: ["laskut.xlsx", "ohje.pdf"],
+      refused: [{ label: "ohjelma.exe", error: "Tiedostotyyppi ei käy." }],
+    };
+
+    // Held for the recording answer: the position is for the first reading only, the files stay.
+    expect(pendingFirstMessage(SESSION, { hold: true })).toEqual({
+      text: "Katso liitteet.",
+      fieldTop: 320,
+      ...files,
+      sentBefore: false,
+    });
+    expect(pendingFirstMessage(SESSION, { hold: true })).toEqual({ text: "Katso liitteet.", ...files, sentBefore: false });
+    markFirstMessageSent(SESSION);
+    // A full page load leaves only the storage, and it has them too.
+    vi.resetModules();
+    const reloaded = await import("./first-message");
+    expect(reloaded.pendingFirstMessage(SESSION)).toEqual({ text: "Katso liitteet.", ...files, sentBefore: true });
+    reloaded.dropFirstMessage(SESSION);
+  });
+
+  it("takes only file names and refusals that are what they say, at most a message's worth", () => {
+    store.set(
+      KEY,
+      JSON.stringify({
+        text: "Hei",
+        attachments: ["a.pdf", 3, "", "b.pdf", "c.pdf", "d.pdf", "e.pdf", "f.pdf"],
+        refused: [{ label: "x.exe", error: "Ei käy." }, { label: "", error: "x" }, { label: "y.exe" }, "z"],
+      }),
+    );
+    expect(pendingFirstMessage(SESSION)).toEqual({
+      text: "Hei",
+      attachments: ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"],
+      refused: [{ label: "x.exe", error: "Ei käy." }],
+      sentBefore: false,
+    });
+    store.set(KEY, JSON.stringify({ text: "Hei", attachments: "a.pdf", refused: {} }));
+    expect(pendingFirstMessage(SESSION)).toEqual({ text: "Hei", sentBefore: false });
+  });
+
   it("is carried in memory when storage is blocked, and sent once there too", () => {
     vi.stubGlobal("window", {
       get sessionStorage(): Storage {

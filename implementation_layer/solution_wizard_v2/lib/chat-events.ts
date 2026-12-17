@@ -43,6 +43,8 @@ export type QueuedMessage = {
   text: string;
   /** The user typed it: when it never reaches the wizard it goes back into the field. */
   restoreOnFail?: boolean;
+  /** Files the session holds already that go with it, by the names their upload gave them. */
+  attachments?: string[];
 };
 
 /**

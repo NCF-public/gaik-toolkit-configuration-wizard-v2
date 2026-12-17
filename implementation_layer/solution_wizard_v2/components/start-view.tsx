@@ -13,11 +13,18 @@ import {
   startLines,
   useStartChips,
 } from "@/components/chat-start";
+import { AttachButton, AttachmentChips, type PendingAttachment } from "@/components/attachment-field";
 import { ComposerCard } from "@/components/composer-card";
 import type { ChatPanelLabels } from "@/lib/chat-activity";
+import {
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  attachmentSizeProblem,
+  postAttachment,
+  type ChatAttachLabels,
+} from "@/lib/chat-attachments";
 import { START_LINES_ROOM, withStartLines } from "@/lib/chat-background";
 import { MAX_CHAT_MESSAGE_CHARS } from "@/lib/chat-limits";
-import { keepFirstMessage } from "@/lib/first-message";
+import { keepFirstMessage, type RefusedAttachment } from "@/lib/first-message";
 import { FOCUS_START_EVENT } from "@/lib/shell";
 
 export type StartViewLabels = {
@@ -30,7 +37,12 @@ export type StartViewLabels = {
   failed: string;
   /** The account has started as many sessions as it may. */
   sessionLimit: string;
+  /** Files can go with the first message: the session chat's own words for it. */
+  attach?: ChatAttachLabels;
 };
+
+/** A file picked on the start view: held here until the session exists. */
+type StartAttachment = PendingAttachment & { file: File };
 
 /** What the user's usage tier lets them choose for a new session, with its words. */
 export type StartChoices = {
@@ -53,6 +65,14 @@ export type StartChoices = {
  * writes: who they are and how much the wizard should ask are choices beside
  * it, told to the wizard as the first lines of the message that is sent
  * (lib/chat-background).
+ *
+ * Files can go with the first message, as with any other. There is no session
+ * to keep them before the send, so they wait in this page: once the message
+ * has created the session they are uploaded to it, through the same checks as
+ * a file attached in the session's chat, and the message takes them by the
+ * names the session gave them. When the session refuses one, the message is
+ * not sent: it waits in the session's field with the files that arrived and
+ * the refused one saying why (lib/first-message).
  */
 export function StartView({ labels, choices }: { labels: StartViewLabels; choices: StartChoices | null }) {
   const { panel } = labels;
@@ -73,6 +93,12 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
   const box = useRef<HTMLDivElement>(null);
   // Also in a ref: a second Enter arrives before the first has re-rendered.
   const sending = useRef(false);
+  const attach = labels.attach;
+  const [attached, setAttached] = useState<StartAttachment[]>([]);
+  const [attachNote, setAttachNote] = useState<string | null>(null);
+  const attachmentKey = useRef(0);
+  // A refused file (too large) is nothing to send and takes no place.
+  const sendable = attached.filter((a) => a.state !== "failed");
 
   // Into the field, after what is already there (an example).
   const focusField = useCallback(() => {
@@ -107,8 +133,57 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
     },
   );
 
+  // Each file is checked for size here; its type and content are the
+  // session's to check, once there is one.
+  function pickFiles(files: FileList | null) {
+    if (!files?.length || !attach || sending.current) return;
+    const room = MAX_ATTACHMENTS_PER_MESSAGE - sendable.length;
+    const picked = Array.from(files);
+    const taken = picked.slice(0, Math.max(0, room));
+    setAttachNote(
+      taken.length < picked.length ? attach.perMessage.replace("{n}", String(MAX_ATTACHMENTS_PER_MESSAGE)) : null,
+    );
+    setAttached((prev) => [
+      ...prev,
+      ...taken.map((file): StartAttachment => {
+        const tooLarge = attachmentSizeProblem(file.size, attach.tooLarge);
+        return tooLarge
+          ? { key: ++attachmentKey.current, label: file.name, file, state: "failed", error: tooLarge }
+          : { key: ++attachmentKey.current, label: file.name, file, state: "ready" };
+      }),
+    ]);
+    setError(null);
+    focusField();
+  }
+
+  function removeAttachment(item: PendingAttachment) {
+    // On its way to the session: the message takes it.
+    if (sending.current) return;
+    setAttached((prev) => prev.filter((a) => a.key !== item.key));
+    setAttachNote(null);
+    focusField();
+  }
+
+  /**
+   * The picked files, uploaded to the session the message created: the names
+   * the session keeps the arrived ones under, and the refused ones with why.
+   */
+  async function uploadTo(sessionId: string, files: StartAttachment[], labels: ChatAttachLabels) {
+    setAttached((prev) => prev.map((a) => (files.includes(a) ? { ...a, state: "uploading" } : a)));
+    const outcomes = await Promise.all(files.map((a) => postAttachment(sessionId, a.file, labels.failed)));
+    const names: string[] = [];
+    const refused: RefusedAttachment[] = [];
+    outcomes.forEach((outcome, i) => {
+      if ("name" in outcome) names.push(outcome.name);
+      else refused.push({ label: files[i].label, error: outcome.error });
+    });
+    return { names, refused };
+  }
+
   async function send() {
-    const text = startText(input, field.current?.value);
+    const files = attach ? sendable : [];
+    // Files alone are a message too: it asks the wizard to look at them.
+    const text = startText(input, field.current?.value) || (files.length && attach ? attach.onlyFiles : "");
     if (!text || sending.current) return;
     sending.current = true;
     setPending(true);
@@ -142,10 +217,17 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
       }
       return;
     }
+    // The files go to the session before it opens, so the message can name them.
+    const { names, refused } = attach && files.length ? await uploadTo(result.id, files, attach) : { names: [], refused: [] };
     // The field is not emptied: this view is left as it is for the session's
     // page, where the message appears as the conversation's first and the
     // chat's field starts from where this one stands.
-    keepFirstMessage(result.id, { text: message, fieldTop: box.current?.getBoundingClientRect().top });
+    keepFirstMessage(result.id, {
+      text: message,
+      fieldTop: box.current?.getBoundingClientRect().top,
+      attachments: names,
+      refused,
+    });
     router.push(`/sessions/${result.id}`);
   }
 
@@ -195,6 +277,10 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
           <label htmlFor={fieldId} className="sr-only">
             {labels.inputLabel}
           </label>
+          {/* Over the field, as in the session's chat. */}
+          {attach && (
+            <AttachmentChips labels={attach} attached={attached} note={attachNote} onRemove={removeAttachment} />
+          )}
           {/* The view's one control, and the one thing on it that is lifted off
               the page: the field, the two choices, and the send button. */}
           <ComposerCard
@@ -250,8 +336,19 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
                 )}
               </>
             }
+            leading={
+              attach ? (
+                <AttachButton
+                  labels={attach}
+                  disabled={pending || sendable.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+                  onPick={pickFiles}
+                />
+              ) : undefined
+            }
             sendLabel={labels.send}
             sendDisabled={pending}
+            // Files alone are a message too (send): the button fills for them.
+            sendReady={sendable.length > 0}
             sendBusy={pending}
           />
           {error && (

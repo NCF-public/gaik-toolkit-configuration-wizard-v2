@@ -15,12 +15,27 @@
  * was gone after a reload, in a session named after it. The chat sends it
  * once: a message read before comes back marked `sentBefore`, and goes into
  * the field instead of out again.
+ *
+ * Files attached on the start view are uploaded to the new session before it
+ * opens, and travel here by the names the session keeps them under. A file the
+ * session refused travels by its own name and the reason: the message then
+ * waits in the field with the files that arrived, so nothing goes out without
+ * a file the user meant it to take.
  */
+
+import { MAX_ATTACHMENTS_PER_MESSAGE } from "./chat-attachments";
+
+/** A file the session refused, by the name it was picked under, with why. */
+export type RefusedAttachment = { label: string; error: string };
 
 export type FirstMessage = {
   text: string;
   /** Where the start view's field stood in the window, in px from its top. */
   fieldTop?: number;
+  /** Files the session holds that go with the message, by the names their upload gave them. */
+  attachments?: string[];
+  /** Files the session refused: the message waits in the field instead of going out. */
+  refused?: RefusedAttachment[];
 };
 
 /** The kept message as the session's chat reads it. */
@@ -34,6 +49,31 @@ type Kept = FirstMessage & { sent?: boolean };
 const pendingKey = (sessionId: string) => `gaik-wizard:pending-first-message:${sessionId}`;
 const inMemory = new Map<string, Kept>();
 
+function asNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((name): name is string => typeof name === "string" && name !== "").slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
+}
+
+function asRefused(value: unknown): RefusedAttachment[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .flatMap((item) => {
+      const { label, error } = (item ?? {}) as Record<string, unknown>;
+      return typeof label === "string" && label && typeof error === "string" ? [{ label, error }] : [];
+    })
+    .slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
+}
+
+/** The message's files, as the kept message carries them: none is no field. */
+function filesOf(message: FirstMessage): Pick<FirstMessage, "attachments" | "refused"> {
+  const attachments = asNames(message.attachments);
+  const refused = asRefused(message.refused);
+  return {
+    ...(attachments.length ? { attachments } : {}),
+    ...(refused.length ? { refused } : {}),
+  };
+}
+
 function asKept(value: unknown): Kept | null {
   if (!value || typeof value !== "object") return null;
   const { text, fieldTop, sent } = value as Record<string, unknown>;
@@ -41,6 +81,7 @@ function asKept(value: unknown): Kept | null {
   return {
     text,
     ...(typeof fieldTop === "number" && Number.isFinite(fieldTop) ? { fieldTop } : {}),
+    ...filesOf(value as FirstMessage),
     ...(sent === true ? { sent: true } : {}),
   };
 }
@@ -56,7 +97,11 @@ function store(sessionId: string, kept: Kept): void {
 
 /** Keeps the message for the session page's chat. */
 export function keepFirstMessage(sessionId: string, message: FirstMessage): void {
-  store(sessionId, { ...message });
+  store(sessionId, {
+    text: message.text,
+    ...(message.fieldTop === undefined ? {} : { fieldTop: message.fieldTop }),
+    ...filesOf(message),
+  });
 }
 
 /**
@@ -94,9 +139,9 @@ export function pendingFirstMessage(
   if (!sentBefore && !hold) store(sessionId, { ...kept, sent: true });
   // Held back: it waits unsent, but where the start view's field stood is for
   // this reading only. A page loaded again has no start view to arrive from.
-  if (!sentBefore && hold && kept.fieldTop !== undefined) store(sessionId, { text: kept.text });
+  if (!sentBefore && hold && kept.fieldTop !== undefined) store(sessionId, { text: kept.text, ...filesOf(kept) });
   const { text, fieldTop } = kept;
-  return { text, ...(fieldTop === undefined ? {} : { fieldTop }), sentBefore };
+  return { text, ...(fieldTop === undefined ? {} : { fieldTop }), ...filesOf(kept), sentBefore };
 }
 
 /** The message a reading held back is on its way to the wizard now. */
@@ -106,6 +151,7 @@ export function markFirstMessageSent(sessionId: string): void {
     store(sessionId, {
       text: kept.text,
       ...(kept.fieldTop === undefined ? {} : { fieldTop: kept.fieldTop }),
+      ...filesOf(kept),
       sent: true,
     });
   }
