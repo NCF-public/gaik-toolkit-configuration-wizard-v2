@@ -46,6 +46,15 @@ describe("privacy notice", () => {
     expect(text("fi")).toContain("Skeeman luonti ja PoC:n testiajot käyttävät edelleen");
   });
 
+  it("says where a web search's query goes, and that it holds no personal data", () => {
+    expect(text("en")).toContain("search the web for current public facts");
+    expect(text("en")).toContain("without personal data");
+    expect(text("en")).toContain("A web search's query goes to the search service");
+    expect(text("fi")).toContain("hakea verkosta ajantasaista julkista tietoa");
+    expect(text("fi")).toContain("ilman henkilötietoja");
+    expect(text("fi")).toContain("Verkkohaun hakulause menee sen tarjoajan hakupalveluun");
+  });
+
   it("says what a run rating stores: the thumb, the comment without phone numbers and e-mail addresses, the session and its blueprint version", () => {
     const item = (locale: "fi" | "en", start: string) =>
       privacyNotice(locale, {}).sections.flatMap((s) => s.items ?? []).find((i) => i.startsWith(start)) ?? "";

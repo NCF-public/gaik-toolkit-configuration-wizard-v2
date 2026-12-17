@@ -154,6 +154,9 @@ SETTINGS: dict[str, Setting] = {
         ),
         _setting("own_keys", "WIZARD_OWN_KEYS", config.own_keys_allowed, "flag", bounded=True),
         _setting(
+            "web_search", "WIZARD_WEB_SEARCH", config.web_search_allowed, "flag", bounded=True
+        ),
+        _setting(
             "deployment_cap_usd",
             "WIZARD_DEPLOYMENT_MAX_COST_USD",
             config.deployment_max_cost_usd,

@@ -519,6 +519,16 @@ def own_keys_allowed() -> bool:
     return allowed and override("own_keys") is not False
 
 
+def web_search_allowed() -> bool:
+    """Whether the Advanced tier's agent may search the web (``WIZARD_WEB_SEARCH=1``: may).
+
+    Off unless the deployment turns it on: a search query leaves for the model
+    provider's search service. An admin can then turn it off again.
+    """
+    allowed = os.getenv("WIZARD_WEB_SEARCH", "").strip() == "1"
+    return allowed and override("web_search") is not False
+
+
 TIERS = ("advanced", "normal", "lite")
 
 

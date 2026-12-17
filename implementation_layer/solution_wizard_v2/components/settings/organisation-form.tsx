@@ -283,6 +283,7 @@ export function OrganisationForm({
             ...of("agent_effort").choices.filter(Boolean).map((e): [string, string] => [e, s.efforts[e] ?? e]),
           ])}
           {flag("own_keys")}
+          {flag("web_search")}
         </Group>
 
         <Group title={s.org.groups.tiers}>

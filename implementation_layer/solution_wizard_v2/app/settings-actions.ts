@@ -113,7 +113,7 @@ const CHOICES = [
   "cap_reset_weekday",
   "cap_reset_day",
 ];
-const FLAGS = ["own_keys"];
+const FLAGS = ["own_keys", "web_search"];
 const MODEL_LISTS = ["allowed_models", "normal_models", "effort_models"];
 
 /**
