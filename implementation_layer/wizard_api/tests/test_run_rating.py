@@ -434,3 +434,81 @@ def test_a_span_that_fails_is_logged_without_the_comment(monkeypatch, caplog):
     assert "was not sent to AIOps (RuntimeError)" in caplog.text
     assert SECRET_WORDS not in caplog.text
     assert all(r.exc_info is None for r in caplog.records)
+
+
+# --- taking a rating back ---------------------------------------------------
+
+
+def _remove(client, sid: str, run: str = RUN, headers=None):
+    return client.delete(
+        f"/sessions/{sid}/runs/{run}/rating", headers=AS_OWNER if headers is None else headers
+    )
+
+
+@requires_postgres
+def test_a_rating_taken_back_is_gone_and_the_others_stay(client, db_session):
+    sid = _session(client, db_session)
+    _rate(client, sid, "up", "Good")
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    other = "20261217130000-d4e5f6"
+    os.makedirs(run_context.run_dir(session.output_dir, other), exist_ok=True)
+    with open(os.path.join(run_context.run_dir(session.output_dir, other), "run.json"), "w") as fh:
+        json.dump({"run_id": other, "phase": "succeeded"}, fh)
+    _rate(client, sid, "down", run=other)
+
+    removed = _remove(client, sid)
+
+    assert removed.status_code == 204
+    kept = client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER).json()
+    assert [(r["run_id"], r["rating"]) for r in kept] == [(other, "down")]
+
+
+@requires_postgres
+def test_taking_back_a_rating_that_is_not_there_changes_nothing(client, db_session, rating_spans):
+    sid = _session(client, db_session)
+
+    assert _remove(client, sid).status_code == 204
+    assert client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER).json() == []
+    assert rating_spans() == []
+
+
+@requires_postgres
+@pytest.mark.parametrize("answer", [None, "not_stored"])
+def test_a_session_that_does_not_store_its_data_takes_nothing_back(client, db_session, answer):
+    sid = _session(client, db_session, answer=answer)
+
+    refused = _remove(client, sid)
+
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error"] == "rating_not_asked"
+
+
+@requires_postgres
+def test_another_user_cannot_take_a_rating_back(client, db_session):
+    sid = _session(client, db_session)
+    _rate(client, sid, "up", "Good")
+
+    assert _remove(client, sid, headers=OTHER).status_code == 404
+    kept = client.get(f"/sessions/{sid}/ratings", headers=AS_OWNER).json()
+    assert [r["rating"] for r in kept] == ["up"]
+
+
+@requires_postgres
+def test_a_rating_taken_back_is_one_span_that_says_removed_without_a_comment(
+    client, db_session, rating_spans, monkeypatch
+):
+    from wizard_api import telemetry
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    sid = _session(client, db_session, notice=3)
+    _rate(client, sid, "down", "Totals wrong")
+
+    _remove(client, sid)
+
+    rated, removed = rating_spans()
+    assert rated[telemetry.RATING_VALUE] == "down"
+    assert removed[telemetry.RATING_VALUE] == telemetry.RATING_REMOVED
+    assert removed[telemetry.RATING_RUN_ID] == telemetry.run_ref(RUN)
+    assert removed["gaik.session.id"] == sid
+    assert removed[telemetry.BLUEPRINT_VERSION] == rated[telemetry.BLUEPRINT_VERSION]
+    assert telemetry.RATING_COMMENT not in removed
