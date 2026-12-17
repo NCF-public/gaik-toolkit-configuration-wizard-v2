@@ -260,15 +260,20 @@ def blueprint_version(value) -> str | None:
     return None
 
 
+def _is_settled_run(span: Span) -> bool:
+    """Whether ``span`` is the result of a test run of the package that settled."""
+    return (
+        span.name == SANDBOX_RESULT
+        and span.attributes.get("gaik.sandbox.kind") == "run"
+        and span.attributes.get("gaik.sandbox.phase") in SETTLED_PHASES
+    )
+
+
 def _settled_runs(spans: list[Span]) -> list[Span]:
     """Each test run of the package that settled, once: a run's latest result, by its run id."""
     latest: dict[str, Span] = {}
     for index, span in enumerate(spans):
-        if (
-            span.name == SANDBOX_RESULT
-            and span.attributes.get("gaik.sandbox.kind") == "run"
-            and span.attributes.get("gaik.sandbox.phase") in SETTLED_PHASES
-        ):
+        if _is_settled_run(span):
             run = str(span.attributes.get("gaik.sandbox.run_id") or f"#{index}")
             if run not in latest or latest[run].end_ns <= span.end_ns:
                 latest[run] = span
@@ -280,7 +285,9 @@ def by_version(traces: list[tuple[object, list[Span]]]) -> dict[str, Version]:
 
     ``traces`` holds each trace's blueprint version tag and its spans. A span
     belongs to the version it names itself, else to its trace's; a span of no
-    version is in none. For each version:
+    version is in none. A rating belongs to the version of the test run it
+    rates, where that run's result is among the spans: the plan may have moved
+    on between the run and the rating. For each version:
 
     - ``test_runs_passed`` / ``test_runs_total``: the package's test runs that
       settled, each run counted once by its latest result;
@@ -289,13 +296,24 @@ def by_version(traces: list[tuple[object, list[Span]]]) -> dict[str, Version]:
     - ``thumbs_up`` / ``thumbs_down``: its runs' latest ratings, which also come
       with their comments in ``ratings``.
     """
-    spans_of: dict[str, list[Span]] = {}
+    placed: list[tuple[str | None, Span]] = []
     for trace_version, spans in traces:
         for span in spans:
             version = blueprint_version(span.attributes.get(BLUEPRINT_VERSION))
-            version = version or blueprint_version(trace_version)
-            if version is not None:
-                spans_of.setdefault(version, []).append(span)
+            placed.append((version or blueprint_version(trace_version), span))
+    # The version each settled test run ran on, by its run id.
+    run_version: dict[str, str] = {}
+    for version, span in placed:
+        run = str(span.attributes.get("gaik.sandbox.run_id") or "")
+        if version is not None and run and _is_settled_run(span):
+            run_version[run] = version
+    spans_of: dict[str, list[Span]] = {}
+    for version, span in placed:
+        if span.name == RATING:
+            run = str(span.attributes.get("gaik.rating.run_id") or "").strip()
+            version = run_version.get(run, version)
+        if version is not None:
+            spans_of.setdefault(version, []).append(span)
     found = {}
     for version, spans in spans_of.items():
         runs = _settled_runs(spans)
