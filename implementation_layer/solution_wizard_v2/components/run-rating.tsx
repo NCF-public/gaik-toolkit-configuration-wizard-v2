@@ -1,11 +1,12 @@
 "use client";
 
-// The thumbs under a test run's result (M4). A thumb marks itself and opens an
-// optional comment box; Send keeps the thumb with the comment, Skip the thumb
-// alone. The saved thumb stays marked, after a reload too (read from the
-// session's ratings), and another click changes it: rating the run again
-// replaces the rating. The page shows this only in a session whose user allowed
-// storing; should the api say otherwise (409 rating_not_asked), it goes away.
+// The thumbs on a test run's result (M4). A click on a thumb saves it at once,
+// like a chat's thumbs, and opens an optional comment box: Send adds the
+// comment, Close (or Escape) leaves the thumb alone. The saved thumb stays
+// marked, after a reload too (read from the session's ratings); the other thumb
+// replaces it, and a click on the marked one takes the rating back. The page
+// shows this only in a session whose user allowed storing; should the api say
+// otherwise (409 rating_not_asked), it goes away.
 
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -21,7 +22,7 @@ import {
   type RunRating as SavedRating,
 } from "@/lib/run-rating";
 
-type Status = "idle" | "sending" | "sent" | "failed" | "limited";
+type Status = "idle" | "sending" | "sent" | "removed" | "failed" | "limited";
 
 const THUMBS: { value: RatingValue; icon: "thumbsUp" | "thumbsDown" }[] = [
   { value: "up", icon: "thumbsUp" },
@@ -106,54 +107,88 @@ export function RunRating({
 
   if (refused || !allowed) return null;
 
-  function pick(value: RatingValue) {
-    touched.current = true;
-    if (!open) setComment(saved?.comment ?? "");
-    setChosen(value);
-    setOpen(true);
-    setStatus("idle");
+  const ratingUrl = `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/rating`;
+
+  /** What a refused answer means here; true when the answer was a success. */
+  async function settled(res: Response): Promise<boolean> {
+    if (res.status === 409) {
+      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      if (body?.error === RATING_NOT_ASKED) {
+        setRefused(true);
+        return false;
+      }
+    }
+    if (res.status === 429) {
+      setStatus("limited");
+      return false;
+    }
+    if (!res.ok) {
+      setStatus("failed");
+      return false;
+    }
+    return true;
   }
 
-  async function send(withComment: boolean) {
-    if (!chosen || status === "sending") return;
+  async function save(rating: RatingValue, text: string | null, close: boolean) {
     setStatus("sending");
     try {
-      const res = await fetch(
-        `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/rating`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          // Skip changes the thumb only: a comment given earlier stays, as the API
-          // replaces the whole rating.
-          body: JSON.stringify({
-            rating: chosen,
-            comment: withComment ? comment.trim() || null : (saved?.comment ?? null),
-          }),
-        },
-      );
-      if (res.status === 409) {
-        const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-        if (body?.error === RATING_NOT_ASKED) {
-          setRefused(true);
-          return;
-        }
-      }
-      if (res.status === 429) {
-        setStatus("limited");
-        return;
-      }
-      const kept = res.ok ? runRating(await res.json().catch(() => null)) : null;
+      const res = await fetch(ratingUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rating, comment: text }),
+      });
+      if (!(await settled(res))) return;
+      const kept = runRating(await res.json().catch(() => null));
       if (!kept) {
         setStatus("failed");
         return;
       }
       setSaved(kept);
       setChosen(kept.rating);
-      setOpen(false);
+      if (close) setOpen(false);
       setStatus("sent");
     } catch {
       setStatus("failed");
     }
+  }
+
+  async function remove() {
+    setStatus("sending");
+    try {
+      if (!(await settled(await fetch(ratingUrl, { method: "DELETE" })))) return;
+      setSaved(null);
+      setChosen(null);
+      setOpen(false);
+      setComment("");
+      setStatus("removed");
+    } catch {
+      setStatus("failed");
+    }
+  }
+
+  function pick(value: RatingValue) {
+    if (status === "sending") return;
+    touched.current = true;
+    if (saved?.rating === value) {
+      void remove();
+      return;
+    }
+    // The thumb is saved now, with the comment given earlier (the api replaces
+    // the whole rating); the box offers that comment to change.
+    const earlier = saved?.comment ?? null;
+    if (!open) setComment(earlier ?? "");
+    setChosen(value);
+    setOpen(true);
+    void save(value, earlier, false);
+  }
+
+  function editComment() {
+    setComment(saved?.comment ?? "");
+    setOpen(true);
+  }
+
+  function closeBox() {
+    setOpen(false);
   }
 
   const length = commentLength(comment.trim());
@@ -173,7 +208,7 @@ export function RunRating({
               type="button"
               aria-pressed={chosen === value}
               aria-label={labels[value]}
-              title={labels[value]}
+              title={saved?.rating === value ? labels.remove : labels[value]}
               disabled={sending}
               onClick={() => pick(value)}
               data-testid={`run-rating-${value}`}
@@ -195,7 +230,13 @@ export function RunRating({
           data-testid="run-rating-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!tooLong) void send(true);
+            if (!tooLong && chosen) void save(chosen, comment.trim() || null, true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              closeBox();
+            }
           }}
         >
           <label htmlFor={`${uid}-c`} className="text-xs font-medium text-text-secondary">
@@ -227,16 +268,15 @@ export function RunRating({
           <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
-              onClick={() => void send(false)}
-              disabled={sending}
+              onClick={closeBox}
               className="btn-ghost px-3 py-1.5"
-              data-testid="run-rating-skip"
+              data-testid="run-rating-close"
             >
-              {labels.skip}
+              {labels.close}
             </button>
             <button
               type="submit"
-              disabled={sending || tooLong}
+              disabled={sending || tooLong || !chosen}
               className="btn-secondary px-3 py-1.5"
               data-testid="run-rating-send"
             >
@@ -247,9 +287,23 @@ export function RunRating({
         </form>
       )}
 
-      {status === "sent" && (
+      {saved && !open && (
         <p role="status" className="text-xs text-text-muted" data-testid="run-rating-thanks">
-          {labels.thanks}
+          {status === "sent" ? `${labels.thanks} ` : ""}
+          {labels.removeHint}{" "}
+          <button
+            type="button"
+            onClick={editComment}
+            className="font-medium text-brand-text underline underline-offset-2 hover:no-underline"
+            data-testid="run-rating-edit-comment"
+          >
+            {saved.comment ? labels.editComment : labels.addComment}
+          </button>
+        </p>
+      )}
+      {status === "removed" && (
+        <p role="status" className="text-xs text-text-muted" data-testid="run-rating-removed">
+          {labels.removed}
         </p>
       )}
       {(status === "failed" || status === "limited") && (
