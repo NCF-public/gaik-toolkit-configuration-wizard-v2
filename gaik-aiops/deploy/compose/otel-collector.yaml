@@ -129,6 +129,10 @@ processors:
   # The text and name of a session's file (gaik.file.content, gaik.file.name), which the wizard API puts
   # on its wizard.file spans for a session whose user allowed it, go the same way: kept from the wizard
   # API's own way in on that span alone, and dropped on any other span and from every other way in.
+  # The comment a user gives with a thumbs up or down on a test run (gaik.rating.comment), which the
+  # wizard API puts on its wizard.rating span, already cleaned of contact details and only for a session
+  # whose user allowed text, goes the same way: kept from the wizard API's own way in on that span
+  # alone, and dropped on any other span and from every other way in.
   # The name of what a request did (gaik.request.name), which transform/session shows in MLflow where a
   # request has no text, goes the same way: kept from the wizard API's own way in under its own service
   # name, and dropped from every other, so no other producer sets the text shown for its request.
@@ -140,6 +144,7 @@ processors:
           - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$")
           - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$")
           - delete_matching_keys(span.attributes, "^gaik\\.file\\.(content|name)$$")
+          - delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$")
   transform/text-wizard-api:
     error_mode: propagate
     trace_statements:
