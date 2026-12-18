@@ -103,6 +103,25 @@ def test_speech_models_are_not_limited(server_env):
         assert not allow.is_team_only(name)
 
 
+def test_the_dialect_model_is_offered_to_everyone_where_its_server_is_set(server_env, monkeypatch):
+    monkeypatch.delenv(allow.DIALECT_BASE_ENV, raising=False)
+    monkeypatch.delenv(allow.DIALECT_KEY_ENV, raising=False)
+    assert allow.DIALECT_MODEL not in allow.transcriber_page_models()
+    # An address without a key, or a key without an address, is not a server.
+    monkeypatch.setenv(allow.DIALECT_BASE_ENV, "http://whisper.example:8080/fi-dialects/")
+    assert allow.dialect_server() is None
+    assert allow.DIALECT_MODEL not in allow.transcriber_page_models()
+    monkeypatch.setenv(allow.DIALECT_KEY_ENV, "dialect-key")
+
+    assert allow.dialect_server() == ("http://whisper.example:8080/fi-dialects", "dialect-key")
+    assert allow.transcriber_page_models() == [allow.DIALECT_MODEL]
+    assert not allow.is_team_only(allow.DIALECT_MODEL)
+    assert allow.offered_to(allow.transcriber_page_models()) == [allow.DIALECT_MODEL]
+    allow.check_model(allow.DIALECT_MODEL, allow.transcriber_page_models())
+    # It is not a name the report demos pass to gaik's Transcriber.
+    assert allow.DIALECT_MODEL not in allow.transcription_models()
+
+
 def test_the_open_models_can_be_set_on_the_deployment(server_env, monkeypatch):
     monkeypatch.setenv("DEMO_OPEN_MODELS", "gpt-6-luna, gpt-6-sol")
     assert not allow.is_team_only("gpt-6-sol")
@@ -364,14 +383,16 @@ async def test_the_model_list_names_what_the_report_fields_accept(
 
 def test_a_claude_judge_runs_through_foundry(server_env, monkeypatch):
     """The panel's Claude judge: Foundry when the deployment has no Anthropic key, and
-    only the open Claude model outside the team."""
+    only the open Claude model outside the team. Through LiteLLM too, as in the API
+    image, where the config's menu provider names Foundry."""
     import gaik.software_components.validators as validators
 
     built = []
 
     class FakeJudge:
         def __init__(self, *args, config=None, model=None, **kwargs):
-            built.append((config["provider"] if config else kwargs.get("model_provider"), model))
+            provider = settings.menu_provider(config) if config else kwargs.get("model_provider")
+            built.append((provider, model))
 
     monkeypatch.setattr(validators, "LLMJudge", FakeJudge)
     llm_judge._make_judge("anthropic", "claude-haiku-5-5")
