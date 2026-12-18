@@ -38,7 +38,7 @@ RUN apt-get update \
 # against solution_wizard/gaik_validated_version.txt, and a test keeps this pin
 # equal to it: on 0.8.2 a PoC written to that guidance failed on
 # RunSettings(citations=...), which arrived in 0.8.3.
-ARG GAIK_VERSION=0.14.0
+ARG GAIK_VERSION=0.16.0
 
 # Only the extras the customer's five use cases actually import. `gaik[all-cpu]`
 # was the obvious choice and the wrong one: it pulls classifier/RAG/Finnish-NLP
@@ -68,7 +68,7 @@ ARG GAIK_VERSION=0.14.0
 # to the monitoring stack's toolkit way in (sandbox_runner._send_spans). It adds
 # only the OpenTelemetry API, SDK and OTLP/HTTP exporter, which the api already
 # installs; without an address in the environment it sends nothing.
-ARG GAIK_EXTRAS="extract,transcriber,enhance-transcript,audio-to-structured-data,llm-judge,vision-extract,multimodal-parser,documents-to-structured-data-cpu,evaluators,report-writer,vector-store,source-tracing,fields-to-docx,tabular-agent,otel"
+ARG GAIK_EXTRAS="extract,transcriber,enhance-transcript,audio-to-structured-data,llm-judge,vision-extract,multimodal-parser,documents-to-structured-data-cpu,evaluators,report-writer,vector-store,source-tracing,fields-to-docx,tabular-agent,otel,web-research"
 
 # pyyaml is the scaffolded run_poc.py's own import (`import yaml`) and is not a
 # gaik dependency; pydantic and python-dotenv arrive with gaik core. reportlab is

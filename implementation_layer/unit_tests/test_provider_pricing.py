@@ -17,6 +17,10 @@ def test_native_provider_aliases_preserve_pricing():
     )
 
 
+def test_gemini_4_hydrogen_list_price():
+    assert lookup_price("vertex", "gemini-4-hydrogen") == (1.50, 7.50)
+
+
 def test_custom_endpoint_does_not_inherit_model_vendors_price():
     assert lookup_price("aitta", "gpt-6-luna") == (0.0, 0.0)
     assert lookup_price("openai_compatible", "gpt-6-luna") == (0.0, 0.0)
@@ -108,3 +112,49 @@ def test_claude_s_one_hour_cache_writes_cost_twice_the_input_rate():
 )
 def test_other_cached_input_keeps_the_input_rate(provider, model):
     assert cached_input_correction_usd(provider, model, 1000, 200) == 0.0
+
+
+def test_litellm_prices_a_gemini_model_by_its_service_prefix():
+    from gaik.observability.pricing import GEMINI_PRICING_PER_M, lookup_price
+
+    assert (
+        lookup_price("litellm", "vertex_ai/gemini-2.5-flash")
+        == (GEMINI_PRICING_PER_M["gemini-2.5-flash"])
+    )
+
+
+def test_litellm_prices_a_plain_gemini_name_like_vertex():
+    from gaik.observability.pricing import lookup_price
+
+    assert lookup_price("litellm", "gemini-2.5-flash") == lookup_price("vertex", "gemini-2.5-flash")
+
+
+def test_litellm_leaves_an_unknown_service_or_plain_name_unpriced():
+    from gaik.observability.pricing import lookup_price
+
+    assert lookup_price("litellm", "bedrock/gemini-2.5-flash") == (0.0, 0.0)
+    assert lookup_price("litellm", "gpt-6-sol") == (0.0, 0.0)
+    assert lookup_price("litellm", "azure/gpt-6-sol") == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "model", ["claude-sonnet-5-5", "anthropic/claude-sonnet-5-5", "azure_ai/claude-sonnet-5-5"]
+)
+def test_litellm_prices_claude_like_the_claude_connector(model):
+    assert lookup_price("litellm", model) == lookup_price("anthropic", "claude-sonnet-5-5")
+
+
+def test_litellm_leaves_a_foundry_name_that_is_not_claude_unpriced():
+    assert lookup_price("litellm", "azure_ai/my-deployment") == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "azure_ai/claude-opus-5-5"])
+def test_litellm_prices_claudes_cache_like_the_claude_connector(model):
+    expected = cached_input_correction_usd("anthropic", "claude-opus-5-5", 1000, 200, 50)
+
+    assert expected != 0.0
+    assert cached_input_correction_usd("litellm", model, 1000, 200, 50) == expected
+
+
+def test_litellm_leaves_other_cached_input_at_the_input_rate():
+    assert cached_input_correction_usd("litellm", "gemini-2.5-flash", 1000, 200) == 0.0

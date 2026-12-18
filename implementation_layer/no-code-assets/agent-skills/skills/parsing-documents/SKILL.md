@@ -16,8 +16,8 @@ description: >-
 # Parsing documents with gaik
 
 ```bash
-pip install "gaik[parser]==0.14.0"              # PyMuPDF, python-docx, Docling
-pip install "gaik[multimodal-parser]==0.14.0"   # multi-provider vision parsing
+pip install "gaik[parser]==0.16.0"              # PyMuPDF, python-docx, Docling
+pip install "gaik[multimodal-parser]==0.16.0"   # multi-provider vision parsing
 # Add llm-google for shared Google/Vertex configs, or llm-litellm for LiteLLM.
 ```
 
@@ -171,7 +171,8 @@ column-collapse and page-drop, which both otherwise read as fine prose.
 - `VisionParser` accepts all shared provider configs, including native Google/Vertex,
   Anthropic, Aitta and optional LiteLLM. The selected model must support image inputs.
   `MultimodalParser(api_config=...)` uses the same interface. LiteLLM requires
-  `gaik[llm-litellm]` and a provider-prefixed model identifier; capabilities still depend
+  `gaik[llm-litellm]` and a provider-prefixed model identifier, or a plain model name with
+  `litellm_provider` (for example `vertex_ai`, or `anthropic` / `azure_ai` for Claude); capabilities still depend
   on that backend/model.
 - Audio transcription components require OpenAI/Azure audio configs. Aitta, native
   Google/Anthropic, and an arbitrary compatible chat endpoint do not acquire audio
