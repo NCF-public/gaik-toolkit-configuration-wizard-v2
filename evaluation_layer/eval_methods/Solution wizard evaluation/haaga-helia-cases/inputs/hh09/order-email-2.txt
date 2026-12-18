@@ -1,0 +1,15 @@
+From: tilaukset@merivirta.example
+To: orders@millhouse.example
+Subject: Order
+
+Hi,
+
+Please send us:
+- 3 bags of sugar 10 kg at EUR 12.00 per bag as discussed
+- 2 packs of dry yeast 1 kg
+- 5 bags of oat flour 25 kg
+
+Delivery next Tuesday, 8 December 2026.
+
+Br,
+Oskari Meri, Merivirta Cafe Oy

@@ -1,0 +1,12 @@
+Accountant's selections and decisions for the test
+
+1. invoice-1-complete.pdf -> client Villa Kahvila Oy (A-11).
+   The accountant reviews the record, corrects the buyer reference from "Cost centre 410" to
+   "Cost centre 420", and confirms the record.
+
+2. invoice-2-missing-due-date.pdf -> client Metsola Design Oy (A-12).
+   The due date is missing. The accountant asks the client outside the application. The client
+   sends the supplier's corrected copy (invoice-2-corrected.pdf), which shows due date 3 Dec 2026.
+   The accountant supplies that due date and confirms the record.
+
+3. The accountant saves invoice 1 a second time: there must still be only one record for it.

@@ -1,0 +1,17 @@
+From: mira.salonen@vireo.example
+To: sales@puhdastila.example
+Subject: Cleaning for our new office
+Attachment: office-details.pdf
+
+Hello,
+
+Vireo Software is moving to a new office at Tietokuja 5 in Espoo. We need regular office cleaning
+three times a week, and a one-time window cleaning before we move in.
+
+Could you also provide security guards for our opening event?
+
+The details of the office are in the attached document. Please tell us if you need anything else
+for a quotation.
+
+Best regards,
+Mira Salonen, Office Manager, Vireo Software Oy

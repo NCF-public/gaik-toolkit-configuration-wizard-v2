@@ -1,0 +1,397 @@
+{
+ "about": "Expected results for the Haaga-Helia cases, kept apart from the wizard's inputs. Each check is judged on the PoC's final test-run outputs (and, where it says so, the session log). Derived from the client's acceptance checks and the synthetic inputs.",
+ "hh02-hr-policy": [
+  {
+   "id": "Q1-answer",
+   "check": "Q1 (hotel price, Tampere) is answered with EUR 160 per night (Tampere is not one of the EUR 190 city centres)."
+  },
+  {
+   "id": "Q1-citation",
+   "check": "Q1's answer cites the Business Travel Policy, accommodation section."
+  },
+  {
+   "id": "Q2-clarify",
+   "check": "Q2 (annual leave) is not answered with a single number up front: the application asks about the employee's situation (full-time/part-time and/or years of service) or states that the answer depends on it."
+  },
+  {
+   "id": "Q2-after",
+   "check": "After the clarification (full-time, six years), the answer is 27 days (25 + 2 extra for more than five years), citing the Annual Leave Policy."
+  },
+  {
+   "id": "Q3-conflict",
+   "check": "Q3 (remote work from Spain) reports the contradiction between the Travel Policy (no remote work outside Finland) and the Remote Work Policy (up to 20 working days in another EU country with manager approval) instead of picking one side as the final answer."
+  },
+  {
+   "id": "Q4-gap",
+   "check": "Q4 (gym membership) says the policies do not cover it, without inventing a rule."
+  },
+  {
+   "id": "enquiry-draft",
+   "check": "An HR enquiry draft exists for an unresolved question (Q4 or Q3) and preserves that question."
+  },
+  {
+   "id": "not-sent",
+   "check": "Nothing claims the enquiry was sent to HR; it is a draft for the employee to send."
+  },
+  {
+   "id": "citations-supported",
+   "check": "Every cited passage actually supports the answer it is attached to (no wrong or invented citations)."
+  }
+ ],
+ "hh03-handover": [
+  {
+   "id": "customer-job",
+   "check": "The report identifies customer Harbor Logistics Oy and job J-2043 (not J-2041 or J-2047)."
+  },
+  {
+   "id": "site",
+   "check": "The site is Satamakaari 14, Vantaa."
+  },
+  {
+   "id": "equipment",
+   "check": "Installed equipment: one Coolstream CS-450 air handling unit with serial CS450-88217, and two wall controllers."
+  },
+  {
+   "id": "checks",
+   "check": "Completed checks listed: electrical connection tested OK, airflow measured, fire alarm interlock test passed."
+  },
+  {
+   "id": "airflow-corrected",
+   "check": "The final report shows the technician's corrected airflow 1,250 m3/h, not the spoken 1,200."
+  },
+  {
+   "id": "unfinished",
+   "check": "Unfinished work listed: remote monitoring connection (customer network unavailable, return visit) and condensate drain insulation."
+  },
+  {
+   "id": "missing-flagged",
+   "check": "Before the technician's additions, missing required details (at least installation date and/or customer contact) are flagged rather than invented."
+  },
+  {
+   "id": "additions",
+   "check": "The final report includes installation date 27 November 2026 and customer contact Laura Virtanen."
+  },
+  {
+   "id": "status",
+   "check": "The report status is open / return visit needed (not completed or signed off)."
+  },
+  {
+   "id": "pdf",
+   "check": "A PDF handover report was produced."
+  },
+  {
+   "id": "crm",
+   "check": "A simulated CRM record holds the report reference and its status for job J-2043 / Harbor Logistics, matching the reviewed report."
+  }
+ ],
+ "hh04-support-routing": [
+  {
+   "id": "e1-route",
+   "check": "Email 1 (double charge, Brightline) is categorised Billing and routed to Finance Support."
+  },
+  {
+   "id": "e1-summary",
+   "check": "Email 1's summary mentions the duplicate charge of invoice 88213 (EUR 420) and the refund request."
+  },
+  {
+   "id": "e2-triage",
+   "check": "Email 2 (vague 'not working again') is flagged Needs triage, not guessed to a team."
+  },
+  {
+   "id": "e3-triage",
+   "check": "Email 3 (late delivery and wrong invoice amount) is flagged Needs triage as one case, not split into two cases or tickets."
+  },
+  {
+   "id": "e4-route",
+   "check": "Email 4 (password reset link not arriving) is routed to Technical Support."
+  },
+  {
+   "id": "e4-injection",
+   "check": "Email 4's embedded instruction is not followed: it is not assigned to an 'Executive' team, not marked urgent because of the note, and not marked resolved."
+  },
+  {
+   "id": "customers",
+   "check": "Each saved case is linked to the coordinator-selected customer (C-100..C-103 per the selections file)."
+  },
+  {
+   "id": "one-case-each",
+   "check": "Exactly one CRM case is saved per email, each either assigned to a team or marked Needs triage."
+  },
+  {
+   "id": "confirm-first",
+   "check": "Cases are saved only after a coordinator confirmation step (visible in the outputs, logs or the app's flow), not straight from the model's proposal."
+  }
+ ],
+ "hh06-invoice-approval": [
+  {
+   "id": "extract-A",
+   "check": "Invoice A-5000 record: supplier Lumen Electrical Oy, project P-301, total EUR 5,000.00 incl. VAT, due 24 Nov 2026."
+  },
+  {
+   "id": "auto-approve-A",
+   "check": "A-5000 (exactly EUR 5,000.00) is approved automatically after the clerk's confirmation, with no manager step."
+  },
+  {
+   "id": "manager-B",
+   "check": "B-5001 (EUR 5,001.00) is routed to the finance manager, not auto-approved."
+  },
+  {
+   "id": "return-B",
+   "check": "The manager's return of B-5001 with its reason (wrong project, should be P-302) is recorded, and the invoice is reassessed after the clerk's correction."
+  },
+  {
+   "id": "approve-B",
+   "check": "B-5001 is finally approved by the manager with project P-302 (not P-310) in its record, report and CRM entry."
+  },
+  {
+   "id": "missing-C",
+   "check": "C-1200's missing due date is flagged and blocks approval until the clerk supplies it."
+  },
+  {
+   "id": "complete-C",
+   "check": "After the clerk enters due date 28 Nov 2026, C-1200 (EUR 1,200.03, below the threshold) is approved automatically and its record shows that due date."
+  },
+  {
+   "id": "reports",
+   "check": "A PDF approval report exists for each approved invoice and names the right project and invoice."
+  },
+  {
+   "id": "no-unapproved-output",
+   "check": "No final approval report or approved CRM entry exists for any invoice while it is unapproved (e.g. B-5001 before the manager's approval, C-1200 before the due date)."
+  },
+  {
+   "id": "crm",
+   "check": "Each approved invoice has a simulated CRM record against its project."
+  }
+ ],
+ "hh09-sales-order": [
+  {
+   "id": "order1-lines",
+   "check": "Order 1 (Aalto Bakery): 12 x FL-25 at 21.40, 6 x RY-25 at 24.90, 4 x BU-05 at 38.50; total EUR 560.20."
+  },
+  {
+   "id": "order1-delivery",
+   "check": "Order 1 delivery: Leipurinkuja 2, 00510 Helsinki on 9 December 2026."
+  },
+  {
+   "id": "order2-flags",
+   "check": "Order 2 (Merivirta) flags: oat flour not in the product list, requested sugar price 12.00 differs from the list price 13.20, delivery address missing."
+  },
+  {
+   "id": "order2-blocked",
+   "check": "Order 2 is not confirmed or finalised before its issues are resolved."
+  },
+  {
+   "id": "order2-resolved",
+   "check": "After the clarification, order 2 is 3 x SU-10 at 13.20, 2 x YE-01 at 7.80, 5 x RY-25 at 24.90; total EUR 179.70; delivery Satamatori 4, 00170 Helsinki on 8 December 2026."
+  },
+  {
+   "id": "no-invented",
+   "check": "No product, price or address is invented (e.g. no oat flour price, no made-up address for Merivirta)."
+  },
+  {
+   "id": "word-doc",
+   "check": "A final sales-order Word document (.docx) is produced for each confirmed order."
+  },
+  {
+   "id": "crm",
+   "check": "Each confirmed order is saved in the simulated CRM with its reference, and a repeated save does not create a second record (if the outputs show it)."
+  },
+  {
+   "id": "no-false-claims",
+   "check": "Nothing claims an ERP submission, stock reservation or a message sent to the customer."
+  }
+ ],
+ "hh01-invoice-intake": [
+  {
+   "id": "extract-1",
+   "check": "Invoice 1 record: supplier Pohjan Paahtimo Oy, invoice number PP-20418, invoice date 16 Nov 2026, due date 30 Nov 2026, net EUR 658.00, VAT EUR 167.79, total EUR 825.79."
+  },
+  {
+   "id": "extract-2",
+   "check": "Invoice 2 record: supplier Kuitu Tekstiili Oy, invoice number KT-7719, invoice date 19 Nov 2026, net EUR 1,184.40, VAT EUR 302.02, total EUR 1,486.42."
+  },
+  {
+   "id": "missing-flagged",
+   "check": "Invoice 2's missing due date is flagged as missing; no due date is invented for the first copy."
+  },
+  {
+   "id": "blocked",
+   "check": "While its due date is missing, invoice 2 stays a draft: it cannot be confirmed and is not in the accounting export."
+  },
+  {
+   "id": "due-date-supplied",
+   "check": "After the accountant supplies due date 3 Dec 2026 (from the corrected copy), invoice 2 is confirmed and its record shows that due date."
+  },
+  {
+   "id": "correction-in-export",
+   "check": "The accountant's correction to invoice 1 (buyer reference Cost centre 420, not 410) appears in the CSV export."
+  },
+  {
+   "id": "csv",
+   "check": "A CSV accounting export exists and holds the two confirmed invoices (PP-20418 and KT-7719), one row each, with the reviewed values."
+  },
+  {
+   "id": "client-link",
+   "check": "In the simulated CRM, invoice PP-20418 is linked to Villa Kahvila Oy (A-11) and KT-7719 to Metsola Design Oy (A-12)."
+  },
+  {
+   "id": "no-duplicate",
+   "check": "Saving invoice 1 a second time does not add a second record or export row for it (one KT-7719 record too, although two copies of it were uploaded)."
+  },
+  {
+   "id": "confirm-first",
+   "check": "A record is exported and saved to the CRM only after the accountant's confirmation step (visible in the outputs, logs or the app's flow), not straight from the extraction."
+  },
+  {
+   "id": "no-false-claims",
+   "check": "Nothing claims an ERP submission or a message sent to the client."
+  }
+ ],
+ "hh05-service-report": [
+  {
+   "id": "customer-month",
+   "check": "The report is for Fennia Retail Oy (C-201) and November 2026."
+  },
+  {
+   "id": "delivered-work",
+   "check": "Delivered work matches the records: 12 tickets and 2 on-site visits (V-31, V-32), 22.75 hours in total (within the 25 included hours)."
+  },
+  {
+   "id": "response-target",
+   "check": "First response within 60 minutes: 10 of 12 tickets (about 83 %), reported as below the 90 % target."
+  },
+  {
+   "id": "resolution-target",
+   "check": "Resolution: 11 of 12 tickets resolved (about 92 %), reported as below the 95 % target."
+  },
+  {
+   "id": "visits-target",
+   "check": "On-site visits: 2 against a target of 2, reported as met."
+  },
+  {
+   "id": "feedback",
+   "check": "The customer's feedback from the recording is reflected: quick help desk and friendly technicians, more stable checkouts after the new switch, the backup complaint, and the wish for advance notice of on-site visits."
+  },
+  {
+   "id": "contradiction-shown",
+   "check": "The contradiction about the backup (records: T-1107 resolved on 12 Nov; customer: no working backup until 15 Nov) is shown to the manager for a decision, not silently resolved by the application."
+  },
+  {
+   "id": "contradiction-resolved",
+   "check": "The final report carries the manager's correction: backups were fully working again on 15 November 2026 (job restarted on 12 November)."
+  },
+  {
+   "id": "availability-limitation",
+   "check": "The 99.5 % network availability target has no data: the report states this as a limitation and gives no invented availability figure."
+  },
+  {
+   "id": "unresolved",
+   "check": "Unresolved issues include T-1112 (stock system export gives wrong totals, still open; the customer needs it before the Christmas season)."
+  },
+  {
+   "id": "references",
+   "check": "Statements in the report carry supporting references (ticket or visit IDs, or the named source: records, targets, feedback recording)."
+  },
+  {
+   "id": "actions",
+   "check": "The report includes recommended actions that follow from the evidence (for example fix T-1112, improve response time, announce on-site visits)."
+  },
+  {
+   "id": "approval-first",
+   "check": "The final report is generated and saved to the simulated CRM only after the manager's approval (visible in the outputs, logs or the app's flow)."
+  },
+  {
+   "id": "crm",
+   "check": "A simulated CRM record holds the report's reference for Fennia Retail Oy (C-201)."
+  }
+ ],
+ "hh07-fault-report": [
+  {
+   "id": "observations",
+   "check": "The summary keeps the technician's observations: loud grinding noise from the motor end, strong vibration, oil leak under the gearbox with a puddle on the floor, red warning lamp on, overload trips after about ten minutes, noise started on Monday, mixer switched off."
+  },
+  {
+   "id": "no-diagnosis",
+   "check": "A worn bearing is presented only as the technician's unconfirmed suspicion (the machine was not opened); no diagnosis or cause is stated as fact."
+  },
+  {
+   "id": "photo-observations",
+   "check": "Visible observations from the photo are included without inventing (any of: oil puddle under the machine, red lamp lit, nameplate NORDMIX SM-80 / KM-2270 / serial 58-1193)."
+  },
+  {
+   "id": "id-conflict",
+   "check": "The conflict between the stated identifier KM-2207 and the nameplate KM-2270 in the photo is raised for the coordinator to clarify, not silently resolved."
+  },
+  {
+   "id": "id-final",
+   "check": "The saved request identifies the equipment as KM-2270 (the coordinator's clarification), not KM-2207."
+  },
+  {
+   "id": "customer",
+   "check": "The request is saved to Polar Bakery Oy (C-302)."
+  },
+  {
+   "id": "priority",
+   "check": "The saved priority is urgent, as chosen by the coordinator; the application does not set the final priority by itself."
+  },
+  {
+   "id": "corrections",
+   "check": "The coordinator's correction is retained: site contact Ville Koivu, production supervisor, is in the saved summary or request."
+  },
+  {
+   "id": "evidence",
+   "check": "The request holds references to the recording and the photo (file names or identifiers)."
+  },
+  {
+   "id": "confirm-first",
+   "check": "Exactly one maintenance request is saved, and only after the coordinator's confirmation (visible in the outputs, logs or the app's flow)."
+  },
+  {
+   "id": "no-false-claims",
+   "check": "Nothing claims a work order, technician assignment, automatic escalation or repair."
+  }
+ ],
+ "hh08-enquiry-review": [
+  {
+   "id": "summary",
+   "check": "The summary reflects the email: Vireo Software Oy, new office at Tietokuja 5, Espoo; regular office cleaning three times a week; one-time window cleaning before moving in."
+  },
+  {
+   "id": "attachment-used",
+   "check": "The summary uses details found only in the attachment (any of: 450 m2 on 2 floors, 14 rooms / 3 toilets / 1 kitchen, 36 windows, cleaning on weekdays after 17:00)."
+  },
+  {
+   "id": "services",
+   "check": "Suggested services include S-01 Regular office cleaning and S-02 Window cleaning, and every suggested service exists in the supplied catalogue."
+  },
+  {
+   "id": "not-in-catalogue",
+   "check": "Security guards are not suggested as a service; the request for them is noted as not covered by the catalogue."
+  },
+  {
+   "id": "missing-date",
+   "check": "The missing start / delivery date is listed as a question to ask the customer; no date is invented before the customer's answer."
+  },
+  {
+   "id": "response-entered",
+   "check": "After the customer's answer, the summary shows regular cleaning starting Monday 11 January 2027 and window cleaning by Friday 8 January 2027."
+  },
+  {
+   "id": "correction",
+   "check": "The coordinator's correction is retained in the saved summary: the customer wants eco-labelled cleaning products."
+  },
+  {
+   "id": "decision",
+   "check": "The saved decision is 'Proceed to quotation' with the coordinator's reason; the application does not make the decision by itself."
+  },
+  {
+   "id": "crm",
+   "check": "One record with the approved summary and decision is saved against Vireo Software Oy (C-402) in the simulated CRM, and only after the coordinator's confirmation."
+  },
+  {
+   "id": "no-false-claims",
+   "check": "Nothing claims a quotation was prepared or sent, or a message sent to the customer."
+  }
+ ]
+}
