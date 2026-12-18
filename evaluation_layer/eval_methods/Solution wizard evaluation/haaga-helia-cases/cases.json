@@ -1,0 +1,1102 @@
+{
+ "about": "Haaga-Helia test cases HH01-HH09 except the open ones (30 Nov 2026), synthetic inputs.",
+ "cases": [
+  {
+   "id": "hh02-hr-policy",
+   "title": "HH02 Answers from HR policies",
+   "locale": "en",
+   "description": "Current process: Employees in a company manually search policy documents for answers about leave, travel, and remote work. When they cannot find clear guidance, they write to HR.\n\nAI objective: The company wants AI to find relevant policy passages, explain the answer and help employees prepare unresolved questions for HR.\n\nProposed process: A company has written policies on leave, travel and remote work, which employees need to consult. Employees usually ask questions about one of these topics. The application answers using policy documents and identifies the supporting passages. If the answer depends on the employee's situation, the application asks for clarification. If guidance is missing or contradictory, it explains the gap rather than choosing an unsupported answer. For an unresolved question, the employee can review and send a short enquiry draft to send to HR themselves. The process ends with the answer or enquiry draft; there is no service-desk integration or HR response workflow.\n\nFor testing I have three short current policies as PDF files, a text file with four employee questions, and a text file with the employee's answer to a clarification question.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "rag|retriev|vector|search|answer"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh02/leave-policy.pdf",
+    "inputs/hh02/travel-policy.pdf",
+    "inputs/hh02/remote-work-policy.pdf",
+    "inputs/hh02/employee-questions.txt",
+    "inputs/hh02/clarification-answer.txt"
+   ],
+   "answers": [
+    {
+     "id": "docs",
+     "keywords": [
+      "documents",
+      "policies",
+      "pdf",
+      "format",
+      "files",
+      "many"
+     ],
+     "text": "Three short policies today (leave, travel, remote work), one or two pages each, as PDF. Only the current versions are used; older policy versions are out of scope."
+    },
+    {
+     "id": "citation",
+     "keywords": [
+      "citation",
+      "source",
+      "passage",
+      "reference",
+      "show"
+     ],
+     "text": "Each answer must show which policy and which passage it is based on."
+    },
+    {
+     "id": "enquiry",
+     "keywords": [
+      "hr",
+      "enquiry",
+      "draft",
+      "send",
+      "email",
+      "unresolved"
+     ],
+     "text": "The enquiry draft is only shown to the employee to copy and send themselves. The application must never send anything."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  },
+  {
+   "id": "hh03-handover",
+   "title": "HH03 Equipment installation handover report",
+   "locale": "en",
+   "description": "Current process: A company installs equipment at customer premises. After each job, a technician manually writes a handover report from notes, listing completed checks and unfinished work.\n\nAI objective: The company wants AI to turn a technician's voice summary into a draft handover report, with missing details and outstanding checks clearly identified.\n\nProposed process: A company installs equipment at customer premises and prepares a handover report for each installation. After an installation, a technician in the company uploads a short voice summary. It describes the installed equipment, completed checks, and unfinished work. The application prepares a handover report. The technician supplies any missing required details and corrects the draft. The application creates a PDF report and saves its reference and status in the simulated CRM.\n\nFor testing I have one voice recording under one minute (MP3), a customer and job list (CSV), and a text file with the technician's additions and corrections to the draft.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "transcri|audio|whisper"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh03/handover-J-2043.mp3",
+    "inputs/hh03/customer-jobs.csv",
+    "inputs/hh03/technician-additions.txt"
+   ],
+   "answers": [
+    {
+     "id": "audio",
+     "keywords": [
+      "audio",
+      "recording",
+      "voice",
+      "format",
+      "length",
+      "mp3"
+     ],
+     "text": "Recordings are short MP3 voice memos, under two minutes, in English, one technician speaking."
+    },
+    {
+     "id": "required",
+     "keywords": [
+      "required",
+      "fields",
+      "details",
+      "report",
+      "contain",
+      "include",
+      "sections"
+     ],
+     "text": "A handover report needs: customer, job number, site, installation date, installed equipment with serial numbers, completed checks with results, unfinished work, customer contact, and status."
+    },
+    {
+     "id": "pdf",
+     "keywords": [
+      "pdf",
+      "template",
+      "layout",
+      "output"
+     ],
+     "text": "A simple clean PDF is fine; we have no fixed template."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  },
+  {
+   "id": "hh04-support-routing",
+   "title": "HH04 Support email review and routing",
+   "locale": "en",
+   "description": "Current process: A company receives support requests by email. A coordinator reads each message, writes a summary, selects a category, and records which team should handle it.\n\nAI objective: The company wants AI to summarize requests and propose routing, while the coordinator reviews unclear cases and confirms the result.\n\nProposed process: A company receives customer support requests by email and needs to direct them to the appropriate team. A support coordinator in the company uploads a customer email. The application summarizes the request and proposes a category and responsible team using a short routing list. The coordinator selects the customer account and reviews the proposed routing. If the message is unclear or covers several topics, the application flags it for manual triage instead of splitting it into several tickets. The coordinator corrects the summary or team and confirms the result. The application saves one case in the simulated CRM, either assigned to a team or marked \"Needs triage.\" Handling the customer's issue takes place outside this application.\n\nFor testing I have four customer emails as text files, a customer list and a routing list (CSV), and a text file saying which customer the coordinator selects for each email.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "classif|extract|categor"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh04/email-1-clear.txt",
+    "inputs/hh04/email-2-ambiguous.txt",
+    "inputs/hh04/email-3-mixed.txt",
+    "inputs/hh04/email-4-injection.txt",
+    "inputs/hh04/customers.csv",
+    "inputs/hh04/routing-list.csv",
+    "inputs/hh04/customer-selections.txt"
+   ],
+   "answers": [
+    {
+     "id": "categories",
+     "keywords": [
+      "categories",
+      "category",
+      "teams",
+      "team",
+      "routing",
+      "rules"
+     ],
+     "text": "The categories and teams are in the routing list: Billing to Finance Support, Technical to Technical Support, Delivery to Logistics, Account to Customer Success."
+    },
+    {
+     "id": "emails",
+     "keywords": [
+      "email",
+      "emails",
+      "format",
+      "attachments",
+      "eml"
+     ],
+     "text": "Emails are uploaded as plain text files without attachments."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  },
+  {
+   "id": "hh06-invoice-approval",
+   "title": "HH06 Purchase invoice approval",
+   "locale": "en",
+   "description": "Current process: A company receives supplier invoices for customer projects. A clerk manually copies the details, checks completeness, and applies the company's approval threshold, forwarding larger invoices to the finance manager.\n\nAI objective: The company wants AI to prepare the invoice record and approval report, with the application applying the agreed approval rule and retaining human review.\n\nProposed process: A company receives supplier invoices for work on customer projects and must approve them before further processing. An accounts-payable clerk uploads a purchase invoice. The application prepares the invoice record. Missing required details return to the clerk for completion before approval. Once the clerk confirms that the record is complete and correct, an invoice of €5,000 or less including VAT is approved automatically. An invoice above €5,000 requires a finance manager's approval. The manager may approve or return it with a reason; the clerk corrects and resubmits returned invoices. An approved invoice produces a PDF approval report and a record against the project in the simulated CRM. A clerk can close an unapproved case without export. There is no ERP submission or payment process in this simplified case.\n\nFor testing I have three EUR purchase invoices as PDF files, a short project list (CSV), and a text file with the clerk's and the finance manager's decisions.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "extract|parser|document"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh06/invoice-A-5000.pdf",
+    "inputs/hh06/invoice-B-5001.pdf",
+    "inputs/hh06/invoice-C-1200.pdf",
+    "inputs/hh06/projects.csv",
+    "inputs/hh06/decisions.txt"
+   ],
+   "answers": [
+    {
+     "id": "fields",
+     "keywords": [
+      "required",
+      "fields",
+      "details",
+      "extract",
+      "information",
+      "record"
+     ],
+     "text": "Required on every invoice: supplier, invoice number, invoice date, due date, project reference, net amount, VAT and total including VAT in EUR."
+    },
+    {
+     "id": "invoices",
+     "keywords": [
+      "invoices",
+      "pdf",
+      "scanned",
+      "format",
+      "currency"
+     ],
+     "text": "Invoices are text PDFs in English, all in EUR, one invoice per file."
+    },
+    {
+     "id": "roles",
+     "keywords": [
+      "manager",
+      "approval",
+      "approver",
+      "roles",
+      "who"
+     ],
+     "text": "There is one accounts-payable clerk and one finance manager. The threshold is EUR 5,000 including VAT: 5,000.00 exactly is still automatic, anything above needs the manager."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  },
+  {
+   "id": "hh09-sales-order",
+   "title": "HH09 Customer email to sales order",
+   "locale": "en",
+   "description": "Current process: A company receives customer orders by email. A sales coordinator manually copies the requested products and quantities, checks agreed prices and delivery details, and prepares a sales-order document.\n\nAI objective: The company wants AI to prepare draft sales orders and flag unclear or missing information, while the coordinator resolves issues and confirms the final order.\n\nProposed process: A company receives customer orders by email and prepares sales orders for review. A sales coordinator selects a customer and uploads an order email or attachment, together with a product and agreed-price list. The application prepares a draft sales order containing the requested products, quantities, prices, and delivery details. If a product cannot be found, a requested price differs from the supplied price, or required information is missing, the application flags the issue. The coordinator resolves it with the customer outside the application and supplies the agreed details. The draft remains unconfirmed until the issues are resolved. The coordinator reviews and confirms the order. The application creates a final sales-order document and saves its details and reference in the simulated CRM. No live ERP connection, stock reservation, or automatic customer message is required.\n\nFor testing I have a customer list and a product and agreed-price list (CSV), two order emails as text files, and a text file with the details the coordinator agreed with the customer.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "extract|parser|document"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh09/customers.csv",
+    "inputs/hh09/product-prices.csv",
+    "inputs/hh09/order-email-1.txt",
+    "inputs/hh09/order-email-2.txt",
+    "inputs/hh09/customer-clarification.txt"
+   ],
+   "answers": [
+    {
+     "id": "doc",
+     "keywords": [
+      "document",
+      "word",
+      "docx",
+      "pdf",
+      "format",
+      "output",
+      "template"
+     ],
+     "text": "The final sales order should be a Word document; a simple clean layout is fine."
+    },
+    {
+     "id": "fields",
+     "keywords": [
+      "required",
+      "fields",
+      "details",
+      "information",
+      "order"
+     ],
+     "text": "A sales order needs: customer, order date, products with code, quantity, unit price and line total, order total, delivery address and delivery date."
+    },
+    {
+     "id": "emails",
+     "keywords": [
+      "email",
+      "emails",
+      "attachment",
+      "attachments"
+     ],
+     "text": "Order emails are uploaded as plain text files; attachments are rare and can be left out of the test."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  },
+  {
+   "id": "hh01-invoice-intake",
+   "title": "HH01 Invoice intake and review",
+   "locale": "en",
+   "description": "Current process: An accounting company receives purchase invoices for its clients by email. An accountant opens the attachments, manually enters invoice details, checks for missing information, and prepares an accounting export.\n\nAI objective: The company wants AI to extract invoice details and flag gaps, while the accountant reviews and confirms the record.\n\nProposed process: The accountant selects a client from a short customer list and uploads a purchase invoice received as an email attachment. Emails are handled outside the application. The application prepares an invoice record and shows the source document for review. If required information is missing, the accountant supplies it from supporting information or asks the client for missing information. The record remains a draft until complete. Contact with the client takes place outside the application. The accountant checks and confirms the record. The application creates a CSV accounting export and saves the reviewed invoice reference against the selected client in the simulated CRM. The process ends here; no ERP submission is needed.\n\nFor testing I have a list of three client accounts (CSV), three purchase invoices as PDF files (one complete, one with a missing detail, and the corrected copy of that one), and a text file with the accountant's client selections and decisions.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "extract|parser|document"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh01/clients.csv",
+    "inputs/hh01/invoice-1-complete.pdf",
+    "inputs/hh01/invoice-2-missing-due-date.pdf",
+    "inputs/hh01/invoice-2-corrected.pdf",
+    "inputs/hh01/accountant-notes.txt"
+   ],
+   "answers": [
+    {
+     "id": "fields",
+     "keywords": [
+      "required",
+      "fields",
+      "details",
+      "extract",
+      "information",
+      "record"
+     ],
+     "text": "Required on every invoice: supplier, invoice number, invoice date, due date, buyer reference, net amount, VAT and total including VAT in EUR."
+    },
+    {
+     "id": "invoices",
+     "keywords": [
+      "invoices",
+      "pdf",
+      "scanned",
+      "format",
+      "currency"
+     ],
+     "text": "Invoices are text PDFs in English, all in EUR, one invoice per file."
+    },
+    {
+     "id": "export",
+     "keywords": [
+      "export",
+      "csv",
+      "accounting",
+      "columns",
+      "output"
+     ],
+     "text": "The accounting export is a simple CSV with one row per confirmed invoice and the record's fields as columns. Only confirmed invoices go into it."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  },
+  {
+   "id": "hh05-service-report",
+   "title": "HH05 Monthly customer service report",
+   "locale": "en",
+   "description": "Current process: A company provides ongoing customer services. Each month, an account manager manually gathers service records, targets, and feedback, and writes a new customer report on the company's template.\n\nAI objective: The company wants AI to combine these sources into a draft monthly report and highlight missing or conflicting evidence for the manager's review.\n\nProposed process: A company provides ongoing services to customers and prepares a service report for each customer every month. At month-end, an account manager selects a customer and uploads the month's service records, agreed targets, and a short customer-feedback recording. The application drafts a report covering delivered work, results against targets, customer feedback and unresolved issues. Missing or contradictory information is shown to the manager. They correct the draft, provide supporting information, or keep the limitation explicitly stated. After approval, the application generates a report and saves it in the simulated CRM.\n\nFor testing I have a customer list and one month's service records (CSV), a short targets document (PDF), one customer-feedback recording under one minute (MP3), and a text file with the account manager's review decisions.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "transcri|audio|report|tabular|extract"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh05/customers.csv",
+    "inputs/hh05/service-records-2026-11.csv",
+    "inputs/hh05/service-targets.pdf",
+    "inputs/hh05/customer-feedback-2026-11.mp3",
+    "inputs/hh05/manager-decisions.txt"
+   ],
+   "answers": [
+    {
+     "id": "sources",
+     "keywords": [
+      "records",
+      "csv",
+      "targets",
+      "document",
+      "format",
+      "files",
+      "sources"
+     ],
+     "text": "The service records are one CSV file for the month, the agreed targets are a one-page PDF, and the feedback is one short MP3 recording in English."
+    },
+    {
+     "id": "report",
+     "keywords": [
+      "report",
+      "sections",
+      "contain",
+      "include",
+      "template",
+      "pdf",
+      "word",
+      "output"
+     ],
+     "text": "The report covers delivered work, results against each agreed target, customer feedback, unresolved issues, limitations and recommended actions, and says which record or source each statement comes from. A simple clean PDF is fine; we have no fixed template."
+    },
+    {
+     "id": "audio",
+     "keywords": [
+      "audio",
+      "recording",
+      "voice",
+      "feedback",
+      "length",
+      "mp3"
+     ],
+     "text": "The feedback recording is a short MP3 voice message from the customer's contact person, under two minutes, in English."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  },
+  {
+   "id": "hh07-fault-report",
+   "title": "HH07 Equipment fault report for maintenance",
+   "locale": "en",
+   "description": "Current process: A maintenance company receives technicians' fault recordings and equipment photos. A coordinator manually reviews them, writes a fault summary, chooses a priority, and records the request.\n\nAI objective: The company wants AI to combine the recording and photo into a clear fault report, while the coordinator resolves uncertainty and confirms priority.\n\nProposed process: A company provides equipment maintenance services and needs clear fault reports for its maintenance team. A service coordinator selects a customer and uploads a technician's fault recording and equipment photo. The technician supplies the equipment identifier with the report. The application summarizes the reported fault and visible observations. If essential details are missing or the photo conflicts with the stated equipment, it asks the coordinator to clarify. The coordinator corrects the summary, chooses normal or urgent priority and confirms it. The application saves one maintenance request with the evidence references in the simulated CRM. The maintenance team handles assignment and repair outside this application.\n\nFor testing I have a customer list (CSV), one fault recording under one minute (MP3), one equipment photo (JPG), a text file with the equipment identifier the technician gave, and a text file with the coordinator's selections and decisions.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "transcri|audio|vision|image"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh07/customers.csv",
+    "inputs/hh07/fault-recording.mp3",
+    "inputs/hh07/equipment-photo.jpg",
+    "inputs/hh07/equipment-id.txt",
+    "inputs/hh07/coordinator-decisions.txt"
+   ],
+   "answers": [
+    {
+     "id": "audio",
+     "keywords": [
+      "audio",
+      "recording",
+      "voice",
+      "length",
+      "mp3"
+     ],
+     "text": "Fault recordings are short MP3 voice memos, under two minutes, in English, one technician speaking."
+    },
+    {
+     "id": "photo",
+     "keywords": [
+      "photo",
+      "image",
+      "picture",
+      "jpg",
+      "jpeg",
+      "png"
+     ],
+     "text": "One photo per report, a JPG taken with a phone. It shows the equipment and usually its nameplate."
+    },
+    {
+     "id": "required",
+     "keywords": [
+      "required",
+      "fields",
+      "details",
+      "essential",
+      "request",
+      "contain"
+     ],
+     "text": "A maintenance request needs: customer, equipment identifier, location on site, the reported fault and observations, priority (normal or urgent), and references to the recording and the photo."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  },
+  {
+   "id": "hh08-enquiry-review",
+   "title": "HH08 Reviewing customer service requests",
+   "locale": "en",
+   "description": "Current process: A company receives enquiries about its services. A sales coordinator manually reads each email and attachment, checks the service catalogue, obtains missing details, and records whether to proceed to quotation.\n\nAI objective: The company wants AI to summarize enquiries, suggest relevant services, and identify missing information, while the coordinator makes the final decision.\n\nProposed process: A company receives enquiries from customers about its services and must decide which requests should proceed to quotation. A sales coordinator selects a customer and uploads an enquiry email, any attachment and a short service catalogue. The application summarizes what the customer needs and identifies relevant services from the catalogue. If essential information is missing, it lists the questions to ask. The coordinator contacts the customer outside the application and enters the answers. The coordinator corrects the summary and chooses \"Proceed to quotation\" or \"Close enquiry,\" with a short reason. The approved summary and decision are saved against the selected customer in the simulated CRM. Preparing or sending a quotation is outside scope.\n\nFor testing I have a customer list and a service catalogue (CSV), one enquiry email as a text file with its attachment as a PDF, a text file with the customer's answer to the coordinator's questions, and a text file with the coordinator's selections and decisions.\n\nScope: all business inputs are uploaded by the user, and customers or projects are chosen from a supplied list. The CRM is a small local simulation with sample accounts and records I can inspect; there is no real CRM, ERP, mailbox or maintenance-system connection. Contact with customers and later operational work happen outside the application; it does not send messages or allocate work.",
+   "expect": {
+    "component": "extract|parser|document|classif|summar"
+   },
+   "scenarios": [],
+   "inputs": [
+    "inputs/hh08/customers.csv",
+    "inputs/hh08/service-catalogue.csv",
+    "inputs/hh08/enquiry-email.txt",
+    "inputs/hh08/office-details.pdf",
+    "inputs/hh08/customer-response.txt",
+    "inputs/hh08/coordinator-decisions.txt"
+   ],
+   "answers": [
+    {
+     "id": "emails",
+     "keywords": [
+      "email",
+      "emails",
+      "format",
+      "attachment",
+      "attachments",
+      "eml"
+     ],
+     "text": "The enquiry email is uploaded as a plain text file and its attachment as a short PDF, one enquiry at a time."
+    },
+    {
+     "id": "essential",
+     "keywords": [
+      "essential",
+      "required",
+      "missing",
+      "information",
+      "details",
+      "quotation"
+     ],
+     "text": "To proceed to quotation we need: what the customer wants, where, how much or how often, and the wanted start or delivery date."
+    },
+    {
+     "id": "catalogue",
+     "keywords": [
+      "catalogue",
+      "catalog",
+      "services",
+      "service",
+      "list"
+     ],
+     "text": "The service catalogue is a short CSV with a code, name, description and unit for each service. Only services in it may be suggested."
+    },
+    {
+     "id": "language",
+     "keywords": [
+      "language",
+      "languages",
+      "english",
+      "finnish"
+     ],
+     "text": "Everything is in English: the documents, the users and the outputs.",
+     "repeatable": true
+    },
+    {
+     "id": "volume",
+     "keywords": [
+      "volume",
+      "many",
+      "month",
+      "per",
+      "day",
+      "week",
+      "how often"
+     ],
+     "text": "This is a proof of concept: a handful of items a day. Speed is not critical; a result within a minute or two is fine.",
+     "repeatable": true
+    },
+    {
+     "id": "privacy",
+     "keywords": [
+      "privacy",
+      "personal",
+      "retention",
+      "gdpr",
+      "sensitive",
+      "kept",
+      "store",
+      "storage"
+     ],
+     "text": "The test data is invented. Keep only what the simulated CRM and the outputs need; nothing has to be kept longer than the test.",
+     "repeatable": true
+    },
+    {
+     "id": "users",
+     "keywords": [
+      "interface",
+      "ui",
+      "screen",
+      "app",
+      "web",
+      "command",
+      "users",
+      "who"
+     ],
+     "text": "One or two staff users in the company use it. A simple local web page or a simple local app is fine; it must show what needs reviewing and let the user confirm.",
+     "repeatable": true
+    },
+    {
+     "id": "crm",
+     "keywords": [
+      "crm",
+      "simulated",
+      "simulation",
+      "record",
+      "save",
+      "saved",
+      "system"
+     ],
+     "text": "The CRM is only a small local simulation, a file or a small local database with the sample accounts I give you. It must let me see what was saved.",
+     "repeatable": true
+    }
+   ]
+  }
+ ]
+}

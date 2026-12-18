@@ -1,0 +1,5 @@
+Technician's additions and corrections to the draft report (job J-2043):
+- Installation date: 27 November 2026.
+- Customer contact at handover: Laura Virtanen, warehouse manager.
+- Correction: the airflow was measured at 1,250 cubic metres per hour, not 1,200.
+- The customer has not signed the handover yet; mark the report status as "Open - return visit needed".

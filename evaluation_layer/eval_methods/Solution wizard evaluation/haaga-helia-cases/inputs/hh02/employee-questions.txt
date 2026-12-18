@@ -1,0 +1,6 @@
+Employee questions (one per line)
+
+Q1: What is the maximum hotel price per night when I travel for work to Tampere?
+Q2: How many days of annual leave do I get?
+Q3: Can I work remotely from Spain for two weeks in January?
+Q4: Does the company pay for my gym membership?

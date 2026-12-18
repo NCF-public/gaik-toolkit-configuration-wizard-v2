@@ -1,0 +1,7 @@
+service_code,service,description,unit
+S-01,Regular office cleaning,"Scheduled cleaning of offices, one to five times a week",per visit
+S-02,Window cleaning,"One-time or seasonal cleaning of windows, inside and outside",per window
+S-03,Carpet deep cleaning,"Machine cleaning of carpets and rugs",per m2
+S-04,Move-out cleaning,"Final cleaning when leaving premises",per m2
+S-05,Waste and recycling service,"Sorting bins and scheduled collection",per month
+S-06,Kitchen and break-room hygiene,"Cleaning of kitchens, coffee machines and fridges",per visit
