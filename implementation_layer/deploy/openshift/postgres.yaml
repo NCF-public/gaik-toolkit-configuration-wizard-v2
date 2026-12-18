@@ -1,6 +1,6 @@
 # Dedicated Postgres for wizard_api (sessions + blueprint versions).
 #
-# Image: pgvector/pgvector:pg17 — same known-good image the demo app runs on
+# Image: pgvector/pgvector:pg17-trixie — same known-good image the demo app runs on
 # Rahti. wizard_api uses only plain Postgres features; the vector extension
 # simply goes unused. Picking the proven image avoids the random-UID / PGDATA
 # permission problems the stock `postgres` image hits on OpenShift.

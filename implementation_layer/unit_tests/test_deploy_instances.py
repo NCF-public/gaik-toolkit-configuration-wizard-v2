@@ -982,6 +982,8 @@ def test_the_backup_runs_on_the_databases_own_image() -> None:
 
     image = database["spec"]["template"]["spec"]["containers"][0]["image"]
     assert pod["containers"][0]["image"] == image
+    # The tag moves; a copy a node has kept may be older than the server.
+    assert pod["containers"][0]["imagePullPolicy"] == "Always"
 
 
 def test_a_routine_deploy_does_not_install_the_backup() -> None:

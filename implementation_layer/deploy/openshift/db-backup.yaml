@@ -58,8 +58,10 @@ items:
               containers:
                 - name: backup
                   # The database's own image, so pg_dump matches the server.
+                  # The tag moves: pulled every night, so that a copy a node
+                  # has kept is never older than the server.
                   image: docker.io/pgvector/pgvector:pg17-trixie
-                  imagePullPolicy: IfNotPresent
+                  imagePullPolicy: Always
                   command:
                     - /bin/bash
                     - -c
