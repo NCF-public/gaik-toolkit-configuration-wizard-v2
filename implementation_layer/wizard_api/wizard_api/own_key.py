@@ -61,7 +61,8 @@ class Provider:
 PROVIDERS: dict[str, Provider] = {
     "anthropic": Provider("Anthropic", OWN_KEY_FORMAT, "claude-haiku-5-5"),
     "openai": Provider("OpenAI", re.compile(r"sk-[A-Za-z0-9_-]{20,250}"), "gpt-6.2-sol"),
-    # A Google Cloud key bound to a service account has a dot ("AQ.…"); an AI Studio key starts "AIza".
+    # A Google Cloud key bound to a service account has a dot ("AQ.…");
+    # an AI Studio key starts "AIza".
     "google": Provider("Google", re.compile(r"[A-Za-z0-9_.-]{30,250}"), "gemini-4-hydrogen"),
     "azure": Provider("Azure OpenAI", re.compile(r"[A-Za-z0-9]{32,128}"), "gpt-6.2-sol"),
     "openrouter": Provider(
