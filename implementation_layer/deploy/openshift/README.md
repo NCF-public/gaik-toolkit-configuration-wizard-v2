@@ -425,17 +425,21 @@ at the Secret again and check:
 ```bash
 d="$(mktemp -d)"; chmod 700 "$d"
 ( umask 077; IFS= read -rs v; printf '%s' "$v" > "$d/WIZARD_DATA_KEYS" )   # paste the copy, then Enter
-oc create secret generic <name>-data-key -n <project> --from-file="$d/WIZARD_DATA_KEYS" \
-    --dry-run=client -o yaml | oc apply -n <project> -f -
+oc create secret generic <name>-data-key -n <project> --from-file="$d/WIZARD_DATA_KEYS"
 rm -rf "$d"
 oc set env deployment/<name>-api -n <project> --containers=<name>-api --from=secret/<name>-data-key
-oc set env cronjob/<name>-session-retention -n <project> --from=secret/<name>-data-key
+oc set env cronjob/<name>-session-retention -n <project> --from=secret/<name>-data-key   # where the job is installed
+oc rollout restart deployment/<name>-api -n <project>
+oc rollout status deployment/<name>-api -n <project>
 PROJECT=<project> INSTANCE=<instance> ./deploy.sh data-key status   # "0 values not on it"
 ```
 
 The value is the whole `WIZARD_DATA_KEYS` as stored, every `<id>:<key>` entry
-in order. If `oc set env` changed nothing (the reference was still there),
-`oc rollout restart deployment/<name>-api` starts the api on the restored Secret.
+in order. `oc create` fails if the Secret is there after all, and unlike
+`oc apply` it keeps no second copy of the keys in the Secret's annotations.
+Both manifests already name the Secret, so `oc set env` usually changes
+nothing and the restart is what starts the api on the restored Secret; wait for
+the rollout before the status check, which runs in the api's pod.
 
 A database restored into another project or cluster (see "Database backups")
 needs the same keys there, set the same way before its api starts. Never run
