@@ -14,6 +14,7 @@ from gaik.software_components.extractor.saved_schema import (  # noqa: E402
     write_model_file,
 )
 from pydantic import BaseModel, Field  # noqa: E402
+from wizard_instructions import instructions_text  # noqa: E402
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "refresh_schema_model.py"
 
@@ -245,6 +246,6 @@ def test_a_pattern_in_any_other_form_is_refused_as_step_4_5_says(tmp_path, field
 
 
 def test_step_4_5_names_the_pattern_form_the_refresh_keeps():
-    skill = (Path(__file__).parents[1] / "SKILL.md").read_text(encoding="utf-8")
+    skill = instructions_text()
     assert '`Annotated[str, constr(pattern=r"...")]`' in skill
     assert "`Field(pattern=...)`" in skill

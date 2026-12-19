@@ -22,6 +22,7 @@ from solution_wizard.scaffolder import (
     scaffold_poc,
 )
 from solution_wizard.validator import validate
+from wizard_instructions import instructions_text
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 TEMPLATES = Path(__file__).parent.parent / "templates" / "poc"
@@ -251,7 +252,7 @@ def test_every_text_that_has_the_agent_call_local_transcriber_options_passes_the
     texts = {key: value for key, value in card.items() if isinstance(value, str)}
     for option in card["options"]:
         texts.update({f"{option['name']}.{k}": v for k, v in option.items() if isinstance(v, str)})
-    texts["SKILL.md"] = (Path(__file__).parent.parent / "SKILL.md").read_text(encoding="utf-8")
+    texts["SKILL.md"] = instructions_text()
     calls = {
         where: re.findall(r"local_transcriber_options\(([^)]*)\)", text)
         for where, text in texts.items()

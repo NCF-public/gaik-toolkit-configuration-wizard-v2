@@ -4,13 +4,11 @@ Gate 3.
 
 These tests check the skill's text, not what an agent does with it."""
 
-from pathlib import Path
-
-SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+from wizard_instructions import instructions_text
 
 
 def _section(start: str, end: str) -> str:
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
     return " ".join(text[text.index(start) : text.index(end, text.index(start))].split())
 
 
