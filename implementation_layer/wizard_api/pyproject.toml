@@ -32,6 +32,8 @@ dependencies = [
     "pillow>=11.0",
     # AES-GCM for the database's user content at rest (wizard_api/data_crypto.py).
     "cryptography>=44.0",
+    # The api asks the sandbox gate for its runs (wizard_api/sandbox_gate.py).
+    "httpx>=0.28.0",
 ]
 
 [project.scripts]
@@ -51,7 +53,6 @@ sandbox = [
 ]
 dev = [
     "pytest>=8.0.0",
-    "httpx>=0.28.0",
 ]
 
 [build-system]

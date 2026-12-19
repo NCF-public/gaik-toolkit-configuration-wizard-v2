@@ -3627,6 +3627,9 @@ async def stream_poc_run(
         )
     except sandbox_runner.RunNotFoundError as exc:
         raise HTTPException(status_code=404, detail="run not found") from exc
+    except sandbox_runner.SandboxGateDownError as exc:
+        # It may answer again a moment later, and whose run this is was not checked.
+        raise _sandbox_unavailable(exc) from exc
     except sandbox_runner.SandboxNotConfiguredError:
         pass  # gen() reports it in the stream's own contract
 

@@ -154,5 +154,7 @@ COPY deploy/openshift/deployment-api.yaml /deploy/openshift/deployment-api.yaml
 CMD ["sh", "-c", "alembic upgrade head && python -m wizard_api.data_crypto start && uvicorn wizard_api.main:app --host 0.0.0.0 --port 8100"]
 
 FROM base AS production
+# Read by deploy.sh before a pin: this image holds wizard_api.sandbox_gate.
+LABEL wizard-v2.sandbox-gate="1"
 
 CMD ["sh", "-c", "alembic upgrade head && python -m wizard_api.data_crypto start && uvicorn wizard_api.main:app --host 0.0.0.0 --port 8100"]
