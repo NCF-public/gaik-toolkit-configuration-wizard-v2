@@ -73,7 +73,8 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
   google: {
     id: "google",
     label: "Google",
-    keyFormat: /^[A-Za-z0-9_-]{30,250}$/,
+    // A Google Cloud key bound to a service account has a dot ("AQ.…"); an AI Studio key starts "AIza".
+    keyFormat: /^[A-Za-z0-9_.-]{30,250}$/,
     placeholder: "AIza…",
     defaultModel: "gemini-4-hydrogen",
     models: [
