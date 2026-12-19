@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dropFirstMessage, keepFirstMessage, markFirstMessageSent, pendingFirstMessage } from "./first-message";
+import {
+  dropFirstMessage,
+  keepFirstMessage,
+  keepRefused,
+  markFirstMessageSent,
+  pendingFirstMessage,
+} from "./first-message";
 
 const SESSION = "2fa204b7";
 const KEY = `gaik-wizard:pending-first-message:${SESSION}`;
@@ -109,6 +115,87 @@ describe("the first message kept for the session page", () => {
 
   it("drops a field position that is not a number", () => {
     store.set(KEY, '{"text": "Hei", "fieldTop": "12"}');
+    expect(pendingFirstMessage(SESSION)).toEqual({ text: "Hei", sentBefore: false });
+  });
+
+  it("carries the start view's files, and those the session refused, through every reading", async () => {
+    keepFirstMessage(SESSION, {
+      text: "Katso liitteet.",
+      fieldTop: 320,
+      attachments: ["laskut.xlsx", "ohje.pdf"],
+      refused: [{ label: "ohjelma.exe", error: "Tiedostotyyppi ei käy." }],
+    });
+    const files = {
+      attachments: ["laskut.xlsx", "ohje.pdf"],
+      refused: [{ label: "ohjelma.exe", error: "Tiedostotyyppi ei käy." }],
+    };
+
+    // Held for the recording answer: the position is for the first reading only, the files stay.
+    expect(pendingFirstMessage(SESSION, { hold: true })).toEqual({
+      text: "Katso liitteet.",
+      fieldTop: 320,
+      ...files,
+      sentBefore: false,
+    });
+    expect(pendingFirstMessage(SESSION, { hold: true })).toEqual({ text: "Katso liitteet.", ...files, sentBefore: false });
+    markFirstMessageSent(SESSION);
+    // A full page load leaves only the storage, and it has them too.
+    vi.resetModules();
+    const reloaded = await import("./first-message");
+    expect(reloaded.pendingFirstMessage(SESSION)).toEqual({ text: "Katso liitteet.", ...files, sentBefore: true });
+    reloaded.dropFirstMessage(SESSION);
+  });
+
+  it("keeps only the refused files not taken off, and counts the message as handed over", async () => {
+    keepFirstMessage(SESSION, {
+      text: "Katso liitteet.",
+      attachments: ["kuva.png"],
+      refused: [
+        { label: "ohjelma.exe", error: "Ei käy." },
+        { label: "asennus.bat", error: "Ei käy." },
+      ],
+    });
+    // Held for the recording answer: the reading did not hand it over.
+    expect(pendingFirstMessage(SESSION, { hold: true })?.sentBefore).toBe(false);
+
+    keepRefused(SESSION, [{ label: "asennus.bat", error: "Ei käy." }]);
+    vi.resetModules();
+    const reloaded = await import("./first-message");
+    expect(reloaded.pendingFirstMessage(SESSION)).toEqual({
+      text: "Katso liitteet.",
+      attachments: ["kuva.png"],
+      refused: [{ label: "asennus.bat", error: "Ei käy." }],
+      sentBefore: true,
+    });
+    // All taken off: the message is the field's, not one to send.
+    reloaded.keepRefused(SESSION, []);
+    expect(reloaded.pendingFirstMessage(SESSION)).toEqual({
+      text: "Katso liitteet.",
+      attachments: ["kuva.png"],
+      sentBefore: true,
+    });
+    reloaded.dropFirstMessage(SESSION);
+    // Nothing kept: nothing to change.
+    reloaded.keepRefused(SESSION, []);
+    expect(reloaded.pendingFirstMessage(SESSION)).toBeNull();
+  });
+
+  it("takes only file names and refusals that are what they say, at most a message's worth", () => {
+    store.set(
+      KEY,
+      JSON.stringify({
+        text: "Hei",
+        attachments: ["a.pdf", 3, "", "b.pdf", "c.pdf", "d.pdf", "e.pdf", "f.pdf"],
+        refused: [{ label: "x.exe", error: "Ei käy." }, { label: "", error: "x" }, { label: "y.exe" }, "z"],
+      }),
+    );
+    expect(pendingFirstMessage(SESSION)).toEqual({
+      text: "Hei",
+      attachments: ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"],
+      refused: [{ label: "x.exe", error: "Ei käy." }],
+      sentBefore: false,
+    });
+    store.set(KEY, JSON.stringify({ text: "Hei", attachments: "a.pdf", refused: {} }));
     expect(pendingFirstMessage(SESSION)).toEqual({ text: "Hei", sentBefore: false });
   });
 

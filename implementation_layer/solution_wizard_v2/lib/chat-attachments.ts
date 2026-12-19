@@ -69,6 +69,27 @@ export function attachmentSizeProblem(size: number, tooLarge: string): string | 
   return tooLarge.replace("{mb}", String(MAX_ATTACHMENT_BYTES / (1024 * 1024)));
 }
 
+/**
+ * Uploads one file to the session's attachments: the name the session keeps it
+ * under, or why it was refused (the route's own words, else `failed`).
+ */
+export async function postAttachment(
+  sessionId: string,
+  file: File,
+  failed: string,
+): Promise<{ name: string } | { error: string }> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  try {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { method: "POST", body: form });
+    const body = (await res.json().catch(() => null)) as { name?: unknown; message?: unknown } | null;
+    if (res.ok && typeof body?.name === "string") return { name: body.name };
+    return { error: typeof body?.message === "string" ? body.message : failed };
+  } catch {
+    return { error: failed };
+  }
+}
+
 /** A file the session holds that no message took yet (GET .../attachments). */
 export type DraftAttachment = { name: string; bytes: number };
 
