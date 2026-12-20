@@ -2162,17 +2162,28 @@ def test_another_kind_of_file_is_not_one_more_result():
     assert result["record_files"] == []
 
 
-def test_a_failed_grounding_check_is_told_before_a_passed_one():
-    failed = {"passed": False, "hallucination_flags": [{"field": "answer"}]}
-    result = _parsed(
-        ("a_result.json", ANSWERS[0]),
-        ("a_validation.json", {"passed": True}),
-        ("b_result.json", ANSWERS[1]),
-        ("b_validation.json", failed),
-    )
+def _checks(*checks):
+    """What a run over several inputs says of its grounding checks."""
+    return _parsed(*((f"in{n}_validation.json", c) for n, c in enumerate(checks, 1)))["validation"]
 
-    assert result["record"] == ANSWERS
-    assert result["validation"] == failed
+
+def test_several_grounding_checks_tell_what_each_failed_one_found():
+    flag = {"field": "answer", "value": "Forty", "reason": "Not in the source."}
+    unread = {"passed": False, "hallucination_flags": [], "judge_error": "not JSON"}
+
+    found = _checks({"passed": True}, {"passed": False, "hallucination_flags": [flag]}, unread)
+
+    assert found == {
+        "passed": False,
+        "hallucination_flags": [{**flag, "file": "in2"}, {"reason": "not JSON", "file": "in3"}],
+    }
+
+
+def test_grounding_checks_that_name_no_value_stay_as_written():
+    unread = {"passed": False, "hallucination_flags": [], "judge_error": "not JSON"}
+
+    assert _checks({"passed": True}, unread) == unread
+    assert _checks({"passed": True}, {"passed": True}) == {"passed": True}
 
 
 def test_without_a_reviewer_the_result_completes_the_case(out):

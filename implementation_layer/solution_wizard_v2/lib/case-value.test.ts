@@ -236,6 +236,14 @@ describe("groundingFlags", () => {
     expect(field("total")).toBe("Total");
   });
 
+  it("names the input a flag is about when the run checked several", () => {
+    const flags = [{ field: "total", value: "5", file: "invoice-2" }, { file: "invoice-3", reason: "not JSON" }];
+    expect(groundingFlags({ passed: false, hallucination_flags: flags }, en)).toEqual([
+      { field: "Total", value: text("5"), reason: "", file: "invoice-2" },
+      { field: "", value: empty, reason: "not JSON", file: "invoice-3" },
+    ]);
+  });
+
   it("names none when the check only says whether it passed", () => {
     expect(groundingFlags({ passed: false }, en)).toEqual([]);
     expect(groundingFlags(null, en)).toEqual([]);

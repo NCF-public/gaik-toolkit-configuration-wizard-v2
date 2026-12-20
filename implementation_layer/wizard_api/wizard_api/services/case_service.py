@@ -1585,6 +1585,27 @@ def _all_records(
     return (records, origins) if len(alike) > 1 else (record, [])
 
 
+def _one_check(checks: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
+    """The run's grounding check: of several, what every failed one found, each with its file.
+
+    A run over several inputs writes one check for each. One that failed without naming a
+    value is named by its file alone, unless no check named any: then it is told as it is.
+    """
+    failed = [(name, check) for name, check in checks if not check["passed"]]
+    if len(checks) < 2 or not failed:
+        return checks[0][1] if checks else None
+    flags: list[dict[str, Any]] = []
+    for name, check in failed:
+        told = check.get("hallucination_flags")
+        found = [f for f in told if isinstance(f, dict)] if isinstance(told, list) else []
+        stem = name.rsplit("/", 1)[-1].removesuffix(".json")
+        file = stem.rpartition("_")[0] or stem
+        flags += [{**f, "file": file} for f in found or [{"reason": check.get("judge_error")}]]
+    if not any(f.get("field") or f.get("value") for f in flags):
+        return failed[0][1]
+    return {"passed": False, "hallucination_flags": flags}
+
+
 def parse_run_output(
     log: str,
     spec: dict[str, Any] | None,
@@ -1596,14 +1617,14 @@ def parse_run_output(
     The run container prints each top-level json/txt/md file of ``output/``
     between two markers (sandbox-job.yaml). The record is the JSON whose keys
     are the output fields, or a list when the run wrote one for each of several
-    inputs (``_all_records``); a JSON with ``passed`` is the grounding check, a failed
-    one before a passed one; a ``*transcript*.txt`` is the transcript. ``output_files``
+    inputs (``_all_records``); a JSON with ``passed`` is the grounding check, several
+    read as one (``_one_check``); a ``*transcript*.txt`` is the transcript. ``output_files``
     says which marker lines count (#293); a caller that already read them passes them in.
     """
     if files is None:
         files = output_files(log, run_id)
     fields = set((normalize_spec(spec) or {}).get("fields") or [])
-    validation = None
+    checks: list[tuple[str, dict[str, Any]]] = []
     transcript = document = ""
     # (overlap with the output fields, order printed, record, file) for each JSON that
     # could be the result. The first JSON with any shared key used to win, so a
@@ -1634,8 +1655,7 @@ def parse_run_output(
                 continue
             if "passed" in first and "passed" not in fields:
                 # A grounding check, never the record, even when it names fields.
-                if validation is None or (validation["passed"] and not first["passed"]):
-                    validation = first
+                checks.append((name, first))
                 continue
             overlap = len(fields & set(first)) if fields else 0
             if overlap or is_document(first):
@@ -1674,7 +1694,7 @@ def parse_run_output(
         "pending_items": len(pending),
         # What the run asked a person and the conflicts it found, for whoever decides.
         "open_points": _open_points(pending),
-        "validation": validation,
+        "validation": _one_check(checks),
         "transcript": transcript,
         "document": document,
         "files": sorted(files),
