@@ -71,6 +71,11 @@ RUN_FAILED = {
     "fi": "Testiajo epäonnistui. Lue ajon loki, korjaa PoC-paketti ja kerro, kun se on valmis uuteen ajoon.",
     "en": "The test run failed. Read the run's log, fix the PoC package and tell me when it is ready for a new run.",
 }
+APPROVE_WAITING = {
+    "fi": "Tarkistin kaikki ehdotetut tulokset testiaineistoa vasten. Hyväksyn kaikki odottavat kohdat ehdotetussa muodossa, ilman korjauksia.",
+    "en": "I have checked every proposed result against the test material. I approve all waiting items as proposed, with no corrections.",
+}
+MAX_DECISIONS = 2  # runs a case with the reviewer's decision, beside MAX_RUNS
 MAX_RUNS = 3  # test runs a case: the first, and two more after the wizard has mended the package
 MAX_MESSAGE = 15_000  # characters in one chat message; the API takes 20 000 by default
 NOTE_TRIES = 3  # refused tries of the note before Gate 1, then the walk goes on without it
@@ -523,6 +528,7 @@ class Walk:
         # They count as given only once the API has taken the message.
         self.pending: list[tuple[int, str, str]] = []
         self.runs: list[dict] = []  # the test runs started, in order
+        self.decisions = 0  # times the waiting items were decided, as their reviewer would
         self.no_sandbox = False
         self.checks: list[dict] = []
         self.stream_errors: list[dict] = []
@@ -974,7 +980,7 @@ class Walk:
             self.upload_inputs()  # the package keeps them when the wizard builds it again
         number = len(self.runs) + 1
         version = self.package_version_now()
-        self.note(f"RUN {number} of at most {MAX_RUNS}: package {version}")
+        self.note(f"RUN {number} of at most {MAX_RUNS + self.decisions}: package {version}")
         started = self.api.call("POST", f"/sessions/{self.sid}/runs")
         for _ in range(30):
             # The sandbox takes a few runs at a time (429 sandbox_busy): wait, as for chat.
@@ -1114,6 +1120,13 @@ class Walk:
                 res = self.api.call("PATCH", f"/sessions/{self.sid}", approval)
                 if "_error" in res:
                     self.note(f"Gate {gate} not approvable yet: {res['_body'][:300]}")
+                    if "review_pending" in res["_body"] and self.decisions < MAX_DECISIONS:
+                        # The run stopped for its reviewer. The package is the same, so no
+                        # run would be due: decide in the chat, then run with the decision.
+                        self.decisions += 1
+                        self.say(APPROVE_WAITING[self.locale])
+                        self.run_poc()
+                        continue
                     refusals += 1
                     if gate == 3 and len(self.runs) >= MAX_RUNS and not self.runs[-1]["ok"]:
                         self.note(f"gave up: {MAX_RUNS} test runs started and the last one failed")
@@ -1218,7 +1231,7 @@ class Walk:
             self.check(
                 "poc_runs",
                 "info",
-                f"{len(self.runs)} tried (at most {MAX_RUNS}): "
+                f"{len(self.runs)} tried (at most {MAX_RUNS + self.decisions}): "
                 + ", ".join(
                     f"run {r['number']} did not start"
                     if r.get("started") is False

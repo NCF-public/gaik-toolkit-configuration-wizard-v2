@@ -3487,6 +3487,7 @@ def get_poc_run_output(session_id: uuid.UUID, run_id: str, db: Session = Depends
         # got no input). The run's phase stays what it was: these inform.
         "warnings": case_service.output_warnings(result, spec),
         "record": result["record"],
+        "record_files": result["record_files"],
         "validation": result["validation"],
         "transcript": result["transcript"],
         "document": result["document"],

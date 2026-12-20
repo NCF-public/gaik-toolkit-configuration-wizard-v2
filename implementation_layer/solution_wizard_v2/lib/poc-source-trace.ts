@@ -26,6 +26,8 @@ export type TracedSource = {
   document: string | null;
   /** The record the value belongs to when the result has several; null when shared. */
   record: number | null;
+  /** The input the trace file is named after, when each result has a file of its own. */
+  input?: string;
 };
 
 export type SourceTrace = {
@@ -33,6 +35,8 @@ export type SourceTrace = {
   /** Citations found in the source as quoted. */
   verified: number;
   total: number;
+  /** The input each result is of, when each has a file of its own. */
+  inputs?: string[];
 };
 
 const TRACE_FILE = /_source_trace\.json$/i;
@@ -74,15 +78,22 @@ function sourcesOf(body: string): TracedSource[] {
 }
 
 /** The run's source trace, or null when the PoC wrote none (or none that reads). */
-export function sourceTraceIn(output: Pick<PocRunOutput, "files">): SourceTrace | null {
+export function sourceTraceIn(output: Pick<PocRunOutput, "files" | "recordFiles">): SourceTrace | null {
+  // `a_result.json`, or `a1.json`, and `a_source_trace.json` are of the same input.
+  const inputs = output.recordFiles?.map((name) => name.replace(/(_[^_]*\D)?\.json$/i, ""));
   const sources = output.files
     .filter((file) => TRACE_FILE.test(file.name))
-    .flatMap((file) => sourcesOf(file.body));
+    .flatMap((file) => {
+      const input = file.name.replace(TRACE_FILE, "");
+      const found = sourcesOf(file.body);
+      return inputs?.includes(input) ? found.map((source) => ({ ...source, input })) : found;
+    });
   if (sources.length === 0) return null;
   return {
     sources,
     verified: sources.filter((s) => s.verdict === "verified").length,
     total: sources.length,
+    ...(inputs ? { inputs } : {}),
   };
 }
 
@@ -103,7 +114,7 @@ const rowsOf = (value: unknown): number => (Array.isArray(value) ? value.length 
  * citation is for (`lines[1].quantity`) and `record` only says which result:
  * with one result every citation of the field is its own, and with several the
  * rows before this result are counted off. A citation without a record is one
- * every result shares.
+ * every result shares. A trace file of one input counts only that input's results.
  */
 export function sourcesForField(
   trace: SourceTrace | null,
@@ -112,7 +123,19 @@ export function sourcesForField(
   results: readonly Record<string, unknown>[] = [],
 ): TracedSource[] {
   if (!trace) return [];
-  const own = trace.sources.filter((source) => topField(source.field) === field);
+  const all = trace.sources.filter((source) => topField(source.field) === field);
+  const input = trace.inputs?.[record];
+  if (input !== undefined && all.some((source) => source.input !== undefined)) {
+    const ofInput = results.map((_, i) => i).filter((i) => trace.inputs?.[i] === input);
+    const sources = all.filter((source) => source.input === input).map((source) => ({ ...source, input: undefined }));
+    return sourcesForField(
+      { ...trace, sources, inputs: undefined },
+      field,
+      ofInput.indexOf(record),
+      ofInput.map((i) => results[i]),
+    );
+  }
+  const own = all;
   if (results.length <= 1) return own;
   const first = results.slice(0, record).reduce((rows, result) => rows + rowsOf(result[field]), 0);
   const count = rowsOf(results[record]?.[field]);

@@ -2123,6 +2123,56 @@ def test_several_records_stay_a_list():
     assert case_service.parse_run_output(_answers_log(), QA_SPEC)["record"] == ANSWERS
 
 
+def _parsed(*files, spec=QA_SPEC):
+    log = _files_log(*((name, json.dumps(body)) for name, body in files))
+    return case_service.parse_run_output(log, spec)
+
+
+@pytest.mark.parametrize("name", ["letter-{}_result.json", "Q{}.json", "result_Q{}.json"])
+def test_a_result_file_for_each_input_gives_every_result(name):
+    """Only the first file's result was shown, and nothing said of the others."""
+    names = [name.format(n) for n in (1, 2)]
+    result = _parsed(*zip(names, ANSWERS, strict=True))
+
+    assert result["record"] == ANSWERS
+    assert result["record_files"] == names
+
+
+def test_the_runs_own_list_of_all_results_is_the_result():
+    result = _parsed(("Q1.json", ANSWERS[0]), ("Q2.json", ANSWERS[1]), ("results.json", ANSWERS))
+
+    assert result["record"] == ANSWERS
+    assert result["record_files"] == []
+
+
+def test_another_kind_of_file_is_not_one_more_result():
+    """A copy, a draft for the reviewer or a file of confidences shares the fields too."""
+    scores = {"query_id": 0.9, "answer": 0.8, "access_decision": 0.7}
+    result = _parsed(
+        ("letter_result.json", ANSWERS[0]),
+        ("letter_confidence.json", scores),
+        ("record_for_review.json", ANSWERS[0]),
+        ("result.json", ANSWERS[0]),
+        ("summary_result.json", {"answer": "two letters", "count": 2}),
+    )
+
+    assert result["record"] == ANSWERS[0]
+    assert result["record_files"] == []
+
+
+def test_a_failed_grounding_check_is_told_before_a_passed_one():
+    failed = {"passed": False, "hallucination_flags": [{"field": "answer"}]}
+    result = _parsed(
+        ("a_result.json", ANSWERS[0]),
+        ("a_validation.json", {"passed": True}),
+        ("b_result.json", ANSWERS[1]),
+        ("b_validation.json", failed),
+    )
+
+    assert result["record"] == ANSWERS
+    assert result["validation"] == failed
+
+
 def test_without_a_reviewer_the_result_completes_the_case(out):
     case = _running_case(out)
 
