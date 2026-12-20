@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from solution_wizard.registry import get_reference_cards, get_registry
+from wizard_instructions import instructions_text
 
 
 def test_cards_load_and_validate():
@@ -336,7 +337,7 @@ def test_report_writer_guidance_keeps_calculation_steps_out_of_report_blueprints
     assert "do NOT add a custom calculation step" in note
     assert "header row" in note
 
-    skill = (Path(__file__).parent.parent / "SKILL.md").read_text(encoding="utf-8")
+    skill = instructions_text()
     rule = skill.split("**Figures in a report.**", 1)[1].split("\n\n", 1)[0]
     assert "do not add a calculation step of your own" in rule
     assert "only when the user asks for one" in rule

@@ -10,9 +10,9 @@ import json
 from pathlib import Path
 
 import pytest
+from wizard_instructions import instructions_text
 
 TEMPLATES = Path(__file__).parent.parent / "templates" / "poc"
-SKILL = Path(__file__).parent.parent / "SKILL.md"
 
 
 def _module(name):
@@ -270,7 +270,7 @@ def test_every_scaffolded_package_gets_the_input_helper(tmp_path):
 
 
 def test_skill_tells_the_agent_to_use_both_helpers_for_inputs():
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "Take the list of documents from `manifest.documents()`" in text
     assert "Find inputs with `input_bundle.py`; do not list `sample_input/` yourself" in text

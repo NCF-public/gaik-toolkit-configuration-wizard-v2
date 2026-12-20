@@ -8,9 +8,9 @@ import json
 from pathlib import Path
 
 import pytest
+from wizard_instructions import instructions_text
 
 TEMPLATES = Path(__file__).parent.parent / "templates" / "poc"
-SKILL = Path(__file__).parent.parent / "SKILL.md"
 
 
 @pytest.fixture
@@ -194,7 +194,7 @@ def test_every_scaffolded_package_gets_the_helper(tmp_path):
 
 
 def test_skill_tells_the_agent_to_use_the_helper():
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "do not write your own lookup" in text
     assert "DocumentManifest.load(manifest_path)" in text

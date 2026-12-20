@@ -24,6 +24,7 @@ sys.path.insert(0, str(WIZARD / "ai_act_screening" / "scripts"))
 sys.path.insert(0, str(WIZARD / "src"))
 
 import agent_tool_guard  # noqa: E402
+from wizard_instructions import instructions_text  # noqa: E402
 
 
 @pytest.fixture()
@@ -439,7 +440,7 @@ def test_every_script_in_the_scripts_folders_is_listed_or_left_out():
 def _skill_commands() -> list[str]:
     """Every ``python scripts/...``, ``python <screening_dir>/scripts/...`` and
     ``python -c`` command SKILL.md gives the agent."""
-    text = (WIZARD / "SKILL.md").read_text(encoding="utf-8")
+    text = instructions_text()
     text = re.sub(r"\\\n\s*", " ", text)  # line continuations
     found = re.findall(r"^\s*(python3? scripts/\S+(?: [^\n`]*)?)$", text, re.M)
     # An inline command may wrap onto the next line of the paragraph.

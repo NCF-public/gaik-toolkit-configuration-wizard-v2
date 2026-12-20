@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from solution_wizard.blueprint import Blueprint
 from solution_wizard.docs_generator import DOC_NAMES, generate_docs
 from solution_wizard.scaffolder import _build_pdf_report_section, scaffold_poc
+from wizard_instructions import instructions_text
 
 WIZARD = Path(__file__).parent.parent
 EXAMPLES = WIZARD / "examples"
@@ -90,7 +91,7 @@ def test_validate_blueprint_prints_the_hash_outputs_carry():
 
 
 def _boundary() -> str:
-    text = (WIZARD / "SKILL.md").read_text(encoding="utf-8")
+    text = instructions_text()
     start = text.index("**What you may run, read and change.**")
     return " ".join(text[start : text.index("\n---\n", start)].split())
 
