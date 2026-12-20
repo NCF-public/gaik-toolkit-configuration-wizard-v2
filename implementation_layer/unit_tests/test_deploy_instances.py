@@ -971,6 +971,21 @@ def test_the_backup_job_has_no_cluster_token_and_runs_unprivileged() -> None:
     assert container["resources"]["limits"]["memory"]
 
 
+def test_the_backup_runs_on_the_databases_own_image() -> None:
+    """A dump by an older pg_dump than the server may not restore (pg_attver, 17.12)."""
+    _, _, pod = _backup_job(SECOND)
+    database = next(
+        i
+        for i in yaml.safe_load(render("postgres.yaml", SECOND))["items"]
+        if i["kind"] == "Deployment"
+    )
+
+    image = database["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert pod["containers"][0]["image"] == image
+    # The tag moves; a copy a node has kept may be older than the server.
+    assert pod["containers"][0]["imagePullPolicy"] == "Always"
+
+
 def test_a_routine_deploy_does_not_install_the_backup() -> None:
     """`backup` installs it per instance, s4 first; `manifests` and `all` leave it out."""
     script = DEPLOY.read_text()
