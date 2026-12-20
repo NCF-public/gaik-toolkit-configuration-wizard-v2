@@ -18,7 +18,7 @@ export type RunDownload = { name: string; size: number };
 export type PocRunOutput = {
   runId: string | null;
   record: RunRecord | RunRecord[] | null;
-  /** The file each record came from, when the run wrote one file for each input. */
+  /** The result file, or the input file waiting for review, that each of several records is of. */
   recordFiles?: string[];
   validation: (RunRecord & { passed?: boolean }) | null;
   transcript: string;

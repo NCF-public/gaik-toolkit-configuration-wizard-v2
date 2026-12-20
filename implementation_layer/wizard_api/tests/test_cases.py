@@ -946,7 +946,9 @@ def test_the_pending_review_file_is_never_the_result_itself():
 def test_several_items_waiting_for_a_review_are_a_list():
     other = {**RECORD, "location": "Hall 4"}
     log = _files_log(("pending_review.json", _pending(RECORD, other)))
-    assert case_service.parse_run_output(log, SPEC)["record"] == [RECORD, other]
+    result = case_service.parse_run_output(log, SPEC)
+    assert result["record"] == [RECORD, other]
+    assert result["record_files"] == ["file0.txt", "file1.txt"]
 
 
 def _cut_log(name="report_ticket.json", size=case_service.OUTPUT_FILE_LIMIT):

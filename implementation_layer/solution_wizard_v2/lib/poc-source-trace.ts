@@ -79,8 +79,10 @@ function sourcesOf(body: string): TracedSource[] {
 
 /** The run's source trace, or null when the PoC wrote none (or none that reads). */
 export function sourceTraceIn(output: Pick<PocRunOutput, "files" | "recordFiles">): SourceTrace | null {
-  // `a_result.json`, or `a1.json`, and `a_source_trace.json` are of the same input.
-  const inputs = output.recordFiles?.map((name) => name.replace(/(_[^_]*\D)?\.json$/i, ""));
+  // `a_result.json`, `a1.json` or the input `a.pdf` itself: `a_source_trace.json` is of the same input.
+  const inputs = output.recordFiles?.map((name) =>
+    name.replace(/^.*\//, "").replace(/(_[^_]*\D)?\.json$|\.[^.]*$/i, ""),
+  );
   const sources = output.files
     .filter((file) => TRACE_FILE.test(file.name))
     .flatMap((file) => {

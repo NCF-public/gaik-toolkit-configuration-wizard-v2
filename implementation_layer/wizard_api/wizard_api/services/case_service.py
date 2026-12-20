@@ -1652,19 +1652,21 @@ def parse_run_output(
         # A report written only as Markdown is still the result: read as the
         # same sections a JSON report has, so review and approval work as usual.
         record = markdown_document(document)
-    proposed = [
-        item["proposed"]
-        for item in pending
-        if isinstance(item.get("proposed"), dict) and item["proposed"]
+    proposing = [
+        item for item in pending if isinstance(item.get("proposed"), dict) and item["proposed"]
     ]
+    proposed = [item["proposed"] for item in proposing]
     pending_review = record is None and bool(proposed)
     if pending_review:
         # The run stopped for a person's decision: what it proposes is the record the
         # case's own review step approves or corrects.
         record = proposed[0] if len(proposed) == 1 else proposed
+        if len(proposed) > 1:
+            record_files = [str(item.get("item") or "") for item in proposing]
     return {
         "record": record,
-        # The file of each record, when they came from several files.
+        # The file of each record, when they came from several files; of a proposed
+        # one the item it is about, which is its input file.
         "record_files": record_files,
         # The record is what a stopped run proposes, not a result a decision was applied to.
         "pending_review": pending_review,
