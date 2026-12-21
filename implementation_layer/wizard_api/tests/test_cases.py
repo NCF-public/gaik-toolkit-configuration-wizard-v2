@@ -2141,10 +2141,30 @@ def test_a_result_file_for_each_input_gives_every_result(name):
 
 
 def test_the_runs_own_list_of_all_results_is_the_result():
-    result = _parsed(("Q1.json", ANSWERS[0]), ("Q2.json", ANSWERS[1]), ("results.json", ANSWERS))
+    """Each record still names its input's file, so its sources stay under it."""
+    result = _parsed(("Q1.json", ANSWERS[1]), ("Q2.json", ANSWERS[0]), ("results.json", ANSWERS))
 
     assert result["record"] == ANSWERS
+    assert result["record_files"] == ["Q2.json", "Q1.json"]
+
+
+def test_a_longer_list_beside_one_result_is_not_the_result():
+    """A CRM table that ends with the run's one result shows only that result."""
+    crm = [{**ANSWERS[1], "query_id": "Q0"}, ANSWERS[0]]
+    result = _parsed(("result.json", ANSWERS[0]), ("simulated_crm.json", crm))
+
+    assert result["record"] == ANSWERS[0]
     assert result["record_files"] == []
+
+
+def test_results_of_ten_or_more_inputs_keep_the_inputs_order():
+    """The sandbox prints Q1, Q10, Q11, Q2: the results come in the questions' order."""
+    answers = [{**ANSWERS[0], "query_id": f"Q{n}"} for n in range(1, 12)]
+    printed = sorted((f"Q{n}.json", a) for n, a in enumerate(answers, 1))
+    result = _parsed(*printed)
+
+    assert [r["query_id"] for r in result["record"]] == [f"Q{n}" for n in range(1, 12)]
+    assert result["record_files"] == [f"Q{n}.json" for n in range(1, 12)]
 
 
 def test_another_kind_of_file_is_not_one_more_result():

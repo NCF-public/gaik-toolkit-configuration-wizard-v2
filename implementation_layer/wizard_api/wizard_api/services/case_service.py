@@ -1565,9 +1565,12 @@ def _all_records(
     if not overlap:
         return record, []
     kind = _result_kind(name)
-    alike = [
-        c for c in candidates if kind and _result_kind(c[3]) == kind and 2 * c[0] >= overlap
-    ] or [(overlap, 0, record, name)]
+    alike = [c for c in candidates if kind and _result_kind(c[3]) == kind and 2 * c[0] >= overlap]
+    if len(alike) < 2:
+        return record, []
+    # The sandbox prints the files in name order (Q1, Q10, Q2): the inputs' own order is
+    # the numbers' order.
+    alike.sort(key=lambda c: _in_number_order(c[3]))
     records: list[Any] = []
     origins: list[str] = []
     for _, _, found, origin in alike:
@@ -1575,14 +1578,29 @@ def _all_records(
         records += several
         origins += [origin] * len(several)
     for _, _, found, _ in candidates:
-        # One file that holds them all is the run's own list, in its own order.
-        if (
-            isinstance(found, list)
-            and len(found) >= len(records)
-            and all(r in found for r in records)
-        ):
-            return found, []
-    return (records, origins) if len(alike) > 1 else (record, [])
+        # One file that holds exactly them all is the run's own list, in its own order;
+        # each record still came from its input's file.
+        told = _origins_in(found, records, origins) if isinstance(found, list) else None
+        if told is not None:
+            return found, told
+    return records, origins
+
+
+def _in_number_order(name: str) -> list[Any]:
+    """A sort key that puts ``Q2`` before ``Q10``."""
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+
+
+def _origins_in(found: list[Any], records: list[Any], origins: list[str]) -> list[str] | None:
+    """The file of each of ``found``'s records, or None unless it holds exactly ``records``."""
+    left = list(zip(records, origins, strict=True))
+    told: list[str] = []
+    for item in found:
+        at = next((i for i, (r, _) in enumerate(left) if r == item), None)
+        if at is None:
+            return None
+        told.append(left.pop(at)[1])
+    return None if left else told
 
 
 def _one_check(checks: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
