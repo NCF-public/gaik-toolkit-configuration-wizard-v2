@@ -129,7 +129,7 @@ def test_the_configuration_names_the_key_only_by_reference() -> None:
     for tool in ("webfetch", "websearch", "task", "skill", "question", "execute"):
         assert config["permission"][tool] == "deny"
     # The chosen model is listed, so OpenCode cannot fall back to another one.
-    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {}}
+    assert list(config["provider"]["openai"]["models"]) == ["gpt-6.2-sol"]
     # Nothing starts beside the agent outside the guard.
     assert config["formatter"] is False and config["lsp"] is False
 
@@ -162,16 +162,47 @@ def test_an_azure_deployment_is_named_with_its_resource() -> None:
     assert config["model"] == "azure/my-deployment"
 
 
+#: What a GPT model's options add so that its reasoning reaches its next step.
+CARRY = {"reasoningSummary": "auto", "include": ["reasoning.encrypted_content"]}
+
+
 def test_without_a_reasoning_level_the_model_keeps_its_providers_default() -> None:
     config = opencode_agent.opencode_config(ACCOUNT, 40)
-    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {}}
+    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {"options": CARRY}}
+    claude = OwnAccount("anthropic", "k" * 40, "claude-sonnet-5-5", OPENCODE)
+    assert opencode_agent.opencode_config(claude, 40)["provider"]["anthropic"]["models"] == {
+        "claude-sonnet-5-5": {}
+    }
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "carried"),
+    [
+        ("azure", "gpt-6-luna", True),
+        ("openai", "gpt-6.2-sol", True),
+        ("openai", "o3", True),
+        ("openai", "gpt-4o", False),  # takes no level: no reasoning to carry
+        ("xai", "grok-4.7", False),  # xAI's package, not OpenAI's Responses API
+    ],
+)
+def test_a_gpt_models_reasoning_reaches_its_next_step(provider, model, carried) -> None:
+    """OpenCode sends GPT's requests with store=false, so without the encrypted
+    reasoning in each reply the model starts its reasoning over at every step."""
+    account = OwnAccount(
+        provider, "a" * 40, model, OPENCODE, "res" if provider == "azure" else None
+    )
+    for effort in (None, "high"):
+        options = opencode_agent.reasoning_options(account, effort)
+        assert (options.get("include") == CARRY["include"]) is carried, (model, effort)
+        if carried:
+            assert options["reasoningSummary"] == "auto"
 
 
 def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it() -> None:
     """The option names OpenCode 1.19.6 itself uses for each package
     (``ProviderTransform.reasoningEffort``)."""
     cases = {
-        ("openai", "gpt-6.2-sol"): {"reasoningEffort": "low"},
+        ("openai", "gpt-6.2-sol"): {"reasoningEffort": "low", **CARRY},
         ("xai", "grok-4.7"): {"reasoningEffort": "low"},
         ("groq", "openai/gpt-oss-120b"): {"reasoningEffort": "low"},
         ("anthropic", "claude-sonnet-5-5"): {"thinking": {"type": "adaptive"}, "effort": "low"},
@@ -238,7 +269,7 @@ def test_an_azure_deployment_named_after_its_model_keeps_its_attachments_beside_
         "gpt-6.2-sol"
     ]
     assert model["attachment"] is True
-    assert model["options"] == {"reasoningEffort": "medium"}
+    assert model["options"] == {"reasoningEffort": "medium", **CARRY}
 
 
 def test_the_environment_carries_the_reasoning_level_in_the_configuration(tmp_path) -> None:
@@ -247,7 +278,8 @@ def test_the_environment_carries_the_reasoning_level_in_the_configuration(tmp_pa
     )
     config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     assert config["provider"]["openai"]["models"]["gpt-6.2-sol"]["options"] == {
-        "reasoningEffort": "high"
+        "reasoningEffort": "high",
+        **CARRY,
     }
 
 
