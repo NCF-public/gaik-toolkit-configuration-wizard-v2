@@ -162,6 +162,63 @@ def test_an_azure_deployment_is_named_with_its_resource() -> None:
     assert config["model"] == "azure/my-deployment"
 
 
+def test_without_a_reasoning_level_the_model_keeps_its_providers_default() -> None:
+    config = opencode_agent.opencode_config(ACCOUNT, 40)
+    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {}}
+
+
+def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it() -> None:
+    cases = {
+        "openai": {"reasoningEffort": "low"},
+        "xai": {"reasoningEffort": "low"},
+        "groq": {"reasoningEffort": "low"},
+        "anthropic": {"effort": "low"},
+        "google": {"thinkingConfig": {"thinkingLevel": "low"}},
+        "openrouter": {"reasoning": {"effort": "low"}},
+    }
+    for provider, options in cases.items():
+        account = OwnAccount(provider, "k" * 40, "some-model", OPENCODE)
+        config = opencode_agent.opencode_config(account, 10, "low")
+        assert config["provider"][provider]["models"]["some-model"]["options"] == options, provider
+
+
+def test_max_is_anthropics_alone_and_the_others_get_their_highest() -> None:
+    claude = OwnAccount("anthropic", "k" * 40, "claude-sonnet-5-5", OPENCODE)
+    gemini = OwnAccount("google", "k" * 40, "gemini-4-hydrogen", OPENCODE)
+    assert opencode_agent.reasoning_options("anthropic", "max") == {"effort": "max"}
+    assert opencode_agent.reasoning_options("openai", "max") == {"reasoningEffort": "xhigh"}
+    assert opencode_agent.opencode_config(claude, 10, "max")["provider"]["anthropic"]["models"][
+        "claude-sonnet-5-5"
+    ]["options"] == {"effort": "max"}
+    assert opencode_agent.opencode_config(gemini, 10, "max")["provider"]["google"]["models"][
+        "gemini-4-hydrogen"
+    ]["options"] == {"thinkingConfig": {"thinkingLevel": "xhigh"}}
+
+
+def test_a_provider_without_a_reasoning_option_gets_none() -> None:
+    for provider in ("mistral", "deepseek"):
+        assert opencode_agent.reasoning_options(provider, "high") == {}, provider
+
+
+def test_an_azure_deployment_keeps_its_attachments_beside_the_reasoning_level() -> None:
+    account = OwnAccount("azure", "a" * 32, "my-deployment", OPENCODE, "my-resource")
+    model = opencode_agent.opencode_config(account, 10, "medium")["provider"]["azure"]["models"][
+        "my-deployment"
+    ]
+    assert model["attachment"] is True
+    assert model["options"] == {"reasoningEffort": "medium"}
+
+
+def test_the_environment_carries_the_reasoning_level_in_the_configuration(tmp_path) -> None:
+    env = opencode_agent.opencode_env(
+        ACCOUNT, token="t", state_dir=tmp_path, max_steps=5, effort="high"
+    )
+    config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+    assert config["provider"]["openai"]["models"]["gpt-6.2-sol"]["options"] == {
+        "reasoningEffort": "high"
+    }
+
+
 def test_the_environment_carries_the_key_and_empties_other_endpoints(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example")
@@ -1251,3 +1308,31 @@ def test_the_real_opencode_makes_no_model_call_past_the_limit(tmp_path) -> None:
     assert grant.allowed == set() and [steps for _, steps in asked] == [1]
     # One model call in all: no title, no summary, nothing after the refusal.
     assert len(provider.seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("chosen", "deployments", "expected"),
+    [("low", "high", "low"), (None, "medium", "medium"), (None, None, None)],
+)
+def test_an_agent_on_opencode_is_started_with_the_sessions_reasoning_level(
+    monkeypatch, tmp_path, chosen, deployments, expected
+) -> None:
+    """The session's level, else the deployment's, as Claude Code gets it."""
+    (tmp_path / "SKILL.md").write_text("skill")
+    monkeypatch.setattr(agent_service, "resolve_wizard_dir", lambda: tmp_path)
+    monkeypatch.setattr(agent_service, "session_guard", lambda *args: object())
+    monkeypatch.setattr(agent_service.config, "agent_effort", lambda: deployments)
+    started = {}
+
+    async def fake_start(*args, effort=None):
+        started["effort"] = effort
+        return {}
+
+    monkeypatch.setattr(agent_service, "_start_opencode_session", fake_start)
+    choice = agent_service.AgentChoice("claude-sonnet-5-5", chosen) if chosen else None
+    asyncio.run(
+        agent_service._start_session(
+            "s1", str(tmp_path / "out"), None, None, None, "u1", own_key=ACCOUNT, choice=choice
+        )
+    )
+    assert started["effort"] == expected
