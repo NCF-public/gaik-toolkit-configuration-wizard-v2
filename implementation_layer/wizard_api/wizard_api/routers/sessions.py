@@ -2175,6 +2175,11 @@ async def _answer(
             "gaik.own_key": bool(user_key),
             "gaik.agent.harness": agent.get("harness") or "claude-code",
         }
+        # The model the agent runs on: on the user's own account that account's
+        # model, not the session's choice that the ownership check named
+        # (``agent_service.model_run``). Its chat spans are named after it too.
+        turn_model = agent_service.model_run(user_key, choice)
+        telemetry.name_agent_model(turn_model)
         if agent.get("harness") == "opencode":
             # The level OpenCode runs at, not the one the session chose.
             telemetry.name_agent_reasoning(agent.get("reasoning"))
@@ -2489,7 +2494,7 @@ async def _answer(
                     frames(turn_db, turn_session),
                     turn_attributes,
                     turn_agents,
-                    agent_service.model_run(user_key, choice),
+                    turn_model,
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,

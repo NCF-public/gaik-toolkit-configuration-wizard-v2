@@ -1408,6 +1408,62 @@ def test_a_real_request_names_its_session_and_version_on_its_root_span(client, s
 
 
 @requires_postgres
+@pytest.mark.parametrize(
+    ("account", "model"),
+    [
+        (
+            {
+                "X-Wizard-Agent-Provider": "deepseek",
+                "X-Wizard-Agent-Key": "sk-" + "a1" * 16,
+                "X-Wizard-Agent-Model": "deepseek-v4-pro",
+            },
+            "deepseek/deepseek-v4-pro",
+        ),
+        (
+            {
+                "X-Wizard-Agent-Provider": "anthropic",
+                "X-Wizard-Agent-Key": "sk-ant-api03-" + "a1B2_c3D-" * 6,
+                "X-Wizard-Agent-Model": "claude-opus-5-5",
+            },
+            "claude-opus-5-5",
+        ),
+    ],
+    ids=["DeepSeek on OpenCode", "Anthropic key on Claude Code"],
+)
+def test_a_message_on_the_users_own_account_names_the_model_that_answered_it(
+    client, monkeypatch, spans, account, model
+):
+    # The session's choice is the tier's model; a message on the user's own
+    # account runs on that account's model instead (agent_service.model_run), and
+    # runs are compared in MLflow by the request's tag, so the tag must say so.
+    monkeypatch.setenv("WIZARD_DEFAULT_TIER", "advanced")
+    monkeypatch.delenv("WIZARD_OWN_KEYS", raising=False)
+    _fake_reply(monkeypatch)
+    headers = {"X-Wizard-User-Id": "v"}
+    sid = client.post(
+        "/sessions",
+        json={"user_id": "v", "title": "V", "aiops_recording": "stored"},
+        headers=headers,
+    ).json()["id"]
+    chosen = client.get(f"/sessions/{sid}", headers=headers)
+    assert chosen.status_code == 200
+    assert (
+        _request_root(spans, "GET /sessions/{session_id}").attributes["gaik.agent.model"] != model
+    )
+
+    sent = client.post(
+        f"/sessions/{sid}/chat", json={"message": "Hei"}, headers={**headers, **account}
+    )
+    assert sent.status_code == 200
+
+    root = _request_root(spans, "POST /sessions/{session_id}/chat")
+    assert root.attributes["gaik.agent.model"] == model
+    setup, chat = spans(f"chat {model}")
+    for span in (setup, chat):
+        assert span.attributes["gen_ai.request.model"] == root.attributes["gaik.agent.model"]
+
+
+@requires_postgres
 def test_a_blueprint_version_rolled_back_is_not_named(client, db_session, spans):
     # A write that fails after add_version rolls the version back: the request
     # keeps the version it started from, the one the session still has.
@@ -1476,6 +1532,17 @@ def test_an_agent_given_no_reasoning_level_is_named_default(spans):
 
     (request,) = spans("request")
     assert request.attributes["gaik.agent.reasoning"] == "default"
+
+
+def test_the_model_a_message_runs_on_goes_over_the_sessions_choice(spans):
+    with telemetry.tracer.start_as_current_span("request") as span:
+        telemetry.name_agent("claude-sonnet-x", "high")
+        telemetry.name_agent_model("deepseek/deepseek-v4-pro")
+    telemetry.name_agent_model("claude-haiku-x", span)  # ended: left as it was
+
+    (request,) = spans("request")
+    assert request.attributes["gaik.agent.model"] == "deepseek/deepseek-v4-pro"
+    assert request.attributes["gaik.agent.reasoning"] == "high"
 
 
 def test_an_ended_span_is_not_named_an_agent(spans):

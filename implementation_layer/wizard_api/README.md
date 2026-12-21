@@ -698,7 +698,11 @@ nothing is sent:
   in USD. The usage caps stay in USD either way.
   A request that passes the session ownership check also names the agent's model
   (`gaik.agent.model`) and reasoning level (`gaik.agent.reasoning`: `WIZARD_AGENT_EFFORT`,
-  or `default`), and every span has the build's `APP_VERSION` as the resource attribute
+  or `default`), as the session chose them. A chat message names those its agent runs
+  on instead: on the user's own account that account's model (`<provider>/<model>` on
+  OpenCode) and, on OpenCode, the level it runs at; the model that answered each query,
+  a fallback model included, is the chat span's `gen_ai.response.model`. Every span
+  has the build's `APP_VERSION` as the resource attribute
   `service.version`. The stack makes all three MLflow trace tags, so sessions can be
   compared by wizard version, model and reasoning level.
   Spans leave the pod **only for a session whose user allowed storing** (see "The
