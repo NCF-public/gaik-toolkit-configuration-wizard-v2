@@ -174,7 +174,8 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
         ("openai", "gpt-6.2-sol"): {"reasoningEffort": "low"},
         ("xai", "grok-4.7"): {"reasoningEffort": "low"},
         ("groq", "openai/gpt-oss-120b"): {"reasoningEffort": "low"},
-        ("anthropic", "claude-sonnet-5-5"): {"effort": "low"},
+        ("anthropic", "claude-sonnet-5-5"): {"thinking": {"type": "adaptive"}, "effort": "low"},
+        ("anthropic", "claude-opus-4-5"): {"effort": "low"},
         ("google", "gemini-4-hydrogen"): {"thinkingConfig": {"thinkingLevel": "low"}},
         ("openrouter", "anthropic/claude-sonnet-5.5"): {"reasoning": {"effort": "low"}},
     }
@@ -190,10 +191,15 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
         # Taken as chosen.
         ("anthropic", "claude-opus-5-5", "max", "max"),
         ("openai", "gpt-6.2-sol", "xhigh", "xhigh"),
+        ("xai", "grok-4.7", "xhigh", "xhigh"),
+        # "pro" inside a deployment's name does not make it a Pro model.
+        ("azure", "gpt-5-prod", "low", "low"),
         # Above what the model takes: its highest.
         ("google", "gemini-4-hydrogen", "max", "high"),
         ("google", "gemini-4-carbon-flash", "xhigh", "high"),
-        ("xai", "grok-4.7", "xhigh", "high"),
+        ("xai", "grok-4.5", "xhigh", "high"),
+        ("xai", "grok-4.3", "xhigh", "medium"),
+        ("openai", "gpt-5.2-pro", "low", "medium"),
         ("openai", "gpt-6.2-sol", "max", "xhigh"),
         ("openrouter", "anthropic/claude-sonnet-5.5", "max", "xhigh"),
         ("anthropic", "claude-sonnet-4-6", "xhigh", "high"),
@@ -204,6 +210,10 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
         ("azure", "my-deployment", "high", None),
         ("anthropic", "claude-3-5-haiku", "high", None),
         ("google", "gemini-2.5-pro", "high", None),
+        ("google", "gemini-2.0-flash", "high", None),
+        # xAI's guide names no level for these.
+        ("xai", "grok-4", "high", None),
+        ("xai", "grok-4.20-multi-agent", "high", None),
         ("mistral", "mistral-large-4", "high", None),
         ("deepseek", "deepseek-v4-pro", "high", None),
         ("groq", "qwen-3-32b", "high", None),
@@ -1358,3 +1368,48 @@ def test_an_agent_on_opencode_is_started_with_the_sessions_reasoning_level(
         )
     )
     assert started["effort"] == expected
+
+
+def test_the_start_hands_the_level_on_to_opencodes_configuration(monkeypatch, tmp_path) -> None:
+    """``_start_opencode_session`` passes ``effort`` to ``opencode_env``."""
+    seen = {}
+
+    class StopError(Exception):
+        pass
+
+    def fake_env(account, **kwargs):
+        seen.update(kwargs)
+        raise StopError
+
+    monkeypatch.setattr(opencode_agent, "available", lambda: True)
+    monkeypatch.setattr(opencode_agent, "issue_token", lambda *args: "t")
+    monkeypatch.setattr(opencode_agent, "grant_for_token", lambda token: None)
+    monkeypatch.setattr(opencode_agent, "new_state_dir", lambda session_id: tmp_path)
+    monkeypatch.setattr(opencode_agent, "opencode_env", fake_env)
+    with pytest.raises(StopError):
+        asyncio.run(
+            agent_service._start_opencode_session(
+                "s1", tmp_path, tmp_path, None, None, "u1", None, ACCOUNT, object(), effort="low"
+            )
+        )
+    assert seen["effort"] == "low"
+
+
+def test_telemetry_names_the_level_opencode_runs_at() -> None:
+    from wizard_api import telemetry
+
+    class Span:
+        def __init__(self):
+            self.attributes = {}
+
+        def is_recording(self):
+            return True
+
+        def set_attribute(self, key, value):
+            self.attributes[key] = value
+
+    span = Span()
+    telemetry.name_agent_reasoning("high", span)
+    assert span.attributes == {telemetry.AGENT_REASONING: "high"}
+    telemetry.name_agent_reasoning(None, span)
+    assert span.attributes == {telemetry.AGENT_REASONING: telemetry.DEFAULT_REASONING}
