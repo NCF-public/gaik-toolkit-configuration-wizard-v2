@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import csv
 import hashlib
 import importlib.util
+import io
 import json
 import logging
 import os
@@ -1551,11 +1553,14 @@ def create_synthetic_sample(
 
     Intended for document, text, table or JSON slots when the user does not have
     a real file at hand yet. Audio/video slots cannot be synthesized meaningfully
-    and are refused clearly. The created file is NOT recorded in ``.uploaded``,
-    so it stays visibly marked as a synthetic example and never triggers an
-    unwanted auto-run on its own.
+    and are refused clearly. The file carries a made-up value for each agreed
+    output field (``sample_content``): one that fits the field's type, allowed
+    values and description, so the PoC's test run has something to extract.
+    The created file is NOT recorded in ``.uploaded``, so it stays visibly
+    marked as a synthetic example and never triggers an unwanted auto-run on
+    its own.
     """
-    from wizard_api.services import input_content
+    from wizard_api.services import input_content, sample_content
 
     slots = expected_poc_inputs(poc_dir, draft)
     descriptor = read_solution_descriptor(poc_dir)
@@ -1601,12 +1606,8 @@ def create_synthetic_sample(
         str(descriptor.get("name") or draft_use_case.get("name") or "").strip() or "GAIK PoC"
     )
     purpose = str(descriptor.get("purpose") or draft_use_case.get("description") or "").strip()
-    output_fields = descriptor.get("output_fields") or []
-    field_labels = [
-        str(f.get("label") or f.get("key") or "").strip()
-        for f in output_fields
-        if isinstance(f, dict) and (f.get("label") or f.get("key"))
-    ]
+    fields = sample_content.sample_fields(draft, descriptor)
+    made_up = "Everything in this file is made up for testing; no real person or case."
 
     exts = [str(e).lower() for e in target_slot.get("extensions") or []]
     chosen_ext = next((e for e in _SYNTHESIZABLE_EXTENSIONS if e in exts), ".txt")
@@ -1616,15 +1617,17 @@ def create_synthetic_sample(
         lines = [
             f"Use case: {solution_name}",
             "Status: Synthetic example document generated for PoC testing.",
-            "Date: 2026-01-15 | Reference: EX-2026-001 | Contact: Example User",
+            made_up,
         ]
         if purpose:
             lines.append(f"Summary: {purpose[:110]}")
-        for idx, label in enumerate(field_labels[:10], start=1):
-            lines.append(f"{label}: Sample value {idx} for PoC validation")
-        if not field_labels:
+        if fields:
+            lines.append("")
+            lines.extend(sample_content.record_lines(fields, 0, solution_name))
+        else:
             lines.extend(
                 [
+                    "Date: 2026-01-15 | Reference: EX-2026-001",
                     "Subject: Quarterly operations summary",
                     "Amount: 1,250.00 EUR",
                     "Notes: Replace this synthetic file with your own anonymised document.",
@@ -1633,25 +1636,35 @@ def create_synthetic_sample(
         data = _minimal_pdf_bytes(f"Synthetic Sample - {solution_name}", lines)
     elif chosen_ext == ".csv":
         filename = "example_table.csv"
-        headers = [f.replace(",", " ") for f in field_labels[:6]] or [
-            "id",
-            "title",
-            "category",
-            "amount",
-            "date",
-        ]
-        rows = [
-            ",".join(headers),
-            ",".join(f"sample_{i + 1}_a" for i in range(len(headers))),
-            ",".join(f"sample_{i + 1}_b" for i in range(len(headers))),
-        ]
-        data = ("\n".join(rows) + "\n").encode("utf-8")
+        if fields:
+            header = [f.label for f in fields]
+            body = [
+                [
+                    sample_content.as_text(sample_content.field_value(f, row, solution_name))
+                    for f in fields
+                ]
+                for row in range(3)
+            ]
+        else:
+            header = ["id", "title", "category", "amount", "date"]
+            body = [
+                ["EX-001", "Quarterly operations summary", "Report", "1250.00", "2026-01-15"],
+                ["EX-002", "Monthly stock count", "Inventory", "380.50", "2026-02-02"],
+            ]
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(body)
+        data = out.getvalue().encode("utf-8")
     elif chosen_ext == ".json":
         filename = "example_data.json"
         sample_obj: dict[str, Any] = {
             "source": "synthetic_example",
+            "note": made_up,
             "use_case": solution_name,
-            "items": [
+            "items": [sample_content.record(fields, row, solution_name) for row in range(2)]
+            if fields
+            else [
                 {
                     "id": "EX-001",
                     "summary": purpose or "Sample input item for PoC verification",
@@ -1666,13 +1679,15 @@ def create_synthetic_sample(
             if chosen_ext == ".md"
             else f"SYNTHETIC SAMPLE - {solution_name}",
             "",
-            "Date: 2026-01-15",
-            "Reference: EX-2026-001",
+            made_up,
+            "",
         ]
         if purpose:
             body_lines.append(f"Context: {purpose}")
-        for idx, label in enumerate(field_labels[:10], start=1):
-            body_lines.append(f"{label}: Sample value {idx}")
+        if fields:
+            body_lines.extend(sample_content.record_lines(fields, 0, solution_name))
+        else:
+            body_lines.extend(["Date: 2026-01-15", "Reference: EX-2026-001"])
         data = ("\n".join(body_lines) + "\n").encode("utf-8")
 
     allowed = input_content.allowed_kinds(draft)
