@@ -176,7 +176,17 @@ _COMMON = ("low", "medium", "high")
 _CLAUDE_VERSION = re.compile(r"claude-(?:[a-z]+-)?(\d+)(?:[.-](\d{1,2}))?(?:[.@-]|$)")
 _GPT_VERSION = re.compile(r"(?:^|/)gpt-(\d+)(?:[.-](\d+))?")
 _O_SERIES = re.compile(r"(?:^|/)o\d(?:[.-]|$)")
-_GROK_VERSION = re.compile(r"grok-(\d+)")
+_GPT_PRO = re.compile(r"(?:^|/)gpt-\d+[.-]?pro(?:[.-]|$)")
+_GPT_VERSIONED_PRO = re.compile(r"(?:^|/)gpt-\d+[.-]\d+[.-]pro(?:[.-]|$)")
+# xAI's reasoning guide names these alone; it says nothing of the level on other
+# Grok models, so they are left to their default.
+_GROK = {
+    "grok-4.7": LEVELS[:4],
+    "grok-4.6": LEVELS[:4],
+    "grok-4.5": _COMMON,
+    "grok-4.3": ("low", "medium"),
+    "grok-3-mini": ("low", "high"),
+}
 
 
 def _claude_levels(model: str) -> tuple[str, ...]:
@@ -198,7 +208,7 @@ def _gemini_levels(model: str) -> tuple[str, ...]:
     if "gemini" not in model or "image" in model or re.search(r"gemini-2[.-]5", model):
         return ()
     if re.search(r"gemini-(?:(?:flash|pro)-)?[12](?:[.-]|$)", model):
-        return ("low", "high")
+        return ()  # Gemini 1.x and 2.0 do not think
     return _COMMON
 
 
@@ -210,7 +220,9 @@ def _gpt_levels(model: str) -> tuple[str, ...]:
     found = _GPT_VERSION.search(model)
     if not found or int(found[1]) < 5:
         return ()  # GPT-4 and earlier do not reason
-    if "pro" in model:
+    if _GPT_VERSIONED_PRO.search(model):
+        return ("medium", "high", "xhigh")
+    if _GPT_PRO.search(model):
         return ("high",)
     if (int(found[1]), int(found[2] or 0)) >= (5, 2):
         return ("low", "medium", "high", "xhigh")
@@ -218,15 +230,18 @@ def _gpt_levels(model: str) -> tuple[str, ...]:
 
 
 def _grok_levels(model: str) -> tuple[str, ...]:
-    if "grok-3-mini" in model:
-        return ("low", "high")
-    found = _GROK_VERSION.search(model)
-    return _COMMON if found and int(found[1]) >= 4 else ()
+    name = model.rsplit("/", 1)[-1]
+    for prefix, levels in _GROK.items():
+        if name == prefix or name.startswith(prefix + "-"):
+            return levels
+    return ()
 
 
 def _levels(provider: str, model: str) -> tuple[str, ...]:
     """The levels ``model`` on ``provider`` accepts, as OpenCode 1.19.6 offers
-    them (its ``ProviderTransform.variants``): none for a model not known to reason."""
+    them (its ``ProviderTransform.variants``) and, for Grok, as xAI's reasoning
+    guide lists them: none for a model not known to take one. Re-check it when
+    the Dockerfile's ``OPENCODE_VERSION`` changes."""
     model = model.lower()
     if provider == "anthropic":
         return _claude_levels(model)
@@ -269,7 +284,7 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
 
     OpenCode merges a model's ``options`` into every request as the provider's
     AI SDK options (an Azure model's under both ``openai`` and ``azure``), and
-    each package names the level its own way, as OpenCode's own variants do.
+    each package names the level its own way, as OpenCode's own variants name it.
     Without them the model reasons at its provider's default (Claude Sonnet and
     Gemini: high; GPT: medium), whatever level the session chose.
     """
@@ -277,7 +292,11 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     if level is None:
         return {}
     if account.provider == "anthropic":
-        return {"effort": level}
+        if _claude_levels(account.model_id.lower()) == _COMMON:
+            return {"effort": level}  # Opus 4.5: the level without adaptive thinking
+        # As OpenCode's own variants send it: adaptive thinking with the level. Claude
+        # 5.1 and later think adaptively anyway; Opus 4.6 to 5 would not think without it.
+        return {"thinking": {"type": "adaptive"}, "effort": level}
     if account.provider == "google":
         return {"thinkingConfig": {"thinkingLevel": level}}
     if account.provider == "openrouter":
