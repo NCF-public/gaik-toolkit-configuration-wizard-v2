@@ -2097,7 +2097,17 @@ async def _start_session(
     guard = session_guard(wizard_dir, out, user_id, own_key, choice)
     if own_key is not None and own_key.on_opencode:
         agent = await _start_opencode_session(
-            session_id, wizard_dir, out, locale, transcript, user_id, budget_usd, own_key, guard
+            session_id,
+            wizard_dir,
+            out,
+            locale,
+            transcript,
+            user_id,
+            budget_usd,
+            own_key,
+            guard,
+            # The session's reasoning level, as Claude Code gets it (_agent_options).
+            effort=choice.effort if choice else config.agent_effort(),
         )
         # Kept as on Claude Code, so a message with the same choice finds it (``_runs_on``).
         agent["choice_digest"] = choice.digest if choice else None
@@ -2230,6 +2240,7 @@ async def _start_opencode_session(
     budget_usd: float | None,
     account: OwnAccount,
     guard: agent_tool_guard.ToolGuard,
+    effort: str | None = None,
 ) -> dict:
     """Start the agent on OpenCode (``opencode_agent``) and bootstrap it.
 
@@ -2249,7 +2260,11 @@ async def _start_opencode_session(
         await asyncio.to_thread(opencode_agent.remove_state_dir, state_dir)
 
     env = opencode_agent.opencode_env(
-        account, token=token, state_dir=state_dir, max_steps=config.agent_max_turns()
+        account,
+        token=token,
+        state_dir=state_dir,
+        max_steps=config.agent_max_turns(),
+        effort=effort,
     )
     if config.agent_bridge_socket():
         # The bridge removes the emptied names once they have passed over the
@@ -2311,7 +2326,12 @@ async def _start_opencode_session(
         # The agent never read its instructions: the next turn ends it with the
         # reason (a refused key, said as such) instead of answering without them.
         session["bootstrap_failed"] = result
-    logger.info("session %s: the agent runs on OpenCode, model %s", session_id, model)
+    logger.info(
+        "session %s: the agent runs on OpenCode, model %s, reasoning %s",
+        session_id,
+        model,
+        effort or "the provider's default",
+    )
     AGENT_SESSIONS[session_id] = session
     return session
 

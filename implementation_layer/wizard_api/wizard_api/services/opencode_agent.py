@@ -170,12 +170,39 @@ def model_ref(account: OwnAccount) -> str:
     return f"{account.provider}/{account.model_id}"
 
 
-def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
+def reasoning_options(provider: str, effort: str | None) -> dict[str, Any]:
+    """The model options that set the reasoning level on ``provider``, or none.
+
+    OpenCode hands a model's ``options`` to the provider's AI SDK package as its
+    provider options, and each package names the level its own way. Without them
+    the model reasons at its provider's default (Claude Sonnet and Gemini: high;
+    GPT: medium), whatever level the session chose. ``max`` is Anthropic's
+    alone; the others take ``xhigh`` as their highest. Mistral and DeepSeek have
+    no such option, so their models keep their own.
+    """
+    if not effort:
+        return {}
+    level = effort if provider == "anthropic" or effort != "max" else "xhigh"
+    if provider == "anthropic":
+        return {"effort": level}
+    if provider in ("openai", "azure", "xai", "groq"):
+        return {"reasoningEffort": level}
+    if provider == "google":
+        return {"thinkingConfig": {"thinkingLevel": level}}
+    if provider == "openrouter":
+        return {"reasoning": {"effort": level}}
+    return {}
+
+
+def opencode_config(
+    account: OwnAccount, max_steps: int, effort: str | None = None
+) -> dict[str, Any]:
     """OpenCode's whole configuration for one agent (``OPENCODE_CONFIG_CONTENT``).
 
     Only the user's provider is enabled, so OpenCode neither finds the
     deployment's own credentials in the environment nor offers its free
     models. The key is a reference to the environment, never the value.
+    ``effort`` is the session's reasoning level (``reasoning_options``).
     """
     package, address = PROVIDER_ENDPOINTS[account.provider]
     options: dict[str, Any] = {
@@ -195,6 +222,9 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
+    reasoning = reasoning_options(account.provider, effort)
+    if reasoning:
+        entry = {**entry, "options": reasoning}
     provider: dict[str, Any] = {
         "npm": package,
         "options": options,
@@ -261,7 +291,12 @@ def remove_state_dir(folder: Path | None) -> None:
 
 
 def opencode_env(
-    account: OwnAccount, *, token: str, state_dir: Path, max_steps: int
+    account: OwnAccount,
+    *,
+    token: str,
+    state_dir: Path,
+    max_steps: int,
+    effort: str | None = None,
 ) -> dict[str, str]:
     """The agent's environment: this process's, with OpenCode's settings over it.
 
@@ -284,7 +319,7 @@ def opencode_env(
     env.update(
         {
             "OTEL_SDK_DISABLED": "true",
-            "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(account, max_steps)),
+            "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(account, max_steps, effort)),
             KEY_ENV: account.key,
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
