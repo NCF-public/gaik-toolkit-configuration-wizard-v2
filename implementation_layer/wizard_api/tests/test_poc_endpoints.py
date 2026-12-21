@@ -1466,6 +1466,7 @@ def test_a_run_that_wrote_nothing_has_no_output_and_another_sessions_run_is_not_
         "run_id": "run-1",
         "warnings": [],
         "record": None,
+        "record_files": [],
         "validation": None,
         "transcript": "",
         "document": "",

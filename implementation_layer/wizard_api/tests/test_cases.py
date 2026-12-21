@@ -946,7 +946,9 @@ def test_the_pending_review_file_is_never_the_result_itself():
 def test_several_items_waiting_for_a_review_are_a_list():
     other = {**RECORD, "location": "Hall 4"}
     log = _files_log(("pending_review.json", _pending(RECORD, other)))
-    assert case_service.parse_run_output(log, SPEC)["record"] == [RECORD, other]
+    result = case_service.parse_run_output(log, SPEC)
+    assert result["record"] == [RECORD, other]
+    assert result["record_files"] == ["file0.txt", "file1.txt"]
 
 
 def _cut_log(name="report_ticket.json", size=case_service.OUTPUT_FILE_LIMIT):
@@ -2121,6 +2123,87 @@ def _answers_log():
 
 def test_several_records_stay_a_list():
     assert case_service.parse_run_output(_answers_log(), QA_SPEC)["record"] == ANSWERS
+
+
+def _parsed(*files, spec=QA_SPEC):
+    log = _files_log(*((name, json.dumps(body)) for name, body in files))
+    return case_service.parse_run_output(log, spec)
+
+
+@pytest.mark.parametrize("name", ["letter-{}_result.json", "Q{}.json", "result_Q{}.json"])
+def test_a_result_file_for_each_input_gives_every_result(name):
+    """Only the first file's result was shown, and nothing said of the others."""
+    names = [name.format(n) for n in (1, 2)]
+    result = _parsed(*zip(names, ANSWERS, strict=True))
+
+    assert result["record"] == ANSWERS
+    assert result["record_files"] == names
+
+
+def test_the_runs_own_list_of_all_results_is_the_result():
+    """Each record still names its input's file, so its sources stay under it."""
+    result = _parsed(("Q1.json", ANSWERS[1]), ("Q2.json", ANSWERS[0]), ("results.json", ANSWERS))
+
+    assert result["record"] == ANSWERS
+    assert result["record_files"] == ["Q2.json", "Q1.json"]
+
+
+def test_a_longer_list_beside_one_result_is_not_the_result():
+    """A CRM table that ends with the run's one result shows only that result."""
+    crm = [{**ANSWERS[1], "query_id": "Q0"}, ANSWERS[0]]
+    result = _parsed(("result.json", ANSWERS[0]), ("simulated_crm.json", crm))
+
+    assert result["record"] == ANSWERS[0]
+    assert result["record_files"] == []
+
+
+def test_results_of_ten_or_more_inputs_keep_the_inputs_order():
+    """The sandbox prints Q1, Q10, Q11, Q2: the results come in the questions' order."""
+    answers = [{**ANSWERS[0], "query_id": f"Q{n}"} for n in range(1, 12)]
+    printed = sorted((f"Q{n}.json", a) for n, a in enumerate(answers, 1))
+    result = _parsed(*printed)
+
+    assert [r["query_id"] for r in result["record"]] == [f"Q{n}" for n in range(1, 12)]
+    assert result["record_files"] == [f"Q{n}.json" for n in range(1, 12)]
+
+
+def test_another_kind_of_file_is_not_one_more_result():
+    """A copy, a draft for the reviewer or a file of confidences shares the fields too."""
+    scores = {"query_id": 0.9, "answer": 0.8, "access_decision": 0.7}
+    result = _parsed(
+        ("letter_result.json", ANSWERS[0]),
+        ("letter_confidence.json", scores),
+        ("record_for_review.json", ANSWERS[0]),
+        ("result.json", ANSWERS[0]),
+        ("summary_result.json", {"answer": "two letters", "count": 2}),
+    )
+
+    assert result["record"] == ANSWERS[0]
+    assert result["record_files"] == []
+
+
+def _checks(*checks):
+    """What a run over several inputs says of its grounding checks."""
+    return _parsed(*((f"in{n}_validation.json", c) for n, c in enumerate(checks, 1)))["validation"]
+
+
+def test_several_grounding_checks_tell_what_each_failed_one_found():
+    flag = {"field": "answer", "value": "Forty", "reason": "Not in the source."}
+    unread = {"passed": False, "hallucination_flags": [], "judge_error": "not JSON"}
+
+    found = _checks({"passed": True}, {"passed": False, "hallucination_flags": [flag]}, unread)
+
+    assert found == {
+        "passed": False,
+        "hallucination_flags": [{**flag, "file": "in2"}, {"reason": "not JSON", "file": "in3"}],
+    }
+
+
+def test_grounding_checks_that_name_no_value_stay_as_written():
+    unread = {"passed": False, "hallucination_flags": [], "judge_error": "not JSON"}
+
+    assert _checks({"passed": True}, unread) == unread
+    assert _checks({"passed": True}, {"passed": True}) == {"passed": True}
 
 
 def test_without_a_reviewer_the_result_completes_the_case(out):

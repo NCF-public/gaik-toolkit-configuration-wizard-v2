@@ -18,6 +18,8 @@ export type RunDownload = { name: string; size: number };
 export type PocRunOutput = {
   runId: string | null;
   record: RunRecord | RunRecord[] | null;
+  /** The result file, or the input file waiting for review, that each of several records is of. */
+  recordFiles?: string[];
   validation: (RunRecord & { passed?: boolean }) | null;
   transcript: string;
   document: string;
@@ -64,6 +66,9 @@ export function pocRunOutput(raw: unknown): PocRunOutput {
   return {
     runId: typeof raw.runId === "string" ? raw.runId : typeof raw.run_id === "string" ? raw.run_id : null,
     record,
+    ...(Array.isArray(raw.record_files) && raw.record_files.length > 0 && Array.isArray(record)
+      ? { recordFiles: raw.record_files.map(String) }
+      : {}),
     validation: isRecord(raw.validation) ? (raw.validation as PocRunOutput["validation"]) : null,
     transcript: typeof raw.transcript === "string" ? raw.transcript : "",
     document: typeof raw.document === "string" ? raw.document : "",

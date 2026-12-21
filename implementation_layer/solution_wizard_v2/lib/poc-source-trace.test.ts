@@ -138,6 +138,24 @@ describe("the citations of one field", () => {
     expect(sourcesForField(several, "lines", 1, results).map((s) => s.quote)).toEqual(["second, row 1"]);
   });
 
+  it.each([
+    ["result file", ["a_result.json", "b_result.json"]],
+    ["item waiting for review", ["a.pdf", "b.pdf"]],
+  ])("stay with their own input when each input has its own %s", (_, recordFiles) => {
+    const of = (input: string) => ({
+      ...trace([source({ quote: `number in ${input}`, record: 0 })]),
+      name: `${input}_source_trace.json`,
+    });
+    const perInput = sourceTraceIn({
+      files: [of("a"), of("b")],
+      recordFiles,
+    });
+    const results = [{ delivery_note_number: "1" }, { delivery_note_number: "2" }];
+
+    expect(sourcesForField(perInput, "delivery_note_number", 0, results).map((s) => s.quote)).toEqual(["number in a"]);
+    expect(sourcesForField(perInput, "delivery_note_number", 1, results).map((s) => s.quote)).toEqual(["number in b"]);
+  });
+
   it("name the place below the field for a list's values", () => {
     expect(topField("lines[0].quantity")).toBe("lines");
     expect(pathBelowField("lines[0].quantity")).toBe("[0].quantity");

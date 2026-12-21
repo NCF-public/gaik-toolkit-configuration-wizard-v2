@@ -1539,6 +1539,91 @@ def _open_points(items: list[dict[str, Any]]) -> list[str]:
     return points[:MAX_OPEN_POINTS] + ([f"and {more} more"] if more > 0 else [])
 
 
+def _result_kind(name: str) -> str | None:
+    """What a result file's name says it is, whichever input it came from.
+
+    ``a_result.json`` and ``b_result.json`` are one kind, and so are ``Q01.json`` and
+    ``Q02.json``. None for a name with no part of its own for an input (``result.json``).
+    """
+    stem = name.rsplit("/", 1)[-1].removesuffix(".json")
+    if re.search(r"\d$", stem):
+        return re.sub(r"\d+$", "#", stem)
+    _, joined, kind = stem.rpartition("_")
+    return f"_{kind}" if joined else None
+
+
+def _all_records(
+    candidates: list[tuple[int, int, Any, str]],
+) -> tuple[Any, list[str]]:
+    """The run's result, and the file each of its records came from when it took several.
+
+    The JSON that shares most keys with the output fields is the result. A run over several
+    inputs writes one such file for each, sometimes with a list of them all beside: taking
+    one file showed the first input's result and said nothing of the others.
+    """
+    overlap, _, record, name = max(candidates, key=lambda c: (c[0], c[1]))
+    if not overlap:
+        return record, []
+    kind = _result_kind(name)
+    alike = [c for c in candidates if kind and _result_kind(c[3]) == kind and 2 * c[0] >= overlap]
+    if len(alike) < 2:
+        return record, []
+    # The sandbox prints the files in name order (Q1, Q10, Q2): the inputs' own order is
+    # the numbers' order.
+    alike.sort(key=lambda c: _in_number_order(c[3]))
+    records: list[Any] = []
+    origins: list[str] = []
+    for _, _, found, origin in alike:
+        several = found if isinstance(found, list) else [found]
+        records += several
+        origins += [origin] * len(several)
+    for _, _, found, _ in candidates:
+        # One file that holds exactly them all is the run's own list, in its own order;
+        # each record still came from its input's file.
+        told = _origins_in(found, records, origins) if isinstance(found, list) else None
+        if told is not None:
+            return found, told
+    return records, origins
+
+
+def _in_number_order(name: str) -> list[Any]:
+    """A sort key that puts ``Q2`` before ``Q10``."""
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+
+
+def _origins_in(found: list[Any], records: list[Any], origins: list[str]) -> list[str] | None:
+    """The file of each of ``found``'s records, or None unless it holds exactly ``records``."""
+    left = list(zip(records, origins, strict=True))
+    told: list[str] = []
+    for item in found:
+        at = next((i for i, (r, _) in enumerate(left) if r == item), None)
+        if at is None:
+            return None
+        told.append(left.pop(at)[1])
+    return None if left else told
+
+
+def _one_check(checks: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
+    """The run's grounding check: of several, what every failed one found, each with its file.
+
+    A run over several inputs writes one check for each. One that failed without naming a
+    value is named by its file alone, unless no check named any: then it is told as it is.
+    """
+    failed = [(name, check) for name, check in checks if not check["passed"]]
+    if len(checks) < 2 or not failed:
+        return checks[0][1] if checks else None
+    flags: list[dict[str, Any]] = []
+    for name, check in failed:
+        told = check.get("hallucination_flags")
+        found = [f for f in told if isinstance(f, dict)] if isinstance(told, list) else []
+        stem = name.rsplit("/", 1)[-1].removesuffix(".json")
+        file = stem.rpartition("_")[0] or stem
+        flags += [{**f, "file": file} for f in found or [{"reason": check.get("judge_error")}]]
+    if not any(f.get("field") or f.get("value") for f in flags):
+        return failed[0][1]
+    return {"passed": False, "hallucination_flags": flags}
+
+
 def parse_run_output(
     log: str,
     spec: dict[str, Any] | None,
@@ -1549,20 +1634,21 @@ def parse_run_output(
 
     The run container prints each top-level json/txt/md file of ``output/``
     between two markers (sandbox-job.yaml). The record is the JSON whose keys
-    are the output fields; a JSON with ``passed`` is the grounding check; a
-    ``*transcript*.txt`` is the transcript. ``output_files`` says which marker
-    lines count (#293); a caller that already read them passes them in.
+    are the output fields, or a list when the run wrote one for each of several
+    inputs (``_all_records``); a JSON with ``passed`` is the grounding check, several
+    read as one (``_one_check``); a ``*transcript*.txt`` is the transcript. ``output_files``
+    says which marker lines count (#293); a caller that already read them passes them in.
     """
     if files is None:
         files = output_files(log, run_id)
     fields = set((normalize_spec(spec) or {}).get("fields") or [])
-    validation = None
+    checks: list[tuple[str, dict[str, Any]]] = []
     transcript = document = ""
-    # (overlap with the output fields, order printed, record) for each JSON that
+    # (overlap with the output fields, order printed, record, file) for each JSON that
     # could be the result. The first JSON with any shared key used to win, so a
     # side file printed earlier (a review note naming one field) became the
     # record and the real one could not be approved.
-    candidates: list[tuple[int, int, Any]] = []
+    candidates: list[tuple[int, int, Any, str]] = []
     truncated: list[str] = []
     pending: list[dict[str, Any]] = []
     printed = sum(len(body.encode("utf-8")) for body in files.values())
@@ -1587,43 +1673,46 @@ def parse_run_output(
                 continue
             if "passed" in first and "passed" not in fields:
                 # A grounding check, never the record, even when it names fields.
-                if validation is None:
-                    validation = first
+                checks.append((name, first))
                 continue
             overlap = len(fields & set(first)) if fields else 0
             if overlap or is_document(first):
                 # Several records (one per question) stay a list; one is the record.
                 many = isinstance(data, list) and len(data) > 1
                 chosen = data if many and all(isinstance(d, dict) for d in data) else first
-                candidates.append((overlap, -len(candidates), chosen))
+                candidates.append((overlap, -len(candidates), chosen, name))
         elif "transcript" in name and name.endswith(".txt"):
             transcript = body
         elif name.endswith(".md") and not document:
             document = body
-    record = max(candidates, key=lambda c: (c[0], c[1]))[2] if candidates else None
+    record, record_files = _all_records(candidates) if candidates else (None, [])
     if record is None and document:
         # A report written only as Markdown is still the result: read as the
         # same sections a JSON report has, so review and approval work as usual.
         record = markdown_document(document)
-    proposed = [
-        item["proposed"]
-        for item in pending
-        if isinstance(item.get("proposed"), dict) and item["proposed"]
+    proposing = [
+        item for item in pending if isinstance(item.get("proposed"), dict) and item["proposed"]
     ]
+    proposed = [item["proposed"] for item in proposing]
     pending_review = record is None and bool(proposed)
     if pending_review:
         # The run stopped for a person's decision: what it proposes is the record the
         # case's own review step approves or corrects.
         record = proposed[0] if len(proposed) == 1 else proposed
+        if len(proposed) > 1:
+            record_files = [str(item.get("item") or "") for item in proposing]
     return {
         "record": record,
+        # The file of each record, when they came from several files; of a proposed
+        # one the item it is about, which is its input file.
+        "record_files": record_files,
         # The record is what a stopped run proposes, not a result a decision was applied to.
         "pending_review": pending_review,
         # How many items the run left waiting, also beside a result for the others.
         "pending_items": len(pending),
         # What the run asked a person and the conflicts it found, for whoever decides.
         "open_points": _open_points(pending),
-        "validation": validation,
+        "validation": _one_check(checks),
         "transcript": transcript,
         "document": document,
         "files": sorted(files),

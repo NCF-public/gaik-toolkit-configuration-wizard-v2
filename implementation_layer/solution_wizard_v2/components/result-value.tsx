@@ -317,8 +317,11 @@ export function GroundingNote({
           <ul className="mt-2 space-y-2" data-testid={`${testId}-flags`}>
             {flags.map((flag, i) => (
               <li key={i} className="[overflow-wrap:anywhere]">
+                {flag.file && flag.file !== flags[i - 1]?.file && (
+                  <span className="block font-semibold text-text">{flag.file}</span>
+                )}
                 {flag.field && <span className="font-medium text-text">{flag.field}: </span>}
-                <ValueView shown={flag.value} labels={labels} />
+                {(flag.field || flag.value.kind !== "empty") && <ValueView shown={flag.value} labels={labels} />}
                 {flag.reason && <span className="block text-xs text-text-muted">{flag.reason}</span>}
               </li>
             ))}
