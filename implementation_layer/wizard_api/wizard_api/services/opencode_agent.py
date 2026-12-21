@@ -170,28 +170,119 @@ def model_ref(account: OwnAccount) -> str:
     return f"{account.provider}/{account.model_id}"
 
 
-def reasoning_options(provider: str, effort: str | None) -> dict[str, Any]:
-    """The model options that set the reasoning level on ``provider``, or none.
+# The reasoning levels, weakest first, as the session names them (config.AGENT_EFFORTS).
+LEVELS = ("low", "medium", "high", "xhigh", "max")
+_COMMON = ("low", "medium", "high")
+_CLAUDE_VERSION = re.compile(r"claude-(?:[a-z]+-)?(\d+)(?:[.-](\d{1,2}))?(?:[.@-]|$)")
+_GPT_VERSION = re.compile(r"(?:^|/)gpt-(\d+)(?:[.-](\d+))?")
+_O_SERIES = re.compile(r"(?:^|/)o\d(?:[.-]|$)")
+_GROK_VERSION = re.compile(r"grok-(\d+)")
 
-    OpenCode hands a model's ``options`` to the provider's AI SDK package as its
-    provider options, and each package names the level its own way. Without them
-    the model reasons at its provider's default (Claude Sonnet and Gemini: high;
-    GPT: medium), whatever level the session chose. ``max`` is Anthropic's
-    alone; the others take ``xhigh`` as their highest. Mistral and DeepSeek have
-    no such option, so their models keep their own.
-    """
-    if not effort:
-        return {}
-    level = effort if provider == "anthropic" or effort != "max" else "xhigh"
+
+def _claude_levels(model: str) -> tuple[str, ...]:
+    if "opus-4-5" in model or "opus-4.5" in model:
+        return _COMMON
+    found = _CLAUDE_VERSION.search(model)
+    if not found:
+        return ()
+    version = (int(found[1]), int(found[2] or 0))
+    if version >= (4, 7):
+        return LEVELS
+    if version == (4, 6):
+        return ("low", "medium", "high", "max")
+    return ()
+
+
+def _gemini_levels(model: str) -> tuple[str, ...]:
+    # Gemini 2.5 takes a token budget and Gemma only turns thinking on or off.
+    if "gemini" not in model or "image" in model or re.search(r"gemini-2[.-]5", model):
+        return ()
+    if re.search(r"gemini-(?:(?:flash|pro)-)?[12](?:[.-]|$)", model):
+        return ("low", "high")
+    return _COMMON
+
+
+def _gpt_levels(model: str) -> tuple[str, ...]:
+    if "-chat" in model or "deep-research" in model:
+        return ()
+    if _O_SERIES.search(model):
+        return () if "o1-mini" in model else _COMMON
+    found = _GPT_VERSION.search(model)
+    if not found or int(found[1]) < 5:
+        return ()  # GPT-4 and earlier do not reason
+    if "pro" in model:
+        return ("high",)
+    if (int(found[1]), int(found[2] or 0)) >= (5, 2):
+        return ("low", "medium", "high", "xhigh")
+    return _COMMON
+
+
+def _grok_levels(model: str) -> tuple[str, ...]:
+    if "grok-3-mini" in model:
+        return ("low", "high")
+    found = _GROK_VERSION.search(model)
+    return _COMMON if found and int(found[1]) >= 4 else ()
+
+
+def _levels(provider: str, model: str) -> tuple[str, ...]:
+    """The levels ``model`` on ``provider`` accepts, as OpenCode 1.19.6 offers
+    them (its ``ProviderTransform.variants``): none for a model not known to reason."""
+    model = model.lower()
     if provider == "anthropic":
-        return {"effort": level}
-    if provider in ("openai", "azure", "xai", "groq"):
-        return {"reasoningEffort": level}
+        return _claude_levels(model)
     if provider == "google":
-        return {"thinkingConfig": {"thinkingLevel": level}}
+        return _gemini_levels(model)
+    if provider in ("openai", "azure"):
+        # An Azure deployment is known only by its name: one named after a model.
+        return _gpt_levels(model)
+    if provider == "xai":
+        return _grok_levels(model)
+    if provider == "groq":
+        return _COMMON if "gpt-oss" in model else ()
     if provider == "openrouter":
+        vendor, _, name = model.partition("/")
+        inner = {"anthropic": "anthropic", "google": "google", "openai": "openai", "x-ai": "xai"}
+        levels = _levels(inner[vendor], name) if vendor in inner else ()
+        return tuple(level for level in levels if level != "max")  # OpenRouter has no max
+    return ()  # Mistral and DeepSeek: left to the provider
+
+
+def reasoning_level(account: OwnAccount, effort: str | None) -> str | None:
+    """The level the agent's model runs at: ``effort`` if the model takes it,
+    else the nearest one it takes below it (above it when there is none below),
+    and None (the provider's default) for a model not known to reason.
+
+    A level the model does not take would fail every request of the session,
+    so the session's level is never sent as it is to a model that refuses it."""
+    if effort not in LEVELS:
+        return None
+    levels = _levels(account.provider, account.model_id)
+    if not levels or effort in levels:
+        return effort if levels else None
+    rank = LEVELS.index(effort)
+    below = [level for level in levels if LEVELS.index(level) < rank]
+    return below[-1] if below else levels[0]
+
+
+def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]:
+    """The model options that set the reasoning level (``reasoning_level``), or none.
+
+    OpenCode merges a model's ``options`` into every request as the provider's
+    AI SDK options (an Azure model's under both ``openai`` and ``azure``), and
+    each package names the level its own way, as OpenCode's own variants do.
+    Without them the model reasons at its provider's default (Claude Sonnet and
+    Gemini: high; GPT: medium), whatever level the session chose.
+    """
+    level = reasoning_level(account, effort)
+    if level is None:
+        return {}
+    if account.provider == "anthropic":
+        return {"effort": level}
+    if account.provider == "google":
+        return {"thinkingConfig": {"thinkingLevel": level}}
+    if account.provider == "openrouter":
         return {"reasoning": {"effort": level}}
-    return {}
+    return {"reasoningEffort": level}
 
 
 def opencode_config(
@@ -222,7 +313,7 @@ def opencode_config(
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
-    reasoning = reasoning_options(account.provider, effort)
+    reasoning = reasoning_options(account, effort)
     if reasoning:
         entry = {**entry, "options": reasoning}
     provider: dict[str, Any] = {

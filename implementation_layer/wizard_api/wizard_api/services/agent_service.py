@@ -2330,7 +2330,7 @@ async def _start_opencode_session(
         "session %s: the agent runs on OpenCode, model %s, reasoning %s",
         session_id,
         model,
-        effort or "the provider's default",
+        opencode_agent.reasoning_level(account, effort) or "the provider's default",
     )
     AGENT_SESSIONS[session_id] = session
     return session
