@@ -22,6 +22,8 @@
 #   ./deploy.sh poc-runner  # build + push the sandbox PoC run image, point the api at it
 #   ./deploy.sh all         # manifests, then poc-runner, api and web
 #   ./deploy.sh pin [tag]   # pin the stack's images by digest to what runs now
+#   ./deploy.sh data-key new|rotate|retire|status
+#                           # encryption at rest: make, change, retire the old, show
 #   ./deploy.sh verify      # show route, env, recent api logs
 #   ./deploy.sh render <f>  # print a manifest as it would be applied (no oc)
 #
@@ -86,7 +88,7 @@ MANIFESTS=(rbac.yaml networkpolicy-sandbox.yaml postgres.yaml pvc-sessions.yaml 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 
 print_usage() {
-    echo "Usage: PROJECT=<project> [INSTANCE=<name>] ./deploy.sh [secrets|manifests|api|web|poc-runner|scanner|retention|backup-key <file>|backup|backups|all|pin [tag]|signin|signin-off|verify|render <file>]"
+    echo "Usage: PROJECT=<project> [INSTANCE=<name>] ./deploy.sh [secrets|manifests|api|web|poc-runner|scanner|retention|netpol|netpol-off|backup-key <file>|backup|backups|all|pin [tag]|signin|signin-off|data-key new|rotate|retire|status|verify|render <file>]"
     echo ""
     echo "  secrets    Apply secrets.yaml (untracked) for this instance"
     echo "  manifests  Apply db + PVCs + services + route + deployments"
@@ -95,13 +97,18 @@ print_usage() {
     echo "  poc-runner Build and push $POC_RUNNER_IMAGE and point the api at it (restarts the api)"
     echo "  scanner    Build and push $SCANNER_DEPLOYMENT, apply and roll it out (upload malware check)"
     echo "  retention  Show a dry run, then on yes apply the nightly removal of sessions past the api's retention period"
+    echo "  netpol     Apply the network policies of api, web, db, sign-in and scanner, check the"
+    echo "             connections from inside the pods, and remove them again if an allowed one fails"
+    echo "  netpol-off Remove those network policies"
     echo "  backup-key <file>  Set the OpenPGP public key the database backups are encrypted for ($NAME-backup-key)"
     echo "  backup     Install the nightly encrypted database backup ($NAME-db-backup) and take one now"
     echo "  backups    The latest backup run and the dumps kept"
-    echo "  all        manifests, then poc-runner, api and web (retention and backup are installed on their own)"
+    echo "  all        manifests, then poc-runner, api and web (retention, netpol and backup are installed on their own)"
     echo "  pin [tag]  Pin every image of this stack by digest to what runs now (or api and web to <tag>)"
     echo "  signin     Put the Keycloak sign-in proxy in front of $WEB_DEPLOYMENT (signin-proxy.yaml)"
     echo "  signin-off Point the Route straight at $WEB_DEPLOYMENT again, back to its own sign-in"
+    echo "  data-key new|rotate|retire|status"
+    echo "             Encryption at rest of the database's user content ($NAME-data-key)"
     echo "  verify     Show route, images, api env and recent api logs"
     echo "  render <f> Print manifest <f> with project and instance substituted"
     echo ""
@@ -405,6 +412,13 @@ deploy_secrets() {
         echo -e "${RED}Error: $f not found (cp secrets.yaml.example secrets.yaml and fill it in)${NC}"
         exit 1
     fi
+    # The data key has one writer, `data-key`. Applied from this file it would
+    # go back to whatever the file holds, and the api could no longer read what
+    # it stored with the key in use.
+    if grep -Eq '^[[:space:]]*name:[[:space:]]*["'"'"']?[A-Za-z0-9_-]*-data-key["'"'"']?[[:space:]]*(#.*)?$' "$f"; then
+        echo -e "${RED}Error: $f holds the data-key Secret. Take it out of the file; ./deploy.sh data-key owns it.${NC}"
+        exit 1
+    fi
     echo -e "${YELLOW}Applying secrets for $NAME to project $PROJECT...${NC}"
     apply_manifest secrets.yaml
     echo -e "${GREEN}Secrets applied.${NC}"
@@ -697,6 +711,141 @@ deploy_signin() {
     echo -e "${GREEN}Sign-in for $NAME now goes through Keycloak: https://$WEB_HOST${NC}"
 }
 
+# --- Network policies of the stack's own pods (networkpolicy-app.yaml) ---------
+# Installed on their own, s4 first: a policy that misses a caller cuts the stack
+# off. `netpol` checks the connections from inside the pods before and after
+# applying and removes the policies again when an allowed one fails.
+
+NETPOL_NAMES=(api db web signin scanner)
+
+# Run inside the api container. Each argument is label=host:port:allow|deny,
+# or provider:allow, which takes the model provider's host from the pod's own
+# environment and never prints it. Prints one line a target; exits 1 when an
+# allowed target is not reachable, 2 when a denied one is.
+NETPOL_PROBE='
+import os, socket, sys, urllib.parse
+def provider():
+    url = os.environ.get("AZURE_ENDPOINT") or ""
+    host = urllib.parse.urlparse(url).hostname
+    if not host and os.environ.get("ANTHROPIC_FOUNDRY_RESOURCE"):
+        host = os.environ["ANTHROPIC_FOUNDRY_RESOURCE"] + ".services.ai.azure.com"
+    return host
+code = 0
+for arg in sys.argv[1:]:
+    label, target = arg.split("=", 1)
+    if target == "provider:allow":
+        host, port, want = provider(), 443, "allow"
+    else:
+        host, port, want = target.rsplit(":", 2)
+        port = int(port)
+    if not host:
+        print("  skip  " + label + ": not configured"); continue
+    try:
+        socket.getaddrinfo(host, port)
+    except OSError:
+        print("  skip  " + label + ": no such address here"); continue
+    try:
+        socket.create_connection((host, port), timeout=4).close(); got = "allow"
+    except OSError:
+        got = "deny"
+    ok = got == want
+    state = "reachable" if got == "allow" else "blocked"
+    print(("  ok    " if ok else "  FAIL  ") + label + ": " + state)
+    if not ok:
+        code = max(code, 1 if want == "allow" else 2)
+sys.exit(code)
+'
+
+netpol_probe_api() {
+    local targets=(
+        "database=$NAME-db:5432:allow"
+        "scanner=$SCANNER_DEPLOYMENT:3310:allow"
+        "cluster API=kubernetes.default.svc:443:allow"
+        "model provider=provider:allow"
+        "Keycloak=gaik-keycloak:8080:deny"
+        "metadata address=169.254.169.254:80:deny"
+    ) svc
+    # Another stack's api in the same project, which this api must not reach.
+    while IFS= read -r svc; do
+        svc="${svc#service/}"
+        if [[ "$svc" == wizard-v2*-api && "$svc" != "$API_DEPLOYMENT" ]]; then
+            targets+=("another stack's api=$svc:8100:deny")
+            break
+        fi
+    done < <(oc get svc -n "$PROJECT" -o name 2>/dev/null)
+    oc exec -n "$PROJECT" "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -- \
+        python3 -c "$NETPOL_PROBE" "${targets[@]}"
+}
+
+netpol_probe_web() {
+    # The web app's own pod reaching its api, the one caller the api accepts.
+    oc exec -n "$PROJECT" "deployment/$WEB_DEPLOYMENT" -- node -e "
+        const s = require('net').connect(8100, '$API_DEPLOYMENT');
+        s.setTimeout(4000);
+        s.on('connect', () => { console.log('  ok    web app -> api: reachable'); s.destroy(); });
+        s.on('timeout', () => { console.log('  FAIL  web app -> api: blocked'); process.exit(1); });
+        s.on('error', () => { console.log('  FAIL  web app -> api: blocked'); process.exit(1); });"
+}
+
+netpol_probe_route() {
+    local status
+    status="$(curl -s -o /dev/null -m 15 -w '%{http_code}' "https://$WEB_HOST/" || true)"
+    if [[ "$status" =~ ^[234] ]]; then
+        echo "  ok    router -> web: HTTP $status"
+    else
+        echo "  FAIL  router -> web: HTTP ${status:-none}"; return 1
+    fi
+}
+
+netpol_probe() {
+    local failed=0 status=0
+    netpol_probe_api || status=$?
+    # 2: only a connection the policies will close is open, as expected before.
+    [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && failed=1
+    netpol_probe_web || failed=1
+    netpol_probe_route || failed=1
+    return $failed
+}
+
+remove_netpol() {
+    local n names=()
+    for n in "${NETPOL_NAMES[@]}"; do names+=("networkpolicy/$NAME-$n"); done
+    oc delete "${names[@]}" -n "$PROJECT" --ignore-not-found
+}
+
+deploy_netpol() {
+    echo -e "${YELLOW}Network policies in $PROJECT now:${NC}"
+    oc get networkpolicy -n "$PROJECT"
+    echo -e "${YELLOW}Connections before (a denied one reachable here is what the policies close):${NC}"
+    if ! netpol_probe; then
+        echo -e "${RED}An allowed connection fails already; nothing applied.${NC}"
+        exit 1
+    fi
+    apply_manifest networkpolicy-app.yaml
+    sleep 5
+    echo -e "${YELLOW}Connections with the policies:${NC}"
+    local status=0
+    netpol_probe_api || status=$?
+    if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+        # The network plugin may still be programming the rules: once more.
+        sleep 10; status=0
+        echo -e "${YELLOW}Once more:${NC}"
+        netpol_probe_api || status=$?
+    fi
+    if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+        echo -e "${RED}An allowed connection of the api fails; removing the policies.${NC}"
+        remove_netpol; exit 1
+    fi
+    if ! netpol_probe_web || ! netpol_probe_route; then
+        echo -e "${RED}The web app lost a connection; removing the policies.${NC}"
+        remove_netpol; exit 1
+    fi
+    if [ "$status" -ne 0 ]; then
+        echo -e "${YELLOW}Applied, but a connection they should close is still open: the cluster may not enforce egress policies.${NC}"
+    fi
+    echo -e "${GREEN}Network policies of $NAME applied. Run a sandbox test run and a sign-in before calling it done.${NC}"
+}
+
 remove_signin() {
     apply_manifest route.yaml
     oc set env "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" WIZARD_AUTH_MODE- WIZARD_OIDC_ISSUER- \
@@ -721,6 +870,131 @@ verify() {
     echo -e "${YELLOW}API logs:${NC}"; oc logs deployment/$API_DEPLOYMENT -n "$PROJECT" --tail=40 || true
 }
 
+# --- Encryption at rest (README "Encryption at rest") -------------------------
+# The keys live in the Secret $NAME-data-key (WIZARD_DATA_KEYS). They are read
+# and written here without being printed and without going on a command line
+# (a file only this user can read, removed at once); only their ids are shown.
+DATA_KEY_SECRET="$NAME-data-key"
+
+data_key_value() {  # prints the keys; exits on any error other than "not found"
+    local out err errfile
+    # oc's warnings go to stderr, kept apart so they never become part of the value.
+    errfile="$(mktemp)"
+    if ! out="$(oc get secret "$DATA_KEY_SECRET" -n "$PROJECT" -o jsonpath='{.data.WIZARD_DATA_KEYS}' 2>"$errfile")"; then
+        err="$(cat "$errfile")"; rm -f "$errfile"
+        case "$err" in
+            *NotFound*|*"not found"*) return 0 ;;
+            *) echo -e "${RED}Could not read $DATA_KEY_SECRET: $err${NC}" >&2; exit 1 ;;
+        esac
+    fi
+    rm -f "$errfile"
+    if [ -z "$out" ]; then
+        echo -e "${RED}$DATA_KEY_SECRET exists without WIZARD_DATA_KEYS; fix it by hand.${NC}" >&2
+        exit 1
+    fi
+    echo "$out" | base64 -d
+}
+
+data_key_ids() { tr ',' '\n' | sed 's/:.*//; s/^ *//' | paste -sd' ' -; }
+
+data_key_write() {  # <value>: create or replace the Secret, never on a command line
+    local dir
+    dir="$(mktemp -d)"; chmod 700 "$dir"
+    # Runs in a subshell so that the key file goes also when an oc call fails.
+    (
+        trap 'rm -rf "$dir"' EXIT
+        umask 077; printf '%s' "$1" > "$dir/WIZARD_DATA_KEYS"
+        if oc get secret "$DATA_KEY_SECRET" -n "$PROJECT" >/dev/null 2>&1; then
+            oc create secret generic "$DATA_KEY_SECRET" -n "$PROJECT" --from-file="$dir/WIZARD_DATA_KEYS" \
+                --dry-run=client -o yaml | oc replace -n "$PROJECT" -f - >/dev/null
+        else
+            oc create secret generic "$DATA_KEY_SECRET" -n "$PROJECT" --from-file="$dir/WIZARD_DATA_KEYS" >/dev/null
+        fi
+    )
+}
+
+data_key_new_entry() {  # <current keys>: a fresh "<id>:<key>" whose id is not among them
+    local id
+    id="k$(date +%Y%m%d%H%M%S)"
+    if printf '%s' "$1" | data_key_ids | tr ' ' '\n' | grep -qx "$id"; then
+        echo -e "${RED}Key id $id is in use; wait a second and run it again.${NC}" >&2; exit 1
+    fi
+    printf '%s:%s' "$id" "$(openssl rand -base64 32)"
+}
+
+data_key_status() {
+    oc exec -n "$PROJECT" "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -- \
+        python -m wizard_api.data_crypto status
+}
+
+data_key_wait() {  # the api re-encrypts at start, then serves
+    oc rollout status "deployment/$API_DEPLOYMENT" -n "$PROJECT" --timeout=600s
+    data_key_status
+}
+
+data_key_to_retention() {
+    # The retention job reads the same rows as the api, in a pod of its own. One
+    # installed before the instance had a key has no reference to the Secret, and
+    # nothing else gives it one: without this its purge stops at the first
+    # encrypted row and removes nothing. A job installed later has the reference
+    # in its manifest. The job reads the Secret at each run, so a later change of
+    # the keys needs nothing here.
+    local job="cronjob/$NAME-session-retention"
+    oc get "$job" -n "$PROJECT" >/dev/null 2>&1 || return 0
+    oc set env "$job" -n "$PROJECT" --from="secret/$DATA_KEY_SECRET" >/dev/null
+    echo -e "${GREEN}$NAME-session-retention reads the key too, from its next run.${NC}"
+}
+
+data_key() {  # new | rotate | retire | status
+    local current entry
+    current="$(data_key_value)"
+    case "${1:-status}" in
+        new)
+            if [ -n "$current" ]; then
+                echo -e "${RED}$DATA_KEY_SECRET already holds keys ($(printf '%s' "$current" | data_key_ids)); use rotate.${NC}"
+                exit 1
+            fi
+            entry="$(data_key_new_entry "")"
+            data_key_write "$entry"
+            # Points a live api at the Secret without applying its manifest; the
+            # change itself restarts the api.
+            oc set env "deployment/$API_DEPLOYMENT" -n "$PROJECT" --containers="$API_DEPLOYMENT" \
+                --from="secret/$DATA_KEY_SECRET" >/dev/null
+            data_key_to_retention
+            echo -e "${GREEN}Key ${entry%%:*} made; the api encrypts with it from this start.${NC}"
+            echo -e "${YELLOW}The Secret is the only copy of the key: store a copy outside the cluster now (README, Encryption at rest).${NC}"
+            data_key_wait ;;
+        rotate)
+            [ -n "$current" ] || { echo -e "${RED}No keys yet: data-key new${NC}"; exit 1; }
+            entry="$(data_key_new_entry "$current")"
+            data_key_write "$entry,$current"
+            data_key_to_retention
+            echo -e "${GREEN}Key ${entry%%:*} put first; keys now: $(data_key_value | data_key_ids).${NC}"
+            echo -e "${YELLOW}The Secret is the only copy of the key: store a copy outside the cluster now (README, Encryption at rest).${NC}"
+            oc rollout restart "deployment/$API_DEPLOYMENT" -n "$PROJECT" >/dev/null
+            data_key_wait ;;
+        retire)
+            [ -n "$current" ] || { echo -e "${RED}No keys.${NC}"; exit 1; }
+            local first report
+            first="$(printf '%s' "$current" | data_key_ids | cut -d' ' -f1)"
+            report="$(data_key_status)"
+            echo "$report"
+            # The running api must already encrypt with the Secret's first key
+            # (it was restarted after the change) and have nothing left on any other.
+            if ! echo "$report" | grep -q "^data at rest encrypted with key $first; 0 values not on it\$"; then
+                echo -e "${RED}The api does not yet encrypt everything with $first; restart it first. The old keys stay.${NC}"
+                exit 1
+            fi
+            data_key_write "${current%%,*}"
+            data_key_to_retention
+            echo -e "${GREEN}Only $(data_key_value | data_key_ids) is kept.${NC}"
+            oc rollout restart "deployment/$API_DEPLOYMENT" -n "$PROJECT" >/dev/null
+            data_key_wait ;;
+        status) data_key_status ;;
+        *) print_usage; exit 1 ;;
+    esac
+}
+
 [ $# -eq 0 ] && { print_usage; exit 1; }
 require_project
 require_valid_instance
@@ -743,6 +1017,8 @@ case "$1" in
     poc-runner) check_docker; require_pushed_commit; deploy_poc_runner ;;
     scanner)    check_docker; require_pushed_commit; deploy_scanner ;;
     retention)  deploy_retention ;;
+    netpol)     deploy_netpol ;;
+    netpol-off) remove_netpol; echo -e "${GREEN}Network policies of $NAME removed.${NC}" ;;
     backup-key) [ $# -eq 2 ] || { print_usage; exit 1; }; backup_key "$2" ;;
     backup)     deploy_backup ;;
     backups)    show_backups ;;
@@ -750,6 +1026,7 @@ case "$1" in
     pin)        [ $# -le 2 ] || { print_usage; exit 1; }; pin_stack "${2:-}" ;;
     signin)     deploy_signin ;;
     signin-off) remove_signin ;;
+    data-key)   data_key "${2:-status}" ;;
     verify)     verify ;;
     *)          print_usage; exit 1 ;;
 esac

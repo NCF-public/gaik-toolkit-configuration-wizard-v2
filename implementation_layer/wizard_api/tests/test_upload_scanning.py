@@ -645,6 +645,19 @@ def test_each_icap_finding_header_is_read(monkeypatch, header, threat):
     assert raised.value.signature == threat
 
 
+def test_an_icap_204_with_a_finding_header_is_a_finding(monkeypatch):
+    server = _icap(
+        monkeypatch,
+        answer=b"ICAP/1.0 204 No Content\r\nX-Infection-Found: Type=0; Threat=Test.A;\r\n\r\n",
+    )
+    try:
+        with pytest.raises(malware_scan.UnsafeInputError) as raised:
+            asyncio.run(malware_scan.check_upload(b"anything"))
+    finally:
+        server.close()
+    assert raised.value.signature == "Test.A"
+
+
 def test_an_icap_error_page_without_a_finding_header_is_a_refusal(monkeypatch):
     answer = (
         b"ICAP/1.0 200 OK\r\nEncapsulated: res-hdr=0, res-body=26\r\n\r\n"

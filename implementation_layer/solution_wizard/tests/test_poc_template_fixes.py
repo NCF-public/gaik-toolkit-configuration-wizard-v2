@@ -9,6 +9,7 @@ import types
 from pathlib import Path
 
 import pytest
+from wizard_instructions import instructions_text
 
 TEMPLATES = Path(__file__).parent.parent / "templates" / "poc"
 
@@ -132,12 +133,11 @@ def test_missing_requirements_file_is_left_alone(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-SKILL = Path(__file__).parent.parent / "SKILL.md"
 CARDS = Path(__file__).parent.parent / "registries" / "component_reference_cards.json"
 
 
 def test_skill_tells_the_agent_paths_are_not_json_and_to_key_manifests_once():
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "`Path` objects are not JSON" in text
     assert 'spec.model_dump(mode="json")' in text
@@ -312,7 +312,7 @@ def test_self_hosted_whisper_keeps_its_own_path(provider_config, monkeypatch):
 
 
 def test_skill_names_azure_as_the_provider_of_a_sandbox_poc():
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "Provider of a PoC that runs in the wizard's sandbox: `azure`" in text
     assert "do not pick `openai` as a neutral default" in text
@@ -320,7 +320,7 @@ def test_skill_names_azure_as_the_provider_of_a_sandbox_poc():
 
 def test_skill_gives_the_extraction_prompt_rules_from_uc05():
     """Each rule answers a miss that recurred in every UC05 run (#255)."""
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "Show each citation format as a filled-in example, never as a placeholder" in text
     assert "Normalise dates to ISO 8601" in text
@@ -334,7 +334,32 @@ def test_skill_gives_the_extraction_prompt_rules_from_uc05():
 def test_skill_says_a_finished_entrypoint_has_no_todo_markers():
     """#252: the api refuses a package whose run_poc.py has TODO/FIXME markers; the
     agent must know the rule, or an ordinary note keeps a working package not ready."""
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "A finished `run_poc.py` has no TODO/FIXME markers" in text
     assert "put follow-up ideas" in text and "in `README.md`" in text
+
+
+def test_skill_asks_before_the_schema_goes_to_azure_instead_of_the_named_provider():
+    """#424: the Azure retry sends the field requirements to Azure; a provider the
+    user named may have been chosen for where the text is processed."""
+    text = instructions_text()
+
+    paragraph = next(
+        line for line in text.splitlines() if "not found in environment` before" in line
+    )
+    assert (
+        "ask the user first, in the language you reply in, each time the schema is generated"
+        in paragraph
+    )
+    assert "never retry without that yes" in paragraph
+    assert "On a yes, run it once more with the same files, `--provider azure`" in paragraph
+    assert "on a no, tell the user the schema could not be generated here and stop" in paragraph
+    # The user is told that the server's test run of the PoC goes to Azure too.
+    assert "the sample files of the test run would go to Azure too" in paragraph
+    # The governance flags rule the retry out before anyone is asked.
+    flags = paragraph.index(
+        "`external_model_api_allowed` is false or `local_processing_required` is true"
+    )
+    assert paragraph.index("Do not offer the retry when the provider is already `azure`") < flags
+    assert flags < paragraph.index("ask the user first")

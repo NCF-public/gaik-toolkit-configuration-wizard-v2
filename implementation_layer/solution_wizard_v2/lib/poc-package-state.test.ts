@@ -21,6 +21,7 @@ describe("pocPackageState", () => {
       version: null,
       packageDigest: null,
       testedPackage: null,
+      review: null,
       supportsFrontend: false,
     });
     expect(
@@ -88,6 +89,7 @@ describe("pocPackageState", () => {
     expect(pocPackageState({ generated: true, files: [], package_digest: 5, testedPackage: "" })).toMatchObject({
       packageDigest: null,
       testedPackage: null,
+      review: null,
     });
     // The run's digest is the session's: it is there without a package too.
     expect(pocPackageState({ generated: false, testedPackage: "d1" }).testedPackage).toBe("d1");

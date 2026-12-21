@@ -13,6 +13,19 @@ same configuration.
 | `overlays/rahti/` | Rahti: its own project, images built on Rahti, Routes for Grafana and MLflow (behind basic auth), secrets created on Rahti |
 | `test.sh` | Deploys to k3s, checks the network policies, runs the stack tests through port-forwards |
 
+## How long traces are kept
+
+The CronJob `trace-retention` (`base/trace-retention.yaml`) deletes every night the traces in MLflow's
+`wizard-v2-api` experiment that started more than `TRACE_RETENTION_DAYS` ago, 90 by default, at 02:30
+Helsinki time: a trace can hold the text of chat messages and replies, and once the wizard has removed a
+session its traces can no longer be found by the session's id. The age is the trace's own, not the
+session's. The wizard removes a session 90 days after its last change and keeps a session an operator
+protects; such a session, or one still in use after 90 days, loses its older traces while it stays, and
+its session scores are then counted from the traces left. The job runs `base/trace_retention.py` with the MLflow image's Python and needs no secret.
+To see what it would delete, run the script with `--dry-run` against a port-forward to MLflow. Set the
+days and the experiments (`TRACE_RETENTION_EXPERIMENTS`, comma-separated) on the CronJob to change them;
+a session the user removes in the wizard keeps its traces in MLflow until this job deletes them.
+
 ## Run locally (k3s)
 
 The local k3s profile is described in `deploy/k8s/README.md`. Stop the compose stack first, because the
@@ -67,11 +80,60 @@ Always pass `--context` explicitly; never apply with whatever context happens to
   and give the job queue another home (`MLFLOW_SERVER_JOB_HUEY_REDIS_URL`): in `/dev/shm` every
   container start in the same pod leaves one more queue behind, whatever the memory limit.
 
+## The wizard API's own way in
+
+The collector keeps the text of chat messages and replies only from spans that come in by the wizard
+API's own way in: the OTLP/HTTP receiver on port 4321 (`otlp/wizard-api`), behind its own bearer token
+in the Secret `aiops-otlp-wizard-api`. Everything sent to the shared way in arrives as before, with that
+text dropped. On Rahti, `overlays/rahti/otlp-wizard-api.yaml` adds a Route and a router NetworkPolicy
+for that port only.
+
+Switch over in this order:
+
+1. **The Secret first.** `overlays/rahti/create-secrets.sh` creates `aiops-otlp-wizard-api` when it is
+   missing. The collector Deployment reads it (`base/otel-collector.yaml`): without it the new pod does
+   not start, and the old pod keeps running the old configuration.
+2. **Roll out the collector** with the new configuration and check that the new pod is ready.
+3. **Move one wizard API instance at a time** to its own way in: copy the token, without printing it,
+   into a Secret in that instance's project as `OTEL_EXPORTER_OTLP_HEADERS`
+   (`Authorization=Bearer%20<token>`), and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the way in's address.
+   Set both on the api container only. Until an instance is moved, its message text is dropped.
+4. **Turn text on** with `WIZARD_AIOPS_RECORD_TEXT=1` on that api container, on a test instance first.
+
+To go back, point the instance at the shared way in and its earlier Secret again, then roll out the
+collector. The Secret, the Route and the NetworkPolicy stay until they are deleted by hand.
+
+Only the wizard API may hold this token: the collector takes what arrives with it as the wizard API's,
+whatever name the data carries. Keep it in a Secret that only the api container reads.
+
+## Removing one session's traces
+
+For a user's request to have what was stored of a session removed, `overlays/rahti/remove_session_traces.py`
+finds the session's traces in MLflow by the session's pseudonym and deletes them with `--apply`. It
+needs the session's id and the pseudonym key (the Secret `aiops-pseudonym`), read from the environment
+so that the key is neither typed nor printed, and MLflow reached through a port-forward: the public
+address refuses deletes. Without `--apply` it only lists the traces. It prints ids and times, never the
+text of a message.
+
+The id is needed: once the session is removed in the wizard, by its user or by the 90-day clean-up, its
+traces can no longer be found this way.
+
+The script removes traces only; a rating's comment goes with them (it is the feedback on the session's
+first trace). The session's blueprint version runs, which the `session-scores` job writes, stay: they
+hold numbers and thumbs, no comment text, and are found by the tag `gaik.session.id` with the session's
+pseudonym, which the script prints.
+
+## Changing Secrets
+
+`create-secrets.sh` never replaces a Secret. The database passwords are set when Postgres first starts,
+so changing `aiops-db` afterwards also needs `ALTER ROLE` in Postgres. A new pseudonym key gives every
+user a new pseudonym and cuts the link to earlier events; change it only on purpose. A new
+`aiops-otlp-ingress` or `aiops-otlp-wizard-api` token needs the same value in each producer's Secret,
+and a restart of the collector and of each producer.
+
 ## Not yet covered
 
-- The collector's OTLP Route for producers in other projects (M2)
 - OpenBao on Kubernetes; the pseudonymisation key comes from a Secret here
-- A purge CronJob for `collection.purge_expired()`
 - MLflow runs two workers within a 2 GiB limit. Without the job processes the rest add up to about
   0.9 GiB at rest, going by their sizes on Rahti before the change; the container has not been read
   after it, nor with many users at once

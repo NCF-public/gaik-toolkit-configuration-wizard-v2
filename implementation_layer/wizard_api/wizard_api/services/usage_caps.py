@@ -4,7 +4,9 @@ The agent SDK reports what each query cost (its own estimate from its price
 table, not the provider's bill). After every chat turn that cost is added to
 
 - the session (``metadata["usage_cost_usd"]``), so it survives agent restarts;
-- the user's row in ``usage_totals``, which a deleted session does not reduce;
+- the user's row in ``usage_totals``, which a deleted session does not reduce
+  (the caps of a user and their sessions are their tier's, ``user_tiers.caps``).
+  It starts again from zero each period an admin has set (``period_start``);
 - the deployment's row for the month (``usage_totals``, key ``YYYY-MM`` in UTC).
 
 Before an agent is woken for a message, a cap that is already reached, or
@@ -26,9 +28,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import and_, func, not_, or_, select, update
+from sqlalchemy import and_, case, false, func, literal, not_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -111,11 +113,82 @@ def month(now: datetime | None = None) -> str:
     return (now or datetime.now(UTC)).strftime("%Y-%m")
 
 
+def _months_on(day: date, months: int) -> date:
+    """The same day ``months`` later (or earlier). Every month has the day: 28 at most."""
+    years, month0 = divmod(day.month - 1 + months, 12)
+    return day.replace(year=day.year + years, month=month0 + 1)
+
+
+def period_start(now: datetime | None = None) -> date | None:
+    """The first day (UTC) of the users' current period; None when their spend never resets."""
+    today = (now or datetime.now(UTC)).astimezone(UTC).date()
+    every = config.cap_reset()
+    if every == "never":
+        return None
+    if every == "weekly":
+        return today - timedelta(days=(today.isoweekday() - int(config.cap_reset_weekday())) % 7)
+    start = today.replace(day=int(config.cap_reset_day()))
+    if every == "monthly":
+        return start if start <= today else _months_on(start, -1)
+    start = start.replace(month=3 * ((today.month - 1) // 3) + 1)
+    return start if start <= today else _months_on(start, -3)
+
+
+def next_reset(now: datetime | None = None) -> date | None:
+    """The day (UTC) the users' spend starts again from zero, or None for never."""
+    start = period_start(now)
+    if start is None:
+        return None
+    if (every := config.cap_reset()) == "weekly":
+        return start + timedelta(days=7)
+    return _months_on(start, 1 if every == "monthly" else 3)
+
+
+def _stale(start: date | None):
+    """SQL: the row's spend is of a period before the one that began on ``start``.
+
+    A later start than that stays in force: after a change to a longer period,
+    what was spent since counts on.
+    """
+    if start is None:
+        return false()
+    return or_(UsageTotal.period_start.is_(None), UsageTotal.period_start < start)
+
+
+def users_spent(db: Session, now: datetime | None = None) -> dict[str, float]:
+    """What each user has spent in the current period, by owner id."""
+    spent = case((_stale(period_start(now)), 0.0), else_=UsageTotal.cost_usd)
+    rows = db.execute(select(UsageTotal.key, spent).where(UsageTotal.scope == USER))
+    return {key: float(value) for key, value in rows}
+
+
+def user_spent(db: Session, user_id: str, now: datetime | None = None) -> float:
+    """What the user has spent in the current period."""
+    value = db.execute(
+        select(UsageTotal.cost_usd).where(
+            UsageTotal.scope == USER,
+            UsageTotal.key == user_id,
+            not_(_stale(period_start(now))),
+        )
+    ).scalar_one_or_none()
+    return float(value or 0.0)
+
+
 def _spent(db: Session, scope: str, key: str) -> float:
     value = db.execute(
         select(UsageTotal.cost_usd).where(UsageTotal.scope == scope, UsageTotal.key == key)
     ).scalar_one_or_none()
     return float(value or 0.0)
+
+
+def deployment_spent(db: Session, period: str) -> float:
+    return _spent(db, DEPLOYMENT, period)
+
+
+def finished(session: WizardSession) -> bool:
+    """Whether all four gates are approved, as ``open_sessions`` counts it."""
+    gates = session.gate_statuses or {}
+    return all(gates.get(key) == "approved" for key in GATE_KEYS)
 
 
 def session_spent(session: WizardSession) -> float:
@@ -137,11 +210,14 @@ class _Cap:
 
 
 def _caps(db: Session, session: WizardSession, now: datetime | None = None) -> list[_Cap]:
+    from wizard_api.services import user_tiers
+
+    user_cap, session_cap = user_tiers.caps(db, session.user_id)
     caps = []
-    if (cap := config.session_max_cost_usd()) is not None:
+    if (cap := session_cap) is not None:
         caps.append(_Cap("session", cap, session_spent(session)))
-    if (cap := config.user_max_cost_usd()) is not None:
-        caps.append(_Cap(USER, cap, _spent(db, USER, session.user_id)))
+    if (cap := user_cap) is not None:
+        caps.append(_Cap(USER, cap, user_spent(db, session.user_id, now)))
     if (cap := config.deployment_max_cost_usd()) is not None:
         caps.append(_Cap(DEPLOYMENT, cap, _spent(db, DEPLOYMENT, month(now))))
     return caps
@@ -157,6 +233,15 @@ def caps_left(db: Session, session: WizardSession, now: datetime | None = None) 
     caps = sorted(_caps(db, session, now), key=lambda c: c.scope != DEPLOYMENT)
     for cap in caps:
         if cap.left < MIN_TURN_BUDGET_USD:
+            from wizard_api import audit
+
+            audit.write_account(
+                audit.USAGE_CAP_REACHED,
+                session,
+                audit.Caller("user", audit.owner_or_none(session.user_id)),
+                outcome="denied",
+                code=cap.scope,
+            )
             raise UsageCapError(cap.scope)
     return caps
 
@@ -316,8 +401,13 @@ def move_user(db: Session, old_id: str, new_id: str) -> None:
     """Merge ``old_id``'s spend and sessions into ``new_id``, in the caller's transaction.
 
     For sessions moved to a new owner id (session_service.move_owner): the
-    person is the same, so their spend and their places go with them.
+    person is the same, so their spend and their places go with them. Spend of
+    an earlier period stays behind.
     """
+    from wizard_api.services import org_settings
+
+    org_settings.refresh(db)
+    start = period_start()
     row = db.execute(
         select(UsageTotal)
         .where(UsageTotal.scope == USER, UsageTotal.key == old_id)
@@ -325,19 +415,23 @@ def move_user(db: Session, old_id: str, new_id: str) -> None:
     ).scalar_one_or_none()
     if row is None or old_id == new_id:
         return
+    past = start is not None and (row.period_start is None or row.period_start < start)
     statement = insert(UsageTotal).values(
         scope=USER,
         key=new_id,
-        cost_usd=row.cost_usd,
+        cost_usd=0.0 if past else row.cost_usd,
         sessions_held=row.sessions_held,
-        warned=row.warned,
+        warned=row.warned and not past,
+        period_start=start if past else row.period_start,
     )
+    stale = _stale(start)
     statement = statement.on_conflict_do_update(
         index_elements=[UsageTotal.scope, UsageTotal.key],
         set_={
-            "cost_usd": UsageTotal.cost_usd + statement.excluded.cost_usd,
+            "cost_usd": case((stale, 0.0), else_=UsageTotal.cost_usd) + statement.excluded.cost_usd,
             "sessions_held": UsageTotal.sessions_held + statement.excluded.sessions_held,
-            "warned": or_(UsageTotal.warned, statement.excluded.warned),
+            "warned": or_(and_(UsageTotal.warned, not_(stale)), statement.excluded.warned),
+            "period_start": func.greatest(UsageTotal.period_start, statement.excluded.period_start),
             "updated_at": func.now(),
         },
     )
@@ -350,6 +444,28 @@ def _add(db: Session, scope: str, key: str, cost: float) -> float:
     statement = statement.on_conflict_do_update(
         index_elements=[UsageTotal.scope, UsageTotal.key],
         set_={"cost_usd": UsageTotal.cost_usd + cost, "updated_at": func.now()},
+    )
+    return float(db.execute(statement.returning(UsageTotal.cost_usd)).scalar_one())
+
+
+def _add_user(db: Session, user_id: str, cost: float, now: datetime | None) -> float:
+    """Add to the user's spend; the first cost of a new period starts it from zero.
+
+    In one statement, so two replies that end at once cannot both start it.
+    """
+    start = period_start(now)
+    stale = _stale(start)
+    statement = insert(UsageTotal).values(
+        scope=USER, key=user_id, cost_usd=cost, period_start=start
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=[UsageTotal.scope, UsageTotal.key],
+        set_={
+            "cost_usd": case((stale, 0.0), else_=UsageTotal.cost_usd) + cost,
+            "warned": and_(UsageTotal.warned, not_(stale)),
+            "period_start": case((stale, literal(start)), else_=UsageTotal.period_start),
+            "updated_at": func.now(),
+        },
     )
     return float(db.execute(statement.returning(UsageTotal.cost_usd)).scalar_one())
 
@@ -384,20 +500,27 @@ def record_cost(
     is marked as given, so the next turn gives it. Nothing is done for a cost
     that is not positive.
     """
-    from wizard_api import ops_metrics
-    from wizard_api.services import session_service
+    from wizard_api import audit, ops_metrics
+    from wizard_api.services import session_service, user_tiers
 
     if not cost or cost <= 0:
         return []
+    user_cap, session_cap = user_tiers.caps(db, user_id)
     ratio = config.cost_warn_ratio()
     notices: list[str] = []
+    # Read before the commit, which expires the row: a session deleted meanwhile
+    # would fail the read after it.
+    spent_in: audit.SessionRef | None = None
+    session_total: float | None = None
 
     if session is not None:
         session_service.lock_fresh(db, session)
+        spent_in = audit.ref(session)
         metadata = dict(session.session_metadata or {})
         total = session_spent(session) + cost
+        session_total = round(total, 6)
         metadata[SESSION_COST_KEY] = round(total, 6)
-        cap = config.session_max_cost_usd()
+        cap = session_cap
         if (
             warn
             and cap is not None
@@ -408,8 +531,8 @@ def record_cost(
             notices.append("session")
         session.session_metadata = metadata
 
-    user_total = _add(db, USER, user_id, cost)
-    cap = config.user_max_cost_usd()
+    user_total = _add_user(db, user_id, cost, now)
+    cap = user_cap
     if warn and cap is not None and user_total >= ratio * cap and _warn_once(db, USER, user_id):
         notices.append(USER)
 
@@ -425,6 +548,20 @@ def record_cost(
         ops_metrics.usage_warnings.add(1, {"scope": DEPLOYMENT})
     db.commit()
     ops_metrics.usage_cost.add(cost)
+    # Who spent what. Kept apart from the caps' totals, which an operator can
+    # delete to start a user again (README): this record of the spend stays.
+    audit.write_account(
+        audit.USAGE_COST,
+        spent_in,
+        audit.Caller("user", audit.owner_or_none(user_id)),
+        **{
+            "gaik.cost.usd": round(cost, 6),
+            "gaik.cost.session_total_usd": session_total,
+            "gaik.cost.user_total_usd": round(user_total, 6),
+            "gaik.cost.deployment_total_usd": round(deployment_total, 6),
+            "gaik.cost.period": period,
+        },
+    )
     for scope in notices:
         ops_metrics.usage_warnings.add(1, {"scope": scope})
     return notices
@@ -433,20 +570,24 @@ def record_cost(
 def usage_stats(db: Session, now: datetime | None = None) -> dict[str, float]:
     """For the ops gauges: the month's spend, users past the warning share but below
     their cap (near), and users at it (reached)."""
+    from wizard_api.services import org_settings, user_tiers
+
+    org_settings.refresh(db)
     stats = {"deployment_spent": _spent(db, DEPLOYMENT, month(now))}
-    cap = config.user_max_cost_usd()
-    if cap is not None:
-        near = cap * config.cost_warn_ratio()
-        reached = cap - MIN_TURN_BUDGET_USD
-        for state, low, high in (("near", near, reached), ("reached", reached, None)):
-            query = (
-                select(func.count())
-                .select_from(UsageTotal)
-                .where(UsageTotal.scope == USER, UsageTotal.cost_usd >= low)
-            )
-            if high is not None:
-                query = query.where(UsageTotal.cost_usd < high)
-            stats[f"users_{state}"] = float(db.scalar(query) or 0)
+    rows = user_tiers.all_rows(db)
+    near = reached = 0
+    capped = user_tiers.caps_of(None)[0] is not None
+    for key, spent in users_spent(db, now).items():
+        cap = user_tiers.caps_of(rows.get(key))[0]
+        if cap is None:
+            continue
+        capped = True
+        if spent >= cap - MIN_TURN_BUDGET_USD:
+            reached += 1
+        elif spent >= cap * config.cost_warn_ratio():
+            near += 1
+    if capped:
+        stats |= {"users_near": float(near), "users_reached": float(reached)}
     return stats
 
 

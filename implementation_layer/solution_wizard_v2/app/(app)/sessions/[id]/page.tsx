@@ -21,15 +21,18 @@ import { FieldSchemaEditor } from "@/components/field-schema-editor";
 import { fieldSpecsFromTargetOutput } from "@/lib/target-output-spec";
 import { getSessionForUser } from "@/lib/session-access";
 import { PHASE_COUNT, getPackageDigest, isGateStep } from "@/lib/sessions";
-import { packageChangedSinceRun } from "@/lib/poc-result-state";
+import { NO_REVIEW, packageChangedSinceRun } from "@/lib/poc-result-state";
 import { shouldCollapseChatByDefault } from "@/lib/bpmn-spike";
 import { GATE_STEPS, gateNumber } from "@/lib/wizard-state-machine";
 import { nowLine } from "@/lib/gate-guide";
 import { decisionGateStep, specificationGathered, workspaceStep } from "@/lib/gate-decision";
-import { GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE } from "@/lib/step-redirect";
+import { GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE, REVIEW_WAITING_NOTICE } from "@/lib/step-redirect";
 import { parseTabParam } from "@/lib/workspace-tab-follow";
 import { chatLeads } from "@/lib/session-start";
-import { RECORDING_NOTICE_VERSION } from "@/lib/recording-notice";
+import { ApprovalHistory } from "@/components/approval-history";
+import { SecondApproval } from "@/components/second-approval";
+import { TIER_STRINGS } from "@/lib/tier-strings";
+import { FIRST_RECORDING_NOTICE, noticeNamesText } from "@/lib/recording-notice";
 
 export default async function SessionPage({
   params,
@@ -52,7 +55,9 @@ export default async function SessionPage({
   // After a gate approval in the panel the chat tells the agent (#173).
   // Only for a gate that is approved: the address alone (a link in a reply,
   // say) must not tell the agent a pending gate was approved.
-  const wokenGate = /^[1-4]$/.test(wake ?? "") ? Number(wake) : undefined;
+  // A gate another person approved comes with the session itself: the wizard
+  // has not been told of it until the next message (wizard_api approval.wake).
+  const wokenGate = /^[1-4]$/.test(wake ?? "") ? Number(wake) : (session.approval?.wake ?? undefined);
   const wakeMessage =
     wokenGate !== undefined && session.gateStatus[GATE_STEPS[wokenGate - 1]] === "approved"
       ? t.gateApprovedWake.replace("{n}", String(wokenGate))
@@ -74,6 +79,12 @@ export default async function SessionPage({
     decisionGate === 3 && session.lastSuccessfulRunPackage
       ? packageChangedSinceRun(await getPackageDigest(session.id), session.lastSuccessfulRunPackage)
       : false;
+  // How many items of that run wait for a person's decision: the approval
+  // waits for them too, and the bar says what to do.
+  const review =
+    decisionGate === 3 && !packageChanged
+      ? { waiting: session.reviewWaiting ?? 0, decided: session.reviewDecided ?? 0 }
+      : NO_REVIEW;
   // Gate 2 offered from a step before it: the page is the gate's.
   const currentPhase = t.phases[(decisionGate === 2 && decisionStep ? decisionStep : session.step) - 1];
   const points = session.requirements?.points ?? [];
@@ -98,6 +109,11 @@ export default async function SessionPage({
   const atEnd = session.step >= PHASE_COUNT;
   // Gate 4 approved: nothing is left to do in the wizard but take the package.
   const solutionDone = atEnd && !gateBlocking;
+  // A gate that a second person approves: the maker sends it, and waits.
+  const approval = session.approval;
+  const needsSecond = decisionGate > 0 && approval?.needs_second?.includes(`gate_${decisionGate}`) === true;
+  const sentGate = needsSecond && approval?.request?.gate === `gate_${decisionGate}`;
+  const unattended = approval?.approvers === 0;
   // The steps between gates have no buttons: they carry no decision of the
   // user's, and wizard_api moves the session as the wizard writes its files.
   // A session standing on a gate that is already approved (not the last) is
@@ -113,6 +129,8 @@ export default async function SessionPage({
     session.gateStatus,
     Boolean(session.lastSuccessfulRun),
     packageChanged,
+    review.waiting,
+    decisionGate === 3 && sentGate && !unattended,
   );
 
   // The requirement questions come from the backend (session.requirements) and
@@ -128,9 +146,13 @@ export default async function SessionPage({
         ? t.noticeGateNotReady
         : notice === PACKAGE_CHANGED_NOTICE
           ? t.noticePackageChanged
+          : notice === REVIEW_WAITING_NOTICE
+          ? t.noticeReviewWaiting
           : notice === GATE_MOVED_NOTICE
             ? t.noticeGateMoved
-            : undefined;
+            : notice === "second_approver_required"
+              ? t.noticeSecondApprover
+              : undefined;
   // The package changed after the run that passed: the way on is the test run
   // on the PoC tab, so the notice takes the user there.
   const noticeAction = notice === PACKAGE_CHANGED_NOTICE && (
@@ -186,6 +208,7 @@ export default async function SessionPage({
         requestPrefix: t.gateRequestPrefix,
         rejected: t.gateRejected,
         staleResult: t.gateStaleResult,
+        waiting: t.gateReviewWaiting,
         dismissPanel: t.gatePanelDismiss,
         showPanel: t.gatePanelShow,
         waitingPanel: t.gatePanelWaiting,
@@ -193,6 +216,39 @@ export default async function SessionPage({
     : null;
   // Gate 1 is approvable once the wizard has the core business framing.
   const missing = isGate1 ? gate1Missing(session.businessContext, t) : [];
+
+  const s = TIER_STRINGS[locale];
+  const approvalState = unattended && user?.admin ? "override" : sentGate ? (unattended ? "unattended" : "sent") : "open";
+  const secondApproval = needsSecond && decisionStep && (
+    <SecondApproval
+      // A new gate, or the same one sent or taken back, starts anew.
+      key={`${decisionStep}-${sentGate}`}
+      sessionId={session.id}
+      gateStep={decisionStep}
+      state={approvalState}
+      blocked={missing.length > 0 || packageChanged}
+      review={review}
+      labels={{
+        send: s.approvals.send,
+        sending: s.approvals.sending,
+        sendNote: s.approvals.sendNote,
+        sent: s.approvals.sent,
+        sentNone: s.approvals.sentNone,
+        overrideOwn: s.approvals.overrideOwn,
+        reason: s.approvals.reason,
+        override: s.approvals.override,
+        approving: s.approvals.approving,
+        leaveWaiting: s.approvals.leaveWaiting,
+        errors: {
+          failed: s.failed,
+          changed: s.approvals.changed,
+          reason_required: s.approvals.reasonShort,
+          agent_busy: t.noticeAgentBusy,
+          gate_not_ready: t.noticeGateNotReady,
+        },
+      }}
+    />
+  );
 
   // The reopened gate is said in one of two places: above the chat while it is
   // the page, else above the workspace's decision bar.
@@ -302,7 +358,7 @@ export default async function SessionPage({
                       bottom right, and this points at it as the chat's
                       "Näytä sivulla" does. Not while the approval waits for
                       a run of a package changed since. */}
-                  {decisionGate === 3 && session.lastSuccessfulRun && !packageChanged && (
+                  {decisionGate === 3 && session.lastSuccessfulRun && !packageChanged && review.waiting === 0 && (
                     <>
                       {" "}
                       <ShowGateButton label={t.gateShowMe} name={t.gateShowMeName} />
@@ -356,8 +412,11 @@ export default async function SessionPage({
               blocked={missing.length > 0}
               hadNotice={Boolean(noticeText)}
               packageChanged={packageChanged}
+              review={review}
+              sentWaiting={sentGate && approvalState !== "override" ? approval?.request?.waiting : undefined}
               placement="top"
               dismissible
+              decision={secondApproval || undefined}
               labels={decisionLabels}
             />
           )}
@@ -416,10 +475,18 @@ export default async function SessionPage({
                 targetOutputSpec={session.targetOutputSpec ?? null}
                 extractionProposal={session.extractionProposal ?? null}
                 initialTab={parseTabParam(tab)}
+                // A run is rated only where the user allowed storing (M4). While the question is
+                // open the thumbs ask the session's answer themselves: it may be given in the chat
+                // without a reload.
+                runRatingAsked={
+                  session.recording === "stored" ? true : session.recording === "not_asked" ? "check" : false
+                }
                 t={t}
               />
             )}
           </div>
+
+          <ApprovalHistory approval={approval} s={s} locale={locale} />
 
           {/* The answer to a button in the bar below (a refused approval)
               stays beside that bar. */}
@@ -454,6 +521,9 @@ export default async function SessionPage({
               }
               hadNotice={Boolean(noticeText)}
               packageChanged={packageChanged}
+              review={review}
+              sentWaiting={sentGate && approvalState !== "override" ? approval?.request?.waiting : undefined}
+              decision={secondApproval || undefined}
               labels={decisionLabels}
             />
           )}
@@ -464,8 +534,10 @@ export default async function SessionPage({
           key={session.id}
           sessionId={session.id}
           packageChanged={packageChanged}
+          review={review}
           initialMessages={session.messages}
           autoSend={wakeMessage}
+          autoSendWake={wake ? undefined : wokenGate}
           busyLabel={t.chatBusy}
           errorLabels={t.chatErrors}
           attachLabels={t.chatAttach}
@@ -485,7 +557,15 @@ export default async function SessionPage({
             session.recording === "not_asked"
               ? {
                   ...t.recordingChoice,
-                  noticeVersion: RECORDING_NOTICE_VERSION,
+                  // The wording that says message text is stored only where
+                  // wizard_api stores it; elsewhere the one that says it is not (#426).
+                  ...(noticeNamesText(session.recordingNoticeOffered ?? FIRST_RECORDING_NOTICE)
+                    ? {}
+                    : {
+                        title: t.recordingChoice.titleWithoutText,
+                        body: t.recordingChoice.bodyWithoutText,
+                      }),
+                  noticeVersion: session.recordingNoticeOffered ?? FIRST_RECORDING_NOTICE,
                   noticeLink: t.privacyLink,
                 }
               : undefined
@@ -513,7 +593,7 @@ export default async function SessionPage({
           // The wizard's reply asks for the approval, so the reply carries it.
           // Not while Gate 1 lacks what it needs: the bar says what is missing.
           gateAction={
-            decisionStep && decisionLabels && missing.length === 0
+            decisionStep && decisionLabels && missing.length === 0 && !needsSecond
               ? {
                   gateStep: decisionStep,
                   label: decisionLabels.approve,

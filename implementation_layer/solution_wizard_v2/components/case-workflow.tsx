@@ -22,6 +22,7 @@ import {
   isList,
   isStructured,
   isTable,
+  missingPaths,
   packageNotMade,
   parseInput,
   problemCount,
@@ -34,6 +35,7 @@ import {
   toCsv,
   toMarkdown,
   uncertainField,
+  withUnavailable,
 } from "@/lib/case-process";
 import { AI_FRONT_MATTER, AI_GENERATOR, AI_RECORD_MARK } from "@/lib/ai-marking";
 import { caseChatReference, keepChatReference } from "@/lib/case-chat";
@@ -1386,7 +1388,15 @@ function ReviewView(p: ViewProps & { onReviewed: (action: ReviewAction) => void 
   const [comment, setComment] = useState("");
   const [returnTo, setReturnTo] = useState<string>(p.shaped.inputTasks[0]?.id ?? "");
   const doc = isDocument(rec);
-  const bad = doc ? docProblems(rec as CaseRecord) : problemCount(model.spec, rec);
+  // The empty required fields the reviewer says nobody has a value for. A mark on a
+  // field that has been filled since counts for nothing.
+  const [marked, setMarked] = useState<string[]>([]);
+  const unavailable = doc ? [] : missingPaths(model.spec, rec).filter((path) => marked.includes(path));
+  const toggle = (path: string) =>
+    setMarked(unavailable.includes(path) ? marked.filter((x) => x !== path) : [...marked, path]);
+  // A row taken away moves the ones after it, so its table is marked anew.
+  const unmark = (table: string) => setMarked(marked.filter((x) => !x.startsWith(`${table}[`)));
+  const bad = doc ? docProblems(rec as CaseRecord) : problemCount(model.spec, rec) - unavailable.length;
   // The diagram may have lost its review task since the case settled: the
   // decision is still a person's, so it is not posted under the AI's name.
   const reviewer = p.shaped.reviewTask ? p.roleName(p.shaped.reviewTask.lane) : (p.shaped.roles[0]?.name ?? s.reviewTitle);
@@ -1401,6 +1411,7 @@ function ReviewView(p: ViewProps & { onReviewed: (action: ReviewAction) => void 
           role: reviewer,
           comment: comment.trim(),
           record: action === "approve" ? rec : null,
+          unavailable: action === "approve" ? unavailable : [],
           return_to: action === "return" || action === "rerun" ? returnTo : null,
         }),
       }),
@@ -1416,6 +1427,19 @@ function ReviewView(p: ViewProps & { onReviewed: (action: ReviewAction) => void 
   return (
     <div className="flex flex-col gap-4" data-testid="case-review">
       <h4 className="font-semibold text-text">{p.shaped.reviewTask?.name ?? s.reviewTitle}</h4>
+      {c.open_points?.length ? (
+        <div
+          className="rounded-md border-l-4 border-warning-border bg-warning-bg px-3 py-2 text-sm"
+          data-testid="case-open-points"
+        >
+          <p className="font-medium text-text">{s.openPoints}</p>
+          <ul className="mt-1 list-disc pl-5 [overflow-wrap:anywhere]">
+            {c.open_points.map((point, i) => (
+              <li key={`${i}-${point}`}>{point}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {p.shaped.inputTasks
         .filter((n) => c.notes?.[n.id] || (n === p.shaped.inputTasks.at(-1) && c.note && !c.notes?.[n.id]))
         .map((n) => (
@@ -1436,12 +1460,16 @@ function ReviewView(p: ViewProps & { onReviewed: (action: ReviewAction) => void 
                 original={((original as CaseRecord[])[i] ?? {}) as CaseRecord}
                 setRec={(next) => setRec(rec.map((x, j) => (j === i ? next : x)))}
                 s={s}
+                at={`[${i}].`}
+                unavailable={unavailable}
+                toggle={toggle}
+                unmark={unmark}
               />
             </fieldset>
           ))}
         </div>
       ) : (
-        <RecordForm spec={model.spec} rec={rec} original={original as CaseRecord} setRec={setRec} s={s} />
+        <RecordForm spec={model.spec} rec={rec} original={original as CaseRecord} setRec={setRec} s={s} at="" unavailable={unavailable} toggle={toggle} unmark={unmark} />
       )}
       {/* What a person trying the solution does with a result: it is done,
           or it is run again on other input. Rejecting belongs to the process's
@@ -1467,7 +1495,7 @@ function ReviewView(p: ViewProps & { onReviewed: (action: ReviewAction) => void 
             <button
               type="button"
               className="btn-inline ml-auto"
-              onClick={() => setRec(structuredClone(original))}
+              onClick={() => { setRec(structuredClone(original)); setMarked([]); }}
               data-testid="case-restore-all"
             >
               {s.restoreAll}
@@ -1567,7 +1595,28 @@ function DocumentEditor({ rec, original, setRec, s }: { rec: CaseRecord; origina
   );
 }
 
-function RecordForm({ spec, rec, original, setRec, s }: { spec: OutputSpec; rec: CaseRecord; original: CaseRecord; setRec: (r: CaseRecord) => void; s: CaseStrings }) {
+type Unavailable = {
+  /** Where the record stands in a list of records (`[0].`), or nothing. */
+  at: string;
+  unavailable: string[];
+  toggle: (path: string) => void;
+  unmark: (table: string) => void;
+};
+
+/** An empty required field: what is wrong, and the way out when nobody has the value. */
+function MissingValue({ name, marked, toggle, s, testId }: { name: string; marked: boolean; toggle: () => void; s: CaseStrings; testId: string }) {
+  return (
+    <p className={`text-xs mt-1 ${marked ? "text-text-muted" : "text-danger-text"}`}>
+      {name && `${name}: `}
+      {marked ? s.unavailable : s.required} ·{" "}
+      <button type="button" className="underline" aria-label={name ? `${name}: ${marked ? s.restore : s.markUnavailable}` : undefined} onClick={toggle} data-testid={testId}>
+        {marked ? s.restore : s.markUnavailable}
+      </button>
+    </p>
+  );
+}
+
+function RecordForm({ spec, rec, original, setRec, s, at, unavailable, toggle, unmark }: { spec: OutputSpec; rec: CaseRecord; original: CaseRecord; setRec: (r: CaseRecord) => void; s: CaseStrings } & Unavailable) {
   const unc = uncertainField(spec);
   const uncertain = new Set(unc ? ((original[unc] as string[]) ?? []) : []);
   // What the reviewer is typing, shown as typed. Parsing trims the text and
@@ -1582,6 +1631,7 @@ function RecordForm({ spec, rec, original, setRec, s }: { spec: OutputSpec; rec:
     <div className="grid gap-x-4 gap-y-3 @min-[36rem]:grid-cols-2">
       {formFields(spec).map((f) => {
         const problem = fieldProblem(spec, rec, f);
+        const excused = unavailable.includes(at + f);
         const edited = show(rec[f]) !== show(original[f]);
         const allowed = spec.allowed_values?.[f];
         // From the extracted value, not the edited one: switching from an input to a
@@ -1590,7 +1640,7 @@ function RecordForm({ spec, rec, original, setRec, s }: { spec: OutputSpec; rec:
         const common = {
           id: `case-f-${f}`,
           "data-testid": `case-field-${f}`,
-          className: `input-field ${problem ? "border-danger-text" : edited ? "border-brand" : uncertain.has(f) ? "border-warning-text" : ""}`,
+          className: `input-field ${problem && !excused ? "border-danger-text" : edited ? "border-brand" : uncertain.has(f) ? "border-warning-text" : ""}`,
         };
         const change = (raw: string) => {
           setTyping((t) => ({ ...t, [f]: raw }));
@@ -1620,7 +1670,7 @@ function RecordForm({ spec, rec, original, setRec, s }: { spec: OutputSpec; rec:
               {isList(spec, f) && !isStructured(rec[f]?.[0 as never]) && !/list\[(dict|list)/.test(spec.field_types?.[f] ?? "") ? ` · ${s.listHint}` : ""}
             </p>
             {isTable(rec[f]) || (Array.isArray(rec[f]) && /list\[dict\]/.test(spec.field_types?.[f] ?? "")) ? (
-              <TableEditor rows={(rec[f] as CaseRecord[]) ?? []} onChange={(rows) => setRec({ ...rec, [f]: rows })} s={s} testId={common["data-testid"]} />
+              <TableEditor rows={(rec[f] as CaseRecord[]) ?? []} onChange={(rows) => { if (rows.length < (rec[f] as CaseRecord[]).length) unmark(at + f); setRec({ ...rec, [f]: rows }); }} s={s} testId={common["data-testid"]} />
             ) : isStructured(rec[f]) && !(Array.isArray(rec[f]) && (rec[f] as unknown[]).every((x) => typeof x !== "object")) ? (
               <JsonField value={rec[f]} onChange={(v) => setRec({ ...rec, [f]: v })} className={common.className} testId={common["data-testid"]} />
             ) : allowed ? (
@@ -1641,15 +1691,27 @@ function RecordForm({ spec, rec, original, setRec, s }: { spec: OutputSpec; rec:
             )}
             {rowProblems(spec, rec)
               .filter((rp) => rp.table === f)
-              .map((rp) => (
+              .map((rp) => rp.problem.kind === "required" ? (
+                <MissingValue
+                  key={`${rp.row}-${rp.column}`}
+                  name={`${humanize(rp.column)} #${rp.row}`}
+                  marked={unavailable.includes(`${at}${f}[${rp.row - 1}].${rp.column}`)}
+                  toggle={() => toggle(`${at}${f}[${rp.row - 1}].${rp.column}`)}
+                  s={s}
+                  testId={`case-unavailable-${f}-${rp.row}-${rp.column}`}
+                />
+              ) : (
                 <p key={`${rp.row}-${rp.column}`} className="text-xs text-danger-text mt-1">
                   {humanize(rp.column)} #{rp.row}:{" "}
-                  {rp.problem.kind === "required" ? s.required : rp.problem.kind === "allowed" ? `${s.allowed} ${rp.problem.detail}` : `${s.format} ${rp.problem.detail}`}
+                  {rp.problem.kind === "allowed" ? `${s.allowed} ${rp.problem.detail}` : `${s.format} ${rp.problem.detail}`}
                 </p>
               ))}
-            {problem && (
+            {problem?.kind === "required" && (
+              <MissingValue name="" marked={excused} toggle={() => toggle(at + f)} s={s} testId={`case-unavailable-${f}`} />
+            )}
+            {problem && problem.kind !== "required" && (
               <p className="text-xs text-danger-text mt-1">
-                {problem.kind === "required" ? s.required : problem.kind === "allowed" ? `${s.allowed} ${problem.detail}` : `${s.format} ${problem.detail}`}
+                {problem.kind === "allowed" ? `${s.allowed} ${problem.detail}` : `${s.format} ${problem.detail}`}
               </p>
             )}
           </div>
@@ -1738,6 +1800,8 @@ function DoneView(p: ViewProps) {
   const rec = list[0] ?? {};
   const doc = isDocument(raw);
   const words = { yes: s.yes, no: s.no, none: s.none };
+  // What the page and the PDF show; the JSON and CSV keep the field empty.
+  const shownList = list.map((r, i) => withUnavailable(r, c.unavailable ?? [], s.unavailable, Array.isArray(raw) ? `[${i}].` : ""));
   const name = (model.spec.schema_name || "result").toLowerCase();
   const stamp = c.events.at(-1)?.at;
   const approved = c.status === "approved";
@@ -1754,7 +1818,7 @@ function DoneView(p: ViewProps) {
     const esc = (t: string) => t.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[ch] as string);
     const body = doc
       ? `<pre style="white-space:pre-wrap;font:11pt/1.45 Helvetica,Arial">${esc(toMarkdown(rec))}</pre>`
-      : list
+      : shownList
           .map(
             (r) => `<table style="border-collapse:collapse;width:100%;font:11pt Helvetica,Arial;margin-bottom:18px">${formFields(model.spec)
               .map((f) => `<tr><td style="border-bottom:1px solid #bbb;padding:6px;font-weight:bold;width:28%;vertical-align:top">${esc(humanize(f))}</td><td style="border-bottom:1px solid #bbb;padding:6px;white-space:pre-wrap">${esc(valueText(formatValue(r[f], words)))}</td></tr>`)
@@ -1786,7 +1850,7 @@ function DoneView(p: ViewProps) {
       {doc ? (
         <pre className="max-h-[520px] overflow-auto whitespace-pre-wrap rounded-md border border-border bg-app p-3 text-xs">{toMarkdown(rec)}</pre>
       ) : (
-        list.map((r, i) => (
+        shownList.map((r, i) => (
           // Several results are parted by a rule and numbered, not boxed.
           <div key={i} className={list.length > 1 ? "border-t border-border pt-4 first:border-t-0 first:pt-0" : ""} data-testid="case-result">
             {list.length > 1 && <p className="mb-2 text-xs font-medium text-text-muted">{s.item} {i + 1}</p>}
@@ -1882,6 +1946,7 @@ function SourceView(p: ViewProps & { files: Case["inputs"]; eventsOnly?: boolean
           page: s.page,
           ok: s.groundingOk,
           bad: s.groundingBad,
+          notRead: s.groundingNotRead,
           checkThese: s.groundingCheckThese,
           checkResult: s.groundingCheckResult,
         }}

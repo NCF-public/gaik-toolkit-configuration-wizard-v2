@@ -28,6 +28,7 @@ from wizard_api.session_state import (
     check_gates_for_step_change,
     default_gate_statuses,
     merge_gate_statuses,
+    notice_offered,
 )
 from wizard_api.storage import ensure_output_dir
 
@@ -46,6 +47,8 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
     {
         "messages",
         "refinements",
+        # The runs' ratings (services/run_rating.py): only the rating route writes them.
+        "ratings",
         "last_successful_run",
         "latest_run",
         "latest_run_package",
@@ -54,6 +57,8 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
         "agent_seen_run",
         "agent_sdk_session_id",
         "agent_sdk_session_ids",
+        # The form the database stores an encrypted value in (data_crypto).
+        "_enc",
         "protected",
         artifact_sync.ADOPTED_DRAFT_KEY,
         artifact_sync.AI_STEPS_KEY,
@@ -73,6 +78,15 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
         # that could set them could lift its own cap.
         "usage_cost_usd",
         "usage_warned",
+        # The model and the reasoning level the session was started with, checked
+        # against its maker's tier (services/user_tiers.py).
+        "agent_model",
+        "agent_effort",
+        # The gate sent for a second person's approval, what became of it, and
+        # whether the agent has heard of it (services/gate_approval.py).
+        "approval_request",
+        "approval_history",
+        "approval_wake",
     }
 )
 
@@ -469,6 +483,52 @@ def _pending_turn(session: WizardSession) -> PendingTurn | None:
     )
 
 
+def review_waiting(session: WizardSession) -> int:
+    """How many items the run that passed left waiting for a person's decision.
+
+    A PoC with a human review step runs twice: the first run proposes and stops
+    (it exits 0, so it is recorded as successful), the second applies the
+    reviewer's decisions and writes the result. The count is kept with the run
+    when it ends (``run_context.save``). 0 for a run that was not saved, or was
+    saved before the count was kept: Gate 3 opens then as it did.
+    """
+    from wizard_api.services import run_context
+
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    if not run_id or not session.output_dir:
+        return 0
+    pending = (run_context.saved(session.output_dir, run_id) or {}).get("pending_items")
+    if not isinstance(pending, int) or isinstance(pending, bool):
+        return 0
+    return max(pending, 0)
+
+
+def review_decided(session: WizardSession) -> int:
+    """How many of those items have a saved decision that only a new run can use."""
+    from wizard_api.services import run_context
+
+    if not review_waiting(session):
+        return 0
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    return run_context.decided_since(session.output_dir, run_id)
+
+
+def complete_review_decision(session: WizardSession) -> None:
+    """Make the saved decision whole for the run that is about to start.
+
+    Best effort: a run on the decision as it was written is better than none.
+    """
+    from wizard_api.services import run_context
+
+    if not review_waiting(session):
+        return
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    try:
+        run_context.complete_decision(session.output_dir, run_id)
+    except Exception:  # noqa: BLE001 - a cut emoji, for one, cannot be written as UTF-8
+        logger.warning("the review decision could not be completed", exc_info=True)
+
+
 def session_detail(
     db: Session,
     session: WizardSession,
@@ -480,6 +540,9 @@ def session_detail(
     if active is None:
         active = blueprint_service.get_active_version(db, session)
     metadata = session.session_metadata
+    from wizard_api.services import gate_approval, user_tiers
+
+    agent_model, agent_effort = user_tiers.session_choice(db, session)
     # One read of the agent's draft for every field derived from it.
     draft = artifact_sync.read_draft_blueprint(session.output_dir)
     messages = metadata.get("messages")
@@ -520,6 +583,11 @@ def session_detail(
         messages=messages,
         pending_turn=_pending_turn(session),
         agent_live=agent_service.is_live(str(session.id)),
+        agent={"model": agent_model, "effort": agent_effort},
+        approval=gate_approval.view(db, session),
+        review_waiting=review_waiting(session),
+        review_decided=review_decided(session),
+        aiops_notice_offered=notice_offered(),
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
@@ -535,6 +603,10 @@ def create_session(db: Session, payload: SessionCreate) -> WizardSession:
     metadata.setdefault("title", title)
     metadata.setdefault("status", "active")
     metadata.setdefault("messages", [])
+    if payload.agent_model:
+        metadata["agent_model"] = payload.agent_model
+    if payload.agent_effort:
+        metadata["agent_effort"] = payload.agent_effort
 
     session = WizardSession(
         id=session_id,
@@ -579,6 +651,10 @@ def answer_recording(
     db.commit()
     db.refresh(session)
     return session.aiops_recording
+
+
+def session_title(session: WizardSession) -> str:
+    return _session_title(session.session_metadata or {})
 
 
 def get_session(db: Session, session_id: uuid.UUID) -> WizardSession | None:

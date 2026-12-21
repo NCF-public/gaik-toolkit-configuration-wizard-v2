@@ -16,7 +16,15 @@ from wizard_api import config
 from wizard_api.config import get_database_url
 from wizard_api.db import get_db
 from wizard_api.main import app
-from wizard_api.models import Base, BlueprintVersion, UsageTotal, WizardSession
+from wizard_api.models import (
+    Base,
+    BlueprintVersion,
+    OrgSetting,
+    UsageTotal,
+    WizardSession,
+    WizardUser,
+)
+from wizard_api.services import org_settings
 
 requires_postgres = pytest.mark.skipif(not postgres_available(), reason="Postgres not available")
 
@@ -62,6 +70,13 @@ def _usage_caps_off_unless_a_test_sets_them(monkeypatch):
     monkeypatch.delenv("WIZARD_COST_WARN_RATIO", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_admin_settings_from_another_test():
+    org_settings.forget()
+    yield
+    org_settings.forget()
+
+
 @pytest.fixture
 def db_engine():
     url = get_database_url()
@@ -87,6 +102,8 @@ def db_session(db_engine):
         session.query(BlueprintVersion).delete()
         session.query(WizardSession).delete()
         session.query(UsageTotal).delete()
+        session.query(WizardUser).delete()
+        session.query(OrgSetting).delete()
         session.commit()
         session.close()
 
@@ -109,3 +126,76 @@ def client(db_session):
 def api_client():
     with TestClient(app) as test_client:
         yield test_client
+
+
+_FILE_EXPORTER = None
+
+
+@pytest.fixture
+def file_spans():
+    """The ``wizard.file`` spans recorded during the test (services/aiops_files), as
+    attribute dicts."""
+    global _FILE_EXPORTER
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from wizard_api import telemetry
+
+    provider = trace.get_tracer_provider()
+    if not isinstance(provider, TracerProvider):
+        provider = TracerProvider()
+        trace.set_tracer_provider(provider)
+    if _FILE_EXPORTER is None:
+        _FILE_EXPORTER = InMemorySpanExporter()
+        provider.add_span_processor(SimpleSpanProcessor(_FILE_EXPORTER))
+    _FILE_EXPORTER.clear()
+
+    def recorded() -> list[dict]:
+        return [
+            dict(s.attributes)
+            for s in _FILE_EXPORTER.get_finished_spans()
+            if s.name == telemetry.FILE_SPAN
+        ]
+
+    yield recorded
+    _FILE_EXPORTER.clear()
+
+
+@pytest.fixture
+def rating_spans(file_spans):
+    """The ``wizard.rating`` spans recorded during the test (services/run_rating), as
+    attribute dicts. On the same exporter as ``file_spans``, cleared with it."""
+    from wizard_api import telemetry
+
+    def recorded() -> list[dict]:
+        return [
+            dict(s.attributes)
+            for s in _FILE_EXPORTER.get_finished_spans()
+            if s.name == telemetry.RATING_SPAN
+        ]
+
+    return recorded
+
+
+@pytest.fixture
+def review_spans(file_spans):
+    """The ``wizard.review`` spans recorded during the test (services/aiops_files), as
+    attribute dicts. On the same exporter as ``file_spans``, cleared with it."""
+    from wizard_api import telemetry
+
+    def recorded() -> list[dict]:
+        return [
+            dict(s.attributes)
+            for s in _FILE_EXPORTER.get_finished_spans()
+            if s.name == telemetry.REVIEW_SPAN
+        ]
+
+    return recorded
+
+
+@pytest.fixture
+def switches_on(monkeypatch):
+    """Both switches that let a file's text go to AIOps."""
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "1")

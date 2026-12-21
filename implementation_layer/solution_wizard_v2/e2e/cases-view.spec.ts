@@ -275,6 +275,42 @@ test.describe("cases view: the decision", () => {
     await expect(page.getByTestId("case-status")).toHaveText("Odottaa uutta syötettä, kierros 2");
   });
 
+  test("a required value nobody has is marked not available, on a field and on a row", async ({ page }) => {
+    const record = { reporter: "A. Testaaja", location: "", urgency: "high", items: [{ name: "Pumppu", serial: "P-1" }, { name: "Ohjain", serial: null }] };
+    const spec = { ...MODEL.spec, fields: [...MODEL.spec.fields, "items", "item.serial"], required_fields: ["location", "item.serial"] };
+    const open = fakeCase(1, "review");
+    Object.assign(open, { record, result: { ...(open.result as object), record } });
+    await fakeCases(page, [open], { ...MODEL, spec });
+    const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/review"));
+    await openCases(page);
+
+    const approve = page.getByTestId("case-approve");
+    await expect(page.getByTestId("case-problems")).toContainText("2 kenttää");
+    await expect(approve).toBeDisabled();
+    await page.getByTestId("case-unavailable-location").click();
+    await page.getByTestId("case-unavailable-items-2-serial").click();
+    await expect(page.getByTestId("case-problems")).toHaveCount(0);
+    // Taken back, and marked again.
+    await page.getByTestId("case-unavailable-location").click();
+    await expect(approve).toBeDisabled();
+    await page.getByTestId("case-unavailable-location").click();
+    await approve.click();
+
+    const body = (await sent).postDataJSON() as { unavailable: string[]; record: typeof record };
+    expect(body.unavailable).toEqual(["location", "items[1].serial"]);
+    expect(body.record).toEqual(record); // the words are never written into the record
+  });
+
+  test("an approved case shows which value was not available", async ({ page }) => {
+    const done = fakeCase(1, "approved");
+    const record = { ...RECORD, location: "" };
+    Object.assign(done, { record, unavailable: ["location"] });
+    await fakeCases(page, [done]);
+    await openCases(page);
+
+    await expect(page.getByTestId("case-done")).toContainText("ei saatavilla");
+  });
+
   test("a reviewer's return is told from a rerun by the api's word, not by the comment", async ({ page }) => {
     // A return whose comment happens to read like the old rerun text.
     const returned = Object.assign(fakeCase(1, "review"), { status: "returned", round: 2, steps_done: [], rerun: false, comment: "Ajetaan uudelleen." });

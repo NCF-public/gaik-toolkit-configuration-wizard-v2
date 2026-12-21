@@ -41,6 +41,10 @@ def test_the_openbao_overlay_differs_from_the_base_only_in_the_key_source():
 TEXT = r'delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$")'
 REQUEST_NAME = r'delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$")'
 WIZARD_API = ' where resource.attributes["service.name"] != "wizard-v2-api"'
+FILE_TEXT = r'delete_matching_keys(span.attributes, "^gaik\\.file\\.(content|name)$$")'
+WIZARD_API_FILE_SPAN = ' where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.file"'
+RATING_COMMENT = r'delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$")'
+WIZARD_API_RATING_SPAN = ' where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.rating"'
 WIZARD_API_SPANS = (' where resource.attributes["service.name"] != "wizard-v2-api"'
                     ' or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")')
 
@@ -58,8 +62,10 @@ def test_content_is_dropped_for_every_producer_but_the_wizard_apis_span_inputs_a
     # comes in: dropped by the shared ways in, kept by the wizard API's own on its two chat spans.
     assert [s for s in content if " where " in s] == []
     processors = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())["processors"]
-    for name, statements in (("transform/text-drop", [TEXT, REQUEST_NAME]),
-                             ("transform/text-wizard-api", [TEXT + WIZARD_API_SPANS, REQUEST_NAME + WIZARD_API])):
+    for name, statements in (("transform/text-drop", [TEXT, REQUEST_NAME, FILE_TEXT, RATING_COMMENT]),
+                             ("transform/text-wizard-api", [TEXT + WIZARD_API_SPANS, REQUEST_NAME + WIZARD_API,
+                                                            FILE_TEXT + WIZARD_API_FILE_SPAN,
+                                                            RATING_COMMENT + WIZARD_API_RATING_SPAN])):
         assert processors[name] == {
             "error_mode": "propagate",
             "trace_statements": [{"context": "span", "statements": statements}],
@@ -614,3 +620,126 @@ def test_a_filtered_application_that_is_not_listed_is_named():
     assert module.unfiltered(["wizard-v2-api", "gaik-poc"]) == []
     assert module.unfiltered(["gaik-poc"]) == ["wizard-v2-api"]
     assert module.unfiltered([]) == ["wizard-v2-api"]
+
+
+# A rating's comment (gaik.rating.comment): the wizard API puts it on its wizard.rating span, cleaned,
+# for a session whose user allowed text. It is kept by that way in on that span alone, checked again
+# there, and dropped from every other way in, span, span event and log record.
+RATING_SCRUB = "transform/rating-comment"
+LOG_RATING_COMMENT = r'delete_matching_keys(log.attributes, "^gaik\\.rating\\.comment$$")'
+EVENT_RATING_COMMENT = r'delete_matching_keys(spanevent.attributes, "^gaik\\.rating\\.comment$$")'
+
+
+def _rating_comment_statements(config: dict) -> dict[str, list[tuple[str, str]]]:
+    """Every statement that names the comment, as (context, statement), by the processor that holds it."""
+    found: dict[str, list[tuple[str, str]]] = {}
+    for name, processor in config["processors"].items():
+        groups = [*(processor or {}).get("trace_statements", []), *(processor or {}).get("log_statements", [])]
+        for group in groups:
+            for statement in group["statements"]:
+                if "gaik.rating.comment" in statement or r"gaik\\.rating\\.comment" in statement:
+                    found.setdefault(name, []).append((group["context"], statement))
+    return found
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_ratings_comment_is_kept_by_the_wizard_apis_own_way_in_on_its_rating_span_alone(name, config):
+    found = _rating_comment_statements(config)
+    assert set(found) == {"transform/text-drop", "transform/text-wizard-api", "transform/privacy", RATING_SCRUB}
+    # Dropped by the shared ways in without exception; by the wizard API's own unless it is its rating span.
+    assert found["transform/text-drop"] == [("span", RATING_COMMENT)]
+    assert found["transform/text-wizard-api"] == [("span", RATING_COMMENT + WIZARD_API_RATING_SPAN)]
+    pipelines = config["service"]["pipelines"]
+    assert "transform/text-drop" in pipelines["traces/in"]["processors"]
+    assert "transform/text-drop" in pipelines["traces/in-toolkit"]["processors"]
+    assert "transform/text-wizard-api" in pipelines["traces/in-wizard-api"]["processors"]
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_ratings_comment_never_reaches_a_log_record_or_a_span_event(name, config):
+    # No exception, whatever the way in: the rule has no condition.
+    assert sorted(_rating_comment_statements(config)["transform/privacy"]) == [
+        ("log", LOG_RATING_COMMENT), ("spanevent", EVENT_RATING_COMMENT)]
+    pipelines = config["service"]["pipelines"]
+    logs = {key: p for key, p in pipelines.items() if key.split("/")[0] == "logs"}
+    assert "logs" in logs
+    for key, pipeline in logs.items():
+        assert "transform/privacy" in pipeline["processors"], key
+    # Span events are dropped in the pipeline every way in for traces joins.
+    assert "transform/privacy" in pipelines["traces"]["processors"]
+
+
+@pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
+def test_a_ratings_comment_is_checked_again_after_it_is_kept_and_nowhere_else(name, config):
+    pipelines = config["service"]["pipelines"]
+    processors = pipelines["traces/in-wizard-api"]["processors"]
+    assert processors.index("transform/text-wizard-api") < processors.index(RATING_SCRUB)
+    assert [key for key, p in pipelines.items() if RATING_SCRUB in p.get("processors", [])] == ["traces/in-wizard-api"]
+    # A statement that fails refuses the data instead of passing an unchecked comment on.
+    assert config["processors"][RATING_SCRUB]["error_mode"] == "propagate"
+
+
+def _as_python(pattern: str) -> str:
+    """An RE2 pattern of the scrub as Python's re reads it: \\pL and \\pN as letters and digits."""
+    out, in_class = [], False
+    for part in re.split(r"(\\p[LN]|\\.|\[|\])", pattern):
+        if part in (r"\pL", r"\pN"):
+            letters_or_digits = r"^\W\d_" if part == r"\pL" else r"0-9"
+            if in_class:
+                # Inside a class only a range can stand for them: the test's text is Latin.
+                part = "A-Za-zÀ-ÿ" if part == r"\pL" else "0-9"
+            else:
+                part = f"[{letters_or_digits}]"
+        elif part == "[":
+            in_class = True
+        elif part == "]":
+            in_class = False
+        out.append(part)
+    return "".join(out)
+
+
+def _scrub(text: str) -> str:
+    """The comment as the scrub on the wizard API's own way in leaves it, its statements in order."""
+    base = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())
+    [group] = base["processors"][RATING_SCRUB]["trace_statements"]
+    replaced = 0
+    for statement in group["statements"]:
+        found = re.fullmatch(r'replace_pattern\(span\.attributes\["gaik\.rating\.comment"\], "(.+)", "(.+)"\)'
+                             r' where span\.attributes\["gaik\.rating\.comment"\] != nil', statement)
+        if found is None:
+            continue
+        # The collector reads $$ as a dollar sign, and OTTL a string's \\ as a backslash.
+        pattern = found.group(1).replace("$$", "$").replace("\\\\", "\\")
+        with_ = found.group(2).replace("$${1}", r"\g<1>")
+        text = re.sub(_as_python(pattern), with_, text)
+        replaced += 1
+    assert replaced == 3, "an e-mail rule and two phone rules"
+    return text
+
+
+PHONE, EMAIL = "[phone number removed]", "[email address removed]"
+
+
+@pytest.mark.parametrize("comment,scrubbed", [
+    ("Call +358 40 123 4567 about this", f"Call {PHONE} about this"),
+    ("my number is 040-1234567.", f"my number is {PHONE}."),
+    ("0401234567", PHONE),
+    ("Mail matti.meikalainen@example.fi or ring (09) 123 4567",
+     f"Mail {EMAIL} or ring ({PHONE}"),
+    ("+358 (0)40 123 4567, ask for Anna", f"{PHONE}, ask for Anna"),
+    ("matti+358401234567", f"matti{PHONE}"),
+], ids=["international with spaces", "national with a hyphen", "national in one run", "e-mail address",
+        "the national 0 in brackets", "right after a word"])
+def test_a_ratings_comment_loses_its_phone_numbers_and_e_mail_addresses(comment, scrubbed):
+    assert _scrub(comment) == scrubbed
+
+
+@pytest.mark.parametrize("comment", [
+    "Good result, the totals 12,50 € and 1 234,00 € were right",
+    "dates 2026-01-12 and 01.12.2026, open 08.00-16.00, rate 0.25",
+    "order PO-0045001234 and #0045001234, ticket 123456789",
+    "only six digits: 040 123",
+    f"cleaned by the API already: {PHONE} and {EMAIL}",
+])
+def test_a_ratings_comment_keeps_what_is_no_contact_detail(comment):
+    assert _scrub(comment) == comment

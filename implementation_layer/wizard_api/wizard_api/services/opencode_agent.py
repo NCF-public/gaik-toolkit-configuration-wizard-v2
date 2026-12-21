@@ -170,12 +170,149 @@ def model_ref(account: OwnAccount) -> str:
     return f"{account.provider}/{account.model_id}"
 
 
-def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
+# The reasoning levels, weakest first, as the session names them (config.AGENT_EFFORTS).
+LEVELS = ("low", "medium", "high", "xhigh", "max")
+_COMMON = ("low", "medium", "high")
+_CLAUDE_VERSION = re.compile(r"claude-(?:[a-z]+-)?(\d+)(?:[.-](\d{1,2}))?(?:[.@-]|$)")
+_GPT_VERSION = re.compile(r"(?:^|/)gpt-(\d+)(?:[.-](\d+))?")
+_O_SERIES = re.compile(r"(?:^|/)o\d(?:[.-]|$)")
+_GPT_PRO = re.compile(r"(?:^|/)gpt-\d+[.-]?pro(?:[.-]|$)")
+_GPT_VERSIONED_PRO = re.compile(r"(?:^|/)gpt-\d+[.-]\d+[.-]pro(?:[.-]|$)")
+# xAI's reasoning guide names these alone; it says nothing of the level on other
+# Grok models, so they are left to their default.
+_GROK = {
+    "grok-4.7": LEVELS[:4],
+    "grok-4.6": LEVELS[:4],
+    "grok-4.5": _COMMON,
+    "grok-4.3": ("low", "medium"),
+    "grok-3-mini": ("low", "high"),
+}
+
+
+def _claude_levels(model: str) -> tuple[str, ...]:
+    if "opus-4-5" in model or "opus-4.5" in model:
+        return _COMMON
+    found = _CLAUDE_VERSION.search(model)
+    if not found:
+        return ()
+    version = (int(found[1]), int(found[2] or 0))
+    if version >= (4, 7):
+        return LEVELS
+    if version == (4, 6):
+        return ("low", "medium", "high", "max")
+    return ()
+
+
+def _gemini_levels(model: str) -> tuple[str, ...]:
+    # Gemini 2.5 takes a token budget and Gemma only turns thinking on or off.
+    if "gemini" not in model or "image" in model or re.search(r"gemini-2[.-]5", model):
+        return ()
+    if re.search(r"gemini-(?:(?:flash|pro)-)?[12](?:[.-]|$)", model):
+        return ()  # Gemini 1.x and 2.0 do not think
+    return _COMMON
+
+
+def _gpt_levels(model: str) -> tuple[str, ...]:
+    if "-chat" in model or "deep-research" in model:
+        return ()
+    if _O_SERIES.search(model):
+        return () if "o1-mini" in model else _COMMON
+    found = _GPT_VERSION.search(model)
+    if not found or int(found[1]) < 5:
+        return ()  # GPT-4 and earlier do not reason
+    if _GPT_VERSIONED_PRO.search(model):
+        return ("medium", "high", "xhigh")
+    if _GPT_PRO.search(model):
+        return ("high",)
+    if (int(found[1]), int(found[2] or 0)) >= (5, 2):
+        return ("low", "medium", "high", "xhigh")
+    return _COMMON
+
+
+def _grok_levels(model: str) -> tuple[str, ...]:
+    name = model.rsplit("/", 1)[-1]
+    for prefix, levels in _GROK.items():
+        if name == prefix or name.startswith(prefix + "-"):
+            return levels
+    return ()
+
+
+def _levels(provider: str, model: str) -> tuple[str, ...]:
+    """The levels ``model`` on ``provider`` accepts, as OpenCode 1.19.6 offers
+    them (its ``ProviderTransform.variants``) and, for Grok, as xAI's reasoning
+    guide lists them: none for a model not known to take one. Re-check it when
+    the Dockerfile's ``OPENCODE_VERSION`` changes."""
+    model = model.lower()
+    if provider == "anthropic":
+        return _claude_levels(model)
+    if provider == "google":
+        return _gemini_levels(model)
+    if provider in ("openai", "azure"):
+        # An Azure deployment is known only by its name: one named after a model.
+        return _gpt_levels(model)
+    if provider == "xai":
+        return _grok_levels(model)
+    if provider == "groq":
+        return _COMMON if "gpt-oss" in model else ()
+    if provider == "openrouter":
+        vendor, _, name = model.partition("/")
+        inner = {"anthropic": "anthropic", "google": "google", "openai": "openai", "x-ai": "xai"}
+        levels = _levels(inner[vendor], name) if vendor in inner else ()
+        return tuple(level for level in levels if level != "max")  # OpenRouter has no max
+    return ()  # Mistral and DeepSeek: left to the provider
+
+
+def reasoning_level(account: OwnAccount, effort: str | None) -> str | None:
+    """The level the agent's model runs at: ``effort`` if the model takes it,
+    else the nearest one it takes below it (above it when there is none below),
+    and None (the provider's default) for a model not known to reason.
+
+    A level the model does not take would fail every request of the session,
+    so the session's level is never sent as it is to a model that refuses it."""
+    if effort not in LEVELS:
+        return None
+    levels = _levels(account.provider, account.model_id)
+    if not levels or effort in levels:
+        return effort if levels else None
+    rank = LEVELS.index(effort)
+    below = [level for level in levels if LEVELS.index(level) < rank]
+    return below[-1] if below else levels[0]
+
+
+def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]:
+    """The model options that set the reasoning level (``reasoning_level``), or none.
+
+    OpenCode merges a model's ``options`` into every request as the provider's
+    AI SDK options (an Azure model's under both ``openai`` and ``azure``), and
+    each package names the level its own way, as OpenCode's own variants name it.
+    Without them the model reasons at its provider's default (Claude Sonnet and
+    Gemini: high; GPT: medium), whatever level the session chose.
+    """
+    level = reasoning_level(account, effort)
+    if level is None:
+        return {}
+    if account.provider == "anthropic":
+        if _claude_levels(account.model_id.lower()) == _COMMON:
+            return {"effort": level}  # Opus 4.5: the level without adaptive thinking
+        # As OpenCode's own variants send it: adaptive thinking with the level. Claude
+        # 5.1 and later think adaptively anyway; Opus 4.6 to 5 would not think without it.
+        return {"thinking": {"type": "adaptive"}, "effort": level}
+    if account.provider == "google":
+        return {"thinkingConfig": {"thinkingLevel": level}}
+    if account.provider == "openrouter":
+        return {"reasoning": {"effort": level}}
+    return {"reasoningEffort": level}
+
+
+def opencode_config(
+    account: OwnAccount, max_steps: int, effort: str | None = None
+) -> dict[str, Any]:
     """OpenCode's whole configuration for one agent (``OPENCODE_CONFIG_CONTENT``).
 
     Only the user's provider is enabled, so OpenCode neither finds the
     deployment's own credentials in the environment nor offers its free
     models. The key is a reference to the environment, never the value.
+    ``effort`` is the session's reasoning level (``reasoning_options``).
     """
     package, address = PROVIDER_ENDPOINTS[account.provider]
     options: dict[str, Any] = {
@@ -195,6 +332,9 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
+    reasoning = reasoning_options(account, effort)
+    if reasoning:
+        entry = {**entry, "options": reasoning}
     provider: dict[str, Any] = {
         "npm": package,
         "options": options,
@@ -261,7 +401,12 @@ def remove_state_dir(folder: Path | None) -> None:
 
 
 def opencode_env(
-    account: OwnAccount, *, token: str, state_dir: Path, max_steps: int
+    account: OwnAccount,
+    *,
+    token: str,
+    state_dir: Path,
+    max_steps: int,
+    effort: str | None = None,
 ) -> dict[str, str]:
     """The agent's environment: this process's, with OpenCode's settings over it.
 
@@ -284,7 +429,7 @@ def opencode_env(
     env.update(
         {
             "OTEL_SDK_DISABLED": "true",
-            "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(account, max_steps)),
+            "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(account, max_steps, effort)),
             KEY_ENV: account.key,
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1",

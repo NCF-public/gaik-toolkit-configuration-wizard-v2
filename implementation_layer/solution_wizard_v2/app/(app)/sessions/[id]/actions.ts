@@ -4,9 +4,11 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { STEP_COUNT, gateNumber, type GateStatus } from "@/lib/wizard-state-machine";
 import { gateDecidableFrom } from "@/lib/gate-decision";
-import { WizardApiError } from "@/lib/wizard-api-client";
+import { apiApprove, apiRequestApproval, WizardApiError } from "@/lib/wizard-api-client";
 import { requireOwnedSession } from "@/lib/session-access";
-import { afterStepAction, GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE } from "@/lib/step-redirect";
+import { MIN_REASON } from "@/lib/approval-reason";
+import { approvalError } from "@/lib/gate-approval";
+import { afterStepAction, GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE, REVIEW_WAITING_NOTICE } from "@/lib/step-redirect";
 import {
   advanceSession,
   approveGate,
@@ -24,6 +26,8 @@ function refresh() {
 /** Refusals the page explains instead of failing: the agent is still working,
  * or the gate has nothing behind it yet (customer test feedback, Oct 2026). */
 const NOTICE_CODES = new Set(["agent_busy", "gate_not_ready"]);
+/** The organisation started asking a second person after the page was drawn. */
+const SECOND_APPROVER_CODE = "second_approver_required";
 
 /**
  * Whether the gate the form was shown for is still the one waiting for a
@@ -72,14 +76,61 @@ async function standsOnGate(
 }
 
 function noticeFor(err: unknown): string | null {
-  if (!(err instanceof WizardApiError) || err.status !== 409 || !err.code || !NOTICE_CODES.has(err.code)) {
-    return null;
-  }
+  if (!(err instanceof WizardApiError) || !err.code) return null;
+  if (err.status === 403 && err.code === SECOND_APPROVER_CODE) return SECOND_APPROVER_CODE;
+  if (err.status !== 409 || !NOTICE_CODES.has(err.code)) return null;
   // Gate 3 with a successful run behind it, of a package that has changed
   // since: "continue in the chat" (gate_not_ready) is not the way on, a new
   // test run is, so the refusal has a notice of its own.
   if (err.code === "gate_not_ready" && err.reason === "package_changed") return PACKAGE_CHANGED_NOTICE;
+  // Gate 3 while the run's items wait for a decision: the bar says how to give it.
+  if (err.code === "gate_not_ready" && err.reason === "review_pending") return REVIEW_WAITING_NOTICE;
   return err.code;
+}
+
+/** Gate 3: the number of waiting items the user said to leave undecided, as the page showed it. */
+function acceptedWaiting(formData: FormData): number | undefined {
+  const count = Number(formData.get("accept_waiting"));
+  return Number.isInteger(count) && count > 0 ? count : undefined;
+}
+
+/**
+ * The maker's decision at a gate that a second person approves: the gate is sent
+ * to the organisation's approvers, or, with a reason from an admin whose gate has
+ * no approver, approved with an override. wizard_api checks who may do which.
+ */
+export async function sendForApproval(
+  _previous: { error: string | null },
+  formData: FormData,
+): Promise<{ error: string | null }> {
+  const id = formData.get("id") as string;
+  const owned = await requireOwnedSession(id);
+  if (!owned) return { error: "failed" };
+  const step = Number(formData.get("step"));
+  const gate = gateNumber(step);
+  if (!gate || !gateStillOpen(owned.session, step)) {
+    refresh();
+    return { error: "changed" };
+  }
+  const reason = formData.has("reason") ? String(formData.get("reason")).trim() : null;
+  if (reason !== null && reason.length < MIN_REASON) return { error: "reason_required" };
+  try {
+    if (!(await standsOnGate(id, owned.session, step, () => {}))) {
+      refresh();
+      return { error: "changed" };
+    }
+    const asked = (await apiRequestApproval(id, gate, acceptedWaiting(formData))).approval?.request;
+    if (reason !== null && asked) {
+      await apiApprove({ session_id: id, gate, fingerprint: asked.fingerprint, reason });
+    }
+  } catch (err) {
+    refresh();
+    return { error: approvalError(err) };
+  }
+  // The page reads the session again; an override's approval wakes the wizard
+  // from there (approval.wake), as another person's does.
+  refresh();
+  return { error: null };
 }
 
 export async function approve(formData: FormData) {
@@ -105,7 +156,7 @@ export async function approve(formData: FormData) {
       moved = true;
     });
     if (onGate) {
-      const after = await approveGate(id, step);
+      const after = await approveGate(id, step, acceptedWaiting(formData));
       approved = after?.gateStatus[step] === "approved";
     }
   } catch (err) {

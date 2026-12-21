@@ -376,6 +376,7 @@ pytest tests/ -v
 ```
 solution_wizard/
 ├── SKILL.md                          # orchestration layer (agent instructions)
+├── phases/                           # each phase's instructions, read when SKILL.md's table says
 ├── README.md                         # this file
 ├── run_wizard_interactive.py         # interactive CLI session (Claude Agent SDK, Azure Foundry)
 ├── agent_tool_guard.py               # what the agent's tools may touch (PreToolUse hook)

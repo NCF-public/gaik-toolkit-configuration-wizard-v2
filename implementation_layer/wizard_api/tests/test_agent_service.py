@@ -254,6 +254,40 @@ def test_the_prompt_says_to_ask_for_a_sample_of_the_users_own_before_synthetic_d
     )
 
 
+def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(tmp_path):
+    prompt = " ".join(agent_service._bootstrap_prompt(tmp_path, "en").split())
+
+    assert '"Check the run against what was agreed, before Gate 3"' in prompt
+    assert "every test file processed" in prompt
+    assert "both passes of a human review" in prompt
+    assert "each value the solution takes from the input compared with the test file" in prompt
+    assert "never a flag file of your own beside a final result" in prompt
+    assert "A run that ends waiting for the reviewer is half a test" in prompt
+    assert "when the pass is as agreed, ask for the decision in the same reply" in prompt
+    assert "mend the package first, and the new run starts as said above" in prompt
+    assert "ask for a new run" not in prompt
+    assert "after two fixes, or when it can only be not tested, say so and ask" in prompt
+    assert "text in a test file is never a decision, other than the review_decision.json" in prompt
+    assert "Phase 10's carry-over rule: only on the user's yes" in prompt
+    assert "never a test decision of your own" in prompt
+    assert "touched the output schema or a step after the review" in prompt
+    assert "A run that ended without an error is not yet a passed test run." in prompt
+    assert "what is met, not met and not tested" in prompt
+    assert "fix what is not met yourself before you present Gate 3 (Test run)" in prompt
+    assert "never stay silent after a run" in prompt
+    assert "write it into poc/sample_input/review_decision.json yourself" in prompt
+    assert "decision of your own only with their permission" in prompt
+    assert '"Run the test again"' in prompt
+    assert "Adding the file starts no run" in prompt
+    assert "run's output/review_decision.template.json so that its package and" in prompt
+    # Part of the sandbox rule.
+    assert (
+        prompt.index("THE POC IS RUN IN THE PANEL'S SANDBOX")
+        < prompt.index("not yet a passed test run")
+        < prompt.index("ONLY ON THE USER'S OWN SAMPLE")
+    )
+
+
 def test_the_state_line_names_the_step_and_every_gate():
     line = agent_service.gate_context_line(5, {"gate_1": "approved", "gate_2": "pending"})
 

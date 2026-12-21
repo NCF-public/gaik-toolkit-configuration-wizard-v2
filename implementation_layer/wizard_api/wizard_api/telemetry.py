@@ -19,6 +19,7 @@ The ``gaik.*`` attribute names are a draft until the WP5 event schema v1.
 import asyncio
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -177,6 +178,35 @@ def session_in_path(path: str) -> tuple[str, str] | None:
     return session_id, path[: match.start(1)] + SESSION_ID_IN_PATH + path[match.end(1) :]
 
 
+UNMATCHED_PATH = "{unmatched}"
+
+
+def route_template(scope: Any) -> str:
+    """The template of the route a request's path matches, never the path itself.
+
+    The route the router chose; for a request answered before routing, the app's
+    route that matches it; for a path no route matches, a fixed placeholder after
+    the session's part, as the path's own segments can be a file's name."""
+    route = getattr(scope.get("route"), "path_format", None)
+    if route:
+        return str(route)
+    from starlette.routing import Match
+
+    for candidate in getattr(scope.get("app"), "routes", None) or ():
+        try:
+            match, _ = candidate.matches(scope)
+        except Exception:  # noqa: BLE001 - a route that cannot say is not this one
+            continue
+        if match == Match.FULL and getattr(candidate, "path_format", None):
+            return str(candidate.path_format)
+    found = session_in_path(str(scope.get("path") or ""))
+    if found:
+        _, without_id = found
+        head = without_id[: without_id.index(SESSION_ID_IN_PATH) + len(SESSION_ID_IN_PATH)]
+        return f"{head}/{UNMATCHED_PATH}"
+    return f"/{UNMATCHED_PATH}"
+
+
 def query_names_only(query_string: bytes | str) -> str:
     """A query string with its values taken out: ``path=&user_id=``.
 
@@ -197,9 +227,11 @@ class SessionPathMiddleware:
     anywhere else. Paths and queries also carry file names (``/poc/input/{filename}``,
     ``?path=``), which the privacy notice does not promise to send.
 
-    So ``url.path`` becomes the matched route's template (``http.route``), and a
-    path that matched no route keeps its shape with ``{session_id}`` where the
-    id was. ``url.query`` keeps its parameter names only. The recording guard is
+    So ``url.path`` becomes the matched route's template (``http.route``), also
+    for a request another middleware answered before it was routed. A path that
+    matches no route becomes ``/sessions/{session_id}/{unmatched}`` when it names
+    a session and ``/{unmatched}`` otherwise: its own segments can be a file's
+    name. ``url.query`` keeps its parameter names only. The recording guard is
     told which session the request names, so it still keeps a session that is
     not stored in the pod (``Recording.name_in_path``).
 
@@ -227,9 +259,8 @@ class SessionPathMiddleware:
             # ends the span when the response's last body is sent: set the path
             # when the response starts.
             def name_route() -> None:
-                route = getattr(scope.get("route"), "path_format", None)
-                if route and span.is_recording():
-                    span.set_attribute("url.path", str(route))
+                if span.is_recording():
+                    span.set_attribute("url.path", route_template(scope))
 
             async def send_with_route(message: Any) -> None:
                 if message.get("type") == "http.response.start":
@@ -417,19 +448,40 @@ _UUID = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+#: A sandbox run id: its start time and a tail (``sandbox_runner.new_run_id``).
+#: Runs started before the tail was random end in the last characters of their
+#: session's id, and they stay in the sessions that have them.
+_RUN_ID = re.compile(r"\b\d{14}-[a-z0-9]{1,8}(?:-chk)?\b")
+
+
+def run_ref(run_id: str) -> str:
+    """What a span says of a sandbox run: a digest of its id.
+
+    The same run gives the same value on every span, so a run's start and its
+    result still match up, and no run id leaves the pod, also not one of a run
+    whose id still carries part of its session's id.
+    """
+    return "run-" + hashlib.sha256(run_id.encode()).hexdigest()[:16]
+
+
+def case_ref(case_id: str) -> str:
+    """What a span says of a case (``case_service``): a digest of its id, as
+    ``run_ref`` gives for a run, so a case's input, answer and review match up."""
+    return "case-" + hashlib.sha256(case_id.encode()).hexdigest()[:16]
 
 
 def exportable_record(record: logging.LogRecord) -> logging.LogRecord:
     """A copy of ``record`` fit to leave the pod.
 
     The collector pseudonymises session ids in attributes, not inside a message,
-    so ids (session, run, case: all UUIDs) and any e-mail address in the text are
-    replaced. The record keeps its trace id, which leads to the pseudonymised
-    session. A traceback stays in the pod's own log: it can hold paths and
-    values; the exported record names only the exception type.
+    so ids (session and case UUIDs, and sandbox run ids) and any e-mail address in
+    the text are replaced. The record keeps its trace id, which leads to the
+    pseudonymised session. A traceback stays in the pod's own log: it can hold
+    paths and values; the exported record names only the exception type.
     """
     copy = logging.makeLogRecord(record.__dict__)
-    text = _ADDRESS.sub("<address>", _UUID.sub("<id>", record.getMessage()))
+    text = _UUID.sub("<id>", record.getMessage())
+    text = _ADDRESS.sub("<address>", _RUN_ID.sub("<run>", text))
     if record.exc_info and record.exc_info[0] is not None:
         text = f"{text} ({record.exc_info[0].__name__})"
     copy.msg, copy.args = text, None
@@ -722,6 +774,16 @@ def name_agent(model: str, effort: str | None, span: Span | None = None) -> None
     span.set_attributes({AGENT_MODEL: model, AGENT_REASONING: effort or DEFAULT_REASONING})
 
 
+def name_agent_reasoning(level: str | None, span: Span | None = None) -> None:
+    """Put the level an agent on OpenCode runs at on ``span`` (by default the
+    request's own span), over the session's choice ``name_agent`` put there: it
+    can differ (``opencode_agent.reasoning_level``), and runs are compared by it."""
+    span = span or request_span()
+    if not span.is_recording():
+        return
+    span.set_attribute(AGENT_REASONING, level or DEFAULT_REASONING)
+
+
 #: What the user wrote and what the wizard answered in a chat turn, under MLflow's
 #: own names for a span's input and output: MLflow shows them as they are, and the
 #: root span's as the trace's request and response. The collector lets these two
@@ -786,6 +848,49 @@ def record_on_request(attributes: dict) -> None:
         span.set_attributes(attributes)
 
 
+#: One of a session's files, one span each (``services/aiops_files``): the
+#: approved blueprint, a test file, a test run's log or output file, or a file
+#: of the package. Its kind, size and hash always; its name and text only where
+#: ``aiops_files`` allows them. The collector keeps the text from the wizard API's
+#: own way in, on this span alone.
+FILE_SPAN = "wizard.file"
+FILE_KIND = "gaik.file.kind"
+FILE_NAME = "gaik.file.name"
+FILE_SIZE = "gaik.file.size"
+FILE_SHA256 = "gaik.file.sha256"
+FILE_IS_TEXT = "gaik.file.is_text"
+FILE_CONTENT = "gaik.file.content"
+FILE_CONTENT_TRUNCATED = "gaik.file.content.truncated"
+
+#: A user's thumbs up or down on a test run's result, one span per rating
+#: (``services/run_rating``), only for a session whose user allowed storing. Its
+#: value and its run (``run_ref``) always, with the session and the blueprint
+#: version it was given on; its comment, cleaned of contact details, only where the
+#: session's text may be recorded (``text_recorded``).
+RATING_SPAN = "wizard.rating"
+RATING_VALUE = "gaik.rating.value"
+RATING_RUN_ID = "gaik.rating.run_id"
+RATING_COMMENT = "gaik.rating.comment"
+#: The value of a ``wizard.rating`` span whose user took their rating back: the run
+#: has no rating from then on.
+RATING_REMOVED = "removed"
+
+#: The case a file or a review belongs to (``case_ref``): a run started from
+#: "try the solution on your own cases" rather than from the PoC tab.
+CASE_ID = "gaik.case.id"
+
+#: A reviewer's decision on a case's result, one span per decision
+#: (``services/aiops_files.record_review``), only for a session whose user allowed
+#: storing. Numbers only: the action, and on an approval how many of the record's
+#: fields the AI filled and how many of them the reviewer changed. Which fields and
+#: what to go with the reviewed record, on a ``wizard.file`` span of kind ``review``,
+#: whose text goes only where a file's text may.
+REVIEW_SPAN = "wizard.review"
+REVIEW_ACTION = "gaik.review.action"
+REVIEW_FIELDS_TOTAL = "gaik.review.fields_total"
+REVIEW_FIELDS_CHANGED = "gaik.review.fields_changed"
+
+
 #: A short fixed name for what a request did ("Test file uploaded"), on the
 #: request's own span. Only a chat turn has text, so MLflow's list of a session's
 #: requests shows every other one blank; the collector shows this name there
@@ -819,6 +924,7 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("POST", _SESSION + "/recording"): "Storing choice answered",
     ("GET", _SESSION + "/export"): "Session export downloaded",
     ("POST", _SESSION + "/gates/{gate}/reopen"): "Approved step reopened",
+    ("POST", _SESSION + "/gates/{gate}/request-approval"): "Step sent for approval",
     ("POST", _SESSION + "/messages"): "Messages added to the transcript",
     ("POST", _SESSION + "/chat"): "Chat message",
     ("POST", _SESSION + "/chat/stop"): "Reply stopped",
@@ -856,6 +962,9 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _RUN + "/files/{name}"): "Test run file downloaded",
     ("POST", _RUN + "/feedback"): "Feedback on a test run given",
     ("GET", _SESSION + "/refinements"): "Refinements listed",
+    ("POST", _RUN + "/rating"): "Test run rated",
+    ("DELETE", _RUN + "/rating"): "Test run rating removed",
+    ("GET", _SESSION + "/ratings"): "Test run ratings listed",
     ("GET", _SESSION + "/cases/model"): "Case form read",
     ("GET", _SESSION + "/cases"): "Cases listed",
     ("POST", _SESSION + "/cases"): "Case created",
@@ -940,7 +1049,7 @@ def sandbox_start_span(kind: str):
                     record_failure(span, exc)
                     raise
                 if isinstance(started, dict) and started.get("run_id"):
-                    span.set_attribute("gaik.sandbox.run_id", started["run_id"])
+                    span.set_attribute("gaik.sandbox.run_id", run_ref(started["run_id"]))
                 return started
 
         return traced

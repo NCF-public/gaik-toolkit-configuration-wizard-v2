@@ -1355,6 +1355,9 @@ class _RunnerOfOneSession:
     def stream_logs(self, run_id):
         yield "done"
 
+    def read_log(self, run_id):
+        return "done"
+
 
 @requires_postgres
 def test_a_run_started_by_another_session_cannot_become_this_sessions_successful_run(
@@ -1463,6 +1466,7 @@ def test_a_run_that_wrote_nothing_has_no_output_and_another_sessions_run_is_not_
         "run_id": "run-1",
         "warnings": [],
         "record": None,
+        "record_files": [],
         "validation": None,
         "transcript": "",
         "document": "",

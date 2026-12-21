@@ -36,10 +36,12 @@ import { Icon, type IconName } from "./icons";
 /** When a choice's label gives way to its icon: the width of the tools row it
  *  stands in (components/composer-card), where the two choices and the send
  *  button share one line. The longer label goes first. */
-type Compact = "narrow" | "narrowest";
+type Compact = "narrow" | "narrowest" | "crowded";
 const LABEL_HIDDEN: Record<Compact, string> = {
   narrow: "@max-[12rem]:sr-only",
   narrowest: "@max-[17rem]:sr-only",
+  // Four choices in the row: a phone shows their icons.
+  crowded: "@max-[30rem]:sr-only",
 };
 
 type ChoiceOption<T extends string> = { value: T; label: string; hint: string; icon: IconName };
@@ -222,7 +224,9 @@ function ChoiceMenu<T extends string>({
                   <span className={`block text-sm font-medium ${on ? "text-brand-text" : "text-text"}`}>
                     {option.label}
                   </span>
-                  <span className="block text-xs leading-snug text-text-secondary">{option.hint}</span>
+                  {option.hint && (
+                    <span className="block text-xs leading-snug text-text-secondary">{option.hint}</span>
+                  )}
                 </span>
                 {on && <Icon name="check" size={16} className="mt-0.5 shrink-0 text-brand-text" />}
               </button>
@@ -241,7 +245,10 @@ export function BackgroundChoice({
   labels,
   chosen,
   onChoose,
+  crowded = false,
 }: {
+  /** The model and the reasoning level are chosen in the same row. */
+  crowded?: boolean;
   labels: ChatPanelLabels;
   chosen: Background | null;
   onChoose: (background: Background) => void;
@@ -262,7 +269,7 @@ export function BackgroundChoice({
       chosen={chosen}
       onChoose={onChoose}
       // The longer of the two labels: the first to give way to its icon.
-      compact="narrowest"
+      compact={crowded ? "crowded" : "narrowest"}
     />
   );
 }
@@ -274,7 +281,9 @@ export function PaceChoice({
   labels,
   chosen,
   onChoose,
+  crowded = false,
 }: {
+  crowded?: boolean;
   labels: ChatPanelLabels;
   chosen: Pace;
   onChoose: (pace: Pace) => void;
@@ -294,7 +303,7 @@ export function PaceChoice({
       options={options}
       chosen={chosen}
       onChoose={onChoose}
-      compact="narrow"
+      compact={crowded ? "crowded" : "narrow"}
     />
   );
 }
@@ -356,6 +365,35 @@ export function ExampleChips({
  * the chosen example is the text the field holds, so editing it unpresses its
  * chip. `focus` puts the cursor back into the field after a press.
  */
+/** The model's and the reasoning level's menu: the value "" is the default. */
+export function AgentChoiceMenu({
+  name,
+  testId,
+  icon,
+  options,
+  chosen,
+  onChoose,
+}: {
+  name: string;
+  testId: string;
+  icon: IconName;
+  options: ReadonlyArray<{ value: string; label: string; hint: string }>;
+  chosen: string;
+  onChoose: (value: string) => void;
+}) {
+  const withIcon = useMemo(() => options.map((option) => ({ ...option, icon })), [options, icon]);
+  return (
+    <ChoiceMenu
+      name={name}
+      testId={testId}
+      options={withIcon}
+      chosen={chosen}
+      onChoose={onChoose}
+      compact="crowded"
+    />
+  );
+}
+
 export function useStartChips(
   input: string,
   setInput: (value: string) => void,

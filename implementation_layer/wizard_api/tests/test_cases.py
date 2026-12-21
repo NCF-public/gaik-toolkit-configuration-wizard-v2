@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 from helpers import requires_postgres, write_gate_artifacts
+from wizard_api import telemetry
 from wizard_api.services import (
     artifact_sync,
     case_service,
@@ -796,6 +797,161 @@ def test_a_markdown_only_report_puts_the_case_up_for_review(out):
     assert settled["record"]["sections"][0]["title"] == "Findings"
 
 
+def _pending(*records, questions=(), conflicts=()):
+    items = [
+        {
+            "item": f"file{n}.txt",
+            "proposed": r,
+            "questions": list(questions),
+            "conflicts": list(conflicts),
+        }
+        for n, r in enumerate(records)
+    ]
+    return json.dumps({"review_step": "review", "package": "abc", "items": items})
+
+
+def test_a_run_that_stops_for_a_review_puts_the_case_up_for_review(out):
+    case = _running_case(out)
+    settled = case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(
+            ("pending_review.json", _pending(RECORD)),
+            ("review_decision.template.json", _pending(RECORD)),
+        ),
+        message=None,
+        spec=SPEC,
+    )
+    assert settled["status"] == "review"
+    assert settled["record"] == RECORD
+    assert settled["result"]["pending_review"] is True
+
+
+def _waiting_case(out, review_needed=True):
+    case = _running_case(out)
+    asked = _pending(RECORD, questions=["Which urgency?"], conflicts=["two dates: 01/02 and 03/02"])
+    return case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(("pending_review.json", asked)),
+        message=None,
+        spec=SPEC,
+        review_needed=review_needed,
+    )
+
+
+def test_a_run_that_waits_for_a_person_fails_a_case_with_no_reviewer(out):
+    """Nobody could answer it from the case, and it must not stick in review (#296)."""
+    settled = _waiting_case(out, review_needed=False)
+    assert settled["status"] == "failed"
+    assert "1 item(s) waiting for a person's decision" in settled["run_message"]
+    assert "no review step" in settled["run_message"]
+    assert "Which urgency?" in settled["run_message"]
+
+
+def test_the_runs_questions_go_with_the_case_for_the_review_screen(out):
+    case = _waiting_case(out)
+    assert case["status"] == "review"
+    assert case["open_points"] == [
+        "file0.txt: Which urgency?",
+        "file0.txt: two dates: 01/02 and 03/02",
+    ]
+    approved = case_service.review(
+        out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+    )
+    assert approved["status"] == "approved"
+
+
+def test_a_partly_decided_run_is_told_and_does_not_complete_unreviewed(out):
+    still = json.dumps({"items": [{"item": "c.txt", "questions": ["Which supplier?"]}]})
+    log = _files_log(("report_ticket.json", json.dumps([RECORD])), ("pending_review.json", still))
+    result = case_service.parse_run_output(log, SPEC)
+    assert result["record"] == RECORD
+    assert result["pending_review"] is False
+    assert result["pending_items"] == 1
+    told = [w for w in case_service.output_warnings(result, SPEC) if w["code"] == "pending_review"]
+    assert "1 item(s) of the run still wait" in told[0]["message"]
+    assert "Which supplier?" in told[0]["message"]
+
+    case = _running_case(out)
+    settled = case_service.finish_run(
+        out, case["id"], phase="succeeded", log=log, message=None, spec=SPEC, review_needed=False
+    )
+    assert settled["status"] == "failed"
+
+
+def test_a_stopped_run_that_proposes_nothing_says_so(out):
+    case = _running_case(out)
+    empty = json.dumps({"items": [{"item": "a.txt", "questions": ["What is it?"]}]})
+    settled = case_service.finish_run(
+        out,
+        case["id"],
+        phase="succeeded",
+        log=_files_log(("pending_review.json", empty)),
+        message=None,
+        spec=SPEC,
+    )
+    assert settled["status"] == "failed"
+    assert "proposed no values to review" in settled["run_message"]
+
+
+def test_the_runs_open_points_are_limited():
+    many = _pending(RECORD, questions=["q" * 1000] * 50)
+    points = case_service.parse_run_output(_files_log(("pending_review.json", many)), SPEC)[
+        "open_points"
+    ]
+    assert len(points) == case_service.MAX_OPEN_POINTS + 1
+    assert points[-1] == "and 30 more"
+    assert all(len(p) <= case_service.MAX_OPEN_POINT_CHARS for p in points)
+
+
+def test_a_case_with_a_plain_result_is_approved_at_once(out):
+    case = _running_case(out)
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    approved = case_service.review(
+        out, case["id"], action="approve", role="Supervisor", record=None, comment="", spec=SPEC
+    )
+    assert approved["status"] == "approved"
+
+
+def test_a_first_pass_read_as_a_result_is_warned_about():
+    asked = _pending(RECORD, questions=["Which urgency?"])
+    result = case_service.parse_run_output(_files_log(("pending_review.json", asked)), SPEC)
+    warnings = case_service.output_warnings(result, SPEC)
+    told = [w for w in warnings if w["code"] == "pending_review"]
+    assert len(told) == 1
+    assert "second run, with the decision, has not been made" in told[0]["message"]
+    assert "Which urgency?" in told[0]["message"]
+
+    plain = case_service.parse_run_output(_log(), SPEC)
+    assert "pending_review" not in [w["code"] for w in case_service.output_warnings(plain, SPEC)]
+
+
+def test_the_pending_review_file_is_never_the_result_itself():
+    spec = {"fields": ["items", "total"]}
+    log = _files_log(("pending_review.json", _pending({"items": ["a"], "total": 1})))
+    assert case_service.parse_run_output(log, spec)["record"] == {"items": ["a"], "total": 1}
+
+    final = {"items": ["a", "b"], "total": 2}
+    both = _files_log(
+        ("pending_review.json", _pending({"items": ["a"], "total": 1})),
+        ("result.json", json.dumps(final)),
+    )
+    result = case_service.parse_run_output(both, spec)
+    assert result["record"] == final
+    assert result["pending_review"] is False
+
+
+def test_several_items_waiting_for_a_review_are_a_list():
+    other = {**RECORD, "location": "Hall 4"}
+    log = _files_log(("pending_review.json", _pending(RECORD, other)))
+    result = case_service.parse_run_output(log, SPEC)
+    assert result["record"] == [RECORD, other]
+    assert result["record_files"] == ["file0.txt", "file1.txt"]
+
+
 def _cut_log(name="report_ticket.json", size=case_service.OUTPUT_FILE_LIMIT):
     """A result the container cut at its per-file limit: valid JSON up to there."""
     whole = json.dumps({**RECORD, "notes": "n" * size})
@@ -997,6 +1153,41 @@ def test_a_record_the_form_would_refuse_is_not_approved(out, change, problem):
         )
 
 
+def test_a_required_value_nobody_has_does_not_stop_the_approval(out):
+    case = _in_review(out)
+
+    approved = case_service.review(
+        out,
+        case["id"],
+        action="approve",
+        role="Supervisor",
+        record={**RECORD, "location": ""},
+        comment="",
+        spec=SPEC,
+        unavailable=["location", "urgency"],
+    )
+
+    assert approved["record"]["location"] == ""
+    assert approved["unavailable"] == ["location"]  # urgency has its value
+    assert approved["events"][-1]["detail"] == "location; not available: location"
+
+
+def test_not_available_excuses_an_empty_value_only(out):
+    case = _in_review(out)
+
+    with pytest.raises(case_service.CaseStateError, match="urgency must be one of"):
+        case_service.review(
+            out,
+            case["id"],
+            action="approve",
+            role="Supervisor",
+            record={**RECORD, "urgency": "urgent"},
+            comment="",
+            spec=SPEC,
+            unavailable=["urgency"],
+        )
+
+
 def test_a_returned_case_goes_back_for_a_new_round_with_the_comment(out):
     case = _in_review(out)
 
@@ -1066,6 +1257,51 @@ def test_a_case_is_run_again_over_the_api_with_no_comment(client, db_session, mo
     case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
     refused = client.post(f"/sessions/{sid}/cases/{case['id']}/review", json={"action": "return"})
     assert refused.status_code == 409
+
+
+@requires_postgres
+def test_a_value_nobody_has_is_told_over_the_api(client, db_session, monkeypatch):
+    sid = _session_with_package(client, db_session)
+    case = _submitted_case(client, sid, monkeypatch)
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    review = f"/sessions/{sid}/cases/{case['id']}/review"
+    decision = {"action": "approve", "record": {**RECORD, "location": ""}}
+
+    assert client.post(review, json=decision).status_code == 409
+    res = client.post(review, json={**decision, "unavailable": ["location"]})
+
+    assert res.status_code == 200
+    assert (res.json()["status"], res.json()["unavailable"]) == ("approved", ["location"])
+
+
+@requires_postgres
+def test_an_approval_over_the_api_sends_its_review_for_a_stored_session(
+    client, db_session, monkeypatch, review_spans, file_spans, switches_on
+):
+    sid = _session_with_package(client, db_session)
+    answered = client.post(
+        f"/sessions/{sid}/recording",
+        json={"aiops_recording": "stored", "notice_version": 3},
+        # An answer names the user it is given for: the session's own.
+        headers={"X-Wizard-User-Id": "case-user"},
+    )
+    assert answered.status_code == 200, answered.text
+    case = _submitted_case(client, sid, monkeypatch)
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    review = f"/sessions/{sid}/cases/{case['id']}/review"
+
+    res = client.post(
+        review, json={"action": "approve", "record": {**RECORD, "location": "Hall 9"}}
+    )
+
+    assert res.status_code == 200, res.text
+    (span,) = review_spans()
+    assert span[telemetry.REVIEW_ACTION] == "approve"
+    assert span[telemetry.REVIEW_FIELDS_CHANGED] == 1
+    kinds = [s[telemetry.FILE_KIND] for s in file_spans()]
+    assert "input" in kinds and "review" in kinds
 
 
 def test_returning_or_rejecting_needs_a_reason(out):
@@ -1919,6 +2155,87 @@ def test_several_records_stay_a_list():
     assert case_service.parse_run_output(_answers_log(), QA_SPEC)["record"] == ANSWERS
 
 
+def _parsed(*files, spec=QA_SPEC):
+    log = _files_log(*((name, json.dumps(body)) for name, body in files))
+    return case_service.parse_run_output(log, spec)
+
+
+@pytest.mark.parametrize("name", ["letter-{}_result.json", "Q{}.json", "result_Q{}.json"])
+def test_a_result_file_for_each_input_gives_every_result(name):
+    """Only the first file's result was shown, and nothing said of the others."""
+    names = [name.format(n) for n in (1, 2)]
+    result = _parsed(*zip(names, ANSWERS, strict=True))
+
+    assert result["record"] == ANSWERS
+    assert result["record_files"] == names
+
+
+def test_the_runs_own_list_of_all_results_is_the_result():
+    """Each record still names its input's file, so its sources stay under it."""
+    result = _parsed(("Q1.json", ANSWERS[1]), ("Q2.json", ANSWERS[0]), ("results.json", ANSWERS))
+
+    assert result["record"] == ANSWERS
+    assert result["record_files"] == ["Q2.json", "Q1.json"]
+
+
+def test_a_longer_list_beside_one_result_is_not_the_result():
+    """A CRM table that ends with the run's one result shows only that result."""
+    crm = [{**ANSWERS[1], "query_id": "Q0"}, ANSWERS[0]]
+    result = _parsed(("result.json", ANSWERS[0]), ("simulated_crm.json", crm))
+
+    assert result["record"] == ANSWERS[0]
+    assert result["record_files"] == []
+
+
+def test_results_of_ten_or_more_inputs_keep_the_inputs_order():
+    """The sandbox prints Q1, Q10, Q11, Q2: the results come in the questions' order."""
+    answers = [{**ANSWERS[0], "query_id": f"Q{n}"} for n in range(1, 12)]
+    printed = sorted((f"Q{n}.json", a) for n, a in enumerate(answers, 1))
+    result = _parsed(*printed)
+
+    assert [r["query_id"] for r in result["record"]] == [f"Q{n}" for n in range(1, 12)]
+    assert result["record_files"] == [f"Q{n}.json" for n in range(1, 12)]
+
+
+def test_another_kind_of_file_is_not_one_more_result():
+    """A copy, a draft for the reviewer or a file of confidences shares the fields too."""
+    scores = {"query_id": 0.9, "answer": 0.8, "access_decision": 0.7}
+    result = _parsed(
+        ("letter_result.json", ANSWERS[0]),
+        ("letter_confidence.json", scores),
+        ("record_for_review.json", ANSWERS[0]),
+        ("result.json", ANSWERS[0]),
+        ("summary_result.json", {"answer": "two letters", "count": 2}),
+    )
+
+    assert result["record"] == ANSWERS[0]
+    assert result["record_files"] == []
+
+
+def _checks(*checks):
+    """What a run over several inputs says of its grounding checks."""
+    return _parsed(*((f"in{n}_validation.json", c) for n, c in enumerate(checks, 1)))["validation"]
+
+
+def test_several_grounding_checks_tell_what_each_failed_one_found():
+    flag = {"field": "answer", "value": "Forty", "reason": "Not in the source."}
+    unread = {"passed": False, "hallucination_flags": [], "judge_error": "not JSON"}
+
+    found = _checks({"passed": True}, {"passed": False, "hallucination_flags": [flag]}, unread)
+
+    assert found == {
+        "passed": False,
+        "hallucination_flags": [{**flag, "file": "in2"}, {"reason": "not JSON", "file": "in3"}],
+    }
+
+
+def test_grounding_checks_that_name_no_value_stay_as_written():
+    unread = {"passed": False, "hallucination_flags": [], "judge_error": "not JSON"}
+
+    assert _checks({"passed": True}, unread) == unread
+    assert _checks({"passed": True}, {"passed": True}) == {"passed": True}
+
+
 def test_without_a_reviewer_the_result_completes_the_case(out):
     case = _running_case(out)
 
@@ -1984,6 +2301,12 @@ def test_a_dotted_field_is_a_column_checked_on_every_row():
     }
 
     assert case_service.record_problems(record, spec) == ["line_item 2: article_code is required"]
+    here, there = "line_items[1].article_code", "line_items[0].article_code"
+    assert case_service.record_problems(record, spec, frozenset({here})) == []
+    assert case_service.record_problems(record, spec, frozenset({there})) != []
+    waived: list[str] = []
+    assert case_service.record_problems([record], spec, frozenset({f"[0].{here}"}), waived) == []
+    assert waived == [f"[0].{here}"]
 
 
 def test_a_report_spec_whose_fields_are_section_objects_reads_as_names():
@@ -2608,3 +2931,15 @@ def test_from_poc_refuses_names_that_leave_the_input_directory(client, db_sessio
         json={"filename": "run_poc.py", "task": "T_report"},
     )
     assert res.status_code == 404
+
+
+def test_a_submitted_case_keeps_the_blueprint_version_it_runs_on(out):
+    case = case_service.create_case(out, created_by="u")
+    case_service.save_input(out, case["id"], "report.wav", b"RIFF")
+
+    sent = case_service.mark_submitted(
+        out, case["id"], run_id="r1", role="Technician", note="", blueprint_version=2
+    )
+
+    assert sent["blueprint_version"] == 2
+    assert case_service.get_case(out, case["id"])["blueprint_version"] == 2

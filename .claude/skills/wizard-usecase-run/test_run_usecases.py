@@ -351,7 +351,8 @@ class Cases(unittest.TestCase):
             {"invoice-1001.pdf", "invoice-1002.pdf", "condition-earlier-report.pdf"}
             | {"condition-notes.txt", "sales-rows.xlsx"}
             | {"policy-leave.pdf", "policy-remote-work.pdf", "policy-questions.txt"}
-            | {"sales-questions.txt"},
+            | {"sales-questions.txt"}
+            | {"road-works-2026-041.pdf", "road-works-2026-042.pdf", "road-works-2026-043.pdf"},
         )
         for name, data in files.items():
             with self.subTest(name):
@@ -433,6 +434,39 @@ class WalkEdges(unittest.TestCase):
             walk.replies += 1
             self.assertTrue(walk.another_run_due())
             walk.log_file.close()
+
+    def test_waiting_items_are_decided_and_the_test_is_run_again(self):
+        class WaitingApi:
+            user = "u"
+            gates = {"gate_1": "approved", "gate_2": "approved", "gate_3": "pending"}
+
+            def call(self, method, path, body=None, stream=False, raw=None):
+                if path == "/sessions" and method == "POST":
+                    return {"id": "s1"}
+                if path.endswith("/poc/files"):
+                    return {"generated": True, "files": ["run_poc.py"], "package_digest": "p1"}
+                if method == "PATCH" and "gate_statuses" in (body or {}):
+                    if len(walk.runs) < 2:
+                        return {"_error": 409, "_body": '{"reason":"review_pending","waiting":1}'}
+                    self.gates = {**self.gates, "gate_3": "approved"}
+                return {"step": 11, "gate_statuses": self.gates, "blueprint": {}}
+
+        def run_poc():
+            walk.runs.append({**walk.runs[0], "number": len(walk.runs) + 1})
+
+        with tempfile.TemporaryDirectory() as folder:
+            opts = argparse.Namespace(**{**vars(self.OPTS), "stop_at_gate": 3})
+            case = {"id": "inv", "title": "t", "locale": "en", "description": "d"}
+            walk = run_usecases.Walk(WaitingApi(), case, Path(folder), opts)
+            said = []
+            walk.say, walk.run_poc = said.append, run_poc
+            walk.snapshot = lambda gate: None
+            walk.runs.append({"number": 1, "version": "p1", "ok": True, "replies": 0})
+            walk._walk()
+            walk.log_file.close()
+        self.assertEqual(said, ["d", run_usecases.APPROVE_WAITING["en"]])
+        self.assertEqual(len(walk.runs), 2)
+        self.assertEqual(walk.api.gates["gate_3"], "approved")
 
     def test_a_run_stream_that_ends_before_the_run_is_not_done(self):
         interrupted = [

@@ -80,8 +80,41 @@ NEXT_PUBLIC_DEV_AUTH=true
 | `POST` | `/sessions/{id}/versions` | New blueprint version |
 | `GET` | `/sessions/{id}/poc/file?path=` | One file of the package as UTF-8 text (up to 256 KB), with the digest a save names |
 | `PUT` | `/sessions/{id}/poc/file?path=` | Save `{content, base_digest}` over that file |
+| `POST` | `/sessions/{id}/runs/{run_id}/rating` | Thumbs `up` or `down` on a test run's result, with an optional `comment` (below) |
+| `DELETE` | `/sessions/{id}/runs/{run_id}/rating` | Takes the user's rating of a test run back |
+| `GET` | `/sessions/{id}/ratings` | The session's run ratings, oldest first |
 
 Steps are **1–13** (matches V2 UI phase stepper). Gate keys: `gate_1` … `gate_4`.
+
+### Rating a test run (M4)
+
+`POST /sessions/{id}/runs/{run_id}/rating` takes `{"rating": "up" | "down", "comment": str | null}`
+and answers `201` with `{run_id, rating, comment, blueprint_version, rated_at}`;
+`GET /sessions/{id}/ratings` lists those. The comment is at most 1000 characters
+(`422` above) and is kept, answered and sent with its phone numbers, e-mail addresses
+and identity codes removed (`services/contact_details.py`); a blank one is `null`. A
+new rating of a run replaces the old one, and a session keeps at most 100.
+`blueprint_version` is the session's active version when the rating is given: a run
+does not record the version it ran.
+
+- `409 rating_not_asked` for a session whose `aiops_recording` is not `stored`: its
+  user is never asked.
+- `404` for a run the session has no saved result of.
+- `429 rating_rate_limited`, with `Retry-After`, over `WIZARD_MAX_RATINGS_PER_MINUTE`
+  (default `10`, `0` turns it off) ratings by one owner in a sliding minute, counted
+  per API process.
+
+`DELETE /sessions/{id}/runs/{run_id}/rating` takes a rating back and answers `204`, also
+for a run that had none; it is refused with the same `409` and `429`, and a rating taken
+back counts in the same limit. Its `wizard.rating` span says `removed` and carries no
+comment, so the AIOps scoring drops the rating.
+
+Ratings are kept in the session's metadata (`ratings`, encrypted at rest with the
+rest of it; a `PATCH` cannot set them). Each rating is one `wizard.rating` span with
+`gaik.rating.value`, `gaik.rating.run_id` (a digest of the run id), the session and
+`gaik.config.blueprint_version`; `gaik.rating.comment` only where the session's text
+may be recorded (`WIZARD_AIOPS_RECORD_TEXT` and a notice that names the text). The
+comment is never in a log line, an audit record or an error message.
 
 ### One package file (the PoC tab's editor)
 
@@ -242,7 +275,7 @@ session made before owner ids keeps its folder path until it is removed.
 
 `output_dir` is no longer accepted on `POST /sessions`; the server derives it.
 `PATCH /sessions/{id}` refuses the metadata keys the server records itself
-(`messages`, `refinements`, `last_successful_run`) with `422
+(`messages`, `refinements`, `ratings`, `last_successful_run`) with `422
 server_owned_metadata`, so a successful run cannot be forged into existence.
 
 ## Case limits
@@ -340,18 +373,32 @@ not the provider's bill, which keeps its own cap as the hard limit.
 | Variable | Default | What it limits |
 |---|---|---|
 | `WIZARD_SESSION_MAX_COST_USD` | `5.4` (about 5 €) | what one session may spend in all, across agent restarts |
-| `WIZARD_USER_MAX_COST_USD` | `10.8` (about 10 €) | what one user may spend across all their sessions |
+| `WIZARD_USER_MAX_COST_USD` | `10.8` (about 10 €) | what one user may spend across all their sessions in one period (`WIZARD_CAP_RESET`) |
 | `WIZARD_DEPLOYMENT_MAX_COST_USD` | `2000` | what the deployment may spend in one calendar month (UTC) |
 | `WIZARD_MAX_SESSIONS_PER_USER` | `3` | sessions one user may have in progress at a time; one with all four gates approved is done and holds no place |
+| `WIZARD_ADVANCED_SESSION_MAX_COST_USD` | `21.6` (about 20 €) | `WIZARD_SESSION_MAX_COST_USD` for the Advanced tier |
+| `WIZARD_ADVANCED_USER_MAX_COST_USD` | `54` (about 50 €) | `WIZARD_USER_MAX_COST_USD` for the Advanced tier |
+| `WIZARD_CAP_RESET` | `monthly` | how often the users' spend starts again from zero: `weekly`, `monthly`, `quarterly` or `never` |
+| `WIZARD_CAP_RESET_WEEKDAY` | `1` (Monday) | the day of a weekly reset, `1` to `7` |
+| `WIZARD_CAP_RESET_DAY` | `1` | the day of the month of a monthly or quarterly reset, `1` to `28`; a quarter starts in January, April, July and October |
 | `WIZARD_COST_WARN_RATIO` | `0.8` | share of a session's or user's cap after which the chat says so, once; kept between 0 and 1, so `0` gives the default |
 
 - After each chat turn its cost is added to the session (`metadata.usage_cost_usd`,
   which only the server writes), to the user's and to the month's row of
   `usage_totals`. Finishing a session (all four gates approved) or removing it gives
   back its place, not its spend. The
-  user's spend never resets; the month's starts again each calendar month. To
-  start a user or the deployment again (between two events, say), delete their
-  rows from `usage_totals`, by `scope` and `key`.
+  user's spend starts again from zero each period, at 00:00 UTC on the reset day
+  (`WIZARD_CAP_RESET` and the two after it; an admin can change them in the
+  interface). Nothing runs on that day: the row keeps the period its spend is of
+  (`period_start`), and spend of an earlier period counts as nothing. The
+  deployment's starts again each calendar month whatever the setting, and a
+  session's never does. Changing the setting starts users again at once when the
+  new period began after the one their spend is of (monthly to weekly, say).
+  Under `never` a new user's row names no period, so a later change to a period
+  starts that user again, also in the same month.
+  Revision 009 counts all earlier spend for the month it is applied in. To
+  start a user or the deployment again before that (between two events, say),
+  delete their rows from `usage_totals`, by `scope` and `key`.
 - A resumed agent's CLI goes on from the cost in its transcript, so what the
   conversation cost before is taken off what it reports (`transcript_cost`): it was
   charged already.
@@ -396,12 +443,14 @@ not the provider's bill, which keeps its own cap as the hard limit.
 - The values are read when a message or a session comes in, so a changed variable
   applies once the process has it (a restart, on Kubernetes and Azure).
 
-**Own Anthropic API key.** A user can run the agent on their own Anthropic
-account: the web app's account menu takes the key, checks it with Anthropic
-(`GET /v1/models`) and keeps it sealed in an HttpOnly cookie of that browser
-(`solution_wizard_v2/lib/own-key.ts`), and its chat route sends it with each
-message in `X-Wizard-Anthropic-Key` (`own_key.py`). A malformed key is refused
-with `400 own_key_invalid`, without the value. On such a message:
+**Own Anthropic API key.** A user on the Advanced tier, while the admin allows
+own keys, can run the agent on their own Anthropic account: the web app's account
+menu takes the key, checks it with Anthropic (`GET /v1/models`) and keeps it
+sealed in an HttpOnly cookie of that browser (`solution_wizard_v2/lib/own-key.ts`),
+and its chat route sends it with each message in `X-Wizard-Anthropic-Key`
+(`own_key.py`). The wizard's database never holds it. A malformed key is refused
+with `400 own_key_invalid`, without the value, and a key from a user whose tier
+has none with `403 own_key_not_allowed`. On such a message:
 
 - The agent's environment empties the deployment's provider settings (Foundry,
   Bedrock, Vertex and their model mappings), base URL, custom headers and other
@@ -417,8 +466,9 @@ with `400 own_key_invalid`, without the value. On such a message:
   whole retry budget, the agent gets `CLAUDE_CODE_MAX_RETRIES=4`, so a refused
   key is said so in the chat in about twenty seconds, not four minutes. The
   model is the one the user chose, else Anthropic's default in `own_key.PROVIDERS`
-  (as on OpenCode); `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and the
-  fallback model are not used, as they may name Foundry deployments.
+  (as on OpenCode), not the session's; `ANTHROPIC_MODEL`,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL` and the fallback model are not used, as they
+  may name Foundry deployments.
 - The user's and the session's usage caps neither refuse nor charge the message,
   and the agent gets no cap budget (`WIZARD_AGENT_MAX_BUDGET_USD` still applies).
   The deployment's cap still refuses it, as the scripts below bill the deployment. The agent, rate and
@@ -542,6 +592,79 @@ stopped, and whether a tool call was running. An agent that does not take the
 interrupt within 10 seconds, or whose turn has not ended 20 seconds after it,
 is ended instead; the next message starts it again.
 
+## Usage tiers and settings
+
+Beside the ownership check, every user has a usage tier (`services/user_tiers.py`,
+table `wizard_users`). A user the admin has given none has `WIZARD_DEFAULT_TIER`.
+
+| Tier | Model | Reasoning level | Own key | Caps |
+|---|---|---|---|---|
+| `advanced` | any allowed model | yes, where the model has one | yes | `WIZARD_ADVANCED_*_MAX_COST_USD` |
+| `normal` (default) | the admin's shorter list | no | no | `WIZARD_USER_MAX_COST_USD`, `WIZARD_SESSION_MAX_COST_USD` |
+| `lite` | the default model | no | no | as `normal` |
+
+- **Admin** is a mark of the sign-in, not of this database: the web app sends
+  `X-Wizard-User-Admin: 1` under the service token for a user whose sign-in names
+  them one (`solution_wizard_v2/lib/admin.ts`). `/admin/*` answers 403 without it.
+  An admin has a tier of their own, `advanced` until it is changed.
+- The session keeps the model and the reasoning level it was started with
+  (`agent_model`, `agent_effort` on `POST /sessions`, `403 choice_not_allowed`
+  outside the tier). A choice the tier has since lost falls back to the default.
+- The caps in force are, in this order: the deployment's month, then the cap the
+  admin gave the user or else the tier's, then the user's own lower one.
+
+Routes: `POST /me` (who the user is and what the tier gives), `PUT
+/me/preferences`, `GET /me/usage`; for an admin
+`/admin/users`, `/admin/settings`, `/admin/settings/provider-key` and
+`/admin/usage` (amounts and sessions' names, never messages).
+
+**Settings** (`services/org_settings.py`, table `wizard_settings`). What an admin
+changes in the interface lies over the environment variables. A variable is the
+default, and for a limit and own keys also the upper bound: an admin can lower it
+or switch it off, never raise it. Whether message text goes to the monitoring stack
+(`WIZARD_AIOPS_RECORD_TEXT`) is no admin setting at all: whoever installs the
+wizard sets it once. The process that stored a change
+uses it at once, another within ten seconds.
+
+| Variable | Default | Setting |
+|---|---|---|
+| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users, `provider` locks its key and resource too, and `cap_reset` its days |
+| `WIZARD_DEFAULT_TIER` | `normal` | not in the interface |
+| `WIZARD_ALLOWED_MODELS` | the agent's own model | the models an admin may allow, separated by commas; unset, an admin may name any |
+| `WIZARD_NORMAL_MODELS` | the agent's own model | the Normal tier's list |
+| `WIZARD_EFFORT_MODELS` | the allowed ones but Haiku | models whose reasoning level an Advanced user may choose |
+| `WIZARD_OWN_KEYS` | on | `0`: no own keys on any tier |
+| `WIZARD_WEB_SEARCH` | off | `1`: the Advanced tier's agent may search the web (Claude Code's WebSearch, run by the model provider; not on Bedrock, nor on OpenCode); an admin can turn it off. WebFetch never runs. A search is a metered call, and its query must hold no personal data (`agent_service.WEB_SEARCH_RULES`) |
+| `WIZARD_GATE_APPROVAL` | `self` | who approves a gate (below); an unknown value is `second` |
+
+An admin can also choose the model provider: the environment's account, Anthropic's
+API or an Azure Foundry resource, with a key that is stored encrypted and never
+shown. A chosen provider without a usable key answers messages with 503, never on
+the environment's account. A key is used only with the provider, and the Foundry
+resource, it was saved for. It is the agent's provider only: PoC test runs and
+`generate_schema.py` call the one in the environment.
+
+**Who approves a gate** (`services/gate_approval.py`). With `second` (every gate)
+or `poc` (Gate 3) the maker's own approval is refused (`403
+second_approver_required`). The maker sends the gate (`POST
+/sessions/{id}/gates/{n}/request-approval`), which asks the same readiness as an
+approval. While it waits:
+
+- users with the approver mark see it in `GET /approvals` and may read the
+  session (`READ_ROUTES`, `GET` only); anything else of it stays 404 for them;
+- `POST /approvals` approves it, with the fingerprint of what the approver was
+  shown. A change to the session takes the request back, so nothing is approved
+  unseen (`409 approval_changed`);
+- when no user but the maker has the mark, an admin may approve with a written
+  reason, also their own gate. The reason goes to the session's history and to the
+  audit record `gate.override`.
+
+Changes to users, settings and keys, and an admin's override with its reason,
+always leave an audit record (`audit.py`); a key's value is in none. A request, an
+approval and a read by an approver leave one that names the session only where the
+session's user was told of such records (recording notice 3), like every record of
+a session; the session's own history has the requests and approvals in any case.
+
 ## Telemetry for the WP5 stack
 
 With `OTEL_EXPORTER_OTLP_ENDPOINT` set (for example `http://<collector>:4318`), the API
@@ -553,7 +676,8 @@ nothing is sent:
   Each of these, and each request that passes the session ownership check, names the
   session's active blueprint version as `gaik.config.blueprint_version`: a turn the
   version it ended with, a request that makes a version the one it made. A sandbox
-  result has it on its start span, matched by `gaik.sandbox.run_id`. The stack makes the
+  result has it on its start span, matched by `gaik.sandbox.run_id` (a digest of the
+  run's id, not the id itself). The stack makes the
   request span's version an MLflow trace tag, so the trace search can filter one
   version: ``tags.`gaik.config.blueprint_version` = '2'``. The number is the session's
   active version row, not an identity of the content: an undo makes a new number with an
@@ -651,8 +775,9 @@ exported log records, in which ids and addresses are replaced before they leave,
 the audit records (`wizard_api/audit.py`). An audit record is kept for a session whose
 user answered the question from notice version 3 on, with either answer; a session
 that answered an earlier notice, or that nobody has asked (`not_asked`), is named in
-none, since its user was told that nothing with its id is kept unless allowed. Only
-the operator's `session.import` is recorded regardless. A record says who did what in
+none, since its user was told that nothing with its id is kept unless allowed. The
+operator's `session.import` is recorded regardless, and the records of the account's use
+leave such a session's id out ("Audit events" below). A record says who did what in
 which session (the session id, the requester's owner id, the step, the gate and its
 status, the outcome and a refusal's code) and never has message text, a file name or
 anything read from a file. The collector turns its session id and owner id into keyed
@@ -671,7 +796,9 @@ all of these hold:
   or 3. Version 1 is the first wording of the question, which said the text of messages
   and replies is not stored; a session that answered it never has its text sent.
   Version 3 says of the text what version 2 says, and adds that audit records are kept
-  with either answer. What
+  with either answer. Version 4 says the text is not stored, and the same of the audit
+  records: the session detail's `aiops_notice_offered` is 3 where
+  `WIZARD_AIOPS_RECORD_TEXT=1` and 4 elsewhere, and the web app asks with that one. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
@@ -699,9 +826,25 @@ themselves in the chat request's `written`, and those are recorded when the mess
 ends with them, otherwise the whole message is. The reply is what the transcript keeps when the turn ends, the server's own
 notes in it (a restart, a reopened gate, a stop) included. A usage-limit notice the
 server adds to the stored reply after the turn is not in it. Each is cut at 20 000 characters, with
-`gaik.content.message.truncated` or `gaik.content.reply.truncated` set when it was. Nothing else anyone wrote is on a span: not a
-tool's input or output, a file's content or the reason given for reopening a gate, and
-the `chat <model>` spans stay numbers only.
+`gaik.content.message.truncated` or `gaik.content.reply.truncated` set when it was. Nothing else anyone wrote is on these
+spans: not a tool's input or output or the reason given for reopening a gate, and the
+`chat <model>` spans stay numbers only. A session's files have spans of their own:
+
+### A session's files
+
+For a session whose answer is `stored`, each of these sends one `wizard.file` span a
+file (`services/aiops_files.py`): the blueprint when Gate 1 or 2 is approved, an
+uploaded test file, the log and output files of a finished test run, and the package
+when it changed. The span has the file's kind, size, SHA-256 hash and whether it is
+text. The name of a test, output or package file goes only where its text may; without
+that only its extension does.
+
+The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set and
+all the conditions for message text above hold, except the last one: these spans are
+sent for the session, whoever made the request. Keys and passwords, phone numbers, email addresses and
+personal identity codes are removed, and a file is cut at 32 000 characters. A PDF, an
+image or a recording never sends its content. The wording of the question names
+messages and not files, so the switch is off unless whoever installs the wizard sets it.
 
 The web app shows the wording that names the text wherever it is deployed, also where
 the switch is off: a user is then told more is stored than is. Switching it on later
@@ -714,11 +857,11 @@ other span, and lets them through from `wizard-v2-api` on the chat turn and the 
 request. It does not take the service name as proof of who sends: the text passes only
 when the API sends to the collector's way in for the wizard API alone, with that way
 in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
-port 4321; the maintainers' Rahti deployment guide for the AIOps stack, "The wizard API's
-own way in"). Sent to the way in every producer shares, the API's numbers and traces
-arrive as before and the text is dropped. Only the api container gets that token, and
-the API takes the OTLP header variables out of its environment once its exporters have
-read them, so the agent does not inherit the token where it runs in the api container.
+port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
+the order of the switch-over). Sent to the way in every producer shares, the API's numbers
+and traces arrive as before and the text is dropped. Only the api container gets that
+token, and the API takes the OTLP header variables out of its environment once its
+exporters have read them, so the agent's processes do not get them as variables.
 The collector also knows those spans by two names the API must keep sending:
 the service name `wizard-v2-api` and the request span's name
 `POST /sessions/{session_id}/chat`. An `OTEL_SERVICE_NAME` set to something else drops
@@ -739,6 +882,45 @@ already on the root (a `basicConfig`, a uvicorn `--log-config`), so no line is
 printed twice. The collector's handler keeps its own level: an `INFO` line
 reaches the collector only with `WIZARD_OTEL_LOG_LEVEL=INFO`, which now works for
 the API's lines even where the pod prints warnings only.
+
+### Audit events
+
+`wizard_api/audit.py` writes the audit records, through the same log export
+(`gaik.event.class=audit` and `event.name`, which the collection sink needs to keep them
+apart from the logs, for the audit retention period, and unchangeable:
+`gaik-aiops/shared/collection`). Each carries `gaik.audit.outcome` (`success`, `denied`,
+`error`), who acted as `gaik.audit.caller` (`user`, `service`, `agent`, `system`,
+`operator`, `unknown`) with the user's owner id as `enduser.id`, the session as
+`gaik.session.id` (the collector pseudonymises both ids), a refusal's code as
+`gaik.audit.code` and `gaik.trace_id` (the request's `x-trace-id`, which the web app's
+own log lines carry too, for following one request across both). Values are fixed codes,
+ids and numbers: never an address, a title, a file name or anything a user or the agent
+wrote.
+
+Two kinds of record:
+
+- **What is decided inside a session** (`audit.write`): a gate approved, rejected or
+  reopened and an input file stored or refused. Written only for a session whose user
+  answered the storing question from notice version 3 on (see "Not covered by the choice"
+  above).
+- **The account's use** (`audit.write_account`): the events below. Written for every
+  session and for requests that have none; the record names the session only where its
+  user was told, and otherwise says who and what without the session.
+
+| Event | When | Fields |
+|---|---|---|
+| `session.create` | created, or refused at the session limit | code `session_limit` when denied |
+| `session.delete` | removed, or the removal failed | `gaik.audit.reason`: `owner`, `data-subject-request`, `owner-left`, `retention`, `other` |
+| `authz.denied` | a session asked for by someone else | the requester as `enduser.id`; code `not_owner`, `gaik.http.method` |
+| `auth.token_rejected` | a request without the service token | code `missing_token` or `bad_token`, `gaik.http.method`; no user and no session |
+| `usage.cost` | each turn's cost added to the caps | `gaik.cost.usd`, the session's, user's and month's totals, `gaik.cost.period` |
+| `usage.cap_reached` | a message refused at a cap | code: `session`, `user` or `deployment` |
+| `usage.budget_stop` | the agent stopped at its budget | `gaik.usage.limit`: `agent` or `usage_cap`; no session |
+| `operator.session_admin` | each `session_admin` command | `gaik.operator.command`, `gaik.operator.apply`, `gaik.audit.reason` (delete reason, protect on/off); no session |
+
+The pod's log gets one `INFO` line per record (`audit.<event>`) where its log level lets
+INFO through. `session_admin` prints and sends its own records from the pod with the
+container's OTLP settings; who ran the command is not known to the pod.
 
 No metric or log label carries an e-mail address or what anyone wrote. Checks that read
 the database or walk the sessions volume run at most every `WIZARD_OPS_CHECK_SECONDS`
@@ -816,6 +998,8 @@ uv run --with-editable ../solution_wizard pytest -q tests/test_agent_sdk_contrac
 
 - `wizard_sessions` — step, gates, metadata (title, messages, status), `active_version`, `output_dir`
 - `blueprint_versions` — versioned blueprint JSON per session, each with its `author`: `user` (a save or edit through the API; `author_id` is the user named in `X-Wizard-User-Id` when that is the session's owner id, else empty, and never an e-mail address), `agent` (the agent's own file) or `system` (a new session's seed). Versions stored before migration 007 have none and `GET /sessions/{id}` lists them as `unknown`.
+- `wizard_users` — a user's tier, approver mark, caps and choices, with the address encrypted (an own API key stays in the web app)
+- `wizard_settings` — the settings an admin changed, with the provider's key encrypted
 
 ## Deleting a session
 
@@ -851,7 +1035,7 @@ the address, which needs the web app's key in the command's environment
 
 Deleting a session does not remove what was stored of it for monitoring (its traces in MLflow, where the user
 allowed storing). When a user asks for that too, note the session's id before deleting: the removal goes by it
-(the maintainers' Rahti deployment guide for the AIOps stack, "Removing one session's traces"), and once the
+(`gaik-aiops/deploy/k8s/stack/README.md`, "Removing one session's traces"), and once the
 session is gone the account no longer leads to the id.
 
 `--reason` is one of `data-subject-request`, `owner-left` or `other`, and it goes to the log with the session id. Deleting removes the database row and blueprint versions, the session folder, the session's sandbox Jobs and the agent's conversation files. It does not reach backups or logs already written. A session in mid-turn or a protected session is refused.

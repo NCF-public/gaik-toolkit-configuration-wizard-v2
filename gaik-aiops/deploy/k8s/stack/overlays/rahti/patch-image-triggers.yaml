@@ -36,3 +36,10 @@ metadata:
   name: session-scores
   annotations:
     image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"aiops-session-scores:latest"},"fieldPath":"spec.jobTemplate.spec.template.spec.containers[?(@.name==\"session-scores\")].image"}]'
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: trace-retention
+  annotations:
+    image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"aiops-mlflow:latest"},"fieldPath":"spec.jobTemplate.spec.template.spec.containers[?(@.name==\"trace-retention\")].image"}]'

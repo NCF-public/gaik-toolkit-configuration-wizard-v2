@@ -8,13 +8,15 @@ import { getIncomingTraceId } from "@/lib/request-context";
 import { accountKey } from "@/lib/login-throttle";
 import { checkOwnKey, ownKeyRefusals } from "@/lib/own-key-check";
 import { OWN_KEY_COOKIE, OWN_KEY_MAX_AGE_S, ownKeyAvailable, sealOwnKey } from "@/lib/own-key";
+import { getProfile } from "@/lib/profile";
+import { ownKeyOffered } from "@/lib/own-key-offer";
 import {
   accountProblem,
   defaultHarness,
   isProviderId,
   type OwnAccount,
 } from "@/lib/providers";
-import { getAgentHarnesses } from "@/lib/wizard-api-client";
+import { getAgentHarnesses, wizardApiEnabled } from "@/lib/wizard-api-client";
 
 export type OwnKeyState = {
   error:
@@ -61,6 +63,9 @@ export async function saveOwnKey(_previous: OwnKeyState, formData: FormData): Pr
   const user = await getCurrentUser();
   if (!user) return { error: "signedOut" };
   if (!ownKeyAvailable()) return { error: "unavailable" };
+  // Only a tier with an own key may keep one; wizard_api refuses a message on
+  // one from anyone else as well. Without wizard_api (mock data) there is no tier.
+  if (!ownKeyOffered(await getProfile(), wizardApiEnabled(), false)) return { error: "unavailable" };
 
   const account = accountFrom(formData);
   if (!account) return { error: "format" };

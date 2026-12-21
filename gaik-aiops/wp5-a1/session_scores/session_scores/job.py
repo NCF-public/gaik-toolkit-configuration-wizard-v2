@@ -7,14 +7,19 @@ One pass:
 2. For each session quiet for ``--settle-minutes``, read its traces one at a
    time, compute the scores (``facts.scores``) and write them as assessments
    on the session's first trace, where the Overview's Quality tab and the trace
-   search find them. A session that gets new traces later is scored again.
+   search find them, with each test run's rating as the user's feedback. Each
+   blueprint version of the session gets an MLflow run with its test runs, cost,
+   duration and ratings, found again and updated on a later pass. A session that
+   gets new traces later is scored again.
 3. Write one MLflow run per group of sessions with the same environment,
    wizard version, model and reasoning level, with the group's rates and
    averages as metrics, so groups can be compared side by side.
 
-Only numbers and statuses are used: a span comes from MLflow whole, and anything
-on it that is not the wizard's own ``gaik.*`` attribute is dropped at once
-(``_facts_only``), the text of a message and its reply included. Traces are read
+Only numbers and statuses are used, and a rating's comment: a span comes from
+MLflow whole, and anything on it that is not the wizard's own ``gaik.*``
+attribute is dropped at once (``_facts_only``), the text of a message and its
+reply included. The comment is read from ``gaik.rating.comment`` alone
+(``facts.ratings``) and is never logged. Traces are read
 one at a time and a pass stops at ``--max-traces``: MLflow builds a whole trace
 in memory to answer, and a client that asks for hundreds at once can get the
 server killed.
@@ -23,6 +28,7 @@ server killed.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import os
@@ -39,6 +45,12 @@ logger = logging.getLogger("session_scores")
 EXPERIMENT = "wizard-v2-api"
 #: Who gave the assessments: this job. Its own are the only ones it changes.
 SOURCE_ID = "session-scores"
+#: Who gave a rating: the wizard's user. The job writes it, so it marks the
+#: feedback as its own in the metadata (WRITTEN_BY, and RATED_RUN for the run),
+#: and changes no feedback without that mark, a person's in MLflow among them.
+RATING_SOURCE_ID = "wizard-v2-user"
+WRITTEN_BY = "gaik.session_scores.written_by"
+RATED_RUN = "gaik.session_scores.rated_run"
 #: On a session's first trace: that it carries the session's scores, and what the
 #: scores were computed from: the scoring version and the traces (count and newest).
 CARRIER_TAG = "gaik.session_scores.carrier"
@@ -47,6 +59,14 @@ SEEN_TAG = "gaik.session_scores.seen"
 WATERMARK_TAG = "gaik.session_scores.watermark_ms"
 #: On a comparison run: the group it stands for.
 GROUP_TAG = "gaik.session_scores.group"
+#: On a blueprint version's run: the session and version it stands for, and the
+#: session's first trace, which carries its scores and ratings.
+VERSION_RUN_TAG = "gaik.session_scores.version_run"
+FIRST_TRACE_TAG = "gaik.session_scores.first_trace"
+SESSION_TAG = "gaik.session.id"
+#: The run's artifact with its test runs' ratings, and whether each has a comment (the
+#: comment itself is on the first trace's feedback only).
+RATINGS_FILE = "ratings.json"
 SESSION_KEY = "mlflow.trace.session"
 
 #: The trace tags sessions are grouped by, with the name each has on a run.
@@ -75,6 +95,8 @@ class Header:
     tags: dict
     #: This job's assessments on the trace: name -> (assessment id, value).
     scores: dict = field(default_factory=dict)
+    #: The ratings this job wrote on the trace: run -> (assessment id, facts.Rating).
+    ratings: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -84,6 +106,7 @@ class Summary:
     waiting: int = 0
     failed: int = 0
     groups: int = 0
+    versions: int = 0
 
 
 def _facts_only(attributes) -> dict:
@@ -167,6 +190,24 @@ class Store:
     def delete_score(self, trace_id: str, assessment_id: str) -> None:
         self._mlflow.delete_assessment(trace_id=trace_id, assessment_id=assessment_id)
 
+    def log_rating(self, trace_id: str, run: str, rating: facts.Rating) -> None:
+        """A test run's rating as the user's feedback, the comment as its rationale."""
+        from mlflow.entities import AssessmentSource, AssessmentSourceType
+
+        self._mlflow.log_feedback(
+            trace_id=trace_id,
+            name=facts.USER_RATING,
+            value=rating.value,
+            rationale=rating.comment,
+            source=AssessmentSource(
+                source_type=AssessmentSourceType.HUMAN, source_id=RATING_SOURCE_ID
+            ),
+            metadata={WRITTEN_BY: SOURCE_ID, RATED_RUN: run},
+        )
+
+    def delete_rating(self, trace_id: str, assessment_id: str) -> None:
+        self._mlflow.delete_assessment(trace_id=trace_id, assessment_id=assessment_id)
+
     def set_trace_tag(self, trace_id: str, key: str, value: str) -> None:
         self._client.set_trace_tag(trace_id, key, value)
 
@@ -187,6 +228,34 @@ class Store:
             token = page.token
             if not token:
                 return found
+
+    def write_version(
+        self, key: str, name: str, tags: dict, metrics: dict, ratings: str, at_ms: int
+    ) -> None:
+        """Put a blueprint version's numbers and ratings on its run, making the run the first time.
+
+        The run is found by its tag, so a later pass updates it: the tags are set
+        again, the metrics logged again (their history is the version's), and the
+        ratings file is written over.
+        """
+        runs = self._client.search_runs(
+            [self._experiment_id],
+            filter_string=f"tags.`{VERSION_RUN_TAG}` = '{key}'",
+            max_results=1,
+        )
+        if runs:
+            run_id = runs[0].info.run_id
+        else:
+            run = self._client.create_run(
+                self._experiment_id, run_name=name, tags={VERSION_RUN_TAG: key}
+            )
+            run_id = run.info.run_id
+            self._client.set_terminated(run_id)
+        for tag, value in tags.items():
+            self._client.set_tag(run_id, tag, value)
+        for metric, value in metrics.items():
+            self._client.log_metric(run_id, metric, value, timestamp=at_ms, step=at_ms // 1000)
+        self._client.log_text(run_id, ratings, RATINGS_FILE)
 
     def write_group(self, group: str, name: str, params: dict, metrics: dict, at_ms: int) -> None:
         """Put the group's numbers on its run, making the run the first time."""
@@ -213,6 +282,13 @@ def _header(info) -> Header:
         for a in info.assessments or []
         if getattr(a.source, "source_id", None) == SOURCE_ID
     }
+    ratings = {}
+    for a in info.assessments or []:
+        mark = getattr(a, "metadata", None) or {}
+        written_here = mark.get(WRITTEN_BY) == SOURCE_ID and mark.get(RATED_RUN)
+        if a.name == facts.USER_RATING and written_here:
+            rating = facts.Rating(a.value, getattr(a, "rationale", None) or None)
+            ratings[mark[RATED_RUN]] = (a.assessment_id, rating)
     return Header(
         trace_id=info.trace_id,
         started_ms=info.request_time,
@@ -220,6 +296,7 @@ def _header(info) -> Header:
         session=(info.trace_metadata or {}).get(SESSION_KEY),
         tags=dict(info.tags or {}),
         scores=scores,
+        ratings=ratings,
     )
 
 
@@ -227,7 +304,39 @@ def _quoted(value: str) -> str:
     return value.replace("'", "")
 
 
-def score_session(store, session: str, summary: Summary, budget: list[int]) -> None:
+def write_version(
+    store, session: str, version: str, found: facts.Version, carrier: Header, now_ms: int
+) -> None:
+    """Write one blueprint version's run: its numbers, its labels and its ratings."""
+    labels = {tag: carrier.tags.get(tag) or UNKNOWN for tag in LABELS}
+    environment = labels["deployment.environment.name"]
+    store.write_version(
+        key=f"{_quoted(session)}|{_quoted(version)}",
+        name=f"blueprint v{version} · {environment} · session {session[:8]}",
+        tags={
+            facts.BLUEPRINT_VERSION: version,
+            SESSION_TAG: session,
+            FIRST_TRACE_TAG: carrier.trace_id,
+            **labels,
+        },
+        # A number the version no longer has (no cost recorded) is written as NaN, so
+        # the run does not go on showing the last value it had.
+        metrics={name: found.metrics.get(name, math.nan) for name in facts.VERSION_METRICS},
+        # No comment text here: a run outlives the session's traces (retention, removal), and the
+        # comment is a person's own words. It stays on the first trace's feedback, deleted with it.
+        ratings=json.dumps(
+            [
+                {"run": run, "rating": rating.value, "commented": rating.comment is not None}
+                for run, rating in sorted(found.ratings.items())
+            ],
+            ensure_ascii=False,
+            indent=2,
+        ),
+        at_ms=now_ms,
+    )
+
+
+def score_session(store, session: str, summary: Summary, budget: list[int], now_ms: int) -> None:
     """Compute one session's scores and make its first trace carry exactly them."""
     headers = list(store.headers(f"metadata.`{SESSION_KEY}` = '{_quoted(session)}'"))
     if not headers:
@@ -236,7 +345,9 @@ def score_session(store, session: str, summary: Summary, budget: list[int]) -> N
     # order the search does not promise.
     carrier = min(headers, key=lambda h: (h.started_ms, h.trace_id))
     for other in headers:
-        if other is not carrier and other.tags.get(CARRIER_TAG) == "true":
+        if other is not carrier and (
+            other.tags.get(CARRIER_TAG) == "true" or other.scores or other.ratings
+        ):
             # An earlier trace has arrived since, or one was deleted: the scores move,
             # so the session is not counted twice.
             # The carrier tag first: a pass that stops here leaves no trace that
@@ -247,13 +358,17 @@ def score_session(store, session: str, summary: Summary, budget: list[int]) -> N
                     store.delete_trace_tag(other.trace_id, tag)
             for assessment_id, _value in other.scores.values():
                 store.delete_score(other.trace_id, assessment_id)
+            for assessment_id, _rating in other.ratings.values():
+                store.delete_rating(other.trace_id, assessment_id)
     seen = f"v{facts.VERSION}:{len(headers)}:{max(h.started_ms for h in headers)}"
     if carrier.tags.get(SEEN_TAG) == seen:
         summary.unchanged += 1
         return
-    spans = []
+    spans, traces = [], []
     for header in headers:
-        spans.extend(store.spans(header.trace_id))
+        read = store.spans(header.trace_id)
+        spans.extend(read)
+        traces.append((header.tags.get(facts.BLUEPRINT_VERSION), read))
     budget[0] -= len(headers)
     started_ns = min(h.started_ms for h in headers) * 1_000_000
     ended_ns = max(h.started_ms + h.duration_ms for h in headers) * 1_000_000
@@ -264,6 +379,16 @@ def score_session(store, session: str, summary: Summary, budget: list[int]) -> N
     for name, value in wanted.items():
         if name not in carrier.scores or carrier.scores[name][1] != value:
             store.log_score(carrier.trace_id, name, value)
+    rated = facts.ratings(spans)
+    for run, (assessment_id, rating) in carrier.ratings.items():
+        if rated.get(run) != rating:
+            store.delete_rating(carrier.trace_id, assessment_id)
+    for run, rating in rated.items():
+        if run not in carrier.ratings or carrier.ratings[run][1] != rating:
+            store.log_rating(carrier.trace_id, run, rating)
+    for version, found in facts.by_version(traces).items():
+        write_version(store, session, version, found, carrier, now_ms)
+        summary.versions += 1
     store.set_trace_tag(carrier.trace_id, CARRIER_TAG, "true")
     # Last: a pass that fails half-way leaves the old mark, so the next one scores it again.
     store.set_trace_tag(carrier.trace_id, SEEN_TAG, seen)
@@ -292,7 +417,7 @@ def score_settled(store, now_ms: int, settle_ms: int, lookback_ms: int, max_trac
             summary.waiting += 1
             continue
         try:
-            score_session(store, session, summary, budget)
+            score_session(store, session, summary, budget, now_ms)
         except Exception:  # noqa: BLE001 - one session must not stop the others
             # The session id is a pseudonym already; the traceback names the call that failed.
             logger.exception("session %s could not be scored; the next pass tries again", session)
@@ -431,12 +556,13 @@ def main(argv: list[str] | None = None) -> int:
     summary.groups = write_groups(store, now_ms, args.window_days * 86_400_000)
     logger.info(
         "scored %d sessions, %d unchanged, %d not settled or left for the next pass, "
-        "%d failed, %d groups",
+        "%d failed, %d groups, %d blueprint versions",
         summary.scored,
         summary.unchanged,
         summary.waiting,
         summary.failed,
         summary.groups,
+        summary.versions,
     )
     # A failed session makes the pass a failed Job, so it shows without reading the log.
     return 1 if summary.failed else 0

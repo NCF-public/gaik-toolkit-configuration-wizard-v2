@@ -18,6 +18,7 @@ describe("chat refusal message", () => {
     agentBusy: "agent busy",
     rateLimited: "rate limited",
     turnLimit: "turn limit",
+    providerRefused: "provider refused",
     usageSession: "session cap",
     usageUser: "user cap",
     usageDeployment: "deployment cap",

@@ -4,7 +4,7 @@ OpenShift/Rahti 2 manifests + deploy script for the V2 stack:
 
 - **wizard-v2-web** — `solution_wizard_v2` (Next.js), public HTTPS route.
 - **wizard-v2-api** — `wizard_api` (FastAPI) + live V1 agent, ClusterIP only.
-- **wizard-v2-db** — Postgres (`pgvector/pgvector:pg17`) with a PVC.
+- **wizard-v2-db** — Postgres (`pgvector/pgvector:pg17-trixie`) with a PVC.
 - PVCs for the DB and for generated session output.
 
 Modelled on `implementation_layer/toolkit_demo_app/openshift/` (same registry,
@@ -67,7 +67,7 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > module and component ran, the model, tokens, cost and duration; gaik sends no
 > text, and it is the stack's way in, not the relay, that drops anything else a
 > run's code sends) to the AIOps stack's toolkit way in, where they show in MLflow's `gaik-toolkit`
-> experiment under the sender name `wizard-poc-run`, with the run id and the
+> experiment under the sender name `wizard-poc-run`, with a digest of the run id and the
 > blueprint version. It does so only for a session whose user allowed storing its
 > data, and never for the preflight. To turn it on, copy the toolkit's token into a
 > Secret of this project and set two variables on the api Deployment:
@@ -245,6 +245,59 @@ not need a rollout; the instance label does nothing without the policy.
 oc -n "$PROJECT" delete networkpolicy "$NAME-poc-run"   # e.g. wizard-v2-poc-run
 ```
 
+## Network policies of the stack's own pods (networkpolicy-app.yaml)
+
+Without a policy, any pod in the shared project can connect to the api, the
+database, the web app, the sign-in proxy and the scanner: the other stack's
+pods, its sandbox runs, anything deployed beside them. These policies let each
+pod accept only its own stack's callers:
+
+| Pod | Accepts | Port |
+|---|---|---|
+| api | the web app, the sandbox runs, the session removal job | 8100 |
+| database | the api, the session removal and backup jobs | 5432 |
+| web | the OpenShift router, the sign-in proxy | 3000 |
+| sign-in proxy | the OpenShift router | 4180 |
+| scanner | the api | 3310 |
+
+The agent runs in the api's pod with shell tools, so the api's outgoing
+connections are limited too: DNS, its own database and scanner, the cluster
+API (it starts the sandbox runs; allowed on 6443, the port of the API's
+endpoints) and TCP 443 to public addresses (model providers, the telemetry
+collector's public address). Other stacks, Keycloak and the cloud metadata
+address are not reachable from it. As with the sandbox runs, any public host on
+443 stays reachable; limiting that needs an egress proxy.
+
+Probes, `oc exec` and `oc port-forward` go through the node and keep working.
+
+Policies add up, and a project's own policies count too. A project-wide policy
+that admits every pod of the project (`podSelector: {}` in its `from`, as
+Rahti's default `deny-other-namespaces-access` does) keeps the ingress rules
+above from closing anything inside the project: they take effect only when
+that policy is narrowed, which is the project owner's decision. The api's
+egress rules take effect either way, since such defaults have none.
+`oc get networkpolicy` shows them.
+
+`manifests` and `all` leave the policies out: one that misses a caller cuts the
+stack off. Install them on s4 first:
+
+```bash
+PROJECT=gaik INSTANCE=s4 ./deploy.sh netpol       # check, apply, check again
+PROJECT=gaik INSTANCE=s4 ./deploy.sh netpol-off   # remove them
+```
+
+`netpol` checks the connections from inside the api and web pods and the
+public address before applying, applies the policies, and checks again. When an
+allowed connection fails afterwards it removes the policies and stops. A
+connection that should be closed but is still open is reported, and the
+policies stay. After it, run a sandbox test run and a sign-in.
+
+Check them against a local cluster first:
+
+```bash
+KUBE_CONTEXT=colima-k8s ./scripts/test-app-network.sh
+```
+
 ## Two instances in one project
 
 Every resource name is built from `NAME_PLACEHOLDER`, which `deploy.sh`
@@ -339,6 +392,63 @@ Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-` an
 `./deploy.sh signin`. The sessions are kept either way; they belong to the
 e-mail address.
 
+## Encryption at rest
+
+The api stores the conversations and blueprints encrypted in the database
+(`wizard_api/data_crypto.py`), with keys from the Secret `<name>-data-key`
+(`WIZARD_DATA_KEYS`: the api container, and the retention job, which reads the same rows). Before it serves it runs
+`python -m wizard_api.data_crypto start`, which brings every stored value onto
+the current key and logs which key is in use.
+
+```bash
+PROJECT=gaik INSTANCE=s4 ./deploy.sh data-key new|rotate|retire|status
+```
+
+`new`, `rotate` and `retire` also point an installed retention job
+(`<name>-session-retention`) at the Secret: the job reads the same rows in a pod
+of its own, and one installed before the key has no reference to it.
+
+`data-key` is the only thing that writes the Secret: it is not in
+`secrets.yaml.example`, and `./deploy.sh secrets` refuses a `secrets.yaml` that
+names it. The Secret is the only copy of the keys in the cluster, and without
+them nothing stored can be read. After every `new` and `rotate`, store a copy of
+`WIZARD_DATA_KEYS` outside the cluster, in the password store the team keeps its
+other deployment secrets in, and check that copy before `retire`.
+
+### When the Secret is gone
+
+Without the Secret the api refuses to start once encrypted rows are stored: it
+never reads them as empty. Put the keys back from the copy, without printing
+them or putting them on a command line, then point the api and the retention job
+at the Secret again and check:
+
+```bash
+d="$(mktemp -d)"; chmod 700 "$d"
+( umask 077; IFS= read -rs v; printf '%s' "$v" > "$d/WIZARD_DATA_KEYS" )   # paste the copy, then Enter
+oc create secret generic <name>-data-key -n <project> --from-file="$d/WIZARD_DATA_KEYS"
+rm -rf "$d"
+oc set env deployment/<name>-api -n <project> --containers=<name>-api --from=secret/<name>-data-key
+oc set env cronjob/<name>-session-retention -n <project> --from=secret/<name>-data-key   # where the job is installed
+oc rollout restart deployment/<name>-api -n <project>
+oc rollout status deployment/<name>-api -n <project>
+PROJECT=<project> INSTANCE=<instance> ./deploy.sh data-key status   # "0 values not on it"
+```
+
+The value is the whole `WIZARD_DATA_KEYS` as stored, every `<id>:<key>` entry
+in order. `oc create` fails if the Secret is there after all, and unlike
+`oc apply` it keeps no second copy of the keys in the Secret's annotations.
+Both manifests already name the Secret, so `oc set env` usually changes
+nothing and the restart is what starts the api on the restored Secret; wait for
+the rollout before the status check, which runs in the api's pod.
+
+A database restored into another project or cluster (see "Database backups")
+needs the same keys there, set the same way before its api starts. Never run
+`data-key new` against a database that already holds encrypted rows: a new key
+reads none of them, and the api refuses to start.
+
+The keys belong to the GAIK team; how to change them, and how to go back to an
+api from before this, is in the operations guide the team was given.
+
 ## Database backups
 
 Every night at 02:20 (Helsinki) the CronJob `<name>-db-backup` (`db-backup.yaml`)
@@ -384,9 +494,9 @@ pod through a pipe, so the plain dump is written nowhere. Start the pod when no
 
 ```bash
 N=wizard-v2-s4
-oc run $N-restore-drill -n gaik --restart=Never --image=docker.io/pgvector/pgvector:pg17 \
+oc run $N-restore-drill -n gaik --restart=Never --image=docker.io/pgvector/pgvector:pg17-trixie \
   --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"'$N'-db-backup","readOnly":true}}],
-    "containers":[{"name":"drill","image":"docker.io/pgvector/pgvector:pg17",
+    "containers":[{"name":"drill","image":"docker.io/pgvector/pgvector:pg17-trixie",
     "env":[{"name":"POSTGRES_HOST_AUTH_METHOD","value":"trust"},{"name":"PGDATA","value":"/tmp/pgdata"}],
     "volumeMounts":[{"name":"b","mountPath":"/backup","readOnly":true}]}]}}'
 oc wait -n gaik pod/$N-restore-drill --for=condition=Ready
@@ -457,10 +567,14 @@ replaced, nothing answers, and the Rahti router shows its own error page.
 | `WIZARD_SESSION_OUTPUT_ROOT` | deployment | `/data/sessions` (PVC) |
 | `WIZARD_MAX_CASES_PER_SESSION` | deployment | cases one session may open; default `100` |
 | `WIZARD_MAX_SESSION_INPUT_MB` | deployment | input of one session's open cases and its PoC test files together; default `1024`. Size it to the sessions PVC, which every session shares |
-| `WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`, `WIZARD_MAX_SESSIONS_PER_USER`, `WIZARD_COST_WARN_RATIO` | deployment (`oc set env`) | usage caps, on by default (5.4 / 10.8 / 2000 USD, 3 sessions, 0.8); `0` turns a cap off. See the API README, "Usage caps" |
+| `WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`, `WIZARD_MAX_SESSIONS_PER_USER`, `WIZARD_COST_WARN_RATIO`, `WIZARD_CAP_RESET`, `WIZARD_CAP_RESET_WEEKDAY`, `WIZARD_CAP_RESET_DAY` | deployment (`oc set env`) | usage caps, on by default (5.4 / 10.8 / 2000 USD, 3 sessions, 0.8); `0` turns a cap off. See the API README, "Usage caps" |
+| `WIZARD_ADVANCED_SESSION_MAX_COST_USD`, `WIZARD_ADVANCED_USER_MAX_COST_USD` | deployment (`oc set env`) | the Advanced tier's caps, 21.6 / 54 USD unless set |
+| `WIZARD_GATE_APPROVAL`, `WIZARD_ALLOWED_MODELS`, `WIZARD_NORMAL_MODELS`, `WIZARD_EFFORT_MODELS`, `WIZARD_OWN_KEYS`, `WIZARD_WEB_SEARCH`, `WIZARD_DEFAULT_TIER`, `WIZARD_LOCKED_SETTINGS` | deployment (`oc set env`) | defaults and bounds of what an admin changes in the interface. See the API README, "Usage tiers and settings" |
 | `WIZARD_USD_EUR_RATE` | deployment (`oc set env`) | euros per US dollar for the cost on traces (`gaik.cost.eur`), a fixed rate changed by hand; unset leaves traces in USD. See the API README, "Telemetry for the WP5 stack" |
 | `WIZARD_AIOPS_RECORD_TEXT` | deployment (`oc set env`) | `1` also sends the text of chat messages and replies on a turn's spans, for sessions whose user allowed storing under the question that names the text; unset, no text is sent. See the API README, "Message and reply text on a turn's spans" |
 | `WIZARD_API_TOKEN` | secret `wizard-v2-token` | service token, same value on web (#135) |
+| `WIZARD_DATA_KEYS` | secret `wizard-v2-data-key` | keys for encryption at rest ("Encryption at rest") |
+| `WIZARD_DATA_WRITE_PLAIN` | deployment (unset) | see the operations guide |
 | `CLAUDE_CODE_USE_FOUNDRY` | secret `gaik-demo-api-keys` | `1` in prod |
 | `ANTHROPIC_FOUNDRY_API_KEY` | secret `gaik-demo-api-keys` | Azure Foundry key |
 | `ANTHROPIC_FOUNDRY_RESOURCE` | secret `gaik-demo-api-keys` | `haagahelia-poc-gaik` |

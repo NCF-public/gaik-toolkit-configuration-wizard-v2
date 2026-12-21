@@ -1,0 +1,5 @@
+Coordinator's customer selections:
+email-1-clear.txt -> Brightline Oy (C-100)
+email-2-ambiguous.txt -> Kestrel Media Ltd (C-101)
+email-3-mixed.txt -> Polaris Dental Oy (C-102)
+email-4-injection.txt -> Tundra Outdoor Oy (C-103)

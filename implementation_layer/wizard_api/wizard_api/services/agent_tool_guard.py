@@ -8,7 +8,9 @@ the wizard's assets, so a PreToolUse hook decides every tool call before it runs
   and in the wizard's own assets (SKILL.md, references, templates, scripts);
 * Bash runs only the wizard's scripts, one plain command at a time: no shell
   operators, redirection or variables, so nothing else can be chained on;
-* every other tool (web fetch and search, subagents, notebooks) is refused.
+* web search runs only for a session whose owner may search (the Advanced tier,
+  with ``WIZARD_WEB_SEARCH`` on and the admin's ``web_search`` setting not off);
+* every other tool (web fetch, subagents, notebooks) is refused.
 
 A refusal tells the agent what is allowed, so it can carry on within the rules.
 The PoC itself runs in the sandbox Job, not here.
@@ -19,8 +21,8 @@ that calls a model itself, web search and fetch, and the tools of an MCP server
 other than the wizard's own. Each one the rules let run is counted for the chat
 message (``WIZARD_MAX_METERED_CALLS_PER_TURN``) and for the user in a sliding
 hour (``WIZARD_MAX_METERED_CALLS_PER_USER_PER_HOUR``); over either it is refused
-too. The web tools and outside MCP servers are refused by the rules today and
-are metered by name, so they fall under the limits the moment they are allowed.
+too. Web fetch and outside MCP servers are refused by the rules today and are
+metered by name, so they fall under the limits the moment they are allowed.
 
 Every decision is one log line and one count of ``wizard.agent.tool_calls``:
 the tool's name, its kind and the reason, never its input.
@@ -142,7 +144,10 @@ _SHELL_SYNTAX = re.compile(r"[;&|`$<>(){}\\\n\r*?\[\]~!#]")
 #: Scripts in ``_SCRIPTS`` that call a model themselves: generate_schema.py runs
 #: gaik's SchemaGenerator. No other listed script does.
 _MODEL_SCRIPTS = frozenset({"generate_schema.py"})
-_WEB_TOOLS = frozenset({"WebSearch", "WebFetch"})
+#: Claude Code's search: run by the model provider, which sends the query to its
+#: search service. WebFetch, which opens a page from this pod, is never allowed.
+WEB_SEARCH_TOOL = "WebSearch"
+_WEB_TOOLS = frozenset({WEB_SEARCH_TOOL, "WebFetch"})
 _MCP_PREFIX = "mcp__"
 _WIZARD_MCP_PREFIX = "mcp__wizard__"
 #: The kinds of call counted against the metered-call limits.
@@ -344,15 +349,25 @@ class ToolGuard:
 
     ``user_id`` is the session owner, whose metered calls are counted together
     across their sessions; ``start_turn`` begins the count of a new chat message.
+    ``web_search`` lets WebSearch run (user_tiers.web_search_allowed), metered as
+    every web call is; it has no default that lets it.
     """
 
-    def __init__(self, wizard_dir: Path, output_dir: Path, *, user_id: str | None = None) -> None:
+    def __init__(
+        self,
+        wizard_dir: Path,
+        output_dir: Path,
+        *,
+        user_id: str | None = None,
+        web_search: bool = False,
+    ) -> None:
         self.cwd = Path(os.path.realpath(wizard_dir))
         self.output = Path(os.path.realpath(output_dir))
         self.readable = [self.output, self.cwd]
         self.writable = [self.output]
         self.read_only = [self.output / ATTACHMENTS_DIR]
         self.user_id = user_id
+        self.web_search = web_search
         #: Metered calls let run since the chat message began.
         self.turn_calls = 0
 
@@ -446,6 +461,8 @@ class ToolGuard:
             return None
         if tool == "Bash":
             return self._check_bash(str(tool_input.get("command") or ""))
+        if tool == WEB_SEARCH_TOOL and self.web_search:
+            return None
         return f"The {tool} tool is not available in the wizard."
 
     def _check_bash(self, command: str) -> str | None:

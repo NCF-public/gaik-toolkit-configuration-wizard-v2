@@ -23,6 +23,7 @@ import {
   type WorkspaceTab,
 } from "@/lib/workspace-tab-follow";
 import { POC_STEP } from "@/lib/mock-sessions";
+import { RunRating } from "@/components/run-rating";
 import { blueprintKey } from "@/lib/blueprint-sync";
 import { shownGoal } from "@/lib/blueprint-goal";
 import {
@@ -78,10 +79,13 @@ import {
   inputsChangedSinceRun,
   packageChangedSinceRun,
   publishResultStale,
+  publishReviewWaiting,
+  publishRunActive,
   publishRunWarnings,
   resultIsStale,
   runNeedsReview,
   runWarnings,
+  type ReviewWaiting,
   type RunWarning,
 } from "@/lib/poc-result-state";
 import { FieldSources } from "@/components/poc-field-sources";
@@ -99,6 +103,7 @@ import {
   nestedNumber,
   recordRows,
   restoredRun,
+  nothingProcessed,
   runEndMessage,
   BROKEN_STREAM_POLLS,
   BROKEN_STREAM_POLL_MS,
@@ -830,6 +835,7 @@ export function WorkspacePanel({
   targetOutputSpec = null,
   extractionProposal = null,
   initialTab,
+  runRatingAsked = false,
   t,
 }: {
   sessionId: string;
@@ -864,6 +870,9 @@ export function WorkspacePanel({
   extractionProposal?: ExtractionProposal | null;
   /** The tab to open on (?tab=), e.g. "poc" when coming back from the case view. */
   initialTab?: Tab;
+  /** The session's user allowed storing, so a test run's result can be rated (M4); "check"
+   * while the storing question is open, so the thumbs read the answer given since. */
+  runRatingAsked?: boolean | "check";
   t: Dict;
 }) {
   // Työnkulku is a tab only once the diagram exists, and the PoC opens only
@@ -1058,6 +1067,10 @@ export function WorkspacePanel({
   }
   const [runPhase, setRunPhase] = useState<RunPhase>("idle");
   const [runMessage, setRunMessage] = useState<string | null>(null);
+  // The run's done frame said the model provider declined a call (provider_refused).
+  const [runProviderRefused, setRunProviderRefused] = useState(false);
+  // How many inputs the run had when it processed none of them, else 0.
+  const [runNothingProcessed, setRunNothingProcessed] = useState(0);
   // True once the Job exists: an error after that is "following the run was
   // interrupted", not "the run could not be started".
   const [runStarted, setRunStarted] = useState(false);
@@ -1120,6 +1133,7 @@ export function WorkspacePanel({
   // an api that keeps none.
   const [packageDigest, setPackageDigest] = useState<string | null>(null);
   const [testedDigest, setTestedDigest] = useState<string | null>(null);
+  const [review, setReview] = useState<ReviewWaiting | null>(null);
   // What the run in view finished with that the user should look at; none
   // from an api that does not send warnings.
   const [runWarningList, setRunWarningList] = useState<RunWarning[]>([]);
@@ -1340,14 +1354,22 @@ export function WorkspacePanel({
   // (WORKSPACE_SHOW_EVENT): the test run is on the PoC tab, and its button
   // takes the focus once the tab is drawn.
   const [runFocus, setRunFocus] = useState(0);
+  // "Run the test again" pressed outside the tab: started once the tab has read the package.
+  const [runAsked, setRunAsked] = useState(false);
+  // Whether a run is going, also one followed after a reload, and whether the page
+  // knows yet how the session's latest run stands.
+  const runActiveRef = useRef(false);
+  const [latestRunRead, setLatestRunRead] = useState(!latestRun);
   const pocLockedRef = useRef(pocLocked);
   pocLockedRef.current = pocLocked;
   useEffect(() => {
     const onShow = (e: Event) => {
       const place = (e as CustomEvent<WorkspacePlace>).detail;
-      if (place !== "test-run" || pocLockedRef.current) return;
+      if (pocLockedRef.current) return;
       setTab("poc");
       setRunFocus((n) => n + 1);
+      // A run already going is the answer to the press, not one more after it.
+      if (place === "run-test" && !runInFlightRef.current && !runActiveRef.current) setRunAsked(true);
     };
     window.addEventListener(WORKSPACE_SHOW_EVENT, onShow);
     return () => window.removeEventListener(WORKSPACE_SHOW_EVENT, onShow);
@@ -1398,6 +1420,9 @@ export function WorkspacePanel({
     return () => observer.disconnect();
   }, [pocActive]);
 
+  // What Gate 3 goes by, as last read here; null before the first read.
+  const gateReadRef = useRef<string | null>(null);
+
   // When the PoC tab is open, load the generated file list. Re-runs after a
   // simulated run, when a sandbox run ends, and on the poll below, so a package
   // the agent finishes while the tab is open appears without a reload.
@@ -1414,6 +1439,12 @@ export function WorkspacePanel({
         // On every read: a run that has just succeeded waits for its record here.
         setPackageDigest(state.packageDigest);
         setTestedDigest(state.testedPackage);
+        setReview(state.review);
+        // The page's own line above the tabs is drawn by the server: it goes by
+        // the same run, so a run that changed what waits has it drawn again.
+        const gateRead = JSON.stringify([state.testedPackage, state.review]);
+        if (gateReadRef.current !== null && gateReadRef.current !== gateRead) router.refresh();
+        gateReadRef.current = gateRead;
         if (packageRef.current && samePocPackage(packageRef.current, state)) return;
         packageRef.current = state;
         setPocGenerated(state.generated);
@@ -1459,6 +1490,7 @@ export function WorkspacePanel({
   // being written, now and then once it is ready (a rewrite is a new version,
   // which starts a new preflight). See lib/poc-package-poll.ts.
   const runActive = runPhase === "pending" || runPhase === "running";
+  runActiveRef.current = runActive;
   // When the run in this view started, for the elapsed time beside it; a
   // run followed after a reload has none and shows its phase instead.
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
@@ -1660,6 +1692,8 @@ export function WorkspacePanel({
   /** Start a sandbox run and follow it (#94). Nothing here simulates: a run
    * that did not happen cannot report that it did. */
   async function runInSandbox(byItself = false) {
+    // Any run answers a press that still waited for the tab: not one more after it.
+    setRunAsked(false);
     if (runInFlightRef.current) return;
     runInFlightRef.current = true;
     ranVersionRef.current = pocVersion;
@@ -1672,6 +1706,8 @@ export function WorkspacePanel({
     setClock(Date.now());
     setRunPhase("pending");
     setRunMessage(null);
+    setRunProviderRefused(false);
+    setRunNothingProcessed(0);
     setRunStarted(false);
     setRunLogs([]);
     setRunOutput(null);
@@ -1797,6 +1833,8 @@ export function WorkspacePanel({
           }
           if (evt.done) {
             ended = true;
+            setRunProviderRefused(evt.provider_refused === true);
+            setRunNothingProcessed(nothingProcessed(evt));
             showFinishedRun(runId, (evt.phase as RunPhase) ?? "failed", runEndMessage(evt));
           }
         }
@@ -1852,6 +1890,7 @@ export function WorkspacePanel({
         // stream gives its whole log and that frame at once.
         if ((await readRunStream(runId, true, true)) === "ended") return true;
         if (activeRunRef.current !== runId) return true;
+        setRunNothingProcessed(outcome.nothingProcessed ?? 0);
         showFinishedRun(runId, outcome.phase, outcome.message);
         return true;
       }
@@ -1893,7 +1932,11 @@ export function WorkspacePanel({
         setRunStarted(true);
         setRunPhase(run.phase);
         setRunMessage(run.message);
+        setRunNothingProcessed(run.nothingProcessed ?? 0);
         if (!run.finished) {
+          // It answers a press made before the page knew of it.
+          setRunAsked(false);
+          setLatestRunRead(true);
           await followRun(runId, true);
           return;
         }
@@ -1909,6 +1952,8 @@ export function WorkspacePanel({
         if (run.phase === "succeeded") await loadRunOutput(runId);
       } catch {
         // Nothing to show; the tab stays as a fresh one.
+      } finally {
+        setLatestRunRead(true);
       }
     })();
     // followRun and loadRunOutput read only refs and setters.
@@ -2087,6 +2132,14 @@ export function WorkspacePanel({
     // runInSandbox reads only refs, props and setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRun, pocVersion]);
+  // The run the decision bar asked for: after the package has been read, and
+  // not while the wizard may still be writing it.
+  const askedRunReady = runAsked && latestRunRead && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
+  useEffect(() => {
+    if (!askedRunReady) return;
+    void runInSandbox();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- started once per press, with the state of that render
+  }, [askedRunReady]);
   // The sandbox had no room for a run the tab started: asked for again once
   // the wait is over, if the tab is still where it was.
   useEffect(() => {
@@ -2163,6 +2216,20 @@ export function WorkspacePanel({
     publishResultStale(sessionId, resultStale, digestsRead);
   }, [sessionId, resultStale, digestsRead]);
   useEffect(() => () => publishResultStale(sessionId, false), [sessionId]);
+  // Gate 3 waits for the decisions a run asked for (the decision bar says so).
+  useEffect(() => {
+    publishReviewWaiting(sessionId, pocActive && !packageStale ? review : null);
+  }, [sessionId, pocActive, packageStale, review]);
+  // On every tab of the workspace: the bar never asks for a run that is going.
+  const wasActiveRef = useRef(false);
+  useEffect(() => {
+    publishRunActive(sessionId, runActive);
+    // What waits now is the run's to say, and on another tab only the page reads it.
+    if (wasActiveRef.current && !runActive && !pocActive) router.refresh();
+    wasActiveRef.current = runActive;
+  }, [sessionId, runActive, pocActive, router]);
+  useEffect(() => () => publishRunActive(sessionId, false), [sessionId]);
+  useEffect(() => () => publishReviewWaiting(sessionId, null), [sessionId]);
   const hasRunWarnings = runNeedsReview(runWarningList, runOutput?.validation);
   // The run in view succeeded and said what to check: the last step and the
   // finished solution's banner (drawn by the page) do not call it a success.
@@ -2213,6 +2280,8 @@ export function WorkspacePanel({
     setRunStarted(false);
     setRunLogs([]);
     setRunMessage(null);
+    setRunProviderRefused(false);
+    setRunNothingProcessed(0);
     setRunOutput(null);
     setRunWarningList([]);
     setRunStartedAt(null);
@@ -2958,6 +3027,19 @@ export function WorkspacePanel({
           {t.pocResultFrom.replace("{files}", runInputs.join(", "))}
         </p>
       )}
+      {/* The user's thumb on this run, kept with its comment where they allowed
+          storing: at the top, where it is seen without scrolling a long result. */}
+      {runRatingAsked && runOutput?.runId && (
+        <div className="px-4 pb-3" data-testid="poc-result-rating">
+          <RunRating
+            key={runOutput.runId}
+            sessionId={sessionId}
+            runId={runOutput.runId}
+            labels={t.runRating}
+            checkRecording={runRatingAsked === "check"}
+          />
+        </div>
+      )}
 
       {/* The material changed after the run: the result is of what it read. */}
       {inputsChanged && !resultStale && (
@@ -3048,6 +3130,28 @@ export function WorkspacePanel({
         const inputHint = explainRunInputError(runMessage, t);
         return (
           <div className="flex flex-col gap-2 border-t border-border px-4 py-2.5" role="alert" data-testid="poc-run-message">
+            {runNothingProcessed > 0 && (
+              <p
+                className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-text"
+                data-testid="poc-run-nothing-processed"
+              >
+                <Icon name="circleAlert" size={14} className="mt-0.5 shrink-0" />
+                <span>
+                  {t.pocRunNothingProcessed.replace("{n}", String(runNothingProcessed))}
+                  {/* The provider's note below says what helps when it declined the input. */}
+                  {!runProviderRefused && ` ${t.pocRunNothingProcessedNext}`}
+                </span>
+              </p>
+            )}
+            {runProviderRefused && (
+              <p
+                className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-text"
+                data-testid="poc-run-provider-refused"
+              >
+                <Icon name="circleAlert" size={14} className="mt-0.5 shrink-0" />
+                <span>{t.pocRunProviderRefused}</span>
+              </p>
+            )}
             {inputHint && (
               <p
                 className="flex items-start gap-2 rounded-md border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-text"
@@ -3077,6 +3181,7 @@ export function WorkspacePanel({
               ...resultLabels,
               ok: t.pocResultChecksOk,
               bad: t.pocResultChecksBad,
+              notRead: t.pocResultChecksNotRead,
               checkThese: t.pocResultChecksThese,
               checkResult: t.pocResultChecksResult,
             }}
@@ -3275,6 +3380,7 @@ export function WorkspacePanel({
               ))}
             </div>
           )}
+
         </div>
       )}
 

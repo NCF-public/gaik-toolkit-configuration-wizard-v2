@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Find one wizard session's traces in MLflow, and delete them when told to.
 
-For a user's request to have what was stored of a session removed (README.md, "Removing one
-session's traces"). MLflow knows a session only by its pseudonym, the keyed hash the collector
+For a user's request to have what was stored of a session removed (deploy/k8s/stack/README.md,
+"Removing one session's traces"). MLflow knows a session only by its pseudonym, the keyed hash the collector
 makes of the session id, so this needs the session id and the pseudonym key. Without --apply it
 lists and deletes nothing. It prints ids and times, never the text of a message.
 

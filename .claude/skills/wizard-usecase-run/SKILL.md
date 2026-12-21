@@ -42,6 +42,8 @@ Python only, and a running API with a working agent (`implementation_layer/WIZAR
      cap).
    - `--run` uploads the case's `inputs` and starts the PoC test run at the PoC step. Where
      the API has a sandbox it is needed: Gate 3 is refused there without a successful run.
+     When the run leaves items waiting for their reviewer, the driver approves them in the
+     chat as proposed and runs the test again: a test decision, not a person's.
      Without a sandbox the check is reported as skipped and Gate 3 is approved without a run.
      After a failed run the runner tells the wizard so, and starts one more run once the
      package has changed since the last one (by the `package_digest` that
@@ -193,7 +195,9 @@ few kilobytes (a recording under a minute), and keep customer documents out of t
 `ticket-classification` lists none: its test run has passed without. `policy-rag` has two
 one-page policies and a questions file, four questions the policies answer and two they do
 not: without them its first run stops at an empty `sample_input`. `sales-questions` has its
-sheet and a questions file for the same reason.
+sheet and a questions file for the same reason. `rtti-road-works` has three
+traffic arrangement decisions; the third has no end date or hours, so a PoC that fills
+them in instead of marking them for review shows in its output.
 
 ### Scripted answers
 
