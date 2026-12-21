@@ -168,42 +168,64 @@ def test_without_a_reasoning_level_the_model_keeps_its_providers_default() -> No
 
 
 def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it() -> None:
+    """The option names OpenCode 1.19.6 itself uses for each package
+    (``ProviderTransform.reasoningEffort``)."""
     cases = {
-        "openai": {"reasoningEffort": "low"},
-        "xai": {"reasoningEffort": "low"},
-        "groq": {"reasoningEffort": "low"},
-        "anthropic": {"effort": "low"},
-        "google": {"thinkingConfig": {"thinkingLevel": "low"}},
-        "openrouter": {"reasoning": {"effort": "low"}},
+        ("openai", "gpt-6.2-sol"): {"reasoningEffort": "low"},
+        ("xai", "grok-4.7"): {"reasoningEffort": "low"},
+        ("groq", "openai/gpt-oss-120b"): {"reasoningEffort": "low"},
+        ("anthropic", "claude-sonnet-5-5"): {"effort": "low"},
+        ("google", "gemini-4-hydrogen"): {"thinkingConfig": {"thinkingLevel": "low"}},
+        ("openrouter", "anthropic/claude-sonnet-5.5"): {"reasoning": {"effort": "low"}},
     }
-    for provider, options in cases.items():
-        account = OwnAccount(provider, "k" * 40, "some-model", OPENCODE)
+    for (provider, model), options in cases.items():
+        account = OwnAccount(provider, "k" * 40, model, OPENCODE)
         config = opencode_agent.opencode_config(account, 10, "low")
-        assert config["provider"][provider]["models"]["some-model"]["options"] == options, provider
+        assert config["provider"][provider]["models"][model]["options"] == options, provider
 
 
-def test_max_is_anthropics_alone_and_the_others_get_their_highest() -> None:
-    claude = OwnAccount("anthropic", "k" * 40, "claude-sonnet-5-5", OPENCODE)
-    gemini = OwnAccount("google", "k" * 40, "gemini-4-hydrogen", OPENCODE)
-    assert opencode_agent.reasoning_options("anthropic", "max") == {"effort": "max"}
-    assert opencode_agent.reasoning_options("openai", "max") == {"reasoningEffort": "xhigh"}
-    assert opencode_agent.opencode_config(claude, 10, "max")["provider"]["anthropic"]["models"][
-        "claude-sonnet-5-5"
-    ]["options"] == {"effort": "max"}
-    assert opencode_agent.opencode_config(gemini, 10, "max")["provider"]["google"]["models"][
-        "gemini-4-hydrogen"
-    ]["options"] == {"thinkingConfig": {"thinkingLevel": "xhigh"}}
+@pytest.mark.parametrize(
+    ("provider", "model", "chosen", "sent"),
+    [
+        # Taken as chosen.
+        ("anthropic", "claude-opus-5-5", "max", "max"),
+        ("openai", "gpt-6.2-sol", "xhigh", "xhigh"),
+        # Above what the model takes: its highest.
+        ("google", "gemini-4-hydrogen", "max", "high"),
+        ("google", "gemini-4-carbon-flash", "xhigh", "high"),
+        ("xai", "grok-4.7", "xhigh", "high"),
+        ("openai", "gpt-6.2-sol", "max", "xhigh"),
+        ("openrouter", "anthropic/claude-sonnet-5.5", "max", "xhigh"),
+        ("anthropic", "claude-sonnet-4-6", "xhigh", "high"),
+        # Below everything it takes: its lowest.
+        ("openai", "gpt-5-pro", "low", "high"),
+        # A model not known to reason, or a provider without the option: nothing.
+        ("openai", "gpt-4.1", "high", None),
+        ("azure", "my-deployment", "high", None),
+        ("anthropic", "claude-3-5-haiku", "high", None),
+        ("google", "gemini-2.5-pro", "high", None),
+        ("mistral", "mistral-large-4", "high", None),
+        ("deepseek", "deepseek-v4-pro", "high", None),
+        ("groq", "qwen-3-32b", "high", None),
+        # No level chosen, or one the wizard does not know.
+        ("anthropic", "claude-opus-5-5", None, None),
+        ("anthropic", "claude-opus-5-5", "turbo", None),
+    ],
+)
+def test_only_a_level_the_model_takes_is_sent(provider, model, chosen, sent) -> None:
+    """A level the model refuses would fail every message of the session."""
+    account = OwnAccount(provider, "k" * 40, model, OPENCODE)
+    assert opencode_agent.reasoning_level(account, chosen) == sent
+    entry = opencode_agent.opencode_config(account, 10, chosen)["provider"][provider]["models"][
+        model
+    ]
+    assert ("options" in entry) == (sent is not None)
 
 
-def test_a_provider_without_a_reasoning_option_gets_none() -> None:
-    for provider in ("mistral", "deepseek"):
-        assert opencode_agent.reasoning_options(provider, "high") == {}, provider
-
-
-def test_an_azure_deployment_keeps_its_attachments_beside_the_reasoning_level() -> None:
-    account = OwnAccount("azure", "a" * 32, "my-deployment", OPENCODE, "my-resource")
+def test_an_azure_deployment_named_after_its_model_keeps_its_attachments_beside_the_level() -> None:
+    account = OwnAccount("azure", "a" * 32, "gpt-6.2-sol", OPENCODE, "my-resource")
     model = opencode_agent.opencode_config(account, 10, "medium")["provider"]["azure"]["models"][
-        "my-deployment"
+        "gpt-6.2-sol"
     ]
     assert model["attachment"] is True
     assert model["options"] == {"reasoningEffort": "medium"}
