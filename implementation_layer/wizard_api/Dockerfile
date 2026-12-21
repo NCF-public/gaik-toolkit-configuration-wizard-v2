@@ -2,6 +2,7 @@
 # Anthropic (wizard_api/services/opencode_agent.py). npm checks the package
 # against the registry's integrity record; the binary needs no Node at run time.
 # An empty OPENCODE_VERSION leaves it out, and the web app then offers Anthropic only.
+# On a bump, re-check opencode_agent._levels: it follows this version's reasoning variants.
 ARG OPENCODE_VERSION=1.19.6
 
 FROM node:22-slim AS opencode

@@ -2097,7 +2097,17 @@ async def _start_session(
     guard = session_guard(wizard_dir, out, user_id, own_key, choice)
     if own_key is not None and own_key.on_opencode:
         agent = await _start_opencode_session(
-            session_id, wizard_dir, out, locale, transcript, user_id, budget_usd, own_key, guard
+            session_id,
+            wizard_dir,
+            out,
+            locale,
+            transcript,
+            user_id,
+            budget_usd,
+            own_key,
+            guard,
+            # The session's reasoning level, as Claude Code gets it (_agent_options).
+            effort=choice.effort if choice else config.agent_effort(),
         )
         # Kept as on Claude Code, so a message with the same choice finds it (``_runs_on``).
         agent["choice_digest"] = choice.digest if choice else None
@@ -2230,6 +2240,7 @@ async def _start_opencode_session(
     budget_usd: float | None,
     account: OwnAccount,
     guard: agent_tool_guard.ToolGuard,
+    effort: str | None = None,
 ) -> dict:
     """Start the agent on OpenCode (``opencode_agent``) and bootstrap it.
 
@@ -2249,7 +2260,11 @@ async def _start_opencode_session(
         await asyncio.to_thread(opencode_agent.remove_state_dir, state_dir)
 
     env = opencode_agent.opencode_env(
-        account, token=token, state_dir=state_dir, max_steps=config.agent_max_turns()
+        account,
+        token=token,
+        state_dir=state_dir,
+        max_steps=config.agent_max_turns(),
+        effort=effort,
     )
     if config.agent_bridge_socket():
         # The bridge removes the emptied names once they have passed over the
@@ -2306,12 +2321,21 @@ async def _start_opencode_session(
         "harness": "opencode",
         "provider_label": account.label,
         "model": model,
+        # The level it runs at, which telemetry names (sessions.chat).
+        "reasoning": opencode_agent.reasoning_level(account, effort),
     }
     if result is not None and result.is_error:
         # The agent never read its instructions: the next turn ends it with the
         # reason (a refused key, said as such) instead of answering without them.
         session["bootstrap_failed"] = result
-    logger.info("session %s: the agent runs on OpenCode, model %s", session_id, model)
+    # The session id comes from the request and the model is the user's
+    # (own_key.MODEL_FORMAT holds no line break); every value is kept to one line
+    # all the same, so none can start a log line of its own.
+    level = session["reasoning"] or "the provider's default"
+    logger.info(
+        "session %s: the agent runs on OpenCode, model %s, reasoning %s",
+        *(str(value).replace("\r", " ").replace("\n", " ") for value in (session_id, model, level)),
+    )
     AGENT_SESSIONS[session_id] = session
     return session
 

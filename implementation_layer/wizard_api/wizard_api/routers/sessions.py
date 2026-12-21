@@ -2175,6 +2175,9 @@ async def _answer(
             "gaik.own_key": bool(user_key),
             "gaik.agent.harness": agent.get("harness") or "claude-code",
         }
+        if agent.get("harness") == "opencode":
+            # The level OpenCode runs at, not the one the session chose.
+            telemetry.name_agent_reasoning(agent.get("reasoning"))
         # What the user wrote and the reply are recorded too, only where the
         # deployment switched it on and this session's user allowed storing under
         # the notice that names the text. What the user wrote, not what the agent
