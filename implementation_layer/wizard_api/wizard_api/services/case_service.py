@@ -704,9 +704,12 @@ def mark_submitted(
     role: str,
     note: str,
     task: str | None = None,
+    blueprint_version: int | None = None,
 ) -> dict[str, Any]:
     """The run exists: the case is running on it. Completes a claim, or submits
-    an editable case outright (the service's own callers and tests)."""
+    an editable case outright (the service's own callers and tests).
+    ``blueprint_version`` is the version the run's package was made from, kept so
+    its answer and review count on that version when the plan moves on (WP5)."""
     with _locked(output_dir, case_id):
         case = get_case(output_dir, case_id)
         if case["status"] == "running" and not case.get("run_id"):
@@ -715,6 +718,8 @@ def mark_submitted(
         else:
             _require_submittable(case)
         case.update(status="running", run_id=run_id, run_message=None, note=note.strip())
+        if blueprint_version is not None:
+            case["blueprint_version"] = blueprint_version
         if task:
             if task not in case["steps_done"]:
                 case["steps_done"].append(task)
@@ -873,6 +878,53 @@ def _changes(before: Any, after: Any) -> str:
         if json.dumps(after.get(k), sort_keys=True) != json.dumps(before.get(k), sort_keys=True)
     ]
     return ", ".join(changed)
+
+
+def _leaves(node: Any, at: str = "") -> dict[str, str]:
+    """Each value of a record by its path (``site``, ``records[0].quantity``),
+    written as JSON so two values compare as the record stores them."""
+    if isinstance(node, dict) and node:
+        found: dict[str, str] = {}
+        for key, value in node.items():
+            found.update(_leaves(value, f"{at}.{key}" if at else str(key)))
+        return found
+    if isinstance(node, list) and node:
+        found = {}
+        for i, value in enumerate(node):
+            found.update(_leaves(value, f"{at}[{i}]"))
+        return found
+    if node is None and not at:
+        return {}  # no record at all, not a record of one empty value
+    return {at: json.dumps(node, sort_keys=True)}
+
+
+def field_changes(before: Any, after: Any) -> tuple[int, list[str]]:
+    """How many fields two records have between them, and the paths of those whose
+    value differs: the AI's record against the one a reviewer approved.
+
+    A field one record has and the other lacks (a row added or taken out) counts as
+    changed. A path is the record's own field names, so it says nothing a reviewer
+    wrote; it can still say what the solution is about, and goes where text may.
+    """
+    old, new = _leaves(before), _leaves(after)
+    paths = list(old) + [path for path in new if path not in old]
+    missing = json.dumps(None)
+    changed = [path for path in paths if old.get(path, missing) != new.get(path, missing)]
+    return len(paths), changed
+
+
+def approval_changes(ai_record: Any, approved: Any) -> tuple[int, list[str]]:
+    """``field_changes`` of an approval: the AI's record against the approved one,
+    leaving out the ``review_status`` that the approval itself sets (``_mark_approved``),
+    which no reviewer changed."""
+    if (
+        isinstance(ai_record, dict)
+        and isinstance(approved, dict)
+        and "review_status" in ai_record
+        and approved.get("review_status") == "approved"
+    ):
+        ai_record = {**ai_record, "review_status": "approved"}
+    return field_changes(ai_record, approved)
 
 
 _FORMATS = {

@@ -2,7 +2,8 @@
 
 Everything here is read from numbers and statuses the wizard records
 (``wizard_api/telemetry.py``): gate changes, sandbox results, the cost of each
-turn, ratings and when things happened. No prompt or response text is used, and
+turn, ratings, how many fields of the PoC's answers a reviewer changed, and when
+things happened. No prompt or response text is used, and
 none is needed: where a span carries the text of a message and its reply, the
 job drops it as soon as MLflow has handed the span over (``job._facts_only``).
 The one text read is the comment a user gives with a rating, and only from
@@ -16,13 +17,16 @@ from dataclasses import dataclass, field
 
 #: Raised when ``scores`` would give a session a different result than before, so
 #: that sessions already scored are scored again (the job keeps it in its seen mark).
-VERSION = 3
+VERSION = 4
 
 GATE = "wizard.gate"
 TURN = "wizard.turn"
 SANDBOX_RESULT = "wizard.sandbox.result"
 #: A user's thumbs up or down on a test run, with an optional comment.
 RATING = "wizard.rating"
+#: A reviewer's decision on a case's answer: on an approval, how many fields the answer
+#: had and how many of them the reviewer changed.
+REVIEW = "wizard.review"
 
 #: The sandbox phases that say how a run ended; any other is a run not yet known.
 SETTLED_PHASES = ("succeeded", "failed", "timeout")
@@ -38,6 +42,8 @@ COST_USD = "Session cost USD"
 DURATION = "Session duration min"
 FINISHED_POC_COST_EUR = "Finished PoC cost EUR"
 FINISHED_POC_DURATION = "Finished PoC duration min"
+POC_FIELDS_RIGHT = "PoC fields right"
+POC_APPROVED_UNCHANGED = "PoC approved unchanged"
 
 #: The name a rating has in MLflow, as feedback from the user.
 USER_RATING = "User rating"
@@ -56,6 +62,8 @@ SCORES = (
     DURATION,
     FINISHED_POC_COST_EUR,
     FINISHED_POC_DURATION,
+    POC_FIELDS_RIGHT,
+    POC_APPROVED_UNCHANGED,
 )
 
 
@@ -127,6 +135,47 @@ def _total(spans: list[Span], key: str) -> float | None:
     return round(sum(costs), 6) if costs else None
 
 
+def approvals(spans: list[Span]) -> list[tuple[int, int]]:
+    """Each approved case's answer as (fields, fields the reviewer changed), once a case.
+
+    From the ``wizard.review`` spans of an approval that say both numbers; a case
+    approved again (a span sent twice) counts its latest. A span the API failed,
+    or one whose numbers are not whole and in range, says nothing.
+    """
+    found: dict[str, tuple[int, int, int]] = {}
+    for index, span in enumerate(spans):
+        if span.name != REVIEW or not span.ok:
+            continue
+        if span.attributes.get("gaik.review.action") != "approve":
+            continue
+        total = _number(span.attributes.get("gaik.review.fields_total"))
+        changed = _number(span.attributes.get("gaik.review.fields_changed"))
+        if total is None or changed is None or not (0 <= changed <= total):
+            continue
+        if not (total.is_integer() and changed.is_integer()):
+            continue
+        case = str(span.attributes.get("gaik.case.id") or f"#{index}")
+        if case not in found or found[case][0] <= span.end_ns:
+            found[case] = (span.end_ns, int(total), int(changed))
+    return [(total, changed) for _at, total, changed in found.values()]
+
+
+def _approval_scores(spans: list[Span]) -> dict[str, float]:
+    """``PoC fields right`` and ``PoC approved unchanged`` from the approvals."""
+    approved = approvals(spans)
+    if not approved:
+        return {}
+    result = {
+        POC_APPROVED_UNCHANGED: round(
+            sum(1 for _total, changed in approved if changed == 0) / len(approved), 4
+        )
+    }
+    total = sum(total for total, _changed in approved)
+    if total:
+        result[POC_FIELDS_RIGHT] = round(1 - sum(c for _t, c in approved) / total, 4)
+    return result
+
+
 def scores(spans: list[Span], started_ns: int, ended_ns: int) -> dict[str, float]:
     """The session's scores, from all its spans and its first and last moment.
 
@@ -143,6 +192,10 @@ def scores(spans: list[Span], started_ns: int, ended_ns: int) -> dict[str, float
     - ``Finished PoC cost EUR`` / ``duration min``: the same two numbers, given
       only for a finished session whose PoC run passed, so their average is the
       price and time of one working PoC.
+    - ``PoC fields right``: of all the fields in the answers a reviewer approved,
+      the share the reviewer left as the AI gave them; absent with no approval.
+    - ``PoC approved unchanged``: the share of approved answers the reviewer did
+      not change at all; absent with no approval.
     """
     sightings = _last_gate_sightings(spans)
     finished = bool(sightings) and sightings[-1][1] == "approved"
@@ -182,6 +235,7 @@ def scores(spans: list[Span], started_ns: int, ended_ns: int) -> dict[str, float
         result[FINISHED_POC_DURATION] = duration
         if eur is not None:
             result[FINISHED_POC_COST_EUR] = eur
+    result.update(_approval_scores(spans))
     return result
 
 
@@ -229,6 +283,10 @@ VERSION_COST_USD = "cost_usd"
 VERSION_DURATION = "duration_min"
 THUMBS_UP = "thumbs_up"
 THUMBS_DOWN = "thumbs_down"
+CASES_APPROVED = "cases_approved"
+CASES_APPROVED_UNCHANGED = "cases_approved_unchanged"
+FIELDS_REVIEWED = "fields_reviewed"
+FIELDS_CHANGED = "fields_changed"
 VERSION_METRICS = (
     TEST_RUNS_PASSED,
     TEST_RUNS_TOTAL,
@@ -237,6 +295,10 @@ VERSION_METRICS = (
     VERSION_DURATION,
     THUMBS_UP,
     THUMBS_DOWN,
+    CASES_APPROVED,
+    CASES_APPROVED_UNCHANGED,
+    FIELDS_REVIEWED,
+    FIELDS_CHANGED,
 )
 
 
@@ -296,7 +358,11 @@ def by_version(traces: list[tuple[object, list[Span]]]) -> dict[str, Version]:
     - ``cost_eur`` / ``cost_usd``: its turns' cost, left out when no turn has it;
     - ``duration_min``: from its first span to its last;
     - ``thumbs_up`` / ``thumbs_down``: its runs' latest ratings, which also come
-      with their comments in ``ratings``.
+      with their comments in ``ratings``;
+    - ``cases_approved`` / ``cases_approved_unchanged``: the cases a reviewer
+      approved on it, and those approved as the AI answered them;
+    - ``fields_reviewed`` / ``fields_changed``: the fields of those answers, and
+      how many of them the reviewer changed.
     """
     placed: list[tuple[str | None, Span]] = []
     for trace_version, spans in traces:
@@ -331,6 +397,11 @@ def by_version(traces: list[tuple[object, list[Span]]]) -> dict[str, Version]:
             THUMBS_UP: float(sum(1 for r in rated.values() if r.value == "up")),
             THUMBS_DOWN: float(sum(1 for r in rated.values() if r.value == "down")),
         }
+        approved = approvals(spans)
+        metrics[CASES_APPROVED] = float(len(approved))
+        metrics[CASES_APPROVED_UNCHANGED] = float(sum(1 for _t, c in approved if c == 0))
+        metrics[FIELDS_REVIEWED] = float(sum(t for t, _c in approved))
+        metrics[FIELDS_CHANGED] = float(sum(c for _t, c in approved))
         eur, usd = _total(spans, "gaik.turn.cost.eur"), _total(spans, "gaik.turn.cost.usd")
         if eur is not None:
             metrics[VERSION_COST_EUR] = eur

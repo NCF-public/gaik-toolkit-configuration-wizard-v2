@@ -26,6 +26,7 @@ Wizard lähettää tietonsa vain collectorille. Jäljissä ja lokeissa collector
 | Kustannus | kokonaiskulutus ja kattoaan lähellä olevat käyttäjät | Grafana |
 | Kustannus tarkemmin | vastausten, sessioiden ja mallien hinta | MLflow |
 | Laatu | valmistuneet sessiot, onnistuneet PoC-ajot, hylätyt gatet | MLflow |
+| PoC:n laatu | kuinka suuren osan PoC:n vastauksista ja niiden kentistä tarkastaja hyväksyi muuttamatta | MLflow |
 | Tietoturva | torjutut pyynnöt, gatet, poistot, asetusten muutokset | Audit-merkinnät |
 
 Sessioita voi verrata wizardin version, mallin ja päättelytason mukaan.
@@ -38,6 +39,8 @@ Wizard kysyy jokaisessa sessiossa, saako sen tietoja tallentaa valvontaan.
 |---|---|---|
 | Session jäljet | Tallennetaan | Ei tallenneta |
 | Viestien ja vastausten teksti | Vain jos asennus on ottanut sen käyttöön ja kysymys kertoi siitä | Ei tallenneta |
+| Tiedostojen sisältö: testitiedostot, PoC:n vastaukset, tarkastajan korjaukset | Vain jos asennus on ottanut käyttöön sekä viestien tekstin että tiedostojen sisällön | Ei tallenneta |
+| Tarkastajan päätös lukuina: montako kenttää muutettiin | Tallennetaan | Ei tallenneta |
 | Mittarit ilman session tunnistetta | Tallennetaan | Tallennetaan |
 | Audit-merkinnät ilman viestejä tai tiedostojen sisältöä | Tallennetaan | Tallennetaan |
 | API:n varoitukset ja virheet, joista tunnisteet ja sähköpostiosoitteet on poistettu | Tallennetaan | Tallennetaan |

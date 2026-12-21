@@ -464,6 +464,12 @@ def run_ref(run_id: str) -> str:
     return "run-" + hashlib.sha256(run_id.encode()).hexdigest()[:16]
 
 
+def case_ref(case_id: str) -> str:
+    """What a span says of a case (``case_service``): a digest of its id, as
+    ``run_ref`` gives for a run, so a case's input, answer and review match up."""
+    return "case-" + hashlib.sha256(case_id.encode()).hexdigest()[:16]
+
+
 def exportable_record(record: logging.LogRecord) -> logging.LogRecord:
     """A copy of ``record`` fit to leave the pod.
 
@@ -868,6 +874,21 @@ RATING_COMMENT = "gaik.rating.comment"
 #: The value of a ``wizard.rating`` span whose user took their rating back: the run
 #: has no rating from then on.
 RATING_REMOVED = "removed"
+
+#: The case a file or a review belongs to (``case_ref``): a run started from
+#: "try the solution on your own cases" rather than from the PoC tab.
+CASE_ID = "gaik.case.id"
+
+#: A reviewer's decision on a case's result, one span per decision
+#: (``services/aiops_files.record_review``), only for a session whose user allowed
+#: storing. Numbers only: the action, and on an approval how many of the record's
+#: fields the AI filled and how many of them the reviewer changed. Which fields and
+#: what to go with the reviewed record, on a ``wizard.file`` span of kind ``review``,
+#: whose text goes only where a file's text may.
+REVIEW_SPAN = "wizard.review"
+REVIEW_ACTION = "gaik.review.action"
+REVIEW_FIELDS_TOTAL = "gaik.review.fields_total"
+REVIEW_FIELDS_CHANGED = "gaik.review.fields_changed"
 
 
 #: A short fixed name for what a request did ("Test file uploaded"), on the

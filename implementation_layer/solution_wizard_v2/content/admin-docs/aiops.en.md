@@ -26,6 +26,7 @@ The wizard sends its data to the collector only. In traces and logs, the collect
 | Cost | total spend and users near their cap | Grafana |
 | Cost in detail | cost of replies, sessions and models | MLflow |
 | Quality | finished sessions, passed PoC runs, rejected gates | MLflow |
+| PoC quality | share of the PoC's answers a reviewer approved unchanged, and of their fields | MLflow |
 | Security | refused requests, gates, deletions, changes to settings | Audit records |
 
 Sessions can be compared by wizard version, model and reasoning level.
@@ -38,6 +39,8 @@ The wizard asks in each session whether its data may be stored for monitoring.
 |---|---|---|
 | Traces of the session | Stored | Not stored |
 | Text of messages and replies | Only if the installation has turned it on and the question said so | Not stored |
+| Content of files: test files, the PoC's answers, a reviewer's corrections | Only if the installation has turned on both message text and file content | Not stored |
+| A reviewer's decision as numbers: how many fields were changed | Stored | Not stored |
 | Metrics without a session identifier | Stored | Stored |
 | Audit records, without messages or file contents | Stored | Stored |
 | The API's warnings and errors, with identifiers and e-mail addresses removed | Stored | Stored |

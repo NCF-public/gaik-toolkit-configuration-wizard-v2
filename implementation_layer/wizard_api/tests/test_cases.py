@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 from helpers import requires_postgres, write_gate_artifacts
+from wizard_api import telemetry
 from wizard_api.services import (
     artifact_sync,
     case_service,
@@ -1272,6 +1273,32 @@ def test_a_value_nobody_has_is_told_over_the_api(client, db_session, monkeypatch
 
     assert res.status_code == 200
     assert (res.json()["status"], res.json()["unavailable"]) == ("approved", ["location"])
+
+
+@requires_postgres
+def test_an_approval_over_the_api_sends_its_review_for_a_stored_session(
+    client, db_session, monkeypatch, review_spans, file_spans, switches_on
+):
+    sid = _session_with_package(client, db_session)
+    answered = client.post(
+        f"/sessions/{sid}/recording", json={"aiops_recording": "stored", "notice_version": 3}
+    )
+    assert answered.status_code == 200, answered.text
+    case = _submitted_case(client, sid, monkeypatch)
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    review = f"/sessions/{sid}/cases/{case['id']}/review"
+
+    res = client.post(
+        review, json={"action": "approve", "record": {**RECORD, "location": "Hall 9"}}
+    )
+
+    assert res.status_code == 200, res.text
+    (span,) = review_spans()
+    assert span[telemetry.REVIEW_ACTION] == "approve"
+    assert span[telemetry.REVIEW_FIELDS_CHANGED] == 1
+    kinds = [s[telemetry.FILE_KIND] for s in file_spans()]
+    assert "input" in kinds and "review" in kinds
 
 
 def test_returning_or_rejecting_needs_a_reason(out):
@@ -2901,3 +2928,15 @@ def test_from_poc_refuses_names_that_leave_the_input_directory(client, db_sessio
         json={"filename": "run_poc.py", "task": "T_report"},
     )
     assert res.status_code == 404
+
+
+def test_a_submitted_case_keeps_the_blueprint_version_it_runs_on(out):
+    case = case_service.create_case(out, created_by="u")
+    case_service.save_input(out, case["id"], "report.wav", b"RIFF")
+
+    sent = case_service.mark_submitted(
+        out, case["id"], run_id="r1", role="Technician", note="", blueprint_version=2
+    )
+
+    assert sent["blueprint_version"] == 2
+    assert case_service.get_case(out, case["id"])["blueprint_version"] == 2

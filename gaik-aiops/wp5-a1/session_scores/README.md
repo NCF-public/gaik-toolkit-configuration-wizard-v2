@@ -28,6 +28,7 @@ In the experiment `wizard-v2-api`:
 | Sessions whose PoC run failed | ``tags.`gaik.session_scores.carrier` = 'true' AND feedback.`PoC run passed` = '0.0'`` |
 | Sessions that did not finish | ``tags.`gaik.session_scores.carrier` = 'true' AND feedback.`Session finished` = '0.0'`` |
 | Sessions with a test run rated down | ``tags.`gaik.session_scores.carrier` = 'true' AND feedback.`User rating` = 'down'`` |
+| Sessions whose PoC got most fields wrong | ``tags.`gaik.session_scores.carrier` = 'true' AND feedback.`PoC fields right` < 0.5`` |
 
   Save one with the view menu left of the time range (*Save as new view*); a saved view has a share link.
 
@@ -43,6 +44,17 @@ Each is a number, so the Quality tab can average it (it shows no average for tru
 | `Session cost EUR`, `Session cost USD` | the turns' cost; euros only where the deployment has a rate | `gaik.turn.cost.*` on `wizard.turn` |
 | `Session duration min` | from the session's first span to its last, idle time included | trace times |
 | `Finished PoC cost EUR`, `Finished PoC duration min` | the same two numbers, only for a finished session whose PoC run passed, so the average is the price and time of one working PoC | the above |
+| `PoC fields right` | of all the fields in the answers a reviewer approved, the share left as the PoC's AI gave them; absent with no approval | `wizard.review` spans of an approval (`gaik.review.fields_total`, `gaik.review.fields_changed`), one per case |
+| `PoC approved unchanged` | the share of approved answers the reviewer did not change at all; absent with no approval | the same |
+
+The two PoC scores measure the AI the wizard built, not the wizard. A case is a run of the solution
+from "try the solution on your own cases"; where its process has a review step, the reviewer approves,
+corrects, returns or rejects its answer. The wizard API sends each decision as a `wizard.review` span
+with numbers only, and the decision itself (the fields changed, the approved record, the reviewer's
+role and comment) as a `wizard.file` span of kind `review`, whose text goes only where a file's text
+may. A field is a value of the record by its path (`records[0].quantity`); a row the reviewer added
+or took out counts as changed fields. A field the process expects the reviewer to fill (a reviewer's
+notes field) counts as changed when filled, so read the score against the blueprint.
 
 A session is scored once it has been quiet for 60 minutes (longer than one turn may run), and again
 if it goes on later. A session that never finishes therefore counts as not finished; there is no
@@ -85,6 +97,8 @@ updated, never made twice (it is found by `gaik.session_scores.version_run`, the
 | `cost_eur`, `cost_usd` | the version's turns' cost; NaN where none was recorded |
 | `duration_min` | from the version's first span to its last |
 | `thumbs_up`, `thumbs_down` | its test runs' latest ratings |
+| `cases_approved`, `cases_approved_unchanged` | the cases a reviewer approved on that version, and those approved as the AI answered them |
+| `fields_reviewed`, `fields_changed` | the fields of those answers, and how many the reviewer changed: `1 - fields_changed / fields_reviewed` is the version's share of fields right, to compare one version with the next |
 | artifact `ratings.json` | each rated run's rating and whether it has a comment; the comment itself is the `User rating` feedback's rationale on the first trace |
 
 A span belongs to the blueprint version it names (`gaik.config.blueprint_version`), else to the

@@ -26,6 +26,7 @@ from wizard_api.db import get_db
 from wizard_api.errors import api_error, internal_error, public_run_message
 from wizard_api.ownership import requesting_user, session_belongs_to_requester
 from wizard_api.services import (
+    aiops_files,
     case_service,
     input_content,
     malware_scan,
@@ -403,6 +404,8 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
         spec=output_spec(db, session),
         review_needed=_review_needed(db, session, session_id),
     )
+    # What the PoC answered, for a judge to read beside its review (WP5).
+    await asyncio.to_thread(aiops_files.sent_safely, aiops_files.record_case_run, session, settled)
     if log is not None:
         # The case holds what the log said; the Job's log, which every user of
         # the project can read, has nothing left to give. An unread log stays
@@ -483,6 +486,16 @@ async def upload_case_input(
         caller,
         kind=kind,
         size=len(data),
+        case_id=case_id,
+    )
+    # Off the event loop: it hashes the file and reads it as text.
+    await asyncio.to_thread(
+        aiops_files.sent_safely,
+        aiops_files.record_file,
+        session,
+        "input",
+        name,
+        data,
         case_id=case_id,
     )
     return {"name": name, "bytes": len(data), "task": task, "metadata_removed": list(removed)}
@@ -572,6 +585,15 @@ async def reuse_poc_input(
         size=len(data),
         case_id=case_id,
         source="poc",
+    )
+    await asyncio.to_thread(
+        aiops_files.sent_safely,
+        aiops_files.record_file,
+        session,
+        "input",
+        name,
+        data,
+        case_id=case_id,
     )
     return {"name": name, "bytes": len(data), "task": payload.task}
 
@@ -717,6 +739,7 @@ def submit_case(
             role=payload.role,
             note=payload.note,
             task=payload.task,
+            blueprint_version=session.active_version,
         )
     except case_service.CaseStateError as exc:
         # The claim was given back while the Job was being made (it went stale):
@@ -761,7 +784,7 @@ def review_case(
     session = _session(db, session_id)
     _case(session.output_dir, case_id)
     try:
-        return case_service.review(
+        reviewed = case_service.review(
             session.output_dir,
             case_id,
             action=payload.action,
@@ -774,3 +797,6 @@ def review_case(
         )
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc
+    # The reviewer's decision is the PoC's quality signal: what the AI got right (WP5).
+    aiops_files.sent_safely(aiops_files.record_review, session, reviewed, payload.action)
+    return reviewed
