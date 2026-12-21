@@ -179,6 +179,22 @@ def rating_spans(file_spans):
 
 
 @pytest.fixture
+def review_spans(file_spans):
+    """The ``wizard.review`` spans recorded during the test (services/aiops_files), as
+    attribute dicts. On the same exporter as ``file_spans``, cleared with it."""
+    from wizard_api import telemetry
+
+    def recorded() -> list[dict]:
+        return [
+            dict(s.attributes)
+            for s in _FILE_EXPORTER.get_finished_spans()
+            if s.name == telemetry.REVIEW_SPAN
+        ]
+
+    return recorded
+
+
+@pytest.fixture
 def switches_on(monkeypatch):
     """Both switches that let a file's text go to AIOps."""
     monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")

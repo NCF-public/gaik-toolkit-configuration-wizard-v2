@@ -1,8 +1,10 @@
 """Send a session's files to the AIOps stack, so a judge can read a session from MLflow.
 
 A judge needs more than the chat: the approved blueprint, the test files, each
-test run's log and output files, and the package. This module sends one
-``wizard.file`` span per file, through the same collector as every other span.
+test run's log and output files, and the package; and for the PoC's own answers,
+each case's input files, what its run answered and what a reviewer decided on it.
+This module sends one ``wizard.file`` span per file, through the same collector as
+every other span, and one ``wizard.review`` span per review, with its numbers.
 
 What a span carries, by what the deployment and the session's user allow:
 
@@ -51,7 +53,7 @@ from wizard_api.session_state import RECORDING_STORED
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("plan", "input", "run_log", "run_output", "package")
+KINDS = ("plan", "input", "run_log", "run_output", "package", "review")
 #: Kinds whose file names the user wrote, sent only where the text may be. A run's
 #: output file is often named after the test file it was made from, and so can a file
 #: of the package be (an expected answer in ``evals/ground_truth``).
@@ -162,6 +164,7 @@ def record_file(
     data: bytes,
     *,
     run_id: str | None = None,
+    case_id: str | None = None,
     blueprint_version: int | None = None,
     content_budget: int = CONTENT_MAX_CHARS,
     counts: dict[str, int] | None = None,
@@ -169,7 +172,8 @@ def record_file(
     """Send one of ``session``'s files as a ``wizard.file`` span.
 
     ``kind`` is one of ``KINDS``; ``run_id`` names the test run a log or output
-    file came from; ``blueprint_version`` the version a plan or package belongs to.
+    file came from; ``case_id`` the case an input, answer or review belongs to;
+    ``blueprint_version`` the version a plan or package belongs to.
     ``content_budget`` is the most text this file may still send; ``counts`` are
     numbers to put on the span beside it (``gaik.*`` names). Returns what was
     sent, or None when the session's user did not allow storing.
@@ -207,6 +211,8 @@ def record_file(
         attributes[telemetry.FILE_CONTENT_TRUNCATED] = True
     if run_id:
         attributes["gaik.sandbox.run_id"] = telemetry.run_ref(run_id)
+    if case_id:
+        attributes[telemetry.CASE_ID] = telemetry.case_ref(case_id)
     for key, count in (counts or {}).items():
         if key.startswith("gaik.") and isinstance(count, int):
             attributes[key] = count
@@ -318,12 +324,8 @@ def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) ->
 
     if not session_stored(session) or run_context.saved(session.output_dir, run_id) is None:
         return []
-    key = f"{getattr(session, 'id', '')}/{run_id}"
-    if key in _sent_runs:
+    if not _first_send(session, run_id):
         return []
-    _sent_runs[key] = None
-    while len(_sent_runs) > _SENT_RUNS_MAX:
-        _sent_runs.pop(next(iter(_sent_runs)))
     with open(os.path.join(run_context.run_dir(session.output_dir, run_id), "log.txt"), "rb") as fh:
         log = fh.read()
     texts, downloads = run_context.saved_output(session.output_dir, run_id) or ({}, {})
@@ -346,6 +348,120 @@ def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) ->
         session, "run_output", sorted(downloads.items()), run_id=run_id, blueprint_version=version
     )
     return [item for item in sent if item is not None]
+
+
+def _first_send(session: Any, run_id: str) -> bool:
+    """Whether this process has not sent ``run_id`` of ``session`` yet; marks it sent."""
+    key = f"{getattr(session, 'id', '')}/{run_id}"
+    if key in _sent_runs:
+        return False
+    _sent_runs[key] = None
+    while len(_sent_runs) > _SENT_RUNS_MAX:
+        _sent_runs.pop(next(iter(_sent_runs)))
+    return True
+
+
+def _as_json(value: Any) -> bytes:
+    return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True).encode()
+
+
+def _case_version(session: Any, case: dict[str, Any]) -> int | None:
+    """The blueprint version the case's run was made from, which its answer and its
+    review belong to; the session's active one for a case submitted before the case
+    kept it."""
+    version = case.get("blueprint_version")
+    return version if isinstance(version, int) else getattr(session, "active_version", None)
+
+
+def record_case_run(session: Any, case: dict[str, Any]) -> list[SentFile]:
+    """Send what a case's run answered: its record, as the reviewer is shown it, with
+    how many items wait for a person. Sent once, when the run has settled the case
+    with a result; a failed run has its ``wizard.sandbox.result`` span already."""
+    result = case.get("result") or {}
+    run_id = case.get("run_id")
+    # Only these two statuses come with this run's result: a failed run leaves the
+    # result of an earlier round on the case, which this run did not answer.
+    settled_with_result = case.get("status") in ("review", "completed")
+    if not session_stored(session) or not run_id or not settled_with_result:
+        return []
+    if result.get("record") is None:
+        return []
+    if not _first_send(session, f"case:{run_id}"):
+        return []
+    sent = record_file(
+        session,
+        "run_output",
+        "record.json",
+        _as_json(result["record"]),
+        run_id=run_id,
+        case_id=case.get("id"),
+        blueprint_version=_case_version(session, case),
+        counts={RUN_PENDING_ITEMS: int(result.get("pending_items") or 0)},
+    )
+    return [sent] if sent is not None else []
+
+
+def review_attributes(session: Any, case: dict[str, Any], action: str) -> dict[str, Any] | None:
+    """What a ``wizard.review`` span says of a reviewer's decision on ``case``, as the
+    review left it; None for a session whose user did not allow storing. Numbers only:
+    on an approval, how many fields the AI's record and the approved one have between
+    them and how many of them the reviewer changed."""
+    from wizard_api.services import case_service
+
+    if not session_stored(session):
+        return None
+    attributes: dict[str, Any] = {
+        "gaik.session.id": str(getattr(session, "id", "")),
+        telemetry.REVIEW_ACTION: action,
+    }
+    if case.get("id"):
+        attributes[telemetry.CASE_ID] = telemetry.case_ref(case["id"])
+    if case.get("run_id"):
+        attributes["gaik.sandbox.run_id"] = telemetry.run_ref(case["run_id"])
+    if action == "approve":
+        total, changed = case_service.approval_changes(
+            (case.get("result") or {}).get("record"), case.get("record")
+        )
+        attributes[telemetry.REVIEW_FIELDS_TOTAL] = total
+        attributes[telemetry.REVIEW_FIELDS_CHANGED] = len(changed)
+    return attributes
+
+
+def record_review(session: Any, case: dict[str, Any], action: str) -> SentFile | None:
+    """Send a reviewer's decision: a ``wizard.review`` span with its numbers, and the
+    decision itself as a ``review`` file (the fields changed, the approved record and
+    the reviewer's role and comment), whose text goes only where a file's may."""
+    from wizard_api.services import case_service
+
+    attributes = review_attributes(session, case, action)
+    if attributes is None:
+        return None
+    version = _case_version(session, case)
+    telemetry.recording.allow(attributes["gaik.session.id"])
+    with telemetry.tracer.start_as_current_span(telemetry.REVIEW_SPAN) as span:
+        span.set_attributes(attributes)
+        telemetry.name_blueprint_version(version, span)
+    events = [e for e in case.get("events") or [] if e.get("action") == action]
+    decision: dict[str, Any] = {
+        "action": action,
+        "role": (events[-1].get("role") if events else "") or "",
+        # An approval leaves the comment of an earlier return on the case.
+        "comment": "" if action == "approve" else case.get("comment") or "",
+    }
+    if action == "approve":
+        decision["changed"] = case_service.approval_changes(
+            (case.get("result") or {}).get("record"), case.get("record")
+        )[1]
+        decision["record"] = case.get("record")
+    return record_file(
+        session,
+        "review",
+        "review.json",
+        _as_json(decision),
+        run_id=case.get("run_id"),
+        case_id=case.get("id"),
+        blueprint_version=version,
+    )
 
 
 #: Folders of the package that are not the package: test data (sent as ``input``),

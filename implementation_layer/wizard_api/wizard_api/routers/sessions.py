@@ -3878,7 +3878,10 @@ async def upload_poc_input(
             raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
     audit.input_stored(audit.POC_INPUT_STORED, session, caller, kind=kind, size=len(data))
-    aiops_files.sent_safely(aiops_files.record_file, session, "input", name, data)
+    # Off the event loop: it hashes the file and reads it as text.
+    await asyncio.to_thread(
+        aiops_files.sent_safely, aiops_files.record_file, session, "input", name, data
+    )
     return {
         "name": name,
         "bytes": len(data),
@@ -3931,7 +3934,7 @@ def create_poc_sample_input(
         raise HTTPException(status_code=409, detail="generate the PoC package first")
     draft = read_draft_blueprint(session.output_dir)
     try:
-        return poc_service.create_synthetic_sample(
+        created = poc_service.create_synthetic_sample(
             poc,
             draft,
             kind=payload.kind if payload else None,
@@ -3943,6 +3946,16 @@ def create_poc_sample_input(
         if exc.reason == "sample_not_supported":
             raise api_error(422, "sample_not_supported", str(exc)) from exc
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
+    # The example is a test file like an uploaded one: a judge reads what the PoC was given.
+    aiops_files.sent_safely(_record_sample, session, poc, created["name"])
+    return created
+
+
+def _record_sample(session: Any, poc: str, name: str) -> None:
+    from wizard_api.services import poc_service
+
+    with open(os.path.join(poc_service.sample_input_dir(poc), name), "rb") as fh:
+        aiops_files.record_file(session, "input", name, fh.read())
 
 
 @router.delete("/{session_id}/poc/input/{filename}", status_code=204)

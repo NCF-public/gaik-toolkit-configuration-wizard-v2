@@ -216,3 +216,137 @@ def test_a_long_run_of_backslashes_is_cleaned_at_once(file_spans, switches_on):
     started = time.monotonic()
     aiops_files.record_file(_session(), "run_log", "run.log", b"\\" * 200_000)
     assert time.monotonic() - started < 5
+
+
+# -- a case: what the PoC answered and what a reviewer decided ------------------
+
+AI_RECORD = {"task_type": "", "quantity": 2, "location": "A15"}
+APPROVED = {"task_type": "kerää", "quantity": 15, "location": "A15"}
+
+
+def _case(run_id, status="approved", action="approve", record=APPROVED, comment=""):
+    return {
+        "id": "8714e2c3-73d7-4471-9040-af15b0ece726",
+        "run_id": run_id,
+        "status": status,
+        "comment": comment,
+        "result": {"record": AI_RECORD, "pending_items": 1},
+        "record": record,
+        "events": [{"role": "Esimies", "action": action, "detail": ""}],
+    }
+
+
+def test_a_case_run_sends_its_answer_once_with_its_case_and_run(file_spans, switches_on):
+    case = _case("20261221120605-aaaa0001", status="review")
+    sent = aiops_files.record_case_run(_session(), case)
+    again = aiops_files.record_case_run(_session(), case)
+    (span,) = file_spans()
+    assert [s.kind for s in sent] == ["run_output"] and again == []
+    assert span[telemetry.FILE_NAME] == "record.json"
+    assert json.loads(span[telemetry.FILE_CONTENT]) == AI_RECORD
+    assert span[telemetry.CASE_ID] == telemetry.case_ref(case["id"])
+    assert span["gaik.sandbox.run_id"] == telemetry.run_ref(case["run_id"])
+    assert span[aiops_files.RUN_PENDING_ITEMS] == 1
+
+
+def test_a_case_run_without_a_result_sends_nothing(file_spans, switches_on):
+    case = {**_case("20261221120605-aaaa0002", status="failed"), "result": None}
+    assert aiops_files.record_case_run(_session(), case) == []
+    assert file_spans() == []
+
+
+@pytest.mark.parametrize("recording", [RECORDING_NOT_STORED, RECORDING_NOT_ASKED])
+def test_a_session_not_stored_sends_no_case_run_and_no_review(
+    file_spans, review_spans, switches_on, recording
+):
+    session = _session(recording)
+    assert aiops_files.record_case_run(session, _case("20261221120605-aaaa0003")) == []
+    assert aiops_files.record_review(session, _case("20261221120605-aaaa0003"), "approve") is None
+    assert file_spans() == [] and review_spans() == []
+
+
+def test_an_approval_counts_the_fields_the_reviewer_changed(review_spans, file_spans, switches_on):
+    aiops_files.record_review(_session(), _case("20261221120605-aaaa0004"), "approve")
+    (span,) = review_spans()
+    assert span[telemetry.REVIEW_ACTION] == "approve"
+    assert span[telemetry.REVIEW_FIELDS_TOTAL] == 3
+    assert span[telemetry.REVIEW_FIELDS_CHANGED] == 2
+    assert span[telemetry.CASE_ID].startswith("case-")
+    (decision,) = file_spans()
+    assert decision[telemetry.FILE_KIND] == "review"
+    content = json.loads(decision[telemetry.FILE_CONTENT])
+    assert content["changed"] == ["task_type", "quantity"]
+    assert content["record"] == APPROVED and content["role"] == "Esimies"
+
+
+def test_without_the_file_switch_a_review_sends_its_numbers_and_no_text(
+    review_spans, file_spans, monkeypatch
+):
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", raising=False)
+    aiops_files.record_review(_session(), _case("20261221120605-aaaa0005"), "approve")
+    (span,) = review_spans()
+    assert span[telemetry.REVIEW_FIELDS_CHANGED] == 2
+    (decision,) = file_spans()
+    assert telemetry.FILE_CONTENT not in decision
+
+
+def test_a_rejection_has_no_field_counts_and_keeps_its_reason(
+    review_spans, file_spans, switches_on
+):
+    case = _case("20261221120605-aaaa0006", "rejected", "reject", AI_RECORD, "väärä hylly")
+    aiops_files.record_review(_session(), case, "reject")
+    (span,) = review_spans()
+    assert span[telemetry.REVIEW_ACTION] == "reject"
+    assert telemetry.REVIEW_FIELDS_TOTAL not in span
+    content = json.loads(file_spans()[0][telemetry.FILE_CONTENT])
+    assert content == {"action": "reject", "role": "Esimies", "comment": "väärä hylly"}
+
+
+def test_an_approval_does_not_repeat_the_comment_of_an_earlier_return(file_spans, switches_on):
+    case = _case("20261221120605-aaaa0007", comment="korjaa määrä")
+    aiops_files.record_review(_session(), case, "approve")
+    assert json.loads(file_spans()[0][telemetry.FILE_CONTENT])["comment"] == ""
+
+
+def test_a_failed_rerun_does_not_send_the_answer_of_an_earlier_round(file_spans, switches_on):
+    # A failed run leaves the earlier round's result on the case.
+    case = _case("20261221120605-aaaa0008", status="failed")
+    assert aiops_files.record_case_run(_session(), case) == []
+    assert file_spans() == []
+
+
+def test_a_case_completed_without_a_review_sends_its_answer(file_spans, switches_on):
+    case = _case("20261221120605-aaaa0009", status="completed")
+    assert [s.kind for s in aiops_files.record_case_run(_session(), case)] == ["run_output"]
+
+
+def test_the_review_status_an_approval_sets_is_no_change_by_the_reviewer(review_spans, switches_on):
+    case = {
+        **_case("20261221120605-aaaa0010"),
+        "result": {"record": {"topic": "budget", "review_status": "pending"}},
+        "record": {"topic": "budget", "review_status": "approved"},
+    }
+    aiops_files.record_review(_session(), case, "approve")
+    (span,) = review_spans()
+    assert span[telemetry.REVIEW_FIELDS_CHANGED] == 0
+    assert span[telemetry.REVIEW_FIELDS_TOTAL] == 2
+
+
+def test_a_case_answer_and_review_count_on_the_version_the_case_ran_on(
+    review_spans, file_spans, switches_on
+):
+    session = SimpleNamespace(**vars(_session()), active_version=3)
+    case = {**_case("20261221120605-aaaa0011", status="review"), "blueprint_version": 2}
+    aiops_files.record_case_run(session, case)
+    aiops_files.record_review(session, {**case, "status": "approved"}, "approve")
+    assert review_spans()[0][telemetry.BLUEPRINT_VERSION] == 2
+    assert {s[telemetry.BLUEPRINT_VERSION] for s in file_spans()} == {2}
+
+
+def test_a_case_from_before_the_case_kept_its_version_counts_on_the_active_one(
+    review_spans, switches_on
+):
+    session = SimpleNamespace(**vars(_session()), active_version=3)
+    aiops_files.record_review(session, _case("20261221120605-aaaa0012"), "approve")
+    assert review_spans()[0][telemetry.BLUEPRINT_VERSION] == 3
