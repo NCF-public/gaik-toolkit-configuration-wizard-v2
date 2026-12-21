@@ -2321,6 +2321,8 @@ async def _start_opencode_session(
         "harness": "opencode",
         "provider_label": account.label,
         "model": model,
+        # The level it runs at, which telemetry names (sessions.chat).
+        "reasoning": opencode_agent.reasoning_level(account, effort),
     }
     if result is not None and result.is_error:
         # The agent never read its instructions: the next turn ends it with the
@@ -2329,7 +2331,7 @@ async def _start_opencode_session(
     # The session id comes from the request and the model is the user's
     # (own_key.MODEL_FORMAT holds no line break); every value is kept to one line
     # all the same, so none can start a log line of its own.
-    level = opencode_agent.reasoning_level(account, effort) or "the provider's default"
+    level = session["reasoning"] or "the provider's default"
     logger.info(
         "session %s: the agent runs on OpenCode, model %s, reasoning %s",
         *(str(value).replace("\r", " ").replace("\n", " ") for value in (session_id, model, level)),

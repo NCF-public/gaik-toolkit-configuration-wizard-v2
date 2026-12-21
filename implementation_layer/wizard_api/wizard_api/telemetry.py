@@ -768,6 +768,16 @@ def name_agent(model: str, effort: str | None, span: Span | None = None) -> None
     span.set_attributes({AGENT_MODEL: model, AGENT_REASONING: effort or DEFAULT_REASONING})
 
 
+def name_agent_reasoning(level: str | None, span: Span | None = None) -> None:
+    """Put the level an agent on OpenCode runs at on ``span`` (by default the
+    request's own span), over the session's choice ``name_agent`` put there: it
+    can differ (``opencode_agent.reasoning_level``), and runs are compared by it."""
+    span = span or request_span()
+    if not span.is_recording():
+        return
+    span.set_attribute(AGENT_REASONING, level or DEFAULT_REASONING)
+
+
 #: What the user wrote and what the wizard answered in a chat turn, under MLflow's
 #: own names for a span's input and output: MLflow shows them as they are, and the
 #: root span's as the trace's request and response. The collector lets these two
