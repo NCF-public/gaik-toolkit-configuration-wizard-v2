@@ -2326,14 +2326,13 @@ async def _start_opencode_session(
         # The agent never read its instructions: the next turn ends it with the
         # reason (a refused key, said as such) instead of answering without them.
         session["bootstrap_failed"] = result
-    # The model is the user's (own_key.MODEL_FORMAT holds no line break); both are
-    # kept to one line all the same, so no value can start a log line of its own.
+    # The session id comes from the request and the model is the user's
+    # (own_key.MODEL_FORMAT holds no line break); every value is kept to one line
+    # all the same, so none can start a log line of its own.
     level = opencode_agent.reasoning_level(account, effort) or "the provider's default"
     logger.info(
         "session %s: the agent runs on OpenCode, model %s, reasoning %s",
-        session_id,
-        str(model).replace("\r", " ").replace("\n", " "),
-        level.replace("\r", " ").replace("\n", " "),
+        *(str(value).replace("\r", " ").replace("\n", " ") for value in (session_id, model, level)),
     )
     AGENT_SESSIONS[session_id] = session
     return session
