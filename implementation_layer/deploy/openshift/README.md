@@ -359,7 +359,7 @@ forwarded access token itself (`lib/proxy-auth.ts`).
 
 A stack whose users make their accounts in the GAIK demo signs them in through
 the demo's Supabase project instead (`solution_wizard_v2/README.md`,
-"Supabase-kirjautuminen"). The mode is chosen at run time, so the stack's usual
+"Supabase sign-in"). The mode is chosen at run time, so the stack's usual
 web image serves it. To move a stack from the Keycloak sign-in to it:
 
 1. Put the project's URL and **public** key in a Secret of the stack's own (the
@@ -597,7 +597,7 @@ chosen at run time: `WIZARD_AUTH_MODE=supabase`, `WIZARD_SUPABASE_URL` and
 `WIZARD_SUPABASE_KEY` (the public key only), and who gets in: a confirmed address
 listed in `WIZARD_ALLOWED_EMAILS`, or, with `WIZARD_SUPABASE_ACCESS=access_requests`,
 one whose row in the demo's `access_requests` is approved
-(solution_wizard_v2/README.md, "Supabase-kirjautuminen"). Without either nobody
+(solution_wizard_v2/README.md, "Supabase sign-in"). Without either nobody
 gets in, since anyone can create an account in the project with its public key.
 `WIZARD_SUPABASE_PENDING_HOURS=<hours>` (at most 720) also lets in a row still
 `pending`, that long after sign-up: for an event, set it with `oc set env` and unset
