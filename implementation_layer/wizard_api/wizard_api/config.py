@@ -514,7 +514,7 @@ def cap_reset_day() -> str:
 
 
 def own_keys_allowed() -> bool:
-    """Whether the Advanced tier may use an API key of its own (``WIZARD_OWN_KEYS=0``: no)."""
+    """Whether the tiers in ``OWN_KEY_TIERS`` may use an own API key (``WIZARD_OWN_KEYS=0``: no)."""
     allowed = os.getenv("WIZARD_OWN_KEYS", "").strip() != "0"
     return allowed and override("own_keys") is not False
 
@@ -530,6 +530,8 @@ def web_search_allowed() -> bool:
 
 
 TIERS = ("advanced", "normal", "lite")
+#: The tiers whose users may run the agent on an API key of their own.
+OWN_KEY_TIERS = ("advanced", "normal")
 
 
 def default_tier() -> str:
