@@ -174,10 +174,10 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
         ("openai", "gpt-6.2-sol"): {"reasoningEffort": "low"},
         ("xai", "grok-4.7"): {"reasoningEffort": "low"},
         ("groq", "openai/gpt-oss-120b"): {"reasoningEffort": "low"},
-        ("anthropic", "claude-sonnet-5-5"): {"thinking": {"type": "adaptive"}, "effort": "low"},
+        ("anthropic", "claude-sonnet-5-6"): {"thinking": {"type": "adaptive"}, "effort": "low"},
         ("anthropic", "claude-opus-4-5"): {"effort": "low"},
         ("google", "gemini-4-hydrogen"): {"thinkingConfig": {"thinkingLevel": "low"}},
-        ("openrouter", "anthropic/claude-sonnet-5.5"): {"reasoning": {"effort": "low"}},
+        ("openrouter", "anthropic/claude-sonnet-5.6"): {"reasoning": {"effort": "low"}},
     }
     for (provider, model), options in cases.items():
         account = OwnAccount(provider, "k" * 40, model, OPENCODE)
@@ -189,7 +189,7 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
     ("provider", "model", "chosen", "sent"),
     [
         # Taken as chosen.
-        ("anthropic", "claude-opus-5-5", "max", "max"),
+        ("anthropic", "claude-opus-5-6", "max", "max"),
         ("openai", "gpt-6.2-sol", "xhigh", "xhigh"),
         ("xai", "grok-4.7", "xhigh", "xhigh"),
         # "pro" inside a deployment's name does not make it a Pro model.
@@ -201,7 +201,7 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
         ("xai", "grok-4.3", "xhigh", "medium"),
         ("openai", "gpt-5.2-pro", "low", "medium"),
         ("openai", "gpt-6.2-sol", "max", "xhigh"),
-        ("openrouter", "anthropic/claude-sonnet-5.5", "max", "xhigh"),
+        ("openrouter", "anthropic/claude-sonnet-5.6", "max", "xhigh"),
         ("anthropic", "claude-sonnet-4-6", "xhigh", "high"),
         # Below everything it takes: its lowest.
         ("openai", "gpt-5-pro", "low", "high"),

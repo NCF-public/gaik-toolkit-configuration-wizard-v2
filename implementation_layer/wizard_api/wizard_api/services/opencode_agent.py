@@ -285,8 +285,8 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     OpenCode merges a model's ``options`` into every request as the provider's
     AI SDK options (an Azure model's under both ``openai`` and ``azure``), and
     each package names the level its own way, as OpenCode's own variants name it.
-    Without them the model reasons at its provider's default (Claude Sonnet and
-    Gemini: high; GPT: medium), whatever level the session chose.
+    Without them the model reasons at its provider's default (Gemini:
+    high; Claude Opus and Sonnet 5.6, GPT: medium), whatever level the session chose.
     """
     level = reasoning_level(account, effort)
     if level is None:
