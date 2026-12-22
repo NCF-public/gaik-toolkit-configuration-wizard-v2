@@ -85,7 +85,7 @@ def test_a_user_nobody_gave_a_tier_is_normal_with_the_caps_of_before(client, cap
     assert (mine["tier"], mine["admin"], mine["approver"]) == ("normal", False, False)
     assert [m["id"] for m in mine["models"]] == ["claude-sonnet-5-5"]
     assert (mine["caps"]["user_usd"], mine["caps"]["session_usd"]) == (10, 5)
-    assert mine["own_key"]["allowed"] is False
+    assert mine["own_key"]["allowed"] is True
 
 
 def test_an_admin_without_a_tier_starts_on_advanced(client, caps) -> None:
