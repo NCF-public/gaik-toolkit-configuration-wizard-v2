@@ -29,9 +29,9 @@ string, a JSON path, or a sort order that picks another function.
   other one is replaced in the call's text with a probe (a string and a column, in
   turn), and the call alone is parsed again; when every probe parses to the same
   node as the call, the argument was ignored. It does not hook into the parser, so
-  it covers the functions sqlglot reads with a parser of its own (``ARG_MAX``,
-  ``QUANTILE``, ``CEIL``, DuckDB's ``MAP`` and others), which the builder table does
-  not reach.
+  it covers the functions sqlglot reads with a parser of its own (``QUANTILE``,
+  ``CEIL``, DuckDB's ``MAP`` and others, and ``ARG_MAX`` before sqlglot 30.38), which
+  the builder table does not reach.
 
 With sqlglot's compiled build (``sqlglot[c]``, the ``sqlglotc`` package) the builder
 check cannot run: its parser classes are native, and an instance attribute cannot be
@@ -208,10 +208,12 @@ def _checked_functions(parser_class: type) -> dict[str, Callable]:
 
 
 def _checked(build: Callable) -> Callable:
-    # ``dialect`` has no default: sqlglot calls a builder with the arguments only and
-    # retries with ``dialect=`` on a TypeError, so this always receives it.
-    def checked_build(args: list, dialect: Dialect) -> exp.Expression:
-        node = _call(build, args, dialect)
+    # Passes each call on as sqlglot makes it, and builds the probes the same way.
+    # sqlglot's function-call parser gives the arguments only and retries with
+    # ``dialect=`` on a TypeError, while from 30.38 its ARG_MAX and MAX_BY parsers
+    # give the arguments only, with no retry.
+    def checked_build(args: list, *rest: Any, **kwargs: Any) -> exp.Expression:
+        node = build(args, *rest, **kwargs)
         if not isinstance(node, exp.Expression):
             return node
         # An argument the node holds, or holds part of, is used. Only the others,
@@ -222,7 +224,7 @@ def _checked(build: Callable) -> Callable:
                 continue
             if any(id(part) in held for part in arg.walk()):
                 continue
-            if _ignores(build, args, index, node, dialect):
+            if _ignores(build, args, index, node, rest, kwargs):
                 node.meta[_DROPPED] = True
                 break
         return node
@@ -230,23 +232,20 @@ def _checked(build: Callable) -> Callable:
     return checked_build
 
 
-def _call(build: Callable, args: list, dialect: Dialect):
-    """Call a builder the way sqlglot's parser does."""
-    try:
-        return build(args)
-    except TypeError:
-        return build(args, dialect=dialect)
-
-
 def _ignores(
-    build: Callable, args: list, index: int, built: exp.Expression, dialect: Dialect
+    build: Callable,
+    args: list,
+    index: int,
+    built: exp.Expression,
+    rest: tuple,
+    kwargs: dict[str, Any],
 ) -> bool:
     """Whether the call is built the same when argument ``index`` is another value."""
     probe = _PROBES[1] if args[index] == _PROBES[0] else _PROBES[0]
     trial = [a.copy() if isinstance(a, exp.Expression) else a for a in args]
     trial[index] = probe.copy()
     try:
-        other = _call(build, trial, dialect)
+        other = build(trial, *rest, **kwargs)
     except Exception:
         return False  # the builder reads the argument, so it is not ignored
     return other == built
@@ -444,15 +443,16 @@ def _lost_in_render(tree: exp.Expression, dialect: str) -> exp.Expression | None
         if not isinstance(call, exp.Func):
             continue
         source = _source_arguments(original, written_calls)
+        rewritten = _rewrites_an_argument(original, source)
         context = _in_context(call)
         rendered = _render(context, dialect)
         if rendered is None:
             continue  # the validator's own render refuses the query
         for key, value in list(call.args.items()):
             if isinstance(value, list):
-                lost = _lost_items(context, call, key, value, source, rendered, dialect)
+                lost = _lost_items(context, call, key, value, source, rewritten, rendered, dialect)
             elif isinstance(value, exp.Expression):
-                lost = _written(value, source) and _ignored(
+                lost = _written(value, source, rewritten) and _ignored(
                     context, call, key, None, value, rendered, dialect
                 )
                 lost = lost or (
@@ -489,7 +489,21 @@ def _source_arguments(node: exp.Expression, written_calls: Sequence[_Source]) ->
     return written_calls[at] if at >= 0 else _NO_SOURCE
 
 
-def _written(arg: exp.Expression, source: _Source | None) -> bool:
+def _rewrites_an_argument(call: exp.Expression, source: _Source | None) -> bool:
+    """Whether ``call`` holds one of its written arguments other than it reads alone.
+
+    ``source.values`` holds each written argument that no node comes from, as sqlglot
+    reads it alone. One that ``call`` does not hold was rewritten on the way in, as
+    ``last_day(ts, 'week')`` holds ``'week'`` as the bare word ``WEEK``; the rewritten
+    node has no position, so ``_written`` counts every argument without one as written.
+    """
+    if source is None or not source.values:
+        return False
+    held = set(call.walk())
+    return any(value not in held for value in source.values)
+
+
+def _written(arg: exp.Expression, source: _Source | None, rewritten: bool = False) -> bool:
     """Whether ``arg`` is written in the query, not added by sqlglot.
 
     It is when a node of it has a position, or when it reads the same as an argument
@@ -500,7 +514,7 @@ def _written(arg: exp.Expression, source: _Source | None) -> bool:
         return True
     if source is None:
         return type(arg) in _KEYWORD_VALUES
-    return arg in source.values
+    return rewritten or arg in source.values
 
 
 def _rewritten_word(word: str, source: _Source | None, dialect: str) -> bool:
@@ -545,8 +559,20 @@ def _ignored(
     rendered: str,
     dialect: str,
 ) -> bool:
-    """Whether ``context`` renders the same with each probe in place of ``arg``."""
-    probes = _RENDER_PROBES[1] if arg in _RENDER_PROBES[0] else _RENDER_PROBES[0]
+    """Whether ``context`` renders the same with each probe in place of ``arg``.
+
+    A value (a string, number, word, ``NULL``, ``TRUE`` or ``FALSE``) is replaced with
+    a string and then a column. A column or any other expression is replaced with two
+    columns: a render can read the text of a string in its place (``sha2(name, bits)``
+    renders ``SHA256`` for a column and ``SHAGAIK_PROBE_A`` for a string), so only a
+    probe of its own kind shows whether the render uses it.
+    """
+    if isinstance(arg, exp.Var):
+        probes = (exp.var("GAIK_PROBE_A"), exp.var("GAIK_PROBE_B"))
+    elif isinstance(arg, (exp.Literal, *_KEYWORD_VALUES)):
+        probes = _RENDER_PROBES[1] if arg in _RENDER_PROBES[0] else _RENDER_PROBES[0]
+    else:
+        probes = tuple(column for _, column in _RENDER_PROBES)
     return all(
         _render_with(context, call, key, index, probe, dialect) == rendered for probe in probes
     )
@@ -558,6 +584,7 @@ def _lost_items(
     key: str,
     items: list,
     source: _Source | None,
+    rewritten: bool,
     rendered: str,
     dialect: str,
 ) -> bool:
@@ -570,7 +597,7 @@ def _lost_items(
     written = [
         index
         for index, item in enumerate(items)
-        if isinstance(item, exp.Expression) and _written(item, source)
+        if isinstance(item, exp.Expression) and _written(item, source, rewritten)
     ]
     if not written:
         return False
