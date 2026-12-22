@@ -443,8 +443,8 @@ not the provider's bill, which keeps its own cap as the hard limit.
 - The values are read when a message or a session comes in, so a changed variable
   applies once the process has it (a restart, on Kubernetes and Azure).
 
-**Own Anthropic API key.** A user on the Advanced tier, while the admin allows
-own keys, can run the agent on their own Anthropic account: the web app's account
+**Own Anthropic API key.** A user on the Advanced or Normal tier, while the admin
+allows own keys, can run the agent on their own Anthropic account: the web app's account
 menu takes the key, checks it with Anthropic (`GET /v1/models`) and keeps it
 sealed in an HttpOnly cookie of that browser (`solution_wizard_v2/lib/own-key.ts`),
 and its chat route sends it with each message in `X-Wizard-Anthropic-Key`
@@ -600,7 +600,7 @@ table `wizard_users`). A user the admin has given none has `WIZARD_DEFAULT_TIER`
 | Tier | Model | Reasoning level | Own key | Caps |
 |---|---|---|---|---|
 | `advanced` | any allowed model | yes, where the model has one | yes | `WIZARD_ADVANCED_*_MAX_COST_USD` |
-| `normal` (default) | the admin's shorter list | no | no | `WIZARD_USER_MAX_COST_USD`, `WIZARD_SESSION_MAX_COST_USD` |
+| `normal` (default) | the admin's shorter list | no | yes | `WIZARD_USER_MAX_COST_USD`, `WIZARD_SESSION_MAX_COST_USD` |
 | `lite` | the default model | no | no | as `normal` |
 
 - **Admin** is a mark of the sign-in, not of this database: the web app sends

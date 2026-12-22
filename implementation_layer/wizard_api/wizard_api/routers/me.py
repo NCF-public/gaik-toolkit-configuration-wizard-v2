@@ -62,7 +62,7 @@ def _profile(db: Session, row: WizardUser, admin: bool) -> dict[str, Any]:
         "efforts": list(config.AGENT_EFFORTS),
         "preferences": {"model": model, "effort": effort},
         # The key itself stays in the web app, which sends it with each message.
-        "own_key": {"allowed": tier == "advanced" and config.own_keys_allowed()},
+        "own_key": {"allowed": user_tiers.tier_has_own_key(tier)},
         "caps": {
             "user_usd": user_cap,
             "session_usd": session_cap,
