@@ -244,14 +244,42 @@ def test_postgres_refuses_a_dropped_argument(sqlglot_build):
         validate_pg("SELECT array_agg(name, ', ') FROM orders")
 
 
+def test_the_builder_check_takes_a_call_without_a_dialect():
+    # sqlglot 30.38 builds ARG_MAX, MAX_BY and their kin from the arguments only, and
+    # does not retry with a dialect when the builder refuses the call.
+    parser_class = type(Dialect.get_or_raise("duckdb").parser())
+    build = _sql_parse._checked_functions(parser_class)["ARG_MAX"]
+    name, amount = exp.column("name"), exp.column("amount")
+    node = build([name, amount])
+    assert node == exp.ArgMax(this=exp.column("name"), expression=exp.column("amount"))
+    assert not node.meta.get(_sql_parse._DROPPED)
+    five = [name.copy(), amount.copy(), *(exp.Literal.number(n) for n in (2, 9, 8))]
+    assert build(five).meta.get(_sql_parse._DROPPED)
+
+
+# The four-argument ARG_MAX family, with the name each renders as. sqlglot drops the
+# fourth argument while parsing (issue #219) until 30.38, which reads it as
+# include_nulls: Postgres then renders it as written, and DuckDB loses it into a
+# list that it flattens, which the render check refuses.
+_ARG_MAX_CALLS = [
+    ("SELECT arg_max(name, amount, 2, 9) FROM orders", "ARG_MAX"),
+    ("SELECT argmax(name, amount, 2, 9) FROM orders", "ARG_MAX"),
+    ("SELECT arg_min(name, amount, 2, 9) FROM orders", "ARG_MIN"),
+    ("SELECT max_by(name, amount, 2, 9) FROM orders", "ARG_MAX"),
+    ("SELECT min_by(name, amount, 2, 9) FROM orders", "ARG_MIN"),
+]
+_INCLUDE_NULLS = "include_nulls" in exp.ArgMax.arg_types
+_ARG_MAX_RUNS_AS_DUCKDB = [
+    (sql, f"FLATTEN({name}([name], amount, 2))" if _INCLUDE_NULLS else f"{name}(name, amount, 2)")
+    for sql, name in _ARG_MAX_CALLS
+]
+_ARG_MAX_RUNS_AS_POSTGRES = (
+    [] if _INCLUDE_NULLS else [(sql, f"{name}(name, amount, 2)") for sql, name in _ARG_MAX_CALLS]
+)
+
 # Functions sqlglot reads with a parser of its own rather than from a list of
 # written arguments (issue #219).
 _SHARED_PARSER_CALLS = [
-    ("SELECT arg_max(name, amount, 2, 9) FROM orders", "ARG_MAX(name, amount, 2)"),
-    ("SELECT argmax(name, amount, 2, 9) FROM orders", "ARG_MAX(name, amount, 2)"),
-    ("SELECT arg_min(name, amount, 2, 9) FROM orders", "ARG_MIN(name, amount, 2)"),
-    ("SELECT max_by(name, amount, 2, 9) FROM orders", "ARG_MAX(name, amount, 2)"),
-    ("SELECT min_by(name, amount, 2, 9) FROM orders", "ARG_MIN(name, amount, 2)"),
     ("SELECT ceil(amount, 1, 2) FROM orders", None),
     ("SELECT floor(amount, 1, 2) FROM orders", None),
     ("SELECT initcap(name, ' ', '-') FROM orders", None),
@@ -261,7 +289,8 @@ _SHARED_PARSER_CALLS = [
 
 @pytest.mark.parametrize(
     ("sql", "runs_as"),
-    _SHARED_PARSER_CALLS
+    _ARG_MAX_RUNS_AS_DUCKDB
+    + _SHARED_PARSER_CALLS
     + [
         ("SELECT quantile(amount, 0.5, 9) FROM orders", "QUANTILE(amount, 0.5)"),
         ("SELECT quantile_cont(amount, 0.5, 9) FROM orders", "QUANTILE_CONT(amount, 0.5)"),
@@ -277,12 +306,18 @@ def test_duckdb_refuses_an_argument_a_function_parser_drops(sqlglot_build, sql, 
         assert f"would run as {runs_as}." in str(refused.value)
 
 
-@pytest.mark.parametrize(("sql", "runs_as"), _SHARED_PARSER_CALLS)
+@pytest.mark.parametrize(("sql", "runs_as"), _ARG_MAX_RUNS_AS_POSTGRES + _SHARED_PARSER_CALLS)
 def test_postgres_refuses_an_argument_a_function_parser_drops(sqlglot_build, sql, runs_as):
     with pytest.raises(UnsafeSQLError, match=_LOSES) as refused:
         validate_pg(sql)
     if runs_as:
         assert f"would run as {runs_as}." in str(refused.value)
+
+
+@pytest.mark.skipif(not _INCLUDE_NULLS, reason="this sqlglot drops the fourth argument")
+@pytest.mark.parametrize(("sql", "name"), _ARG_MAX_CALLS)
+def test_postgres_keeps_the_fourth_argument_of_arg_max(sqlglot_build, sql, name):
+    assert f"{name}(name, amount, 2, 9)" in validate_pg(sql)
 
 
 @pytest.mark.parametrize(
@@ -408,6 +443,15 @@ def test_postgres_keeps_arguments_sqlglot_rewrites(sqlglot_build, sql):
             "SELECT time_bucket(INTERVAL '1 day', ts, \"user\") FROM orders",
             "TIME_BUCKET(INTERVAL '1' DAY, ts, USER)",
         ),
+        # A column in a slot the render ignores must be probed with columns, not strings.
+        (
+            "SELECT base64_decode_string(name, alphabet) FROM orders",
+            "DECODE(FROM_BASE64(name))",
+        ),
+        (
+            "SELECT base64_encode(name, 76, alphabet) FROM orders",
+            r"RTRIM(REGEXP_REPLACE(TO_BASE64(name), '(.{76})', '\1' || CHR(10), 'g'), CHR(10))",
+        ),
     ],
 )
 def test_duckdb_refuses_an_argument_the_render_loses(sqlglot_build, sql, runs_as):
@@ -458,6 +502,23 @@ def test_duckdb_refuses_an_argument_the_render_loses(sqlglot_build, sql, runs_as
         (
             "SELECT region, sum(round(amount, 1, 2)) OVER (PARTITION BY region) FROM orders",
             "ROUND(amount, 1)",
+        ),
+        # Rewritten bare words ('week' -> WEEK) and columns the render ignores.
+        (
+            "SELECT last_day(ts, 'week') FROM orders",
+            "CAST(DATE_TRUNC('MONTH', ts) + INTERVAL '1 MONTH' - INTERVAL '1 DAY' AS DATE)",
+        ),
+        (
+            "SELECT last_day(ts, week) FROM orders",
+            "CAST(DATE_TRUNC('MONTH', ts) + INTERVAL '1 MONTH' - INTERVAL '1 DAY' AS DATE)",
+        ),
+        (
+            "SELECT date_diff(a, b, hour_col) FROM orders",
+            "CAST(AGE(CAST(a AS TIMESTAMP), CAST(b AS TIMESTAMP)) AS BIGINT)",
+        ),
+        (
+            "SELECT sha2(name, bits) FROM orders",
+            "ENCODE(SHA256(name), 'hex')",
         ),
     ],
 )
@@ -576,6 +637,7 @@ def test_duckdb_keeps_every_argument_of_round(sqlglot_build):
         "SELECT date_add(ts, INTERVAL 1 DAY), ts + INTERVAL '2 hours', date_diff('day', a, b) "
         "FROM orders",
         "SELECT region, sum(amount) OVER (PARTITION BY region ORDER BY ts) FROM orders",
+        "SELECT date_trunc('month', ts) FROM orders",
     ],
 )
 def test_duckdb_still_accepts_these_calls_written_right(sqlglot_build, sql):
@@ -603,6 +665,10 @@ def test_duckdb_still_accepts_these_calls_written_right(sqlglot_build, sql):
         "SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY amount) FROM orders",
         "SELECT region, sum(amount) FILTER (WHERE amount > 0) OVER (PARTITION BY region) "
         "FROM orders",
+        "SELECT sha2(name, 512) FROM orders",
+        "SELECT datediff(a, b, 'hour') FROM orders",
+        "SELECT last_day(ts) FROM orders",
+        "SELECT date_trunc('month', ts) FROM orders",
     ],
 )
 def test_postgres_still_accepts_these_calls_written_right(sqlglot_build, sql):
