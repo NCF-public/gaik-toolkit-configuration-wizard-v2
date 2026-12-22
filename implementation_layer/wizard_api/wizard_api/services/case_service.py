@@ -880,37 +880,127 @@ def _changes(before: Any, after: Any) -> str:
     return ", ".join(changed)
 
 
-def _leaves(node: Any, at: str = "") -> dict[str, str]:
-    """Each value of a record by its path (``site``, ``records[0].quantity``),
-    written as JSON so two values compare as the record stores them."""
+#: The most row pairs two tables are matched by; larger ones are compared by position.
+_ROW_PAIRS_MAX = 10_000
+
+
+def _same_numbers(node: Any) -> Any:
+    """``node`` with whole floats as integers: a browser sends 5.0 back as 5."""
+    if isinstance(node, dict):
+        return {key: _same_numbers(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_same_numbers(value) for value in node]
+    if isinstance(node, float) and node.is_integer():
+        return int(node)
+    return node
+
+
+def _written(node: Any) -> str:
+    """As JSON, so ``true`` and ``1`` stay apart, which Python's ``==`` does not do."""
+    return json.dumps(node, sort_keys=True)
+
+
+def _leaves(node: Any, at: str) -> list[str]:
+    """The path of each value under ``node`` (``site``, ``records[0].quantity``)."""
     if isinstance(node, dict) and node:
-        found: dict[str, str] = {}
-        for key, value in node.items():
-            found.update(_leaves(value, f"{at}.{key}" if at else str(key)))
-        return found
+        return [p for k, v in node.items() for p in _leaves(v, f"{at}.{k}" if at else str(k))]
     if isinstance(node, list) and node:
-        found = {}
-        for i, value in enumerate(node):
-            found.update(_leaves(value, f"{at}[{i}]"))
+        return [p for i, v in enumerate(node) for p in _leaves(v, f"{at}[{i}]")]
+    return [at]
+
+
+def _match_rows(before: list[Any], after: list[Any]) -> list[tuple[int | None, int | None]]:
+    """Which row of ``before`` became which of ``after``, in order, so that the fewest
+    fields changed; None on one side for a row taken out or added."""
+    old, new = [_written(row) for row in before], [_written(row) for row in after]
+    start = 0
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    end = 0
+    while end < min(len(old), len(new)) - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    n, m = len(old) - start - end, len(new) - start - end
+    middle: list[tuple[int | None, int | None]] = []
+    if not n or not m or n * m > _ROW_PAIRS_MAX:
+        for k in range(max(n, m)):
+            middle.append((start + k if k < n else None, start + k if k < m else None))
+    else:
+        out = [len(_leaves(before[start + i], "")) for i in range(n)]
+        added = [len(_leaves(after[start + j], "")) for j in range(m)]
+        # cost[i][j]: the fewest changed fields from row i of the one and j of the other on.
+        cost = [[0] * (m + 1) for _ in range(n + 1)]
+        step = [[""] * (m + 1) for _ in range(n + 1)]
+        for i in range(n, -1, -1):
+            for j in range(m, -1, -1):
+                ways = []
+                if i < n and j < m:
+                    pair = 0
+                    if old[start + i] != new[start + j]:
+                        compared = _compare(before[start + i], after[start + j], "row")
+                        pair = sum(changed for _path, changed in compared)
+                    ways.append((pair + cost[i + 1][j + 1], "pair"))
+                if i < n:
+                    ways.append((out[i] + cost[i + 1][j], "out"))
+                if j < m:
+                    ways.append((added[j] + cost[i][j + 1], "added"))
+                if ways:
+                    # The first of equals: rows are paired where that costs no more.
+                    cost[i][j], step[i][j] = min(ways, key=lambda way: way[0])
+        i = j = 0
+        while i < n or j < m:
+            way = step[i][j]
+            middle.append(
+                (start + i if way != "added" else None, start + j if way != "out" else None)
+            )
+            i, j = i + (way != "added"), j + (way != "out")
+    head = [(k, k) for k in range(start)]
+    tail = [(len(old) - k, len(new) - k) for k in range(end, 0, -1)]
+    return [*head, *middle, *tail]
+
+
+def _compare(before: Any, after: Any, at: str = "") -> list[tuple[str, bool]]:
+    """Each field of two records by its path in ``after``, and whether it differs."""
+    if isinstance(before, list) and after is None:
+        after = [] if before else after
+    elif isinstance(after, list) and before is None:
+        before = [] if after else before
+    if isinstance(before, list) and isinstance(after, list) and (before or after):
+        found = []
+        for i, j in _match_rows(before, after):
+            if j is None:
+                found += [(f"{p} (removed)", True) for p in _leaves(before[i], f"{at}[{i}]")]
+            elif i is None:
+                found += [(p, True) for p in _leaves(after[j], f"{at}[{j}]")]
+            else:
+                found += _compare(before[i], after[j], f"{at}[{j}]")
         return found
-    if node is None and not at:
-        return {}  # no record at all, not a record of one empty value
-    return {at: json.dumps(node, sort_keys=True)}
+    old = before if isinstance(before, dict) else {} if before is None else None
+    new = after if isinstance(after, dict) else {} if after is None else None
+    if old is not None and new is not None and (old or new):
+        return [
+            field
+            for key in [*old, *(k for k in new if k not in old)]
+            for field in _compare(old.get(key), new.get(key), f"{at}.{key}" if at else str(key))
+        ]
+    if any(isinstance(node, dict | list) and node for node in (before, after)):
+        # A table or a group in place of a single value, or the other way round.
+        return [(path, True) for path in dict.fromkeys(_leaves(before, at) + _leaves(after, at))]
+    if not at and all(node is None or node in ({}, []) for node in (before, after)):
+        return []  # an empty record has no field to get right
+    return [(at, _written(before) != _written(after))]
 
 
 def field_changes(before: Any, after: Any) -> tuple[int, list[str]]:
     """How many fields two records have between them, and the paths of those whose
     value differs: the AI's record against the one a reviewer approved.
 
-    A field one record has and the other lacks (a row added or taken out) counts as
-    changed. A path is the record's own field names, so it says nothing a reviewer
-    wrote; it can still say what the solution is about, and goes where text may.
+    Numbers are compared by value. A table's rows are matched to each other, so a row
+    added or taken out counts as changed and the rows after it do not. A field that is
+    empty in one record and absent from the other is the same. The paths come from the
+    records' own keys, one of which a client sent, so they go only where text may.
     """
-    old, new = _leaves(before), _leaves(after)
-    paths = list(old) + [path for path in new if path not in old]
-    missing = json.dumps(None)
-    changed = [path for path in paths if old.get(path, missing) != new.get(path, missing)]
-    return len(paths), changed
+    fields = _compare(_same_numbers(before), _same_numbers(after))
+    return len(fields), [path for path, changed in fields if changed]
 
 
 def approval_changes(ai_record: Any, approved: Any) -> tuple[int, list[str]]:

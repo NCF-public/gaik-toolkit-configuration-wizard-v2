@@ -53,7 +53,7 @@ corrects, returns or rejects its answer. The wizard API sends each decision as a
 with numbers only, and the decision itself (the fields changed, the approved record, the reviewer's
 role and comment) as a `wizard.file` span of kind `review`, whose text goes only where a file's text
 may. A field is a value of the record by its path (`records[0].quantity`); a row the reviewer added
-or took out counts as changed fields. A field the process expects the reviewer to fill (a reviewer's
+or took out counts as changed fields, and the rows after it do not. Numbers compare by value (`5.0` is `5`). A field the process expects the reviewer to fill (a reviewer's
 notes field) counts as changed when filled, so read the score against the blueprint.
 
 A session is scored once it has been quiet for 60 minutes (longer than one turn may run), and again

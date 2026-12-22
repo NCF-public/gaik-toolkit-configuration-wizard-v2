@@ -291,6 +291,27 @@ def test_without_the_file_switch_a_review_sends_its_numbers_and_no_text(
     assert telemetry.FILE_CONTENT not in decision
 
 
+@pytest.mark.parametrize("kind", ["run_output", "review"])
+def test_an_answer_or_a_review_goes_without_its_hash_where_its_text_may_not(
+    file_spans, monkeypatch, kind
+):
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", raising=False)
+    sent = aiops_files.record_file(_session(), kind, "record.json", TEXT)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "1")
+    aiops_files.record_file(_session(), kind, "record.json", TEXT)
+    without, with_text = file_spans()
+    assert telemetry.FILE_SHA256 not in without and sent.sha256 is None
+    assert without[telemetry.FILE_SIZE] == len(TEXT)
+    assert len(with_text[telemetry.FILE_SHA256]) == 64
+
+
+def test_a_settled_case_with_no_record_sends_nothing(file_spans, switches_on):
+    case = {**_case("20261221120605-aaaa0013", status="review"), "result": {"record": None}}
+    assert aiops_files.record_case_run(_session(), case) == []
+    assert file_spans() == []
+
+
 def test_a_rejection_has_no_field_counts_and_keeps_its_reason(
     review_spans, file_spans, switches_on
 ):
