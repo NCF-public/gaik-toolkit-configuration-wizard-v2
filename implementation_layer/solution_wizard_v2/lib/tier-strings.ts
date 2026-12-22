@@ -245,7 +245,7 @@ const fi: TierStrings = {
       default_model: { label: "Oletusmalli", hint: "Lite-taso käyttää aina tätä." },
       fallback_model: { label: "Varamalli" },
       agent_effort: { label: "Päättelytason oletus" },
-      own_keys: { label: "Oma API-avain Advanced-tasolla" },
+      own_keys: { label: "Oma API-avain Advanced- ja Normal-tasoilla" },
       web_search: {
         label: "Verkkohaku Advanced-tasolla",
         hint: "Wizard voi hakea verkosta ajantasaista tietoa. Hakulause lähtee mallin tarjoajan hakupalveluun. Ei toimi Amazon Bedrockissa. Asennus sallii haun muuttujalla WIZARD_WEB_SEARCH=1; ilman sitä valinta on lukittu pois päältä.",
@@ -491,7 +491,7 @@ const en: TierStrings = {
       default_model: { label: "Default model", hint: "The Lite tier always uses this." },
       fallback_model: { label: "Fallback model" },
       agent_effort: { label: "Default reasoning level" },
-      own_keys: { label: "Own API key on the Advanced tier" },
+      own_keys: { label: "Own API key on the Advanced and Normal tiers" },
       web_search: {
         label: "Web search on the Advanced tier",
         hint: "The wizard can look up current facts on the web. The search query goes to the model provider's search service. Not on Amazon Bedrock. The installation allows search with WIZARD_WEB_SEARCH=1; without it, the choice stays off.",
