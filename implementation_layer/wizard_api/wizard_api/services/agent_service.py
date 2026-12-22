@@ -83,7 +83,7 @@ except ImportError:  # pragma: no cover
 
 _HERE = Path(__file__).resolve()
 
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 SESSION_IDLE_SECONDS = 30 * 60  # reap live clients idle longer than this
 _HEARTBEAT_INTERVAL = 20  # seconds between SSE keep-alive frames
 #: The bootstrap turn (skill load, restored context) must finish within this, or
