@@ -359,7 +359,7 @@ forwarded access token itself (`lib/proxy-auth.ts`).
 
 A stack whose users make their accounts in the GAIK demo signs them in through
 the demo's Supabase project instead (`solution_wizard_v2/README.md`,
-"Supabase-kirjautuminen"). The mode is chosen at run time, so the stack's usual
+"Supabase sign-in"). The mode is chosen at run time, so the stack's usual
 web image serves it. To move a stack from the Keycloak sign-in to it:
 
 1. Put the project's URL and **public** key in a Secret of the stack's own (the
@@ -572,13 +572,14 @@ replaced, nothing answers, and the Rahti router shows its own error page.
 | `WIZARD_GATE_APPROVAL`, `WIZARD_ALLOWED_MODELS`, `WIZARD_NORMAL_MODELS`, `WIZARD_EFFORT_MODELS`, `WIZARD_OWN_KEYS`, `WIZARD_WEB_SEARCH`, `WIZARD_DEFAULT_TIER`, `WIZARD_LOCKED_SETTINGS` | deployment (`oc set env`) | defaults and bounds of what an admin changes in the interface. See the API README, "Usage tiers and settings" |
 | `WIZARD_USD_EUR_RATE` | deployment (`oc set env`) | euros per US dollar for the cost on traces (`gaik.cost.eur`), a fixed rate changed by hand; unset leaves traces in USD. See the API README, "Telemetry for the WP5 stack" |
 | `WIZARD_AIOPS_RECORD_TEXT` | deployment (`oc set env`) | `1` also sends the text of chat messages and replies on a turn's spans, for sessions whose user allowed storing under the question that names the text; unset, no text is sent. See the API README, "Message and reply text on a turn's spans" |
+| `WIZARD_AIOPS_RECORD_THINKING` | deployment (`oc set env`) | `1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also sends summaries of the model's reasoning, for sessions whose user allowed storing under the question that names them; needs a web app and a collector of the same version. See the API README, "The model's reasoning" |
 | `WIZARD_API_TOKEN` | secret `wizard-v2-token` | service token, same value on web (#135) |
 | `WIZARD_DATA_KEYS` | secret `wizard-v2-data-key` | keys for encryption at rest ("Encryption at rest") |
 | `WIZARD_DATA_WRITE_PLAIN` | deployment (unset) | see the operations guide |
 | `CLAUDE_CODE_USE_FOUNDRY` | secret `gaik-demo-api-keys` | `1` in prod |
 | `ANTHROPIC_FOUNDRY_API_KEY` | secret `gaik-demo-api-keys` | Azure Foundry key |
 | `ANTHROPIC_FOUNDRY_RESOURCE` | secret `gaik-demo-api-keys` | `haagahelia-poc-gaik` |
-| `ANTHROPIC_DEFAULT_SONNET_MODEL` | secret `gaik-demo-api-keys` | e.g. `claude-sonnet-5-5` |
+| `ANTHROPIC_DEFAULT_SONNET_MODEL` | secret `gaik-demo-api-keys` | e.g. `claude-sonnet-5-6` |
 | `AZURE_API_KEY` | secret `gaik-demo-api-keys` | Azure OpenAI key for the agent's own tool calls (Phase 4 `generate_schema.py` → GAIK SchemaGenerator) |
 | `AZURE_ENDPOINT` | secret `gaik-demo-api-keys` | `https://<resource>.openai.azure.com/` |
 | `AZURE_API_VERSION` | secret `gaik-demo-api-keys` | optional, gaik default otherwise |
@@ -597,7 +598,7 @@ chosen at run time: `WIZARD_AUTH_MODE=supabase`, `WIZARD_SUPABASE_URL` and
 `WIZARD_SUPABASE_KEY` (the public key only), and who gets in: a confirmed address
 listed in `WIZARD_ALLOWED_EMAILS`, or, with `WIZARD_SUPABASE_ACCESS=access_requests`,
 one whose row in the demo's `access_requests` is approved
-(solution_wizard_v2/README.md, "Supabase-kirjautuminen"). Without either nobody
+(solution_wizard_v2/README.md, "Supabase sign-in"). Without either nobody
 gets in, since anyone can create an account in the project with its public key.
 `WIZARD_SUPABASE_PENDING_HOURS=<hours>` (at most 720) also lets in a row still
 `pending`, that long after sign-up: for an event, set it with `oc set env` and unset

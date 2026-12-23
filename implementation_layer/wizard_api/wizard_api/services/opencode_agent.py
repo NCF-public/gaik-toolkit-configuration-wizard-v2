@@ -203,6 +203,13 @@ def _claude_levels(model: str) -> tuple[str, ...]:
     return ()
 
 
+def thinks_by_default(model: str) -> bool:
+    """Whether ``model`` is a Claude that thinks adaptively unless told otherwise:
+    generation 5 and later."""
+    found = _CLAUDE_VERSION.search(model.lower())
+    return found is not None and int(found[1]) >= 5
+
+
 def _gemini_levels(model: str) -> tuple[str, ...]:
     # Gemini 2.5 takes a token budget and Gemma only turns thinking on or off.
     if "gemini" not in model or "image" in model or re.search(r"gemini-2[.-]5", model):
@@ -285,8 +292,8 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     OpenCode merges a model's ``options`` into every request as the provider's
     AI SDK options (an Azure model's under both ``openai`` and ``azure``), and
     each package names the level its own way, as OpenCode's own variants name it.
-    Without them the model reasons at its provider's default (Claude Sonnet and
-    Gemini: high; GPT: medium), whatever level the session chose.
+    Without them the model reasons at its provider's default (Gemini:
+    high; Claude Opus and Sonnet 5.6, GPT: medium), whatever level the session chose.
     """
     level = reasoning_level(account, effort)
     if level is None:
@@ -304,15 +311,39 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     return {"reasoningEffort": level}
 
 
+def _returns_summaries(model: str) -> bool:
+    """Whether what OpenCode passes on as ``model``'s (``<provider>/<model>``)
+    reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma model) can send
+    the reasoning itself, which the recording question does not name."""
+    provider, _, name = model.lower().partition("/")
+    return provider in ("anthropic", "openai") or (provider == "google" and "gemini" in name)
+
+
+def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, Any]:
+    """``options`` that also ask for summaries of the model's reasoning, where the
+    deployment records them (``agent_thinking``).
+
+    Only Claude needs asking. OpenCode itself asks Gemini for them and passes on what
+    a provider sends unasked. OpenAI refuses the whole request when the key's
+    organisation is not verified for summaries, so it is not asked here.
+    """
+    if not config.trace_thinking_enabled() or account.provider != "anthropic":
+        return options
+    if "thinking" not in options and not thinks_by_default(account.model_id):
+        return options
+    return {**options, "thinking": {"type": "adaptive", "display": "summarized"}}
+
+
 def opencode_config(
-    account: OwnAccount, max_steps: int, effort: str | None = None
+    account: OwnAccount, max_steps: int, effort: str | None = None, thinking: bool = False
 ) -> dict[str, Any]:
     """OpenCode's whole configuration for one agent (``OPENCODE_CONFIG_CONTENT``).
 
     Only the user's provider is enabled, so OpenCode neither finds the
     deployment's own credentials in the environment nor offers its free
     models. The key is a reference to the environment, never the value.
-    ``effort`` is the session's reasoning level (``reasoning_options``).
+    ``effort`` is the session's reasoning level (``reasoning_options``), and
+    ``thinking`` whether its user allowed recording summaries of the reasoning.
     """
     package, address = PROVIDER_ENDPOINTS[account.provider]
     options: dict[str, Any] = {
@@ -333,6 +364,8 @@ def opencode_config(
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
     reasoning = reasoning_options(account, effort)
+    if thinking:
+        reasoning = _with_summaries(account, reasoning)
     if reasoning:
         entry = {**entry, "options": reasoning}
     provider: dict[str, Any] = {
@@ -407,6 +440,7 @@ def opencode_env(
     state_dir: Path,
     max_steps: int,
     effort: str | None = None,
+    thinking: bool = False,
 ) -> dict[str, str]:
     """The agent's environment: this process's, with OpenCode's settings over it.
 
@@ -429,7 +463,9 @@ def opencode_env(
     env.update(
         {
             "OTEL_SDK_DISABLED": "true",
-            "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(account, max_steps, effort)),
+            "OPENCODE_CONFIG_CONTENT": json.dumps(
+                opencode_config(account, max_steps, effort, thinking)
+            ),
             KEY_ENV: account.key,
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
@@ -965,6 +1001,8 @@ class OpenCodeClient:
             "text": [],
             "open": False,
             "message_id": None,
+            # The reasoning summary being written, by its id (``_think``).
+            "thought": None,
             "tools": {},
             "shown": set(),
             "running": set(),
@@ -1118,6 +1156,33 @@ class OpenCodeClient:
                 state["final"] = text
             self._emit(AssistantMessage(content=[TextBlock(text=text)], model=self.model))
 
+    def _think(self, text: str, thought_id: Any) -> None:
+        """Pass on a piece of the model's reasoning as the Messages API streams it."""
+        state = self._state
+        thought_id = thought_id or "thought"
+        if state["thought"] != thought_id:
+            self._close_thought()
+            state["thought"] = thought_id
+            self._event(
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "thinking", "thinking": ""},
+                }
+            )
+        self._event(
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": text},
+            }
+        )
+
+    def _close_thought(self) -> None:
+        if self._state.get("thought") is not None:
+            self._state["thought"] = None
+            self._event({"type": "content_block_stop", "index": 0})
+
     def _on_update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
         if kind == "usage_update":
@@ -1136,6 +1201,7 @@ class OpenCodeClient:
             text = content.get("text") if isinstance(content, dict) else None
             if not isinstance(text, str) or not text:
                 return
+            self._close_thought()
             message_id = update.get("messageId")
             if state["open"] and message_id and message_id != state["message_id"]:
                 self._close_text()
@@ -1151,7 +1217,15 @@ class OpenCodeClient:
                     "delta": {"type": "text_delta", "text": text},
                 }
             )
+        elif kind == "agent_thought_chunk":
+            if not _returns_summaries(self.model):
+                return
+            content = update.get("content") or {}
+            text = content.get("text") if isinstance(content, dict) else None
+            if isinstance(text, str) and text:
+                self._think(text, update.get("messageId"))
         elif kind in ("tool_call", "tool_call_update"):
+            self._close_thought()
             call_id = update.get("toolCallId")
             if not isinstance(call_id, str):
                 return
@@ -1192,6 +1266,10 @@ class OpenCodeClient:
     def _finish(self, message: dict) -> None:
         """The prompt's answer came: close its text and end it with a ResultMessage."""
         state = self._state
+        answer = message.get("result")
+        if isinstance(answer, dict) and answer.get("stopReason") == "end_turn":
+            # Ended any other way, a thought still open was cut short (``agent_thinking``).
+            self._close_thought()
         self._close_text()
         elapsed = int((time.monotonic() - state["started"]) * 1000)
         common = {

@@ -60,6 +60,18 @@ def update(session_id: str, body: dict) -> None:
     )
 
 
+def thought(session_id: str, text: str, part_id: str) -> None:
+    """A piece of the model's reasoning: OpenCode names its part, not its message."""
+    update(
+        session_id,
+        {
+            "sessionUpdate": "agent_thought_chunk",
+            "messageId": part_id,
+            "content": {"type": "text", "text": text},
+        },
+    )
+
+
 def chunk(session_id: str, text: str, message_id: str) -> None:
     update(
         session_id,
@@ -288,6 +300,18 @@ def main() -> None:
                     session_id, "t1", "read", {"filePath": os.path.join(os.getcwd(), "SKILL.md")}
                 )
                 chunk(session_id, "Here it is.", "m2")
+                end(request_id)
+            elif scenario == "think":
+                thought(session_id, "First I read ", "p1")
+                thought(session_id, "the skill.", "p1")
+                thought(session_id, "And the plan.", "p2")
+                tool_call(
+                    session_id, "t1", "read", {"filePath": os.path.join(os.getcwd(), "SKILL.md")}
+                )
+                thought(session_id, "Now I answer.", "p3")
+                chunk(session_id, "Here it is.", "m2")
+                thought(session_id, "Is that all?", "p4")
+                chunk(session_id, " All of it.", "m2")
                 end(request_id)
             elif scenario == "unguarded":
                 # A call that ran without the guard: the plugin did not load.

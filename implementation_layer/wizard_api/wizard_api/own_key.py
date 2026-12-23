@@ -66,7 +66,7 @@ PROVIDERS: dict[str, Provider] = {
     "google": Provider("Google", re.compile(r"[A-Za-z0-9_.-]{30,250}"), "gemini-4-hydrogen"),
     "azure": Provider("Azure OpenAI", re.compile(r"[A-Za-z0-9]{32,128}"), "gpt-6.2-sol"),
     "openrouter": Provider(
-        "OpenRouter", re.compile(r"sk-or-[A-Za-z0-9_-]{20,250}"), "anthropic/claude-sonnet-5.5"
+        "OpenRouter", re.compile(r"sk-or-[A-Za-z0-9_-]{20,250}"), "anthropic/claude-sonnet-5.6"
     ),
     "mistral": Provider("Mistral", re.compile(r"[A-Za-z0-9]{24,128}"), "mistral-large-4"),
     "groq": Provider("Groq", re.compile(r"gsk_[A-Za-z0-9]{20,250}"), "openai/gpt-oss-120b"),

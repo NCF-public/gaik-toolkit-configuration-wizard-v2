@@ -85,7 +85,7 @@ def test_a_user_nobody_gave_a_tier_is_normal_with_the_caps_of_before(client, cap
     assert (mine["tier"], mine["admin"], mine["approver"]) == ("normal", False, False)
     assert [m["id"] for m in mine["models"]] == ["claude-sonnet-5-5"]
     assert (mine["caps"]["user_usd"], mine["caps"]["session_usd"]) == (10, 5)
-    assert mine["own_key"]["allowed"] is False
+    assert mine["own_key"]["allowed"] is True
 
 
 def test_an_admin_without_a_tier_starts_on_advanced(client, caps) -> None:
@@ -385,18 +385,23 @@ def test_an_unknown_gate_approval_value_asks_for_a_second_person(monkeypatch) ->
 # --- keys -----------------------------------------------------------------------------
 
 
-def test_only_the_advanced_tier_may_use_an_own_key(client, db_session, monkeypatch) -> None:
+def test_the_advanced_and_normal_tiers_may_use_an_own_key_and_lite_may_not(
+    client, db_session, monkeypatch
+) -> None:
     """The web app keeps the key and sends it with each message: the tier says
     whether it may, and the database never holds it."""
     monkeypatch.delenv("WIZARD_OWN_KEYS", raising=False)
     me(client, MATTI, "matti@example.com")
-    assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": False}
-    assert not user_tiers.own_key_allowed(db_session, MATTI)
-    give(client, MATTI, tier="advanced")
+    # No tier given: the default one, Normal.
     assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": True}
     assert user_tiers.own_key_allowed(db_session, MATTI)
+    for tier, allowed in (("lite", False), ("advanced", True), ("normal", True)):
+        give(client, MATTI, tier=tier)
+        assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": allowed}
+        assert user_tiers.own_key_allowed(db_session, MATTI) is allowed
     # The admin can switch own keys off, never on where the environment has them off.
     monkeypatch.setenv("WIZARD_OWN_KEYS", "0")
+    assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": False}
     assert not user_tiers.own_key_allowed(db_session, MATTI)
     assert client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI)).status_code in (
         404,

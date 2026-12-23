@@ -56,6 +56,7 @@ from wizard_api.schemas.session import (
 )
 from wizard_api.services import (
     agent_service,
+    agent_thinking,
     aiops_files,
     artifact_sync,
     blueprint_ops,
@@ -2046,6 +2047,10 @@ async def _answer(
                 budget_usd=budget,
                 own_key=user_key,
                 choice=choice,
+                thinking=requester is not None
+                and telemetry.thinking_recorded(
+                    session.aiops_recording, session.aiops_notice_version
+                ),
             )
         except agent_service.AgentKeyBusyError as exc:
             raise HTTPException(status_code=409, detail="The wizard is still responding.") from exc
@@ -2193,7 +2198,16 @@ async def _answer(
             said = telemetry.message_attributes(_written_by_user(user_message, payload.written))
             turn_attributes.update(said)
             telemetry.record_on_request(said)
-        elif requester is not None:
+        # Summaries of the agent's reasoning, only where all of that holds and the
+        # notice named them too. Set on every turn: an agent outlives the answer.
+        thinking = (
+            agent_thinking.TurnThinking()
+            if records_text
+            and telemetry.thinking_recorded(session.aiops_recording, session.aiops_notice_version)
+            else None
+        )
+        agent["turn_thinking"] = thinking
+        if not records_text and requester is not None:
             # No text on this turn: its row in MLflow says so instead of being blank.
             telemetry.record_on_request({telemetry.REQUEST_NAME: telemetry.CHAT_WITHOUT_TEXT})
         # This request's own database session is not needed while the reply
@@ -2256,6 +2270,7 @@ async def _answer(
                         budget_usd=budget,
                         own_key=user_key,
                         choice=choice,
+                        thinking=thinking is not None,
                     )
                 except (agent_service.AgentKeyBusyError, agent_service.AgentUserLimitError) as exc:
                     yield agent_service.sse(stream_error("agent_busy", str(exc)))
@@ -2273,6 +2288,7 @@ async def _answer(
                     )
                     return
                 agent["notice_pending"] = False
+                agent["turn_thinking"] = thinking
                 parts.clear()
                 parts.append(notice_text)
                 yield agent_service.sse({"delta": notice_text})
@@ -2493,6 +2509,7 @@ async def _answer(
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,
+                    thinking,
                 ):
                     # Each reader keeps its own connection alive (Turn.subscribe).
                     if not agent_service.is_heartbeat(frame):

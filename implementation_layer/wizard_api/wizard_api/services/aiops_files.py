@@ -146,18 +146,19 @@ def _without_contact_details(text: str) -> str:
     return "".join(parts)
 
 
-def _content(text: str, limit: int) -> tuple[str, bool]:
-    """``text`` cleaned of keys and contact details and cut at ``limit`` characters."""
+def cleaned_text(text: str, limit: int, marker: str = CUT_MARKER) -> tuple[str, bool]:
+    """``text`` cleaned of keys and contact details and cut at ``limit`` characters,
+    with ``marker`` after a text that was cut, and whether it was."""
     size = limit + _CLEAN_MARGIN
     # Six characters of an escape become one.
     written = _UNICODE_ESCAPE.sub(_written_out, text[: 6 * size])
     window = written[:size]
     cleaned = _without_contact_details(remove_keys(window))
     if len(window) == len(written) and len(text) <= 6 * size:
-        return (cleaned, False) if len(cleaned) <= limit else (cleaned[:limit] + CUT_MARKER, True)
+        return (cleaned, False) if len(cleaned) <= limit else (cleaned[:limit] + marker, True)
     # The window's end can hold the first half of a number, which the filter keeps:
     # cleaning made the text shorter, so that end is cut by its own length.
-    return cleaned[: max(0, min(limit, len(cleaned) - _CLEAN_MARGIN))] + CUT_MARKER, True
+    return cleaned[: max(0, min(limit, len(cleaned) - _CLEAN_MARGIN))] + marker, True
 
 
 def record_file(
@@ -194,7 +195,7 @@ def record_file(
     # A file past the call's budget sends no text, and says it was cut.
     content, truncated = ("", allowed and bool(text) and not with_content)
     if with_content:
-        content, truncated = _content(text, min(content_budget, CONTENT_MAX_CHARS))
+        content, truncated = cleaned_text(text, min(content_budget, CONTENT_MAX_CHARS))
     # The session is allowed here as on a request (``name_session``): a run's result
     # is sent from a task outside any request, and the guard drops a span whose
     # session it does not know as stored.

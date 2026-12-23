@@ -41,7 +41,7 @@ describe("the providers", () => {
   it("names an Azure OpenAI model by its deployment, which is typed", () => {
     expect(PROVIDERS.azure.models).toEqual([]);
     expect(modelLabel("azure", "my-gpt")).toBe("my-gpt");
-    expect(modelLabel("anthropic", "claude-opus-5-5")).toBe("Claude Opus 5.5");
+    expect(modelLabel("anthropic", "claude-opus-5-6")).toBe("Claude Opus 5.6");
   });
 
   it("send a key that holds no quote or backslash, which OpenCode's configuration could not hold", () => {

@@ -152,7 +152,7 @@ class _Api(BaseHTTPRequestHandler):
             "id": "m",
             "type": "message",
             "role": "assistant",
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5-6",
             "content": [],
             "stop_reason": None,
             "stop_sequence": None,
@@ -202,7 +202,7 @@ def test_the_bundled_cli_goes_on_from_the_cost_in_its_transcript(tmp_path, monke
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "made-up-key")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
-    monkeypatch.setattr(agent_service, "_model", lambda own_key=False: "claude-sonnet-5-5")
+    monkeypatch.setattr(agent_service, "_model", lambda own_key=False: "claude-sonnet-5-6")
 
     async def replies(count: int, resume: str | None = None, budget: float | None = None):
         """What ``count`` replies of one agent are charged, and their results."""

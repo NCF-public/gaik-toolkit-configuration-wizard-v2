@@ -54,7 +54,7 @@ import { ChatQuestions, type ChatQuestionLabels } from "./chat-questions";
 import { BackgroundChoice, ExampleChips, PaceChoice, startLines, useStartChips } from "./chat-start";
 import { ComposerCard } from "./composer-card";
 import { RecordingChoice, type RecordingChoiceLabels } from "./recording-choice";
-import { standingNoticeSays } from "@/lib/recording-notice";
+import { standingNoticeSays, type StandingSays } from "@/lib/recording-notice";
 import { FileIcon, FileMention } from "./file-icon";
 import { Icon } from "./icons";
 import { PendingSubmitButton } from "./pending-submit-button";
@@ -437,7 +437,7 @@ export function ChatPanel({
   // The session already had the other answer (another tab gave it): the one
   // that stands, said above the field so a refusal is never taken for a yes.
   const [answerInForce, setAnswerInForce] = useState<"stored" | "not_stored" | null>(null);
-  const [inForceSays, setInForceSays] = useState<"text" | "no_text" | "unknown">("no_text");
+  const [inForceSays, setInForceSays] = useState<StandingSays>("no_text");
   const [streaming, setStreamingState] = useState(false);
   // Also in a ref: an effect that fires on new page data must know whether a
   // reply is on screen now, not when the effect was created.
@@ -1765,9 +1765,11 @@ export function ChatPanel({
               ? recordingAsk.inForceNotStored
               : inForceSays === "text"
                 ? recordingAsk.inForceStoredText
-                : inForceSays === "unknown"
-                  ? recordingAsk.inForceStoredUnknown
-                  : recordingAsk.inForceStored}
+                : inForceSays === "thinking"
+                  ? recordingAsk.inForceStoredThinking
+                  : inForceSays === "unknown"
+                    ? recordingAsk.inForceStoredUnknown
+                    : recordingAsk.inForceStored}
           </p>
         )}
         {busyNote && (

@@ -41,7 +41,7 @@ needs_sdk = pytest.mark.skipif(
 
 @pytest.fixture(autouse=True)
 def advanced_by_default(monkeypatch):
-    """Only the Advanced tier has an own key; these users have no tier of their own."""
+    """On the Advanced tier, whose caps these tests set; these users have no tier of their own."""
     monkeypatch.setenv("WIZARD_DEFAULT_TIER", "advanced")
     monkeypatch.delenv("WIZARD_OWN_KEYS", raising=False)
 
@@ -317,6 +317,7 @@ def agents(monkeypatch):
         budget_usd=None,
         own_key=None,
         choice=None,
+        thinking=False,
     ):
         started.append(own_key)
         sessions[session_id] = _live(own_key)
@@ -594,7 +595,7 @@ def test_a_message_with_a_malformed_key_is_refused_before_an_agent_is_woken(
 
 
 @requires_postgres
-@pytest.mark.parametrize("tier, own_keys", [("normal", None), ("lite", None), ("advanced", "0")])
+@pytest.mark.parametrize("tier, own_keys", [("lite", None), ("normal", "0"), ("advanced", "0")])
 def test_a_key_from_a_user_whose_tier_has_none_is_refused_before_an_agent_is_woken(
     turn_client, monkeypatch, tier, own_keys
 ) -> None:

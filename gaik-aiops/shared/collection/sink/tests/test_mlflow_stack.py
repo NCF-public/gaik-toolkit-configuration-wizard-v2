@@ -210,6 +210,32 @@ def test_the_wizard_apis_message_and_reply_text_reach_mlflow():
         assert "Three lines, 12,50 € in all." in attributes["mlflow.spanOutputs"]
 
 
+def _with_reasoning(spans: list[dict]) -> list[dict]:
+    """The chat's spans and a summary of the model's reasoning under its turn, as the wizard API sends one."""
+    [turn] = [s for s in spans if s["name"] == "wizard.turn"]
+    return [*spans, {**turn, "spanId": secrets.token_hex(8), "parentSpanId": turn["spanId"], "name": "wizard.thinking",
+                     "attributes": [_attr("mlflow.spanOutputs", _conversation("assistant", "Weighing the invoice’s totals."))]}]
+
+
+def test_a_summary_of_the_models_reasoning_reaches_mlflow_on_a_span_of_its_own():
+    trace_id, spans = _wizard_chat_trace()
+    _post_spans("wizard-v2-api", _with_reasoning(spans), own_way_in=True)
+    trace = _find_trace(trace_id)
+    thinking = json.dumps(_span_attributes(trace, "wizard.thinking")["mlflow.spanOutputs"], ensure_ascii=False)
+    assert "Weighing the invoice’s totals." in thinking
+    # The trace's response is still the reply.
+    assert trace["trace_info"]["response_preview"] == "Three lines, 12,50 € in all."
+
+
+@pytest.mark.parametrize("service,own_way_in", [("wizard-v2-api", False), ("other-app", True)])
+def test_a_summary_of_reasoning_that_is_not_the_wizard_apis_is_dropped(service, own_way_in):
+    trace_id, spans = _wizard_chat_trace()
+    _post_spans(service, _with_reasoning(spans), own_way_in=own_way_in)
+    trace = _find_trace(trace_id)
+    assert "Weighing" not in json.dumps(trace, ensure_ascii=False)
+    assert "mlflow.spanOutputs" not in _span_attributes(trace, "wizard.thinking")
+
+
 def test_the_same_text_from_another_producer_is_dropped():
     trace_id, spans = _wizard_chat_trace()
     _post_spans(f"synthetic-{secrets.token_hex(4)}", spans)
