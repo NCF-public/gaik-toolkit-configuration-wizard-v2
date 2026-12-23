@@ -37,7 +37,7 @@
   "reviews": {
     "reviewModel": "claude-opus-5-6",
     "reviewEffort": "tickets",
-    "reviewAgents": "2",
+    "reviewAgents": "3",
     "reviewCode": true,
     "reviewSecurity": true,
     "reviewTests": false,
