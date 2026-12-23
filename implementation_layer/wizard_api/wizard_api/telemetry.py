@@ -17,6 +17,7 @@ The ``gaik.*`` attribute names are a draft until the WP5 event schema v1.
 """
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import hashlib
