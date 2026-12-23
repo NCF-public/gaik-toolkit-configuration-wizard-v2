@@ -20,8 +20,8 @@ RECORDING_NOT_ASKED = "not_asked"
 #: the text, and adds that audit records (``wizard_api.audit``) are kept with
 #: either answer. Version 4 says the text is not stored, and the same of the audit
 #: records. Version 5 says what version 3 does, and that summaries of the model's
-#: reasoning are stored with the text. A session keeps the version of its one answer, so text is
-#: stored only for a user who was told so.
+#: reasoning are stored with the text. A session keeps the version of its one
+#: answer, so text is stored only for a user who was told so.
 NOTICE_WITHOUT_TEXT = 1
 NOTICE_WITH_TEXT = 2
 NOTICE_WITH_AUDIT = 3

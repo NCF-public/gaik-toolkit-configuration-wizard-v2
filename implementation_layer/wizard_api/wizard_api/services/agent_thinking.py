@@ -2,7 +2,7 @@
 
 A model's own reasoning never leaves its provider; most return a readable summary
 of it when asked. Where the deployment records them (``config.trace_thinking_enabled``)
-the agent is started so that its model returns them (``agent_service._agent_options``,
+the agent is started so that its model returns them (``agent_service._build_options``,
 ``opencode_agent.opencode_config``), ``_stream_turn`` gives a turn's stream events to a
 ``TurnThinking``, and ``telemetry.traced_turn`` sends each summary as a
 ``wizard.thinking`` span, for a session whose user allowed it.
