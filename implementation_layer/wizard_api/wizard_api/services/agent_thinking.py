@@ -1,7 +1,7 @@
 """Summaries of the agent's reasoning, for AIOps.
 
 A model's own reasoning never leaves its provider; most return a readable summary
-of it when asked. Where the deployment records them (``config.trace_thinking_enabled``)
+of it when asked. For a session that records them (``telemetry.thinking_recorded``)
 the agent is started so that its model returns them (``agent_service._build_options``,
 ``opencode_agent.opencode_config``), ``_stream_turn`` gives a turn's stream events to a
 ``TurnThinking``, and ``telemetry.traced_turn`` sends each summary as a
@@ -28,6 +28,9 @@ CUT_MARKER = "\n[cut: the rest was not sent]"
 #: How much of a summary is kept past its limit, for the cleaning to see whole
 #: what straddles the cut (``aiops_files.cleaned_text``).
 _MARGIN = 1_000
+#: How much is taken off the end of a summary that was cut before it was cleaned:
+#: it can hold the first half of a key or a phone number, which the filter keeps.
+_CUT_TAIL = 256
 
 
 @dataclass
@@ -38,6 +41,8 @@ class Summary:
     ended: int = 0
     parts: list[str] = field(default_factory=list)
     size: int = 0
+    #: Some of its text was left out as it streamed.
+    cut: bool = False
 
 
 class TurnThinking:
@@ -78,11 +83,12 @@ class TurnThinking:
         if summary is None or not isinstance(text, str) or not text:
             return
         if self._size >= TURN_MAX_CHARS or len(self._summaries) >= TURN_MAX_SUMMARIES:
-            self.dropped = True
+            self.dropped = summary.cut = True
             return
         # One character past what is kept is enough to know that it was cut.
         room = SUMMARY_MAX_CHARS + _MARGIN + 1 - summary.size
         kept = text[: max(room, 0)]
+        summary.cut = summary.cut or len(kept) < len(text)
         if kept:
             summary.parts.append(kept)
             summary.size += len(kept)
@@ -112,8 +118,16 @@ class TurnThinking:
         self.close()
         if self._cleaned is None:
             self._cleaned = [
-                (*cleaned_text(text, SUMMARY_MAX_CHARS, CUT_MARKER), summary.started, summary.ended)
+                (*_cleaned(text, summary.cut), summary.started, summary.ended)
                 for summary in self._summaries
                 if (text := "".join(summary.parts).strip())
             ]
         return self._cleaned
+
+
+def _cleaned(text: str, cut: bool) -> tuple[str, bool]:
+    """``text`` as it may be sent and whether it was cut, here or (``cut``) before."""
+    if not cut:
+        return cleaned_text(text, SUMMARY_MAX_CHARS, CUT_MARKER)
+    whole, _ = cleaned_text(text, SUMMARY_MAX_CHARS + _MARGIN + 1, "")
+    return whole[: min(SUMMARY_MAX_CHARS, max(0, len(whole) - _CUT_TAIL))] + CUT_MARKER, True
