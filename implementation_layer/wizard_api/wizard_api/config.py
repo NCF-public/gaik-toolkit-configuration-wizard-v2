@@ -126,6 +126,18 @@ def trace_text_enabled() -> bool:
     return os.getenv("WIZARD_AIOPS_RECORD_TEXT", "").strip() == "1"
 
 
+def trace_thinking_enabled() -> bool:
+    """When set, summaries of the agent's reasoning go on spans of their own (WP5).
+
+    The agent of a session that records them is then started so that its model
+    returns them. Off by default, and on only beside ``trace_text_enabled``. The
+    session has the last word here too:
+    its user must have allowed storing under the notice that names the reasoning
+    (``session_state.thinking_may_be_stored``).
+    """
+    return trace_text_enabled() and os.getenv("WIZARD_AIOPS_RECORD_THINKING", "").strip() == "1"
+
+
 def trace_file_content_enabled() -> bool:
     """When set, the text of the session's files goes on their spans too (WP5).
 

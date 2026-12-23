@@ -503,6 +503,8 @@ export type Dict = {
     /** Version 4's wording, asked where the API does not store message text. */
     titleWithoutText: string;
     bodyWithoutText: string;
+    /** Version 5's wording, asked where the API stores the model's reasoning too. */
+    bodyWithThinking: string;
     allow: string;
     decline: string;
     failed: string;
@@ -511,6 +513,8 @@ export type Dict = {
     inForceStored: string;
     /** It stands, and was given to a wording that says message text is stored too. */
     inForceStoredText: string;
+    /** It stands, and was given to a wording that names the model's reasoning too. */
+    inForceStoredThinking: string;
     /** It stands, and was given to a wording this app does not know: nothing is said of the text. */
     inForceStoredUnknown: string;
     inForceNotStored: string;
@@ -1693,12 +1697,15 @@ const fi: Dict = {
     bodyWithoutText:
       "Käyttötiedoilla seurataan ja kehitetään wizardia: kestot, token-määrät, kustannukset ja vaiheiden tilat. Viestiesi tai wizardin vastausten tekstiä ei tallenneta. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
     body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
+    bodyWithThinking: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti ja tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
     allow: "Saa tallentaa",
     decline: "Älä tallenna",
     failed: "Vastauksen tallennus ei onnistunut. Yritä uudelleen.",
     waiting: "Vastaa ensin yllä olevaan kysymykseen",
     inForceStored: "Tähän sessioon on jo vastattu: käyttötiedot tallennetaan, viestien tekstiä ei. Vastausta ei voi muuttaa.",
     inForceStoredText: "Tähän sessioon on jo vastattu: tiedot ja viestien teksti tallennetaan. Vastausta ei voi muuttaa.",
+    inForceStoredThinking:
+      "Tähän sessioon on jo vastattu: tiedot, viestien teksti ja tekoälymallin päättelyn tiivistelmät tallennetaan. Vastausta ei voi muuttaa.",
     inForceStoredUnknown: "Tähän sessioon on jo vastattu: tallennus on sallittu. Vastausta ei voi muuttaa.",
     inForceNotStored: "Tähän sessioon on jo vastattu: tietoja ja viestejä ei tallenneta. Vastausta ei voi muuttaa.",
   },
@@ -2919,12 +2926,15 @@ const en: Dict = {
     bodyWithoutText:
       "Usage data helps monitor and improve the wizard: durations, token counts, costs and step statuses. The text of your messages and the wizard's replies is not stored. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages. The answer cannot be changed later.",
     body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages. The answer cannot be changed later.",
+    bodyWithThinking: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so are the text of your messages and the wizard's replies and the AI model's summaries of its own reasoning, which can repeat things from your messages and files. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages. The answer cannot be changed later.",
     allow: "Store it",
     decline: "Do not store",
     failed: "The answer could not be saved. Try again.",
     waiting: "Answer the question above first",
     inForceStored: "This session was already answered: its usage data is stored, the text of messages is not. The answer cannot be changed.",
     inForceStoredText: "This session was already answered: its data and the text of messages are stored. The answer cannot be changed.",
+    inForceStoredThinking:
+      "This session was already answered: its data, the text of messages and summaries of the AI model's reasoning are stored. The answer cannot be changed.",
     inForceStoredUnknown: "This session was already answered: storing is allowed. The answer cannot be changed.",
     inForceNotStored: "This session was already answered: its data and messages are not stored. The answer cannot be changed.",
   },

@@ -126,9 +126,10 @@ processors:
   # The text of chat messages and replies (mlflow.spanInputs/Outputs on a span), by the way in a trace
   # came. From the shared ways in it is dropped, whatever the data says about itself: a service name is
   # the sender's own word. From the wizard API's own way in, which asks for a token no other producer
-  # is given, it is kept on the two spans the wizard API puts it on, a chat turn and the chat request,
-  # and dropped on any other span and under any other service name. The wizard API sends it only for a
-  # session whose user allowed storing it. Every occurrence of the attribute goes, and a failed
+  # is given, it is kept on the three spans the wizard API puts it on, a chat turn, the chat request and
+  # a summary of the model's reasoning in a turn (wizard.thinking, as its output), and dropped on any
+  # other span and under any other service name. The wizard API sends it only for a session whose user
+  # allowed storing it. Every occurrence of the attribute goes, and a failed
   # statement refuses the data instead of passing it on unchecked.
   # The text and name of a session's file (gaik.file.content, gaik.file.name), which the wizard API puts
   # on its wizard.file spans for a session whose user allowed it, go the same way: kept from the wizard
@@ -154,7 +155,7 @@ processors:
     trace_statements:
       - context: span
         statements:
-          - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")
+          - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "wizard.thinking" and span.name != "POST /sessions/{session_id}/chat")
           - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$") where resource.attributes["service.name"] != "wizard-v2-api"
           - delete_matching_keys(span.attributes, "^gaik\\.file\\.(content|name)$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.file"
           - delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.rating"

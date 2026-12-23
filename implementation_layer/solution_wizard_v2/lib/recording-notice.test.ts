@@ -3,19 +3,21 @@ import {
   FIRST_RECORDING_NOTICE,
   RECORDING_NOTICE_VERSION,
   RECORDING_NOTICE_WITHOUT_TEXT,
+  RECORDING_NOTICE_WITH_THINKING,
   UNKNOWN_NOTICE,
   noticeNamesText,
+  noticeNamesThinking,
   noticeVersion,
   offeredNotice,
   standingNoticeSays,
 } from "./recording-notice";
 
 describe("noticeVersion", () => {
-  it.each([1, 2, 3, 4])("keeps the version %d of a wording there is", (value) => {
+  it.each([1, 2, 3, 4, 5])("keeps the version %d of a wording there is", (value) => {
     expect(noticeVersion(value)).toBe(value);
   });
 
-  it.each([5, 7])("has no version for %d, later than the wording there is", (value) => {
+  it.each([6, 7])("has no version for %d, later than the wording there is", (value) => {
     expect(value).toBeGreaterThan(RECORDING_NOTICE_VERSION);
     expect(noticeVersion(value)).toBeNull();
   });
@@ -38,9 +40,10 @@ describe("standingNoticeSays", () => {
     expect(standingNoticeSays(2)).toBe("text");
     expect(standingNoticeSays(3)).toBe("text");
     expect(standingNoticeSays(4)).toBe("no_text");
+    expect(standingNoticeSays(5)).toBe("thinking");
   });
 
-  it.each([5, 7, UNKNOWN_NOTICE])("claims nothing of a wording it does not know (%j)", (notice) => {
+  it.each([6, 7, UNKNOWN_NOTICE])("claims nothing of a wording it does not know (%j)", (notice) => {
     expect(standingNoticeSays(notice)).toBe("unknown");
   });
 
@@ -59,9 +62,10 @@ describe("noticeNamesText", () => {
     expect(noticeNamesText(2)).toBe(true);
     expect(noticeNamesText(3)).toBe(true);
     expect(noticeNamesText(4)).toBe(false);
+    expect(noticeNamesText(5)).toBe(true);
   });
 
-  it.each([0, 5, 7])("a wording nobody knows (%d) names nothing", (version) => {
+  it.each([0, 6, 7])("a wording nobody knows (%d) names nothing", (version) => {
     expect(noticeNamesText(version)).toBe(false);
   });
 
@@ -70,7 +74,22 @@ describe("noticeNamesText", () => {
   });
 });
 
+describe("noticeNamesThinking", () => {
+  it.each([1, 2, 3, 4, 6])("is no for version %d, which does not name the reasoning", (version) => {
+    expect(noticeNamesThinking(version)).toBe(false);
+  });
+
+  it("is yes for the wording that names it", () => {
+    expect(noticeNamesThinking(RECORDING_NOTICE_WITH_THINKING)).toBe(true);
+  });
+});
+
 describe("offeredNotice", () => {
+  it("asks with the wording that names the model's reasoning where the API offers it", () => {
+    expect(offeredNotice(5)).toBe(RECORDING_NOTICE_WITH_THINKING);
+    expect(noticeNamesText(offeredNotice(5))).toBe(true);
+  });
+
   it("asks with the wording that names the text only where the API offers it", () => {
     expect(offeredNotice(RECORDING_NOTICE_VERSION)).toBe(RECORDING_NOTICE_VERSION);
     expect(noticeNamesText(offeredNotice(RECORDING_NOTICE_VERSION))).toBe(true);
@@ -81,7 +100,7 @@ describe("offeredNotice", () => {
     expect(noticeNamesText(offeredNotice(RECORDING_NOTICE_WITHOUT_TEXT))).toBe(false);
   });
 
-  it.each([1, 2, undefined, null, "3", 5, 1.5])(
+  it.each([1, 2, undefined, null, "3", 6, 1.5])(
     "asks with the first wording for %s, which says the text is not stored",
     (value) => {
       expect(offeredNotice(value)).toBe(FIRST_RECORDING_NOTICE);

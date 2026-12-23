@@ -13,6 +13,8 @@ export type RecordingChoiceLabels = {
   inForceStored: string;
   /** It stands, and was given to a wording that says message text is stored too. */
   inForceStoredText: string;
+  /** It stands, and was given to a wording that names the model's reasoning too. */
+  inForceStoredThinking: string;
   /** It stands, and was given to a wording this app does not know: nothing is said of the text. */
   inForceStoredUnknown: string;
   inForceNotStored: string;

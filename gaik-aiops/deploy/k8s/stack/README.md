@@ -99,6 +99,9 @@ Switch over in this order:
    (`Authorization=Bearer%20<token>`), and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the way in's address.
    Set both on the api container only. Until an instance is moved, its message text is dropped.
 4. **Turn text on** with `WIZARD_AIOPS_RECORD_TEXT=1` on that api container, on a test instance first.
+   `WIZARD_AIOPS_RECORD_THINKING=1` beside it adds summaries of the model's reasoning. An older collector
+   removes their text, and an older web app asks with a wording under which no text is stored at all, so
+   roll out both first.
 
 To go back, point the instance at the shared way in and its earlier Secret again, then roll out the
 collector. The Secret, the Route and the NetworkPolicy stay until they are deleted by hand.

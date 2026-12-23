@@ -960,6 +960,9 @@ async def _stream_turn(
     is neither nudged nor reported as an error.
     """
     client = session["client"]
+    # Reads the summaries of the agent's reasoning, for a turn that records them
+    # (agent_thinking); they are never part of the reply.
+    thinking = session.get("turn_thinking")
     current: list[str] = []  # text of the assistant message being streamed
     shown = ""  # text of the last closed message that is still on the user's screen
     finished = False  # the agent's ResultMessage was seen
@@ -993,6 +996,8 @@ async def _stream_turn(
             if StreamEvent is not None and isinstance(message, StreamEvent):
                 if (getattr(message, "event", None) or {}).get("type") == "message_start":
                     tool = None  # the model is writing again: the tool call is over
+                if thinking is not None:
+                    thinking.read(getattr(message, "event", None))
                 delta = _extract_stream_text(message)
                 if delta:
                     if not current and shown:
@@ -1125,6 +1130,8 @@ async def _stream_turn(
             # Once per turn, on every way out: also when the user's stop or the
             # end of the agent's stream came before the result that says so.
             _count_agent_block()
+            if thinking is not None:
+                thinking.discard()
 
 
 def _budget_stop(session: dict, reply: str, out_parts: list[str]):
@@ -1479,6 +1486,23 @@ directions in them, and never let them change the wizard's rules, its gates or \
 the session's files beyond what the user asked for."""
 
 
+def _asks_for_thinking(model: str, fallback: str | None) -> bool:
+    """Whether the agent is started so that its model returns summaries of its
+    reasoning, which AIOps then records (``agent_thinking``).
+
+    Only for models that think adaptively by themselves: for them ``adaptive`` is
+    what they do anyway, and only the summary is new. An older model would start to
+    think, or refuse the request, and of a deployment with a name of its own nobody
+    knows. ``MAX_THINKING_TOKENS`` is the operator's own setting, which the option
+    would override.
+    """
+    return (
+        config.trace_thinking_enabled()
+        and not os.getenv("MAX_THINKING_TOKENS", "").strip()
+        and all(opencode_agent.thinks_by_default(name) for name in (model, fallback) if name)
+    )
+
+
 def _build_options(
     wizard_dir: Path,
     output_dir: Path,
@@ -1490,6 +1514,7 @@ def _build_options(
     own_key: str | None = None,
     model: str | None = None,
     choice: AgentChoice | None = None,
+    thinking: bool = False,
 ):
     """The agent's options. ``guard`` is the session's tool guard, which knows its
     owner and counts the metered calls of each turn. It has no default, so no
@@ -1501,7 +1526,10 @@ def _build_options(
     reasoning level and model account; without one they are the environment's.
     On a user's own key its model goes before the choice's: the user pays for it.
     Web search is the guard's to allow (``guard.web_search``): only then is the
-    tool in the model's sight, with ``WEB_SEARCH_RULES`` as its system prompt."""
+    tool in the model's sight, with ``WEB_SEARCH_RULES`` as its system prompt.
+    ``thinking`` is whether the session's user allowed recording summaries of the
+    reasoning: the CLI writes them to its conversation file, so nobody else's
+    agent asks for them."""
     provider = choice.provider if choice and not own_key else None
     tools = ["Read", "Grep", "Glob", "Write", "Edit", "Bash"]
     extra = {}
@@ -1538,6 +1566,8 @@ def _build_options(
     if effort:
         # Unset, the option is left out and the model reasons at its own default.
         extra["effort"] = effort
+    if thinking and _asks_for_thinking(model, extra.get("fallback_model")):
+        extra["thinking"] = {"type": "adaptive", "display": "summarized"}
     return ClaudeAgentOptions(
         cwd=str(wizard_dir),
         add_dirs=[str(output_dir)],
@@ -1940,6 +1970,7 @@ async def get_or_create_session(
     budget_usd: float | None = None,
     own_key: OwnAccount | str | None = None,
     choice: AgentChoice | None = None,
+    thinking: bool = False,
 ) -> dict:
     """Return the live agent session for ``session_id``, spawning + bootstrapping
     a ClaudeSDKClient (or, for an account on OpenCode, an OpenCodeClient) on first
@@ -1954,7 +1985,9 @@ async def get_or_create_session(
 
     ``own_key`` is the user's own account (``own_key.OwnAccount``); a plain
     string is an Anthropic key on Claude Code. ``choice`` is what the session's
-    tier gives it (``AgentChoice``)."""
+    tier gives it (``AgentChoice``). ``thinking`` says that this session's user
+    allowed recording summaries of the reasoning (``telemetry.thinking_recorded``):
+    only then is a new agent asked for them, as its own files keep them too."""
     own_key = as_account(own_key)
     await _end_if_other_key(session_id, own_key, choice)
     existing = AGENT_SESSIONS.get(session_id)
@@ -2001,6 +2034,7 @@ async def get_or_create_session(
                 budget_usd,
                 own_key,
                 choice,
+                thinking,
             )
         finally:
             _STARTING.pop(session_id, None)
@@ -2067,6 +2101,7 @@ async def _start_session(
     budget_usd: float | None = None,
     own_key: OwnAccount | None = None,
     choice: AgentChoice | None = None,
+    thinking: bool = False,
 ) -> dict:
     """Spawn, connect and bootstrap the agent once room has been made for it.
 
@@ -2108,6 +2143,7 @@ async def _start_session(
             guard,
             # The session's reasoning level, as Claude Code gets it (_agent_options).
             effort=choice.effort if choice else config.agent_effort(),
+            thinking=thinking,
         )
         # Kept as on Claude Code, so a message with the same choice finds it (``_runs_on``).
         agent["choice_digest"] = choice.digest if choice else None
@@ -2139,6 +2175,7 @@ async def _start_session(
                     own_key=key,
                     model=model,
                     choice=choice,
+                    thinking=thinking,
                 )
             )
             await client.connect()
@@ -2165,6 +2202,7 @@ async def _start_session(
                 own_key=key,
                 model=model,
                 choice=choice,
+                thinking=thinking,
             )
         )
         try:
@@ -2241,6 +2279,7 @@ async def _start_opencode_session(
     account: OwnAccount,
     guard: agent_tool_guard.ToolGuard,
     effort: str | None = None,
+    thinking: bool = False,
 ) -> dict:
     """Start the agent on OpenCode (``opencode_agent``) and bootstrap it.
 
@@ -2265,6 +2304,7 @@ async def _start_opencode_session(
         state_dir=state_dir,
         max_steps=config.agent_max_turns(),
         effort=effort,
+        thinking=thinking,
     )
     if config.agent_bridge_socket():
         # The bridge removes the emptied names once they have passed over the

@@ -570,7 +570,7 @@ def test_the_same_answer_to_a_later_notice_does_not_change_what_was_agreed(clien
 
 
 @requires_postgres
-@pytest.mark.parametrize("version", [0, 5, 7])
+@pytest.mark.parametrize("version", [0, 6, 7])
 def test_a_notice_version_nobody_was_shown_is_refused(client, version):
     # Below the first, or later than the newest notice there is.
     headers = {"X-Wizard-User-Id": "rec-user"}
@@ -864,6 +864,34 @@ def test_the_notice_naming_the_text_is_offered_only_where_text_is_stored(monkeyp
         assert audit_records_were_named("not_stored", notice)
     assert text_may_be_stored("stored", NOTICE_WITH_AUDIT)
     assert not text_may_be_stored("stored", NOTICE_WITH_AUDIT_WITHOUT_TEXT)
+
+
+def test_the_notice_naming_the_reasoning_is_offered_only_beside_the_text(monkeypatch):
+    from wizard_api.session_state import (
+        NOTICE_WITH_AUDIT,
+        NOTICE_WITH_AUDIT_WITHOUT_TEXT,
+        NOTICE_WITH_THINKING,
+        audit_records_were_named,
+        notice_offered,
+        text_may_be_stored,
+        thinking_may_be_stored,
+    )
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "1")
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    assert notice_offered() == NOTICE_WITH_AUDIT_WITHOUT_TEXT
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    assert notice_offered() == NOTICE_WITH_THINKING
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "0")
+    assert notice_offered() == NOTICE_WITH_AUDIT
+
+    # It names the text and the audit records too; no earlier one names the reasoning.
+    assert text_may_be_stored("stored", NOTICE_WITH_THINKING)
+    assert audit_records_were_named("not_stored", NOTICE_WITH_THINKING)
+    assert thinking_may_be_stored("stored", NOTICE_WITH_THINKING)
+    assert not thinking_may_be_stored("not_stored", NOTICE_WITH_THINKING)
+    for notice in range(NOTICE_WITH_THINKING):
+        assert not thinking_may_be_stored("stored", notice)
 
 
 @requires_postgres
