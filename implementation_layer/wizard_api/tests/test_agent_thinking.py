@@ -138,6 +138,18 @@ def test_a_long_summary_is_cut_and_says_so():
     assert not long.dropped
 
 
+@pytest.mark.parametrize("before", ["a" * 14_585 + "\\u00e4" * 400, None])
+def test_a_contact_detail_cut_in_two_is_not_sent(before):
+    if before:  # escapes, which cleaning makes shorter: the cut is not seen in the length
+        thinking = _read(*_thought(before + " matti.virtanen@example.com" + "z" * 3000))
+    else:  # the turn's limit comes in the middle of a number
+        full = [e for _ in range(11) for e in _thought("b" * 17_000)]
+        thinking = _read(*full, *_thought("c" * 12_990 + " call 040 123", " 4567 now"))
+    text, cut, *_ = thinking.cleaned()[-1]
+    assert cut and text.endswith(agent_thinking.CUT_MARKER)
+    assert "matti" not in text and "040" not in text
+
+
 def test_a_turn_has_a_limit_too():
     many = _read(*(e for n in range(350) for e in _thought(f"Thought {n}")))
     assert len(many.cleaned()) == agent_thinking.TURN_MAX_SUMMARIES and many.dropped
@@ -150,10 +162,12 @@ def test_a_turn_has_a_limit_too():
 # --- asking for summaries --------------------------------------------------------------
 
 
-def _options(tmp_path, monkeypatch, model: str, fallback: str | None = None):
+def _options(tmp_path, monkeypatch, model: str, fallback: str | None = None, thinking=True):
     monkeypatch.setattr(agent_service, "model_run", lambda *_: model)
     monkeypatch.setattr(agent_service.config, "agent_fallback_model", lambda: fallback)
-    return agent_service._build_options(tmp_path, tmp_path, guard=ToolGuard(tmp_path, tmp_path))
+    return agent_service._build_options(
+        tmp_path, tmp_path, guard=ToolGuard(tmp_path, tmp_path), thinking=thinking
+    )
 
 
 @pytest.mark.parametrize(
@@ -213,6 +227,11 @@ def test_without_both_switches_no_summary_is_asked_for(tmp_path, monkeypatch, te
             monkeypatch.setenv(name, value)
     assert _options(tmp_path, monkeypatch, "claude-sonnet-5-6").thinking is None
     assert not telemetry.thinking_recorded("stored", 5)
+
+
+def test_a_session_that_records_none_is_not_asked_for_any(tmp_path, monkeypatch, recorded):
+    # Claude Code would keep them in its conversation file on the volume.
+    assert _options(tmp_path, monkeypatch, "claude-sonnet-5-6", thinking=False).thinking is None
 
 
 def test_the_cli_is_told_to_summarize(tmp_path, monkeypatch, recorded):
@@ -316,6 +335,7 @@ def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fa
     """One chat message to a session whose agent thinks twice; what the browser got."""
 
     async def fake_get_or_create_session(session_id, output_dir, locale=None, **kwargs):
+        ASKED.append(kwargs["thinking"])
         # An agent outlives its turns: a collector left from another one must not be used.
         return {"lock": asyncio.Lock(), "turn_results": [], "turn_thinking": LEFT_OVER}
 
@@ -361,12 +381,15 @@ def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fa
 
 
 LEFT_OVER = TurnThinking()
+#: Whether each agent started by ``_chat`` was to ask for summaries.
+ASKED: list[bool] = []
 
 
 @requires_postgres
 def test_each_summary_is_a_span_of_its_own_under_the_turn(client, monkeypatch, recorded, spans):  # noqa: F811
     sid, stream, transcript = _chat(client, monkeypatch)
 
+    assert ASKED[-1] is True
     (turn,) = spans("wizard.turn")
     first, second = spans("wizard.thinking")
     for span, text in ((first, "Pondering first."), (second, "Pondering again.")):
@@ -408,6 +431,7 @@ def test_without_the_users_yes_to_it_no_summary_is_read(
 ):
     _chat(client, monkeypatch, **given)
 
+    assert ASKED[-1] is False
     assert spans("wizard.thinking") == []
     assert LEFT_OVER.cleaned() == []
 

@@ -850,15 +850,19 @@ A summary is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a
 sends at most 300 summaries and about 200 000 characters (`gaik.turn.thinking.dropped`).
 A reply the provider declined records none.
 
-With the switch on, every new agent is started so that its model returns summaries;
-what it generates and costs stays the same. Which models give them:
+An agent asks its model for summaries only for a session whose are recorded, since
+Claude Code also writes them to its conversation file on the sessions volume; what the
+model generates and costs stays the same. Which models give them:
 
 - Claude of generation 5 and later, on Claude Code and on OpenCode. An older Claude and
   a deployment with a name of its own are not asked on Claude Code, and none is where
   `MAX_THINKING_TOKENS` is set: asking would change how the model thinks.
-- On OpenCode, Gemini and any provider whose reasoning OpenCode passes on by itself.
-  OpenAI and Azure models are not asked by this switch, since OpenAI refuses the request
-  when the key's organisation is not verified for summaries.
+- On OpenCode, Gemini, which OpenCode asks by itself. OpenAI models are not asked by
+  this switch, since OpenAI refuses the request when the key's organisation is not
+  verified for summaries.
+- Never any other provider's (DeepSeek, Groq, Mistral, Azure, a Gemma model): what
+  OpenCode passes on from them can be the reasoning itself, which notice version 5 does
+  not name, so it is not read.
 
 A turn without a summary is not an error: a model decides when to think, and a provider
 may leave a summary out. The web app has to know version 5: an older one asks with

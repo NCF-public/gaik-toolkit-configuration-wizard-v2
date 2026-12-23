@@ -129,8 +129,9 @@ def trace_text_enabled() -> bool:
 def trace_thinking_enabled() -> bool:
     """When set, summaries of the agent's reasoning go on spans of their own (WP5).
 
-    The agent is then started so that its model returns them. Off by default, and
-    on only beside ``trace_text_enabled``. The session has the last word here too:
+    The agent of a session that records them is then started so that its model
+    returns them. Off by default, and on only beside ``trace_text_enabled``. The
+    session has the last word here too:
     its user must have allowed storing under the notice that names the reasoning
     (``session_state.thinking_may_be_stored``).
     """

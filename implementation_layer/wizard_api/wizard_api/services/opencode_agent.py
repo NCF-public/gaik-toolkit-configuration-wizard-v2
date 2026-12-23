@@ -311,6 +311,14 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     return {"reasoningEffort": level}
 
 
+def _returns_summaries(model: str) -> bool:
+    """Whether what OpenCode passes on as ``model``'s (``<provider>/<model>``)
+    reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma model) can send
+    the reasoning itself, which the recording question does not name."""
+    provider, _, name = model.lower().partition("/")
+    return provider in ("anthropic", "openai") or (provider == "google" and "gemini" in name)
+
+
 def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, Any]:
     """``options`` that also ask for summaries of the model's reasoning, where the
     deployment records them (``agent_thinking``).
@@ -327,14 +335,15 @@ def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, A
 
 
 def opencode_config(
-    account: OwnAccount, max_steps: int, effort: str | None = None
+    account: OwnAccount, max_steps: int, effort: str | None = None, thinking: bool = False
 ) -> dict[str, Any]:
     """OpenCode's whole configuration for one agent (``OPENCODE_CONFIG_CONTENT``).
 
     Only the user's provider is enabled, so OpenCode neither finds the
     deployment's own credentials in the environment nor offers its free
     models. The key is a reference to the environment, never the value.
-    ``effort`` is the session's reasoning level (``reasoning_options``).
+    ``effort`` is the session's reasoning level (``reasoning_options``), and
+    ``thinking`` whether its user allowed recording summaries of the reasoning.
     """
     package, address = PROVIDER_ENDPOINTS[account.provider]
     options: dict[str, Any] = {
@@ -354,7 +363,9 @@ def opencode_config(
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
-    reasoning = _with_summaries(account, reasoning_options(account, effort))
+    reasoning = reasoning_options(account, effort)
+    if thinking:
+        reasoning = _with_summaries(account, reasoning)
     if reasoning:
         entry = {**entry, "options": reasoning}
     provider: dict[str, Any] = {
@@ -429,6 +440,7 @@ def opencode_env(
     state_dir: Path,
     max_steps: int,
     effort: str | None = None,
+    thinking: bool = False,
 ) -> dict[str, str]:
     """The agent's environment: this process's, with OpenCode's settings over it.
 
@@ -451,7 +463,9 @@ def opencode_env(
     env.update(
         {
             "OTEL_SDK_DISABLED": "true",
-            "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(account, max_steps, effort)),
+            "OPENCODE_CONFIG_CONTENT": json.dumps(
+                opencode_config(account, max_steps, effort, thinking)
+            ),
             KEY_ENV: account.key,
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
@@ -1204,6 +1218,8 @@ class OpenCodeClient:
                 }
             )
         elif kind == "agent_thought_chunk":
+            if not _returns_summaries(self.model):
+                return
             content = update.get("content") or {}
             text = content.get("text") if isinstance(content, dict) else None
             if isinstance(text, str) and text:

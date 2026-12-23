@@ -2047,6 +2047,10 @@ async def _answer(
                 budget_usd=budget,
                 own_key=user_key,
                 choice=choice,
+                thinking=requester is not None
+                and telemetry.thinking_recorded(
+                    session.aiops_recording, session.aiops_notice_version
+                ),
             )
         except agent_service.AgentKeyBusyError as exc:
             raise HTTPException(status_code=409, detail="The wizard is still responding.") from exc
@@ -2266,6 +2270,7 @@ async def _answer(
                         budget_usd=budget,
                         own_key=user_key,
                         choice=choice,
+                        thinking=thinking is not None,
                     )
                 except (agent_service.AgentKeyBusyError, agent_service.AgentUserLimitError) as exc:
                     yield agent_service.sse(stream_error("agent_busy", str(exc)))

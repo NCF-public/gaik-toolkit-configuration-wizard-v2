@@ -241,9 +241,11 @@ def test_an_azure_deployment_named_after_its_model_keeps_its_attachments_beside_
     assert model["options"] == {"reasoningEffort": "medium"}
 
 
-def _model_options(provider: str, model: str, effort: str | None) -> dict | None:
+def _model_options(
+    provider: str, model: str, effort: str | None, thinking: bool = True
+) -> dict | None:
     account = OwnAccount(provider, "k" * 40, model, OPENCODE)
-    config = opencode_agent.opencode_config(account, 10, effort)
+    config = opencode_agent.opencode_config(account, 10, effort, thinking)
     return config["provider"][provider]["models"][model].get("options")
 
 
@@ -260,6 +262,8 @@ def test_claude_is_asked_for_its_reasoning_only_where_it_is_recorded(monkeypatch
         "thinking": {"type": "adaptive", "display": "summarized"},
         **level,
     }
+    # Not for a session whose user did not allow it.
+    assert _model_options("anthropic", "claude-sonnet-5-6", effort, thinking=False) == without
 
 
 @pytest.mark.parametrize(
@@ -1103,6 +1107,36 @@ def test_reasoning_is_read_apart_from_the_reply(tmp_path) -> None:
     assert not [f for f in frames if "I read" in f or "Is that all" in f]
 
 
+@pytest.mark.parametrize(
+    ("model", "read"),
+    [
+        ("anthropic/claude-sonnet-5-6", True),
+        ("google/gemini-3-pro", True),
+        ("openai/gpt-6.2-sol", True),
+        # What these send can be the reasoning itself, which the user was not told of.
+        ("google/gemma-4-31b-it", False),
+        ("deepseek/deepseek-v4-pro", False),
+        ("groq/openai/gpt-oss-120b", False),
+        ("mistral/mistral-large-4", False),
+        ("openrouter/anthropic/claude-sonnet-5-6", False),
+        ("azure/our-deployment", False),
+    ],
+)
+def test_only_a_provider_that_sends_summaries_is_read(model, read) -> None:
+    assert opencode_agent._returns_summaries(model) is read
+
+
+@needs_sdk
+def test_another_providers_reasoning_is_not_passed_on(tmp_path) -> None:
+    client = opencode_agent.OpenCodeClient(["opencode"], {}, str(tmp_path), model="deepseek/x")
+    client._queue, client._prompt_id = asyncio.Queue(), 1
+    client._state = {"thought": None}
+    client._on_update(
+        {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Raw."}}
+    )
+    assert client._queue.empty()
+
+
 @needs_sdk
 def test_a_session_on_opencode_answers_and_leaves_nothing_behind(
     opencode_session, monkeypatch
@@ -1430,7 +1464,7 @@ def test_an_agent_on_opencode_is_started_with_the_sessions_reasoning_level(
     monkeypatch.setattr(agent_service.config, "agent_effort", lambda: deployments)
     started = {}
 
-    async def fake_start(*args, effort=None):
+    async def fake_start(*args, effort=None, thinking=False):
         started["effort"] = effort
         return {}
 
@@ -1463,10 +1497,21 @@ def test_the_start_hands_the_level_on_to_opencodes_configuration(monkeypatch, tm
     with pytest.raises(StopError):
         asyncio.run(
             agent_service._start_opencode_session(
-                "s1", tmp_path, tmp_path, None, None, "u1", None, ACCOUNT, object(), effort="low"
+                "s1",
+                tmp_path,
+                tmp_path,
+                None,
+                None,
+                "u1",
+                None,
+                ACCOUNT,
+                object(),
+                effort="low",
+                thinking=True,
             )
         )
     assert seen["effort"] == "low"
+    assert seen["thinking"] is True
 
 
 def test_telemetry_names_the_level_opencode_runs_at() -> None:
