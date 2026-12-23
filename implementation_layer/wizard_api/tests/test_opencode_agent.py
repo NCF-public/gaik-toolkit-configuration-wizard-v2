@@ -241,6 +241,50 @@ def test_an_azure_deployment_named_after_its_model_keeps_its_attachments_beside_
     assert model["options"] == {"reasoningEffort": "medium"}
 
 
+def _model_options(provider: str, model: str, effort: str | None) -> dict | None:
+    account = OwnAccount(provider, "k" * 40, model, OPENCODE)
+    config = opencode_agent.opencode_config(account, 10, effort)
+    return config["provider"][provider]["models"][model].get("options")
+
+
+@pytest.mark.parametrize("effort", [None, "low"])
+def test_claude_is_asked_for_its_reasoning_only_where_it_is_recorded(monkeypatch, effort) -> None:
+    level = {"effort": effort} if effort else {}
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "1")
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    without = _model_options("anthropic", "claude-sonnet-5-6", effort)
+    assert without == ({"thinking": {"type": "adaptive"}, **level} if effort else None)
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    assert _model_options("anthropic", "claude-sonnet-5-6", effort) == {
+        "thinking": {"type": "adaptive", "display": "summarized"},
+        **level,
+    }
+
+
+@pytest.mark.parametrize(
+    "provider,model,effort",
+    [
+        # Would start to think, or refuse the request.
+        ("anthropic", "claude-opus-4-6", None),
+        ("anthropic", "claude-opus-4-5", "low"),
+        ("anthropic", "claude-haiku-4-5", "low"),
+        # OpenCode asks, the provider sends them unasked, or might refuse the request.
+        ("google", "gemini-3-pro", "low"),
+        ("openai", "gpt-6.2-sol", "low"),
+        ("xai", "grok-4.7", "low"),
+        ("deepseek", "deepseek-v4-pro", None),
+    ],
+)
+def test_other_models_options_stay_as_they_are_where_reasoning_is_recorded(
+    monkeypatch, provider, model, effort
+) -> None:
+    before = _model_options(provider, model, effort)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "1")
+    assert _model_options(provider, model, effort) == before
+
+
 def test_the_environment_carries_the_reasoning_level_in_the_configuration(tmp_path) -> None:
     env = opencode_agent.opencode_env(
         ACCOUNT, token="t", state_dir=tmp_path, max_steps=5, effort="high"
@@ -1027,6 +1071,36 @@ def _session_turns(out_dir, *messages, account=ACCOUNT):
             return agent, token, state_dir, turns, live
 
     return asyncio.run(go())
+
+
+@needs_sdk
+def test_reasoning_is_read_apart_from_the_reply(tmp_path) -> None:
+    from wizard_api.services.agent_thinking import TurnThinking
+
+    client, _ = _client(tmp_path)
+    thinking = TurnThinking()
+    parts: list[str] = []
+
+    async def go():
+        await client.connect()
+        try:
+            session = {"client": client, "id": "t", "last_active": 0, "turn_thinking": thinking}
+            await client.query("scenario:think")
+            return [f async for f in agent_service._stream_turn(session, parts)]
+        finally:
+            await client.disconnect()
+
+    frames = asyncio.run(go())
+
+    assert [text for text, *_ in thinking.cleaned()] == [
+        "First I read the skill.",
+        "And the plan.",
+        "Now I answer.",
+        "Is that all?",
+    ]
+    # Reasoning in the middle of a reply does not split it, and none of it is in it.
+    assert parts == ["Here it is. All of it."]
+    assert not [f for f in frames if "I read" in f or "Is that all" in f]
 
 
 @needs_sdk
