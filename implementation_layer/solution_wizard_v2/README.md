@@ -1,251 +1,273 @@
-# GAIK Solution Wizard — basic UI -prototyyppi
+# GAIK Solution Wizard v2: web app
 
-Erillinen Next.js-prototyyppi GAIK Solution Wizardin web-UI:sta. Sisältää:
+The Next.js web app of the GAIK Solution Wizard v2. The user describes a use case in a
+chat; the wizard's agent designs a GAIK solution for it, and the user approves the result
+gate by gate. The app has:
 
-- **Supabase-kirjautumisen** (sähköposti + salasana), reitit suojattu proxyllä (`proxy.ts`)
-- **Session-hallinnan**: sessiot ovat vasemmassa sivupalkissa joka sivulla (haku, uudelleennimeäminen, ZIP-lataus, poisto), ja uusi sessio alkaa aloitusnäkymän (`/`) ensimmäisestä viestistä, josta sessio saa nimensä. Session yläpalkissa on neljän gaten rivi: se näyttää missä sessio on, ja vaiheen painallus avaa sen askeleet ja hyväksynnässä tarkistettavat asiat; käyttäjä hyväksyy gatet.
-- **Chat-paneelin SSE-streamauksella**: viestilista (käyttäjä/assistentti) + syöte. Vastaus striimataan reaaliajassa `text/event-stream`-endpointista (`/api/sessions/[id]/chat`) token kerrallaan. Mock-vastaus on vaihe-tietoinen ja käyttäjän kielellä; chat-historia tallentuu session-dataan. Varsinainen agentti (Claude Agent SDK) kytketään saman SSE-rajapinnan taakse Sprint 2:ssa.
-- **Työtila-paneelin** neljällä välilehdellä: **Työnkulku** (virallinen BPMN 2.0 -kaavio inline bpmn-js:llä; vaihe 8+), **Blueprint** (lomake-editori: nimi/tavoite/kuvaus + vaihekortit, komponentti + asetukset per vaihe; raaka JSON kehittäjänäkymän takana), **Suunnitelma** (SME-5: sama sisältö liiketoimintakielellä — syötteet/vaiheet/tulosteet/ihmisen tarkistukset) ja **PoC** ("Aja PoC" striimaa mock-lokit SSE:llä terminaaliin + status). BPMN V2 aloitettu (#34): asiakkaan referenssi-XML + standardirenderöinti; muokkaus ja JSON-synkka Sprint 2–3.
-- **Design-systeemi**: yhtenäinen ammattimainen ilme (teal-brandi `#0d9488`, slate-neutraalit). Semanttiset väri-/varjo-/radius-tokenit `app/globals.css`:n `@theme`-lohkossa (esim. `bg-surface`, `text-text-muted`, `bg-brand`, status-/gate-tokenit, `term-*`). Käytä näitä tokeneita, älä raakoja Tailwind-värejä, jotta ilme pysyy yhtenäisenä.
-- **Kielivalinnan fi/en**: kevyt eväste-pohjainen i18n, vaihto sivupalkin käyttäjäalueen FI/EN-valitsimesta (sen vieressä kirjautunut käyttäjä, uloskirjautuminen ja tietosuojaseloste). Toimii server-renderöinnissä ja säilyy session yli.
+- **Sign-in**: Keycloak, the GAIK demo's Supabase project, or built-in accounts for
+  local development. Every route except the public pages is behind `proxy.ts`.
+- **Sessions**: the sidebar lists them on every page (search, rename, download as ZIP,
+  delete). A new session starts from the first message on the start view (`/`) and takes
+  its name from it. The bar at the top of a session shows its four gates: where the
+  session is, the steps of each phase, and what to check before an approval. The user
+  approves the gates.
+- **Chat**: the agent's reply streams in as it is written (server-sent events), and the
+  history is kept with the session. With `WIZARD_API_URL` and `WIZARD_AGENT_CHAT=true`
+  the reply comes from the agent in `wizard_api`; without them it is a mock reply.
+- **Workspace** with three tabs: **Blueprint** (the solution's goal, steps, components
+  and settings, with the JSON behind a developer view), **Workflow** (the BPMN 2.0
+  diagram, drawn with bpmn-js; shown once the diagram exists) and **PoC** (the generated
+  package, its files and its test run).
+- **Finnish and English**: Finnish by default, chosen in the account menu in the sidebar
+  and kept in a cookie, so it also holds in server rendering and from one visit to the
+  next.
+- **One design system**: colour, shadow and radius tokens in the `@theme` block of
+  `app/globals.css` (for example `bg-surface`, `text-text-muted`, `bg-brand`, and the
+  status, gate and `term-*` tokens). Use these tokens, not raw Tailwind colours.
 
-> **Sessions:** without `WIZARD_API_URL`, state is in-memory mock (`lib/mock-sessions.ts`) — fine for quick UI checks only. **Demo / persistence / editable BPMN:** set `WIZARD_API_URL` (Postgres via `wizard_api`). See [`../WIZARD-DEV.md`](../WIZARD-DEV.md).
+> **Sessions:** without `WIZARD_API_URL` they live in memory (`lib/mock-sessions.ts`),
+> which is enough for a quick look at the UI only. For a demo, saved sessions or an
+> editable BPMN diagram, set `WIZARD_API_URL` (Postgres through `wizard_api`). See
+> [`../WIZARD-DEV.md`](../WIZARD-DEV.md).
 
-Tämä on prototyyppi näytille, ei vielä toiminnallinen wizard (chat, BPMN ja PoC ovat placeholdereita). Pino vastaa GAIK demo-appia (Next.js + Supabase) niin että sen voi myöhemmin siirtää demo-appin laajennokseksi.
+## Getting started
 
-## Käyttöönotto
+To run the whole stack (web app, `wizard_api` and Postgres), follow
+[`../WIZARD-DEV.md`](../WIZARD-DEV.md). To run the web app alone, with mock sessions:
 
-1. Asenna riippuvuudet:
-   ```
+1. Install the dependencies:
+   ```bash
    npm install
    ```
-2. Luo Supabase-projekti (https://supabase.com) tai käytä olemassa olevaa. Ota talteen Project URL ja anon/publishable key (Project Settings → API).
-3. Kopioi ympäristömuuttujat:
-   ```
+2. Copy the environment variables:
+   ```bash
    cp .env.example .env.local
    ```
-   ja täytä `NEXT_PUBLIC_SUPABASE_URL` ja `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
-   Lisää `WIZARD_ALLOWED_EMAILS` (pilkuin eroteltu lista): Supabase-tilassa sisään
-   pääsevät vain listatut tilit, joiden osoitteen Supabase on vahvistanut, ja ilman
-   muuttujaa ei kukaan. Itse luodulle tilille valitse "Auto Confirm User" tai vahvista
-   osoite, muuten tili ei pääse sisään. Sovelluksessa ei ole
-   rekisteröitymistä; luo tilit Supabasessa ja ota Supabasen oma sign-up pois päältä
-   (Authentication → Sign In / Providers → Allow new users to sign up).
-4. Käynnistä:
-   ```
+3. Choose a sign-in in `.env.local`:
+   - **Built-in dev accounts**, the simplest for local work: set
+     `NEXT_PUBLIC_DEV_AUTH=true`. The accounts are in `lib/auth.ts`.
+   - **Your own Supabase project** (https://supabase.com): set
+     `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` (Project Settings →
+     API). Also set `WIZARD_ALLOWED_EMAILS`, a comma-separated list: only the listed
+     accounts whose address Supabase has confirmed get in, and without the variable
+     nobody does. For an account you create yourself, choose "Auto Confirm User" or
+     confirm the address. The app has no sign-up of its own: create the accounts in
+     Supabase and turn its sign-up off (Authentication → Sign In / Providers → Allow new
+     users to sign up).
+4. Start the app:
+   ```bash
    npm run dev
    ```
-   Avaa http://localhost:3000 — kirjautumaton käyttäjä ohjataan `/login`-sivulle.
+   Open http://localhost:3000. A user who is not signed in is sent to `/login`.
 
-## Kirjautuminen
+## Sign-in
 
-### Supabase-kirjautuminen (GAIK-demon tunnukset)
+### Keycloak
 
-`WIZARD_AUTH_MODE=supabase` kirjaa käyttäjät GAIK-demon Supabase-projektin
-kautta. Tila valitaan ajon aikana, joten sama image käy myös dev-kirjautumisella
-buildattuna (`NEXT_PUBLIC_DEV_AUTH=true` jää silloin pois käytöstä).
-Wizardissa ei ole omaa rekisteröitymistä: tunnus luodaan demossa, ja
-kirjautumissivu linkittää demon rekisteröitymiseen (`WIZARD_SUPABASE_SIGNUP_URL`,
-oletuksena demon `/sign-up`).
+`WIZARD_AUTH_MODE=proxy` signs users in through Keycloak and oauth2-proxy. The proxy
+forwards the user's access token, and the app checks its signature, issuer, client and
+group (`lib/proxy-auth.ts`). The `WIZARD_OIDC_*` variables are described in
+`.env.example`, and the set-up in
+[`../deploy/keycloak/README.md`](../deploy/keycloak/README.md).
 
-Sisään pääsee vain vahvistettu sähköpostiosoite, joka on joko
-`WIZARD_ALLOWED_EMAILS`-listassa tai, kun `WIZARD_SUPABASE_ACCESS=access_requests`,
-jonka oma rivi demon `access_requests`-taulussa on hyväksytty (`status = approved`)
-samalle osoitteelle (rivin `email`): osoitteensa vaihtanut tili tarvitsee uuden hyväksynnän.
-Demon `wizard_access` ei yksinään päästä sisään. Rivi luetaan käyttäjän omalla istunnolla,
-joten taulun säännöt (RLS) ratkaisevat, mitä näkyy; puuttuva tai lukematon rivi ei
-päästä ketään sisään. Hyväksyntää odottava tunnus kirjataan ulos ja ohjataan
-kirjautumissivulle ilmoituksen kanssa, ja API-kutsu ilman pääsyä saa `401`.
+### Supabase sign-in (GAIK demo accounts)
 
-`WIZARD_SUPABASE_PENDING_HOURS` päästää sisään myös hyväksyntää odottavan tunnuksen
-(`status = pending`, sama osoite) rajatuksi ajaksi rekisteröitymisestä (`created_at`),
-esimerkiksi tapahtumaa varten. Silloin kuka tahansa rekisteröitynyt pääsee wizardiin.
-Ennen kuin asetat sen:
+`WIZARD_AUTH_MODE=supabase` signs users in through the GAIK demo's Supabase project. The
+mode is chosen at run time, so an image built with the dev login works too
+(`NEXT_PUBLIC_DEV_AUTH=true` is then ignored). The wizard has no sign-up of its own: the
+account is created in the demo, and the sign-in page links to the demo's sign-up
+(`WIZARD_SUPABASE_SIGNUP_URL`, by default the demo's `/sign-up`).
 
-- Sähköpostivahvistus on päällä, muuten osoite on pelkkä väite.
-- Testiajoilla on oma avain, jolla on oma kulukatto (`WIZARD_POC_RUNNER_SECRET`,
-  `deploy/openshift/README.md`). Kulukatot laskevat vain chatin: testiajoja rajaavat
-  samanaikaisten ajojen määrä ja tuo avain.
-- `WIZARD_DEPLOYMENT_MAX_COST_USD` on tapahtumaan sopiva. Käyttäjäkohtainen katto on
-  osoitekohtainen, joten useita tunnuksia rajaa vain kuukausikatto, ja sen täyttyessä
-  chat pysähtyy kaikilta, myös hyväksytyiltä.
+Only a confirmed email address gets in, and it must be either in `WIZARD_ALLOWED_EMAILS`
+or, with `WIZARD_SUPABASE_ACCESS=access_requests`, have its own row in the demo's
+`access_requests` table approved (`status = approved`) for the same address (the row's
+`email`). An account that has changed its address needs a new approval. The demo's
+`wizard_access` alone does not let anyone in. The row is read with the user's own session,
+so the table's row-level security decides what is visible; a missing or unreadable row
+lets nobody in. An account waiting for approval is signed out and sent to the sign-in page
+with a notice, and an API call without access gets `401`.
 
-Aika alkaa rekisteröitymisestä, joten valitse tuntimäärä niin, että se kattaa myös ennen
-tapahtumaa rekisteröityneet. Poista muuttuja tapahtuman jälkeen.
+`WIZARD_SUPABASE_PENDING_HOURS` also lets in an account that is waiting for approval
+(`status = pending`, same address) for a limited time after its sign-up (`created_at`),
+for example for an event. Anyone who signs up then gets into the wizard. Before you set it:
 
-| Muuttuja | Merkitys |
+- Email confirmation is on; otherwise an address is only a claim.
+- Test runs have a key of their own with its own spending cap
+  (`WIZARD_POC_RUNNER_SECRET`, `../deploy/openshift/README.md`). The wizard's cost caps
+  count the chat only: test runs are limited by the number of concurrent runs and by that
+  key.
+- `WIZARD_DEPLOYMENT_MAX_COST_USD` suits the event. The per-user cap is per address, so
+  only the monthly cap limits someone with several accounts, and when it is reached the
+  chat stops for everyone, approved users included.
+
+The time starts at sign-up, so choose enough hours to cover those who signed up before the
+event. Remove the variable after the event.
+
+| Variable | Meaning |
 | --- | --- |
-| `WIZARD_AUTH_MODE` | `supabase` valitsee tämän tilan |
-| `WIZARD_SUPABASE_URL`, `WIZARD_SUPABASE_KEY` | projektin osoite ja julkinen (anon/publishable) avain, luetaan ajon aikana; ei koskaan secret- tai service role -avainta |
-| `WIZARD_SUPABASE_ACCESS` | `access_requests`: pääsy demon taulusta |
-| `WIZARD_SUPABASE_PENDING_HOURS` | tunnit rekisteröitymisestä, jotka myös hyväksyntää odottava tunnus pääsee sisään (yllä); kokonaisluku, enintään `720`, oletuksena pois. Hylätty tunnus ei pääse |
-| `WIZARD_SUPABASE_SIGNUP_URL` | rekisteröitymislinkki; tyhjä piilottaa sen |
-| `WIZARD_SUPABASE_ACCESS_CACHE_S` | kuinka kauan hyväksyntä pidetään luettuna, oletus `60`, `0` pois; hylkäystä ei muisteta, joten hyväksyntä näkyy heti ja peruttu hyväksyntä lakkaa viimeistään tämän ajan jälkeen |
-| `WIZARD_ALLOWED_EMAILS` | lisäksi päästettävät osoitteet, pilkuin eroteltuna |
+| `WIZARD_AUTH_MODE` | `supabase` selects this mode |
+| `WIZARD_SUPABASE_URL`, `WIZARD_SUPABASE_KEY` | the project's address and public (anon/publishable) key, read at run time; never the secret or service role key |
+| `WIZARD_SUPABASE_ACCESS` | `access_requests`: access is read from the demo's table |
+| `WIZARD_SUPABASE_PENDING_HOURS` | hours from sign-up during which an account waiting for approval also gets in (above); a whole number, at most `720`, off by default. A rejected account does not get in |
+| `WIZARD_SUPABASE_SIGNUP_URL` | the sign-up link; empty hides it |
+| `WIZARD_SUPABASE_ACCESS_CACHE_S` | how many seconds an approval is taken as read, default `60`, `0` for off, at most `3600`; a refusal is not remembered, so an approval works at once and a withdrawn one ends within this time |
+| `WIZARD_ALLOWED_EMAILS` | further addresses to let in, comma-separated |
 
-Demon Supabase-projektin redirect-listalle lisätään wizardin osoite, ja
-sähköpostivahvistuksen on oltava päällä (vahvistamaton osoite on pelkkä väite).
+Add the wizard's address to the redirect list of the demo's Supabase project, and keep
+email confirmation on there.
 
-### Dev-kirjautuminen
+### Dev login
 
-- **Rekisteröidy**-napilla luot tilin. Jos Supabase-projektissa on sähköpostivahvistus päällä, vahvista linkki sähköpostista ennen kirjautumista (tai kytke vahvistus pois: Authentication → Providers → Email → Confirm email).
-- **Kirjaudu**-napilla kirjaudut sisään, jolloin pääset wizard-runkoon.
-- **Kirjaudu ulos** -nappi headerissa.
+`NEXT_PUBLIC_DEV_AUTH=true`, a build-time value, turns the dev login on. It is for local
+development and test environments, never for production. The accounts come from
+`WIZARD_DEV_USERS` (`email:password,email:password`). Without it, a local `next dev` uses
+the accounts in `lib/auth.ts`, and a production build has none.
 
-Dev-kirjautumisen eväste on allekirjoitettu ja vanhenee 12 tunnissa
-(`lib/dev-session.ts`): käsin kirjoitettu `gaik_dev_session=dev@gaik.local`
-ei ole istunto. Allekirjoitusavain on `DEV_AUTH_SECRET` tai sen puuttuessa
-`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` (compose ja Rahti asettavat sen jo). Jos
-kumpaakaan ei ole, käytetään julkista varavaihtoehtoa ja lokiin tulee varoitus,
-koska silloin eväste on taas väärennettävissä.
+The dev login's cookie is signed and expires after 12 hours (`lib/dev-session.ts`): a
+hand-written `gaik_dev_session=dev@gaik.local` is not a session. The signing key is
+`DEV_AUTH_SECRET` or, without it, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` (compose and Rahti
+already set it). With neither, a public fallback is used and the log gets a warning,
+because the cookie can then be forged.
 
-Dev-kirjautumisen yritykset on rajattu (`lib/login-throttle.ts`): kun samalle
-tilille tai samasta osoitteesta tulee liian monta epäonnistunutta yritystä
-lyhyessä ajassa, uudet yritykset torjutaan hetkeksi samalla yleisellä
-"väärä sähköposti tai salasana" -viestillä (myös oikealla salasanalla), eikä
-vastaus kerro, onko tili olemassa. Onnistuneita kirjautumisia ei lasketa eikä
-viivästetä. Audit-tapahtumassa `auth.login` (`denied`) on silloin
-`reason: "throttled"`.
+Attempts are limited (`lib/login-throttle.ts`): after too many failed attempts for the same
+account or from the same address in a short time, new attempts are refused for a while with
+the same general "wrong email or password" message, even with the right password, and the
+answer does not tell whether the account exists. Successful sign-ins are neither counted
+nor delayed. The audit event `auth.login` (`denied`) then has `reason: "throttled"`.
 
-| Muuttuja | Oletus | Merkitys |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `WIZARD_DEV_LOGIN_MAX_FAILURES` | `5` | epäonnistumisia ikkunassa ennen torjuntaa |
-| `WIZARD_DEV_LOGIN_WINDOW_S` | `600` | laskentaikkuna sekunteina |
-| `WIZARD_DEV_LOGIN_LOCKOUT_S` | `600` | torjunnan kesto sekunteina |
-| `WIZARD_TRUSTED_PROXY_HOPS` | ei asetettu | montako `X-Forwarded-For`-otsakkeeseen lisäävää proxya on edessä (Rahtissa reititin: `1`) |
+| `WIZARD_DEV_LOGIN_MAX_FAILURES` | `5` | failures within the window before attempts are refused |
+| `WIZARD_DEV_LOGIN_WINDOW_S` | `600` | the counting window in seconds |
+| `WIZARD_DEV_LOGIN_LOCKOUT_S` | `600` | how long attempts are refused, in seconds |
+| `WIZARD_TRUSTED_PROXY_HOPS` | not set | how many proxies in front add to the `X-Forwarded-For` header (on Rahti the router: `1`) |
 
-Asiakkaan osoite luetaan `X-Forwarded-For`-otsakkeesta vain, kun
-`WIZARD_TRUSTED_PROXY_HOPS` on asetettu: silloin osoite on se merkintä, jonka
-viimeinen luotettu proxy lisäsi, eikä asiakkaan itse kirjoittama. Ilman
-asetusta otsake ohitetaan ja vain tilikohtainen raja on voimassa.
+The client's address is read from `X-Forwarded-For` only when `WIZARD_TRUSTED_PROXY_HOPS`
+is set: it is then the entry the last trusted proxy added, not one the client wrote.
+Without the setting the header is ignored and only the per-account limit applies.
 
-Laskurit ovat muistissa: web-sovellus ajetaan yhtenä replikana. Ne nollautuvat
-uudelleenkäynnistyksessä eivätkä ole yhteisiä prosessien kesken; useampi
-replika tarvitsisi jaetun tallennuksen (esim. Redis tai Postgres).
+The counters are in memory, as the web app runs as one replica. They reset on a restart
+and are not shared between processes; more replicas would need shared storage (for example
+Redis or Postgres).
 
-## Käyttötasot, asetukset ja hyväksyjät
+## Usage tiers, settings and approvers
 
-Kun wizard_api on käytössä, jokaisella käyttäjällä on käyttötaso (Advanced, Normal
-tai Lite). Se päättää, mitä aloitusnäkymässä voi valita ja mitkä katot ovat voimassa.
-**Asetukset**-sivulla (tilivalikko) käyttäjä näkee oman tasonsa ja käyttönsä, ja admin
-hallitsee käyttäjiä, organisaation asetuksia ja käyttömääriä. Rajat tarkistaa
-wizard_api, ei sivu: sen README, "Usage tiers and settings".
+With `wizard_api`, every user has a usage tier (Advanced, Normal or Lite). It decides what
+the start view offers and which caps apply. On the **Settings** page (account menu) a user
+sees their own tier and usage, and an admin manages the users, the organisation's settings
+and the usage limits. `wizard_api` enforces the limits, not the page: see "Usage tiers and
+settings" in [its README](../wizard_api/README.md).
 
-Adminin **Dokumentaatio**-välilehti näyttää arkkitehtuurin, tietoturvan ja AIOps-valvonnan
-kuvaukset (`content/admin-docs/<nimi>.<kieli>.md`). Ne pätevät mihin tahansa asennukseen:
-niihin ei kirjoiteta alustaa, osoitteita eikä projektin tilannetta, minkä tarkistaa
-`lib/admin-docs.test.ts`. Muuta aina molemmat kielet.
+The admin's **Documentation** tab shows the descriptions of the architecture, security and
+AIOps monitoring (`content/admin-docs/<name>.<language>.md`). They hold for any
+installation: they name no platform, address or project status, which
+`lib/admin-docs.test.ts` checks. Always change both languages.
 
-Adminin kertoo kirjautuminen (`lib/admin.ts`): Keycloakissa ryhmä `wizard-admin`,
-dev-kirjautumisessa ja Supabasessa `WIZARD_ADMIN_EMAILS`. Paikallisessa
-`next dev` -ajossa kirjautunut käyttäjä on admin, jos muuttujaa ei ole asetettu.
+The sign-in says who is an admin (`lib/admin.ts`): with Keycloak the group `wizard-admin`,
+with the dev login and Supabase `WIZARD_ADMIN_EMAILS`. In a local `next dev` run the
+signed-in user is an admin if the variable is not set.
 
-Jos gate vaatii toisen hyväksyjän, tekijä lähettää sen hyväksyttäväksi ja hyväksyjä
-lukee session sivulla `/approvals/[id]`. Ilman wizard_api:a (mock-data) näitä ei ole.
+If a gate needs a second approver, the author sends it for approval, and the approver
+reads the session on the page `/approvals/[id]`. Without `wizard_api` (mock data) these
+do not exist.
 
-## Huoltokatko
+## Maintenance break
 
-`WIZARD_MAINTENANCE=on` sulkee palvelun huollon ajaksi: jokainen sivu näyttää
-huoltosivun (suomi ensin, englanti alla) ja jokainen API-kutsu saa `503`:n ja
-`Retry-After`-otsakkeen. `planned` ei estä mitään vaan näyttää bannerin tulevasta
-katkosta. Kirjautumissivut ja `/privacy` pysyvät auki, ja
-`WIZARD_MAINTENANCE_ALLOW`-listan osoitteet pääsevät sisään tarkistamaan
-palvelun. Ehto tarkistetaan `proxy.ts`:ssä ja niissä upload-reiteissä, joita
-proxy ei näe (`lib/maintenance.ts`). Muuttujat ja Rahtin ohje:
-`../deploy/openshift/README.md`, "Maintenance break".
+`WIZARD_MAINTENANCE=on` closes the service for a break: every page shows the maintenance
+page (Finnish first, English below) and every API call gets `503` with a `Retry-After`
+header. `planned` refuses nothing and shows a banner about the coming break. The sign-in
+pages and `/privacy` stay open, and the addresses in `WIZARD_MAINTENANCE_ALLOW` get in to
+check the service. The condition is checked in `proxy.ts` and in the upload routes that
+the proxy does not see (`lib/maintenance.ts`). The variables and the steps on Rahti:
+"Maintenance break" in [`../deploy/openshift/README.md`](../deploy/openshift/README.md).
 
-## Rakenne
+## Structure
+
+The main parts:
 
 ```
 app/
-  layout.tsx          juuri-layout (asettaa <html lang> kielen mukaan)
-  (app)/              kirjautuneen käyttäjän sivut yhteisessä kuoressa
-    layout.tsx        kuori: sivupalkki (sessiot, käyttäjä) + sivu sen vieressä
-    page.tsx          aloitusnäkymä: yksi kenttä, josta sessio alkaa
+  layout.tsx          root layout (sets <html lang> from the language)
+  (app)/              the signed-in user's pages in a shared shell
+    layout.tsx        the shell: sidebar (sessions, account) and the page beside it
+    page.tsx          start view: one field, from which a session starts
     sessions/[id]/
-      page.tsx        session näkymä (yläpalkki ja gaterivi, työtila, chat)
-      actions.ts      server actions: advance / regress / approve / reopen
-  actions.ts          server actions: startSessionFromMessage, renameSession, removeSession
-  locale-actions.ts   server action: setLocale (kielenvaihto)
+      page.tsx        session view (top bar with the gates, workspace, chat)
+      actions.ts      server actions of the session, such as approving a gate
+    approvals/[id]/   a gate waiting for a second approver
+    settings/         usage tier, usage, and the admin's settings
+  actions.ts          server actions: start, rename and remove a session
+  locale-actions.ts   server action: change the language
   api/sessions/
-    route.ts          POST: uusi sessio ilman ensimmäistä viestiä (testit, skriptit)
-  api/sessions/[id]/chat/
-    route.ts          SSE-streaming-endpoint chatin (mock) vastaukselle
-    stop/route.ts     POST: pysäyttää kesken olevan vastauksen (send-nappi on silloin "Pysäytä")
-  login/
-    page.tsx          kirjautumis-/rekisteröitymislomake
-    actions.ts        server actions: login / signup / signOut
+    route.ts          POST: a new session without a first message (tests, scripts)
+    [id]/chat/
+      route.ts        streams the chat reply (from the agent, or the mock)
+      stop/route.ts   POST: stops a reply in progress
+    [id]/...          attachments, blueprint, BPMN, PoC, runs, export and others
+  login/              sign-in page and its server actions
+  help/, privacy/     help page and privacy notice
 components/
-  sidebar.tsx         sivupalkki (client): sessiot, uusi sessio, käyttäjäalue
-  start-view.tsx      aloitusnäkymä (client): ensimmäinen viesti luo session
-  session-bar.tsx     session yläpalkki: nimi ja gaterivi (gate-timeline.tsx)
-  locale-switcher.tsx FI/EN-kielivalitsin
-  chat-panel.tsx      chat-paneeli (client; lukee SSE-striimin, päivittää reaaliajassa)
-  workspace-panel.tsx työtila-paneeli (client; Työnkulku-vuokaavio + Blueprint JSON)
+  sidebar.tsx         sidebar: sessions, new session, account menu
+  start-view.tsx      start view: the first message creates the session
+  session-bar.tsx     the session's top bar: name and gates (gate-timeline.tsx)
+  chat-panel.tsx      chat (reads the event stream and updates as it arrives)
+  workspace-panel.tsx workspace: Blueprint, Workflow and PoC tabs
 lib/
-  current-user.ts     jaettu getCurrentUser (dev-eväste tai Supabase)
-  mock-sessions.ts    session-malli + mock-tietovarasto (muistissa)
-  i18n.ts             sanakirjat (fi/en) + getLocale/getI18n
-  auth.ts             dev-tilan vakiot
-  supabase/
-    client.ts         selainpuolen Supabase-client
-    server.ts         palvelinpuolen Supabase-client
-    middleware.ts     session-päivitys + reittisuojaus
-proxy.ts              Next.js proxy -kytkentä (Next.js 15:ssä middleware.ts)
+  sessions.ts         session store: wizard_api, or the mock store without it
+  mock-sessions.ts    session model and the in-memory mock store
+  current-user.ts     who is signed in, whichever sign-in is used
+  i18n.ts             dictionaries (fi/en), getLocale and getI18n
+  proxy-auth.ts, supabase-auth.ts, auth.ts
+                      the three sign-ins: Keycloak, Supabase, dev accounts
+  supabase/           Supabase clients and the session refresh
+proxy.ts              Next.js proxy: sign-in, maintenance and request checks
 ```
 
-## Testit ja laatu
+## Tests and quality
 
 ```bash
-npm run test          # unit (vitest)
-npm run test:e2e      # UI mock-storea vasten (Playwright)
-npm run test:all      # molemmat
-npm run test:stack    # oikea wizard_api + Postgres (Docker, *-stack-specit)
-npm run acceptance    # generoi docs/sprint3-acceptance.md
-npm run lint          # ESLint CLI, asetukset eslint.config.mjs
+npm run test          # unit tests (vitest)
+npm run test:e2e      # UI against the mock store (Playwright)
+npm run test:all      # both
+npm run test:stack    # real wizard_api + Postgres (Docker, the *-stack specs)
+npm run acceptance    # generates docs/sprint3-acceptance.md
+npm run lint          # ESLint CLI, settings in eslint.config.mjs
 ```
 
-`npm run test:e2e` ei kata `*-stack`- eikä `local-agent`-specejä: ne skippaavat
-itsensä ilman `PLAYWRIGHT_STACK_E2E`- / `PLAYWRIGHT_AGENT_E2E`-muuttujaa. Mikä
-hyväksyntäkriteeri jää siis PR-ajon ulkopuolelle, näkyy matriisista
-[`docs/sprint3-acceptance.md`](docs/sprint3-acceptance.md) — stack-ajo pyörii
-öisin workflow'ssa `wizard-v2-acceptance.yml`.
+`npm run test:e2e` does not cover the `*-stack` and `local-agent` specs: they skip
+themselves without `PLAYWRIGHT_STACK_E2E` or `PLAYWRIGHT_AGENT_E2E`. The matrix in
+[`docs/sprint3-acceptance.md`](docs/sprint3-acceptance.md) shows which acceptance criteria
+a pull request's run therefore leaves out. The stack run is nightly on weekdays, in the
+workflow `wizard-v2-acceptance.yml`.
 
-Koko stack + CI: [`../WIZARD-DEV.md`](../WIZARD-DEV.md). Tietoturva: [`../../SECURITY.md`](../../SECURITY.md).
+The whole stack and CI: [`../WIZARD-DEV.md`](../WIZARD-DEV.md). Security:
+[`../../SECURITY.md`](../../SECURITY.md).
 
-## Logitus
+## Logging
 
-Strukturoitu JSON-logitus (`pino`, `lib/logger.ts`) jokaisella API-reitillä
-`withLogging`-wrapperin kautta (`lib/with-logging.ts`): `traceId`, tapahtuma,
-HTTP-status ja kesto joka pyynnöstä. Auth-, session- ja
-blueprint/BPMN-muutokset kirjautuvat lisäksi audit-tapahtumina
-(`lib/audit.ts`). `traceId` kulkee `x-trace-id`-headerissa proxystä (`proxy.ts`)
-lähtien ja välittyy myös `wizard_api`-kutsuihin. Käyttäjä näkyy lokeissa ja
-audit-tapahtumissa pseudonyyminä (`u_` + 16 heksamerkkiä, `lib/actor-id.ts`),
-ei sähköpostiosoitteena: sama henkilö saa aina saman tunnisteen, mutta osoite
-ei ole lokissa. Tunniste lasketaan avaimella `WIZARD_PSEUDONYM_KEY` tai sen
-puuttuessa `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`; ilman kumpaakin se on pelkkä
-tiiviste ja lokiin tulee kerran varoitus. Sessiot omistaa `wizard_api`ssa
-samalla avaimella laskettu omistajatunniste (`o_` + 32 heksamerkkiä,
-`lib/owner-id.ts`), ei osoite. Avainta ei saa vaihtaa käytössä olevassa
-ympäristössä: uusi avain antaa jokaiselle uuden tunnisteen, eivätkä vanhat
-sessiot enää näy omistajalleen. Ei salasanoja, tokeneita,
-evästeitä tai koko blueprint-/chat-sisältöä lokeissa.
+API routes log structured JSON (`pino`, `lib/logger.ts`) through the `withLogging` wrapper
+(`lib/with-logging.ts`): a `traceId`, the event, the HTTP status and the duration of each
+request. Sign-ins and changes to sessions, blueprints and BPMN diagrams are also logged as
+audit events (`lib/audit.ts`). The `traceId` travels in the `x-trace-id` header from the
+proxy (`proxy.ts`) on, also to `wizard_api`.
 
-Lokien lukeminen kehityksessä:
+A user appears in the logs and audit events as a pseudonym (`u_` + 16 hex characters,
+`lib/actor-id.ts`), not as an email address: the same person always gets the same
+identifier, but the address is not in the log. It is computed with the key
+`WIZARD_PSEUDONYM_KEY` or, without it, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`; without
+either it is a plain hash, and the log gets one warning. In `wizard_api`, sessions belong
+to an owner identifier computed with the same key (`o_` + 32 hex characters,
+`lib/owner-id.ts`), not to an address. **Do not change the key in an environment that is in
+use:** a new key gives everyone a new identifier, and their old sessions no longer show.
+
+Passwords, tokens, cookies and full blueprint or chat contents are never logged.
+
+To read the logs in development:
 
 ```bash
 npm run dev | npx pino-pretty
 ```
 
-Oletustaso on `debug` kehityksessä ja `info` tuotannossa (`lib/logger.ts`);
-ohita `LOG_LEVEL`-ympäristömuuttujalla tarvittaessa (`warn`/`error` näyttää
-vähemmän). Ilman `pino-pretty`-putkitusta lokit tulostuvat yhtenä
-JSON-rivinä per tapahtuma (helppo grepata `traceId`:llä).
-
-## Seuraavat askeleet
-
-- ~~Korvaa `mock-sessions.ts` oikealla persistenssillä~~ → `WIZARD_API_URL` + `lib/sessions.ts` (Sprint 1)
-- Chat: kytke SSE-endpointin mock-vastaus oikeaan agenttiin (Claude Agent SDK, Sprint 2)
-- Työnkulku: bpmn-js Modeler + blueprint JSON -synkka + dynaaminen BPMN-generointi (V2 #34)
-- Tuotantokirjautuminen (HAKA / Entra ID) Supabasen sijaan, jos tilaaja niin päättää
+The level is `debug` in development and `info` in production; `LOG_LEVEL` overrides it
+(`warn` and `error` show less). Without `pino-pretty` each event is one line of JSON, easy
+to search by `traceId`.
