@@ -46,7 +46,8 @@ WIZARD_API_FILE_SPAN = ' where resource.attributes["service.name"] != "wizard-v2
 RATING_COMMENT = r'delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$")'
 WIZARD_API_RATING_SPAN = ' where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.rating"'
 WIZARD_API_SPANS = (' where resource.attributes["service.name"] != "wizard-v2-api"'
-                    ' or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")')
+                    ' or (span.name != "wizard.turn" and span.name != "wizard.thinking"'
+                    ' and span.name != "POST /sessions/{session_id}/chat")')
 
 
 def test_content_is_dropped_for_every_producer_but_the_wizard_apis_span_inputs_and_outputs():
@@ -59,7 +60,7 @@ def test_content_is_dropped_for_every_producer_but_the_wizard_apis_span_inputs_a
     # On span events nothing is excepted, the wizard API's span inputs and outputs neither.
     assert r'- delete_matching_keys(spanevent.attributes, "^mlflow\\.span(Inputs|Outputs)$$")' in content
     # No privacy rule has an exception. Span inputs and outputs on a span are decided where a trace
-    # comes in: dropped by the shared ways in, kept by the wizard API's own on its two chat spans.
+    # comes in: dropped by the shared ways in, kept by the wizard API's own on its chat and reasoning spans.
     assert [s for s in content if " where " in s] == []
     processors = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())["processors"]
     for name, statements in (("transform/text-drop", [TEXT, REQUEST_NAME, FILE_TEXT, RATING_COMMENT]),
