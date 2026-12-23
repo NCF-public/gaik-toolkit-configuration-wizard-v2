@@ -1,0 +1,18 @@
+{
+  "kind": "existing",
+  "size": "medium",
+  "points": {
+    "what": {
+      "answer": "From code: the GAIK Solution Wizard v2, a web app where a person describes an AI use case in a chat and gets a workflow diagram, a blueprint and a small working trial (PoC) built from ready-made GAIK parts. The same repository holds the GAIK toolkit it builds on: the gaik Python library, a demo website, a documentation site and a monitoring stack. Guess: the wizard is the main product to change."
+    },
+    "services": {
+      "answer": "From code: Azure Foundry (Claude, for the wizard's agent), Supabase (accounts), Keycloak (own sign-in service), PostgreSQL, CSC Rahti (hosting), ClamAV (virus scan of uploads), CSC Allas and Upstash Redis (demo), PyPI and GitHub Pages (publishing), and the AI providers the library supports (OpenAI, Azure OpenAI, Google, Anthropic, CSC Aitta)."
+    },
+    "devices-languages": {
+      "answer": "From code: a website for the browser, checked at desktop (1440 px) and phone (390 px) width. Finnish and English."
+    },
+    "roles": {
+      "answer": "From code: a signed-in user who sees only their own sessions; access through an allow-list or an approved access request; a maintainer who grants access and deploys. Guess: no separate admin screen in the wizard itself, access is granted in the demo's admin page. To change (the person, 2026-12-06): the same four roles in the wizard, the demo and monitoring: viewer, maker, approver and admin. The admin decides in which group a person may make sessions, and everyone in a group sees that group's sessions (for example the sales team has its own). An approver is optional and can be picked; without one the maker approves as today. Group members only look at each other's sessions; only the session's maker edits it. The maker picks the approver when starting the session. Assumed: a person can be in more than one group and picks the group when starting a session."
+    }
+  }
+}

@@ -1,0 +1,189 @@
+{
+  "version": 4,
+  "areas": [
+    { "id": "users", "name": "Who uses it", "lead": false, "boxes": [
+      { "id": "business-user", "name": "Maker (business person)", "note": "describes the use case in the chat, makes sessions in their own group and approves the steps unless an approver is named" },
+      { "id": "viewer", "name": "Viewer", "note": "planned role: sees the sessions and results of their own group, changes nothing" },
+      { "id": "approver", "name": "Approver", "note": "planned role, optional: approves the steps of the sessions they are named for" },
+      { "id": "developer", "name": "Developer", "note": "uses the gaik library or the generated trial package" },
+      { "id": "maintainer", "name": "Admin (maintainer)", "note": "gives roles and groups, grants access, deploys, watches how it runs" },
+      { "id": "demo-visitor", "name": "Demo visitor", "note": "tries the ready-made parts on the demo site" }
+    ] },
+    { "id": "wizard-web", "name": "Solution Wizard v2 website", "boxes": [
+      { "id": "web-signin", "name": "Sign-in and access", "note": "login page, access check on every page", "tech": "Next.js 16, Supabase, Keycloak", "built": true },
+      { "id": "web-sessions", "name": "Sessions", "note": "start, continue, rename, search, ZIP download, delete", "tech": "Next.js 16, React 19", "built": true },
+      { "id": "web-chat", "name": "Chat", "note": "talk with the agent, answer shown as it is written", "tech": "React 19, SSE", "built": true },
+      { "id": "web-gates", "name": "Phases and approvals", "note": "13 phases, four gates the user approves", "tech": "React 19", "built": true },
+      { "id": "web-workflow", "name": "Workflow diagram", "note": "BPMN diagram that can be edited", "tech": "bpmn-js", "built": true },
+      { "id": "web-blueprint", "name": "Blueprint and plan", "note": "form editor and the same content in plain language", "tech": "React 19", "built": true },
+      { "id": "web-poc", "name": "PoC tab", "note": "run the trial, see its log, edit its files", "tech": "React 19, CodeMirror", "built": true },
+      { "id": "web-pages", "name": "Language, help and privacy", "note": "Finnish and English, help page, privacy page, AI notices", "tech": "Next.js 16, Tailwind 4", "built": true },
+      { "id": "web-groups", "name": "Group sessions", "note": "pick the group when starting a session; see the sessions of your own groups (for example the sales team); other people's sessions open for looking only; buttons follow your role", "tech": "Next.js 16, React 19" },
+      { "id": "web-approver", "name": "Approver choice", "note": "optional: the maker names an approver when starting a session; without one the maker approves as today", "tech": "React 19" }
+    ] },
+    { "id": "wizard-api", "name": "Wizard API", "boxes": [
+      { "id": "api-sessions", "name": "Sessions API", "note": "create, list, read, update; each user sees only their own", "tech": "FastAPI, Python 3.11", "built": true },
+      { "id": "api-agent", "name": "Agent chat", "note": "runs the AI agent for a chat turn, with a guard on what it may do", "tech": "Claude Agent SDK", "built": true },
+      { "id": "api-blueprint", "name": "Blueprint and diagram", "note": "blueprint versions, edits, BPMN made from the blueprint", "tech": "FastAPI, Pydantic", "built": true },
+      { "id": "api-poc", "name": "Trial package", "note": "builds the PoC package, serves and saves its files", "tech": "FastAPI", "built": true },
+      { "id": "api-uploads", "name": "Upload checks", "note": "type, size and virus check before the agent sees a file", "tech": "FastAPI", "built": true },
+      { "id": "api-export", "name": "Export, import and removal", "note": "session as ZIP, bring one back, delete for good", "tech": "FastAPI", "built": true },
+      { "id": "api-limits", "name": "Use limits", "note": "caps on agent and trial runs per user", "tech": "FastAPI, PostgreSQL", "built": true },
+      { "id": "api-telemetry", "name": "Run records", "note": "numbers and traces for monitoring, with the user's consent", "tech": "OpenTelemetry", "built": true },
+      { "id": "api-roles", "name": "Role check", "note": "every request is checked against one rule list (viewer, maker, approver, admin); allowed and refused actions leave a log line", "tech": "FastAPI, the gaik-aiops rule list" },
+      { "id": "api-groups", "name": "Groups and shared sessions", "note": "a session belongs to a group; everyone in the group sees it but only its maker edits it, other groups do not see it; the admin decides in which groups a person may make sessions", "tech": "FastAPI, PostgreSQL" },
+      { "id": "api-approver", "name": "Optional approver", "note": "the maker names the approver when starting the session; then only that person approves its steps", "tech": "FastAPI" }
+    ] },
+    { "id": "wizard-engine", "name": "Wizard engine (first Solution Wizard)", "boxes": [
+      { "id": "engine-skill", "name": "Wizard guidance", "note": "the steps and rules the agent follows", "tech": "Claude skill (Markdown)", "built": true },
+      { "id": "engine-registry", "name": "Part catalogue", "note": "the list of GAIK parts and their cards; must match the library", "tech": "JSON, Markdown", "built": true },
+      { "id": "engine-generator", "name": "Blueprint and PoC maker", "note": "checks the blueprint, draws diagrams, writes the trial code", "tech": "Python 3.11", "built": true },
+      { "id": "engine-ai-act", "name": "AI Act check", "note": "first screening of a solution against the EU AI Act", "tech": "Python", "built": true },
+      { "id": "engine-runner", "name": "Command-line runner", "note": "runs the first wizard from a terminal", "tech": "Claude Agent SDK", "built": true }
+    ] },
+    { "id": "wizard-sandbox", "name": "Sandbox and scanner", "boxes": [
+      { "id": "sandbox-runner", "name": "Trial runner", "note": "runs a generated trial in a closed box with limits and no open network", "tech": "OpenShift Job, Docker image", "built": true },
+      { "id": "scanner", "name": "Virus scanner", "note": "scans uploaded files", "tech": "ClamAV", "built": true }
+    ] },
+    { "id": "data-signin", "name": "Data and sign-in", "boxes": [
+      { "id": "wizard-db", "name": "Wizard database", "note": "sessions, blueprint versions, use totals", "tech": "PostgreSQL 17, Alembic", "built": true },
+      { "id": "session-files", "name": "Session files", "note": "uploads and generated packages on disk", "tech": "Rahti storage volume", "built": true },
+      { "id": "keycloak", "name": "Sign-in service", "note": "own accounts and sign-in pages", "tech": "Keycloak", "built": true },
+      { "id": "db-backup", "name": "Database backup", "note": "a locked copy of the wizard database every night, kept 14 days; turned on separately for each site; the copy sits in the same Rahti project as the database", "tech": "OpenShift CronJob, pg_dump, OpenPGP", "built": true },
+      { "id": "files-backup", "name": "Session files backup", "note": "a locked copy of the uploads, generated packages and agent records every night, and a way to bring them back; today these files have no copy", "tech": "OpenShift CronJob, OpenPGP",
+        "choices": [
+          { "id": "backup-place", "question": "Where should the backup copies be kept?",
+            "options": ["In CSC Allas, outside the Rahti project", "In the same Rahti project as today"],
+            "recommended": "In CSC Allas, outside the Rahti project", "reason": "A copy kept next to the original is lost with it if the whole project is lost; Allas is also in Finland.", "answer": null }
+        ] },
+      { "id": "retention", "name": "Cleanup of old sessions", "note": "removes personal data after its time", "tech": "OpenShift CronJob", "built": true },
+      { "id": "roles-groups", "name": "Roles and groups", "note": "the four roles and the groups are kept in one place; the admin puts each person in their groups and gives the role", "tech": "Keycloak",
+        "choices": [
+          { "id": "admin-place", "question": "Where does the admin give roles and groups?",
+            "options": ["In the sign-in service's own admin pages", "On a new admin page in the wizard"],
+            "recommended": "In the sign-in service's own admin pages", "reason": "They are there already, so nothing new has to be built.", "answer": null },
+          { "id": "accounts-home", "question": "Where do the accounts live once roles are in use?",
+            "options": ["Own sign-in service (Keycloak)", "Supabase, as today"],
+            "recommended": "Own sign-in service (Keycloak)", "reason": "Roles and groups are ready-made there and the monitoring pages already sign in with it.", "answer": null }
+        ] }
+    ] },
+    { "id": "gaik-library", "name": "GAIK Python library", "boxes": [
+      { "id": "lib-components", "name": "Ready-made AI parts", "note": "read documents, pull out fields, transcribe, search, classify, write reports; changed only with the owner's permission", "tech": "Python 3.11", "built": true },
+      { "id": "lib-llm", "name": "AI provider layer", "note": "one way to call OpenAI, Azure, Google, Anthropic and CSC Aitta", "tech": "Python 3.11", "built": true },
+      { "id": "lib-modules", "name": "Ready pipelines", "note": "several parts joined into one flow", "tech": "Python 3.11", "built": true },
+      { "id": "lib-mcp", "name": "Assistant connection", "note": "lets AI assistants call the parts", "tech": "MCP server", "built": true },
+      { "id": "toolkit-api", "name": "Toolkit API", "note": "small web API over parsing, transcribing and form filling", "tech": "FastAPI", "built": true }
+    ] },
+    { "id": "demo-app", "name": "Toolkit demo website", "boxes": [
+      { "id": "demo-web", "name": "Demo pages", "note": "one page per part and use case, sign-up, admin page", "tech": "Next.js on bun", "built": true },
+      { "id": "demo-api", "name": "Demo API", "note": "runs the parts for the demo pages", "tech": "FastAPI", "built": true },
+      { "id": "demo-gate", "name": "Demo access rules", "note": "sign-in, approval, daily trial allowance, rate limits", "tech": "Next.js proxy, Supabase, Upstash Redis", "built": true },
+      { "id": "demo-roles", "name": "Shared roles in the demo", "note": "the demo's own four levels follow the same four roles; a new person without a role keeps the daily trial allowance", "tech": "Next.js proxy" }
+    ] },
+    { "id": "docs-site", "name": "Docs site and no-code assets", "boxes": [
+      { "id": "docs-web", "name": "Documentation site", "note": "guides for every layer of the toolkit", "tech": "Fumadocs, pnpm", "built": true },
+      { "id": "no-code", "name": "Prompts and agent skills", "note": "ready prompts and a skills plugin for coding assistants", "tech": "Markdown, JSON", "built": true }
+    ] },
+    { "id": "aiops", "name": "Monitoring stack (gaik-aiops)", "boxes": [
+      { "id": "aiops-collect", "name": "Collecting run data", "note": "takes in numbers and traces from the wizard", "tech": "OpenTelemetry Collector, Prometheus", "built": true },
+      { "id": "aiops-dash", "name": "Dashboards and alerts", "note": "shows how the service runs and warns when it does not", "tech": "Grafana, Alertmanager", "built": true },
+      { "id": "aiops-records", "name": "Run records and scores", "note": "keeps session records and quality scores", "tech": "MLflow", "built": true },
+      { "id": "aiops-secrets", "name": "Access and secrets", "note": "who may see the dashboards, where keys are kept", "tech": "Keycloak, OpenBao", "built": true },
+      { "id": "aiops-authz", "name": "Role rule list", "note": "which role may do what: viewer, expert (the maker), approver, admin; has its own tests. Guess: the wizard and the demo do not use it yet", "tech": "Python, YAML", "built": true },
+      { "id": "aiops-roles", "name": "Shared roles in monitoring", "note": "dashboards and run records admit the same four roles; today they know two groups, viewer and admin", "tech": "Grafana, MLflow, Keycloak" }
+    ] },
+    { "id": "outside", "name": "Outside services", "lead": false, "boxes": [
+      { "id": "azure-foundry", "name": "Azure Foundry (Claude)", "note": "the AI model behind the wizard's agent" },
+      { "id": "supabase", "name": "Supabase", "note": "accounts shared with the demo" },
+      { "id": "rahti", "name": "CSC Rahti", "note": "the Finnish cloud where the wizard and demo run" },
+      { "id": "ai-providers", "name": "AI providers", "note": "OpenAI, Azure OpenAI, Google, Anthropic, CSC Aitta" },
+      { "id": "pypi", "name": "PyPI", "note": "where the gaik library is published" },
+      { "id": "github-pages", "name": "GitHub Pages", "note": "hosts the documentation site" },
+      { "id": "allas-redis", "name": "CSC Allas and Upstash Redis", "note": "file storage and the trial counter of the demo" }
+    ] },
+    { "id": "delivery", "name": "Delivery", "boxes": [
+      { "id": "ci-checks", "name": "Automatic checks", "note": "tests and code style on every change", "tech": "GitHub Actions", "built": true },
+      { "id": "security-scans", "name": "Security scans", "note": "code, dependencies, secrets, workflow files, container images", "tech": "CodeQL, zizmor, dependency audit", "built": true },
+      { "id": "acceptance", "name": "Acceptance runs", "note": "nightly end-to-end runs of the wizard with the real agent", "tech": "Playwright, GitHub Actions", "built": true },
+      { "id": "wizard-deploy", "name": "Wizard on Rahti (staging)", "note": "put online by hand from GitHub, only when the checks are green", "tech": "GitHub Actions, OpenShift", "built": true },
+      { "id": "lib-release", "name": "Library release", "note": "live checks, then publish to PyPI", "tech": "GitHub Actions", "built": true },
+      { "id": "three-sites", "name": "Dev, preview and production sites", "note": "planned: today there is one staging site and no preview branch" }
+    ] }
+  ],
+  "links": [
+    { "from": "business-user", "to": "web-signin", "label": "browser" },
+    { "from": "demo-visitor", "to": "demo-web", "label": "browser" },
+    { "from": "developer", "to": "lib-components", "label": "pip install" },
+    { "from": "maintainer", "to": "aiops-dash" },
+    { "from": "web-signin", "to": "supabase" },
+    { "from": "web-signin", "to": "keycloak" },
+    { "from": "web-sessions", "to": "api-sessions", "label": "HTTPS" },
+    { "from": "web-chat", "to": "api-agent", "label": "SSE" },
+    { "from": "web-workflow", "to": "api-blueprint" },
+    { "from": "web-blueprint", "to": "api-blueprint" },
+    { "from": "web-poc", "to": "api-poc" },
+    { "from": "api-sessions", "to": "wizard-db" },
+    { "from": "api-limits", "to": "wizard-db" },
+    { "from": "api-agent", "to": "azure-foundry" },
+    { "from": "api-agent", "to": "engine-skill" },
+    { "from": "api-blueprint", "to": "engine-generator" },
+    { "from": "api-poc", "to": "sandbox-runner" },
+    { "from": "api-poc", "to": "session-files" },
+    { "from": "api-uploads", "to": "scanner" },
+    { "from": "api-telemetry", "to": "aiops-collect" },
+    { "from": "engine-registry", "to": "lib-components", "label": "must match" },
+    { "from": "sandbox-runner", "to": "lib-components" },
+    { "from": "retention", "to": "wizard-db" },
+    { "from": "db-backup", "to": "wizard-db" },
+    { "from": "files-backup", "to": "session-files" },
+    { "from": "lib-components", "to": "lib-llm" },
+    { "from": "lib-llm", "to": "ai-providers" },
+    { "from": "lib-mcp", "to": "lib-components" },
+    { "from": "toolkit-api", "to": "lib-components" },
+    { "from": "demo-web", "to": "demo-gate" },
+    { "from": "demo-gate", "to": "demo-api" },
+    { "from": "demo-gate", "to": "supabase" },
+    { "from": "demo-api", "to": "lib-components" },
+    { "from": "demo-api", "to": "allas-redis" },
+    { "from": "aiops-collect", "to": "aiops-dash" },
+    { "from": "aiops-collect", "to": "aiops-records" },
+    { "from": "wizard-deploy", "to": "rahti" },
+    { "from": "lib-release", "to": "pypi" },
+    { "from": "docs-web", "to": "github-pages" },
+    { "from": "viewer", "to": "web-groups", "label": "browser" },
+    { "from": "approver", "to": "web-gates", "label": "browser" },
+    { "from": "maintainer", "to": "roles-groups", "label": "gives roles and groups" },
+    { "from": "roles-groups", "to": "keycloak" },
+    { "from": "web-groups", "to": "api-groups", "label": "HTTPS" },
+    { "from": "web-approver", "to": "api-approver", "label": "HTTPS" },
+    { "from": "web-gates", "to": "api-approver" },
+    { "from": "api-groups", "to": "wizard-db" },
+    { "from": "api-roles", "to": "aiops-authz", "label": "rule list" },
+    { "from": "api-roles", "to": "roles-groups", "label": "role and groups at sign-in" },
+    { "from": "demo-roles", "to": "roles-groups" },
+    { "from": "demo-roles", "to": "aiops-authz", "label": "rule list" },
+    { "from": "aiops-roles", "to": "roles-groups" }
+  ],
+  "choices": [
+    { "id": "cloud", "question": "Which cloud should run the product?",
+      "options": ["CSC Rahti (as today)", "Azure", "AWS", "Google Cloud", "Cloudflare", "UpCloud"],
+      "recommended": "CSC Rahti (as today)", "reason": "It already runs there, in Finland, and moving costs work for no gain.",
+      "answer": null },
+    { "id": "stack", "question": "Which tech stack should we build it with?",
+      "options": ["Keep today's mix: TypeScript website and Python server", "TypeScript (React and Node)", "Python (Django or FastAPI)", "C# (.NET)", "Java (Spring)"],
+      "recommended": "Keep today's mix: TypeScript website and Python server", "reason": "The code is already written this way and the GAIK library is Python.",
+      "answer": null },
+    { "id": "database", "question": "Which database should hold the data?",
+      "options": ["PostgreSQL", "MySQL", "SQLite", "Document database (for example MongoDB)"],
+      "recommended": "PostgreSQL", "reason": "The wizard already keeps its sessions in PostgreSQL.",
+      "answer": null },
+    { "id": "ai", "question": "Which AI services should the product use?",
+      "options": ["Anthropic Claude through Azure Foundry (as today)", "Anthropic Claude", "OpenAI", "Azure OpenAI", "Google Gemini", "No AI services"],
+      "recommended": "Anthropic Claude through Azure Foundry (as today)", "reason": "The wizard's agent is built on Claude and already runs this way.",
+      "answer": null },
+    { "id": "data-location", "question": "Where must the data be kept?",
+      "options": ["Finland", "EU", "Anywhere"],
+      "recommended": "EU", "reason": "The site and its database are in Finland, but the AI calls go to Azure, so EU is what can be promised today (a guess: check the Azure region).",
+      "answer": null }
+  ]
+}
