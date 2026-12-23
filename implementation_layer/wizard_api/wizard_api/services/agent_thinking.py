@@ -41,7 +41,7 @@ class Summary:
     ended: int = 0
     parts: list[str] = field(default_factory=list)
     size: int = 0
-    #: Some of its text was left out as it streamed.
+    #: Some of its text was left out as it streamed, or never came.
     cut: bool = False
 
 
@@ -75,7 +75,9 @@ class TurnThinking:
             delta = event.get("delta")
             if isinstance(delta, dict) and delta.get("type") == "thinking_delta":
                 self._add(delta.get("thinking"))
-        elif kind in ("content_block_stop", "message_start", "message_stop"):
+        elif kind == "content_block_stop":
+            self.close(whole=True)
+        elif kind in ("message_start", "message_stop"):
             self.close()
 
     def _add(self, text: object) -> None:
@@ -94,11 +96,14 @@ class TurnThinking:
             summary.size += len(kept)
             self._size += len(kept)
 
-    def close(self) -> None:
-        """End the summary being streamed; one with no text is not kept."""
+    def close(self, whole: bool = False) -> None:
+        """End the summary being streamed; one with no text is not kept. Unless its
+        own end came (``whole``) it was cut short: the user stopped the reply, or the
+        agent died, perhaps in the middle of a number."""
         summary, self._open = self._open, None
         if summary is None or not "".join(summary.parts).strip():
             return
+        summary.cut = summary.cut or not whole
         summary.ended = time.time_ns()
         self._summaries.append(summary)
 

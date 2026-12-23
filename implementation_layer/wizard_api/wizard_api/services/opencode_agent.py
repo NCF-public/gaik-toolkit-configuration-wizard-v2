@@ -1266,7 +1266,10 @@ class OpenCodeClient:
     def _finish(self, message: dict) -> None:
         """The prompt's answer came: close its text and end it with a ResultMessage."""
         state = self._state
-        self._close_thought()
+        answer = message.get("result")
+        if isinstance(answer, dict) and answer.get("stopReason") == "end_turn":
+            # Ended any other way, a thought still open was cut short (``agent_thinking``).
+            self._close_thought()
         self._close_text()
         elapsed = int((time.monotonic() - state["started"]) * 1000)
         common = {

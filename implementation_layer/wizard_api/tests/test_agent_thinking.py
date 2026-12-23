@@ -111,9 +111,13 @@ def test_an_event_of_another_shape_is_passed_over(event):
     assert _texts(_read(event, *_thought("Still here."))) == ["Still here."]
 
 
-def test_a_block_cut_short_is_kept():
-    # The user stopped the reply, or the agent died, in the middle of it.
-    assert _texts(_read(*_thought("I was about to")[:2])) == ["I was about to"]
+@pytest.mark.parametrize("then", [[], [{"type": "message_start"}], _thought("Again.")])
+def test_a_block_cut_short_is_kept_without_its_end(then):
+    # The user stopped the reply, or the agent died, in the middle of a number.
+    thinking = _read(*_thought("I weigh it. " * 40 + "Call 040 123")[:2], *then)
+    text, cut, *_ = thinking.cleaned()[0]
+    assert text.startswith("I weigh it.") and "040" not in text
+    assert cut and text.endswith(agent_thinking.CUT_MARKER)
 
 
 def test_keys_and_contact_details_are_removed():

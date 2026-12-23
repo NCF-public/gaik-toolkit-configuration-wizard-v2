@@ -1107,6 +1107,30 @@ def test_reasoning_is_read_apart_from_the_reply(tmp_path) -> None:
     assert not [f for f in frames if "I read" in f or "Is that all" in f]
 
 
+@needs_sdk
+@pytest.mark.parametrize(
+    ("answer", "whole"),
+    [
+        ({"result": {"stopReason": "end_turn"}}, True),
+        ({"result": {"stopReason": "cancelled"}}, False),
+        ({"error": {"message": "overloaded"}}, False),
+        ({}, False),
+    ],
+)
+def test_a_thought_the_end_of_the_prompt_cut_short_is_not_ended_as_whole(
+    tmp_path, answer, whole
+) -> None:
+    client = opencode_agent.OpenCodeClient(["opencode"], {}, str(tmp_path), model="openai/x")
+    client._queue = asyncio.Queue()
+    client._state = {"started": time.monotonic(), "open": False, "steps": 1, "over": None}
+    client._state |= {"thought": None, "text": [], "running": set()}
+    client._think("Call 040 123", "p1")
+    client._finish(answer)
+    events = [client._queue.get_nowait() for _ in range(client._queue.qsize())]
+    kinds = [e.event["type"] for e in events if isinstance(e, agent_service.StreamEvent)]
+    assert ("content_block_stop" in kinds) is whole
+
+
 @pytest.mark.parametrize(
     ("model", "read"),
     [
