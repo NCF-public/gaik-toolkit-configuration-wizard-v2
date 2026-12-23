@@ -203,6 +203,13 @@ def _claude_levels(model: str) -> tuple[str, ...]:
     return ()
 
 
+def thinks_by_default(model: str) -> bool:
+    """Whether ``model`` is a Claude that thinks adaptively unless told otherwise:
+    generation 5 and later."""
+    found = _CLAUDE_VERSION.search(model.lower())
+    return found is not None and int(found[1]) >= 5
+
+
 def _gemini_levels(model: str) -> tuple[str, ...]:
     # Gemini 2.5 takes a token budget and Gemma only turns thinking on or off.
     if "gemini" not in model or "image" in model or re.search(r"gemini-2[.-]5", model):
@@ -304,6 +311,21 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     return {"reasoningEffort": level}
 
 
+def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, Any]:
+    """``options`` that also ask for summaries of the model's reasoning, where the
+    deployment records them (``agent_thinking``).
+
+    Only Claude needs asking. OpenCode itself asks Gemini for them and passes on what
+    a provider sends unasked. OpenAI refuses the whole request when the key's
+    organisation is not verified for summaries, so it is not asked here.
+    """
+    if not config.trace_thinking_enabled() or account.provider != "anthropic":
+        return options
+    if "thinking" not in options and not thinks_by_default(account.model_id):
+        return options
+    return {**options, "thinking": {"type": "adaptive", "display": "summarized"}}
+
+
 def opencode_config(
     account: OwnAccount, max_steps: int, effort: str | None = None
 ) -> dict[str, Any]:
@@ -332,7 +354,7 @@ def opencode_config(
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
-    reasoning = reasoning_options(account, effort)
+    reasoning = _with_summaries(account, reasoning_options(account, effort))
     if reasoning:
         entry = {**entry, "options": reasoning}
     provider: dict[str, Any] = {
@@ -965,6 +987,8 @@ class OpenCodeClient:
             "text": [],
             "open": False,
             "message_id": None,
+            # The reasoning summary being written, by its id (``_think``).
+            "thought": None,
             "tools": {},
             "shown": set(),
             "running": set(),
@@ -1118,6 +1142,33 @@ class OpenCodeClient:
                 state["final"] = text
             self._emit(AssistantMessage(content=[TextBlock(text=text)], model=self.model))
 
+    def _think(self, text: str, thought_id: Any) -> None:
+        """Pass on a piece of the model's reasoning as the Messages API streams it."""
+        state = self._state
+        thought_id = thought_id or "thought"
+        if state["thought"] != thought_id:
+            self._close_thought()
+            state["thought"] = thought_id
+            self._event(
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "thinking", "thinking": ""},
+                }
+            )
+        self._event(
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": text},
+            }
+        )
+
+    def _close_thought(self) -> None:
+        if self._state.get("thought") is not None:
+            self._state["thought"] = None
+            self._event({"type": "content_block_stop", "index": 0})
+
     def _on_update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
         if kind == "usage_update":
@@ -1136,6 +1187,7 @@ class OpenCodeClient:
             text = content.get("text") if isinstance(content, dict) else None
             if not isinstance(text, str) or not text:
                 return
+            self._close_thought()
             message_id = update.get("messageId")
             if state["open"] and message_id and message_id != state["message_id"]:
                 self._close_text()
@@ -1151,7 +1203,13 @@ class OpenCodeClient:
                     "delta": {"type": "text_delta", "text": text},
                 }
             )
+        elif kind == "agent_thought_chunk":
+            content = update.get("content") or {}
+            text = content.get("text") if isinstance(content, dict) else None
+            if isinstance(text, str) and text:
+                self._think(text, update.get("messageId"))
         elif kind in ("tool_call", "tool_call_update"):
+            self._close_thought()
             call_id = update.get("toolCallId")
             if not isinstance(call_id, str):
                 return
@@ -1192,6 +1250,7 @@ class OpenCodeClient:
     def _finish(self, message: dict) -> None:
         """The prompt's answer came: close its text and end it with a ResultMessage."""
         state = self._state
+        self._close_thought()
         self._close_text()
         elapsed = int((time.monotonic() - state["started"]) * 1000)
         common = {
