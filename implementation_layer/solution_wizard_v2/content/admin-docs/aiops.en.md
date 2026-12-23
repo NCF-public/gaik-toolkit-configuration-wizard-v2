@@ -39,6 +39,7 @@ The wizard asks in each session whether its data may be stored for monitoring.
 |---|---|---|
 | Traces of the session | Stored | Not stored |
 | Text of messages and replies | Only if the installation has turned it on and the question said so | Not stored |
+| The AI model's summaries of its own reasoning, which can repeat things from messages and files | Only if the installation has turned on both message text and these, and the question said so | Not stored |
 | Content of files: test files, the PoC's answers, a reviewer's corrections | Only if the installation has turned on both message text and file content | Not stored |
 | A reviewer's decision as numbers: how many fields were changed | Stored | Not stored |
 | Metrics without a session identifier | Stored | Stored |
