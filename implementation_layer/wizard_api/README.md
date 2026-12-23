@@ -622,7 +622,7 @@ Routes: `POST /me` (who the user is and what the tier gives), `PUT
 changes in the interface lies over the environment variables. A variable is the
 default, and for a limit and own keys also the upper bound: an admin can lower it
 or switch it off, never raise it. Whether message text goes to the monitoring stack
-(`WIZARD_AIOPS_RECORD_TEXT`) is no admin setting at all: whoever installs the
+(`WIZARD_AIOPS_RECORD_TEXT`, `WIZARD_AIOPS_RECORD_THINKING`) is no admin setting at all: whoever installs the
 wizard sets it once. The process that stored a change
 uses it at once, another within ten seconds.
 
@@ -792,13 +792,16 @@ A chat turn's spans carry what the user wrote and what the wizard answered only 
 all of these hold:
 
 - the session's answer is `stored`;
-- the answer was given to a notice that names the text: `aiops_notice_version` is 2
-  or 3. Version 1 is the first wording of the question, which said the text of messages
+- the answer was given to a notice that names the text: `aiops_notice_version` is 2,
+  3 or 5. Version 1 is the first wording of the question, which said the text of messages
   and replies is not stored; a session that answered it never has its text sent.
   Version 3 says of the text what version 2 says, and adds that audit records are kept
   with either answer. Version 4 says the text is not stored, and the same of the audit
-  records: the session detail's `aiops_notice_offered` is 3 where
-  `WIZARD_AIOPS_RECORD_TEXT=1` and 4 elsewhere, and the web app asks with that one. What
+  records. Version 5 says what version 3 says, and that summaries of the model's
+  reasoning are stored too ("The model's reasoning" below). The session detail's
+  `aiops_notice_offered` is 3 where `WIZARD_AIOPS_RECORD_TEXT=1`, 5 where
+  `WIZARD_AIOPS_RECORD_THINKING=1` is set beside it, and 4 elsewhere, and the web app
+  asks with that one. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
@@ -830,6 +833,38 @@ server adds to the stored reply after the turn is not in it. Each is cut at 20 0
 spans: not a tool's input or output or the reason given for reopening a gate, and the
 `chat <model>` spans stay numbers only. A session's files have spans of their own:
 
+### The model's reasoning
+
+`WIZARD_AIOPS_RECORD_THINKING=1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also records what
+the model thought before it answered: a readable summary, as no provider of the Claude,
+GPT or Gemini models returns the reasoning itself. Each summary is a `wizard.thinking`
+span under its `wizard.turn`, at the time it was written, with the text as
+`mlflow.spanOutputs`. The turn has their number (`gaik.turn.thinking.count`).
+
+A session's summaries are recorded only when all the conditions for message text above
+hold and its user answered notice version 5, which names them. They are never in the
+chat, the transcript, a log line or an error message (`services/agent_thinking.py`).
+A model can repeat a file's content in its reasoning, so keys and passwords, phone
+numbers, email addresses and personal identity codes are removed as from a file's text.
+A summary is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
+sends at most 300 summaries and about 200 000 characters (`gaik.turn.thinking.dropped`).
+A reply the provider declined records none.
+
+With the switch on, every new agent is started so that its model returns summaries;
+what it generates and costs stays the same. Which models give them:
+
+- Claude of generation 5 and later, on Claude Code and on OpenCode. An older Claude and
+  a deployment with a name of its own are not asked on Claude Code, and none is where
+  `MAX_THINKING_TOKENS` is set: asking would change how the model thinks.
+- On OpenCode, Gemini and any provider whose reasoning OpenCode passes on by itself.
+  OpenAI and Azure models are not asked by this switch, since OpenAI refuses the request
+  when the key's organisation is not verified for summaries.
+
+A turn without a summary is not an error: a model decides when to think, and a provider
+may leave a summary out. The web app has to know version 5: an older one asks with
+version 1, under which no text is stored. The collector has to know the span: an older
+one removes its text.
+
 ### A session's files
 
 For a session whose answer is `stored`, each of these sends one `wizard.file` span a
@@ -853,8 +888,8 @@ whose user answered that wording while the switch was off. That is what they agr
 to; switch an environment on with that in mind.
 
 The WP5 collector deletes these two attributes from every other producer, and from any
-other span, and lets them through from `wizard-v2-api` on the chat turn and the chat
-request. It does not take the service name as proof of who sends: the text passes only
+other span, and lets them through from `wizard-v2-api` on the chat turn, the chat
+request and the `wizard.thinking` spans. It does not take the service name as proof of who sends: the text passes only
 when the API sends to the collector's way in for the wizard API alone, with that way
 in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
 port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
