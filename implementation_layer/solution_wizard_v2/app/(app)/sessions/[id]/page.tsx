@@ -32,7 +32,7 @@ import { chatLeads } from "@/lib/session-start";
 import { ApprovalHistory } from "@/components/approval-history";
 import { SecondApproval } from "@/components/second-approval";
 import { TIER_STRINGS } from "@/lib/tier-strings";
-import { FIRST_RECORDING_NOTICE, noticeNamesText, noticeNamesThinking } from "@/lib/recording-notice";
+import { askedNotice } from "@/lib/recording-notice";
 
 export default async function SessionPage({
   params,
@@ -559,15 +559,7 @@ export default async function SessionPage({
                   ...t.recordingChoice,
                   // The wording that says message text is stored only where
                   // wizard_api stores it; elsewhere the one that says it is not (#426).
-                  ...(noticeNamesText(session.recordingNoticeOffered ?? FIRST_RECORDING_NOTICE)
-                    ? noticeNamesThinking(session.recordingNoticeOffered ?? FIRST_RECORDING_NOTICE)
-                      ? { body: t.recordingChoice.bodyWithThinking }
-                      : {}
-                    : {
-                        title: t.recordingChoice.titleWithoutText,
-                        body: t.recordingChoice.bodyWithoutText,
-                      }),
-                  noticeVersion: session.recordingNoticeOffered ?? FIRST_RECORDING_NOTICE,
+                  ...askedNotice(t.recordingChoice, session.recordingNoticeOffered),
                   noticeLink: t.privacyLink,
                 }
               : undefined
