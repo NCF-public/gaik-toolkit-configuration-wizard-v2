@@ -53,6 +53,7 @@ export default async function StartPage() {
           tooLong: t.chatErrors.tooLong,
           failed: t.startFailed,
           sessionLimit: t.sessionLimit,
+          attach: t.chatAttach,
         }}
       />
     </main>
