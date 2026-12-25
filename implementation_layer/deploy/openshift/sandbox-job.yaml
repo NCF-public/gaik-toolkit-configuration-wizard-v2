@@ -62,7 +62,9 @@ spec:
             - -c
             - |
               set -eu
-              curl -fsS \
+              # Retried: on some clusters a new pod's network rules take a few
+              # seconds to apply, and the api refuses or drops it until then.
+              curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --connect-timeout 5 \
                 -H "X-Wizard-Service-Token: ${WIZARD_API_TOKEN}" \
                 -H "X-Wizard-User-Id: ${WIZARD_USER_ID:-}" \
                 "${WIZARD_API_URL}/sessions/SESSION_ID_PLACEHOLDER/poc" \
@@ -105,6 +107,45 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
+        # The generated code starts only when networkpolicy-sandbox.yaml is in
+        # force. Some network plugins apply a new pod's rules a moment after it
+        # starts, and some clusters do not enforce policies at all. The cluster's
+        # own API answers every pod, and the policy blocks it: while it can be
+        # reached, the rules are not on. Containers of a pod share its network, so
+        # what holds here holds for the run. Two refusals in a row, so that one lost
+        # packet does not pass for a rule.
+        - name: check-network
+          image: IMAGE_PLACEHOLDER
+          command:
+            - python
+            - -c
+            - |
+              import os, socket, sys, time
+
+              address = (os.environ["KUBERNETES_SERVICE_HOST"], int(os.environ["KUBERNETES_SERVICE_PORT"]))
+              deadline = time.monotonic() + 60
+              blocked = 0
+              while blocked < 2:
+                  try:
+                      socket.create_connection(address, timeout=1).close()
+                      blocked = 0
+                  except OSError:
+                      blocked += 1
+                  if not blocked and time.monotonic() > deadline:
+                      sys.exit("the run's network policy is not in force: the run was not started")
+                  time.sleep(0.5)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
       containers:
         - name: poc-run
           image: IMAGE_PLACEHOLDER

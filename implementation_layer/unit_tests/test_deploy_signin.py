@@ -277,6 +277,7 @@ def test_the_nightly_backup_dumps_the_keycloak_database_with_its_own_image() -> 
     assert script.index("pg_restore --list") < script.index('mv "$f.part" "$f"')
     assert script.index("--list-only --decrypt") < script.index('mv "$f.part" "$f"')
     assert script.index("-mtime +13 -delete") < script.index("pg_dump")
+    assert script.index("pg_isready") < script.index("pg_dump")
     assert "keep=3" in script
     # The password comes from the database's Secret, never from an argument.
     env = {e["name"]: e for e in container["env"]}
@@ -547,6 +548,11 @@ def test_the_keycloak_script_signs_in_once_and_keeps_the_scripts_stdin() -> None
     # the secret or JSON meant for the script after it.
     signin = script.split("KC_SIGNIN='", 1)[1].split("'\n", 1)[0]
     assert "</dev/null" in signin
+    # Calls in one pipeline run at the same time: each has a file of its own for
+    # its sign-in, and removes it (an exec would skip the trap).
+    assert "cfg=/tmp/kcadm.$$.config" in signin
+    assert 'trap "rm -f $cfg" EXIT' in signin
+    assert 'exec "$k"' not in script
     # The Google client id is an argument, not spliced into the pod's script.
     assert "'\"$GOOGLE_CLIENT_ID\"'" not in script
 

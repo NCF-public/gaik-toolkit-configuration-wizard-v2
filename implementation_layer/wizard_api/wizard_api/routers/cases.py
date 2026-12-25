@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from wizard_api import audit, ops_metrics, telemetry
 from wizard_api.db import get_db
-from wizard_api.errors import api_error, internal_error, public_run_message
+from wizard_api.errors import api_error, internal_error, log_cause, public_run_message
 from wizard_api.ownership import requesting_user, session_belongs_to_requester
 from wizard_api.services import (
     aiops_files,
@@ -336,6 +336,21 @@ def create_case(
         raise _state_error(exc) from exc
 
 
+def _not_started_message(runner: Any, run_id: str) -> str | None:
+    """What to tell of a run that never started, whose cause goes to the log; None if it did."""
+    from wizard_api.services.sandbox_runner import RUN_NOT_STARTED
+
+    try:
+        cause = runner.why_not_started(run_id)
+    except Exception:  # noqa: BLE001 - a failed run still settles, with the generic reason
+        logger.warning("could not read why case run %s failed", run_id, exc_info=True)
+        return None
+    if cause is None:
+        return None
+    log_cause("run_not_started", cause)
+    return RUN_NOT_STARTED
+
+
 @router.get("/{session_id}/cases/{case_id}")
 async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(get_db)) -> dict:
     """The case. A running case is settled here once its run has finished."""
@@ -374,6 +389,7 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
     # Read for a failed run too (#29): its reason is in its own log, and the
     # Job's own words ("reached the specified backoff limit") name no cause.
     log = None
+    message = public_run_message(status)
     try:
         log = await asyncio.to_thread(runner.read_log, case["run_id"])
     except sandbox_runner.RunNotFoundError:
@@ -382,6 +398,8 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
         if status.phase == "succeeded":
             raise
         logger.warning("log of failed case run %s could not be read", case["run_id"], exc_info=True)
+        if status.phase == "failed":
+            message = await asyncio.to_thread(_not_started_message, runner, case["run_id"])
     if log is not None and status.phase == "failed":
         # A provider block, from the error lines before the output markers;
         # once per run (a second read of a case settled meanwhile is not one).
@@ -400,7 +418,7 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
         case_id,
         phase=status.phase,
         log=log,
-        message=public_run_message(status),
+        message=message,
         spec=output_spec(db, session),
         review_needed=_review_needed(db, session, session_id),
     )

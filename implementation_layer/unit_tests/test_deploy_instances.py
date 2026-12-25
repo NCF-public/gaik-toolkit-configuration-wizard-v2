@@ -529,6 +529,10 @@ def test_the_retention_job_removes_old_sessions_through_its_own_api(instance) ->
     assert env["WIZARD_API_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == f"{name}-token"
     assert pod["automountServiceAccountToken"] is False
     assert container["resources"]["limits"]
+    # It waits for the two services it calls, its own instance's.
+    wait = pod["initContainers"][0]
+    assert f'("{name}-db", 5432), ("{name}-api", 8100)' in wait["command"][-1]
+    assert wait["image"] == container["image"] and wait["resources"]["limits"]
 
 
 # --- The data key has one writer ------------------------------------------------

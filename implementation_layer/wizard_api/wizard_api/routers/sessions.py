@@ -3700,6 +3700,7 @@ async def stream_poc_run(
         task = asyncio.create_task(asyncio.to_thread(pump))
         try:
             status = None
+            not_started = False
             while True:
                 try:
                     kind, payload = await asyncio.wait_for(queue.get(), timeout=20)
@@ -3712,14 +3713,20 @@ async def stream_poc_run(
                     # The log stream broke, not necessarily the run. A Job that
                     # has already settled is reported (and recorded) by its own
                     # phase; only a run still going is an interruption (#228).
+                    # The watch's own error (a Kubernetes API message) is for the
+                    # log; the person hears that the run was interrupted, or that
+                    # it never started, which is no fault of the package.
+                    not_started = isinstance(payload, sandbox_runner.RunNotStartedError)
+                    code = "run_not_started" if not_started else "run_stream_interrupted"
+                    log_cause(code, payload)
                     status = await asyncio.to_thread(_settled_status, runner, run_id)
                     if status is None:
-                        # The watch's own error (a Kubernetes API message) is
-                        # for the log; the person hears the run was interrupted.
-                        log_cause("run_stream_interrupted", payload)
                         yield agent_service.sse(
                             stream_error(
-                                "run_stream_interrupted", "Following the run was interrupted."
+                                code,
+                                sandbox_runner.RUN_NOT_STARTED
+                                if not_started
+                                else "Following the run was interrupted.",
                             )
                         )
                         return
@@ -3741,6 +3748,8 @@ async def stream_poc_run(
             why_failed = (
                 case_service.nothing_processed_message(unprocessed, "\n".join(inputs))
                 if unprocessed
+                else sandbox_runner.RUN_NOT_STARTED
+                if not_started and phase == "failed"
                 else None
             )
             saved = False
