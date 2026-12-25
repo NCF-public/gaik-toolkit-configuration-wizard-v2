@@ -394,6 +394,10 @@ e-mail address.
 
 ## Encryption at rest
 
+What an installation has to encrypt on any platform, and where the keys belong:
+[ENCRYPTION.md](../ENCRYPTION.md). The other security settings:
+[SECURITY-SETUP.md](../SECURITY-SETUP.md). This section has the commands for OpenShift.
+
 The api stores the conversations and blueprints encrypted in the database
 (`wizard_api/data_crypto.py`), with keys from the Secret `<name>-data-key`
 (`WIZARD_DATA_KEYS`: the api container, and the retention job, which reads the same rows). Before it serves it runs

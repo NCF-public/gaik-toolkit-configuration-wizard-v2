@@ -98,7 +98,11 @@ Switch over in this order:
    into a Secret in that instance's project as `OTEL_EXPORTER_OTLP_HEADERS`
    (`Authorization=Bearer%20<token>`), and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the way in's address.
    Set both on the api container only. Until an instance is moved, its message text is dropped.
-4. **Turn text on** with `WIZARD_AIOPS_RECORD_TEXT=1` on that api container, on a test instance first.
+4. **Check the storage.** Neither MLflow nor Postgres encrypts what it stores, and the wizard's data key
+   does not cover text once it is here. Before any text is recorded, make sure that the volumes of
+   both are on encrypted storage:
+   [ENCRYPTION.md](../../../../implementation_layer/deploy/ENCRYPTION.md#the-monitoring-stack).
+5. **Turn text on** with `WIZARD_AIOPS_RECORD_TEXT=1` on that api container, on a test instance first.
    `WIZARD_AIOPS_RECORD_THINKING=1` beside it adds summaries of the model's reasoning, and
    `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` the content of a session's files. An older collector
    removes their text, and an older web app asks with a wording under which no text is stored at all, so
