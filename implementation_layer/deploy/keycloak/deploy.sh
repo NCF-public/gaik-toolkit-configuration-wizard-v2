@@ -47,14 +47,18 @@ ensure_secret() {  # <name> <key>=<value>...; created once, left alone afterward
 # /dev/null and the script after it keeps its stdin (a secret, a JSON body).
 # The master admin signs in with a password grant, so it must not get a second
 # factor; it is protected by its long random password and brute-force detection.
-KC_SIGNIN='cfg=/tmp/kcadm.config; k=/opt/keycloak/bin/kcadm.sh
+# Each call keeps its sign-in in a file of its own and removes it: two calls in one
+# pipeline run at the same time, and with a shared file one reads what the other is
+# still writing.
+KC_SIGNIN='cfg=/tmp/kcadm.$$.config; k=/opt/keycloak/bin/kcadm.sh
+trap "rm -f $cfg" EXIT
 KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" "$k" config credentials --config "$cfg" --server http://localhost:8080 \
     --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" </dev/null >/dev/null 2>&1 \
     || { echo "kcadm sign-in failed (was the bootstrap admin password changed? see README)" >&2; exit 1; }'
 
 kcadm() {
     oc exec -n "$PROJECT" "$KC" -- sh -c "$KC_SIGNIN"'
-        exec "$k" "$@" --config "$cfg"' kcadm "$@"
+        "$k" "$@" --config "$cfg"' kcadm "$@"
 }
 
 # A short script run in the pod after the same sign-in ($k is kcadm.sh, $cfg its

@@ -1308,9 +1308,10 @@ def test_the_relay_is_a_sidecar_of_the_runs_pod_with_the_sandboxs_limits(toolkit
     spec = manifest["spec"]["template"]["spec"]
     relay = _relay(manifest)
 
-    # After the package fetch, and restarting: up before the run, stopped with it,
-    # and its exit never decides the pod's.
-    assert [c["name"] for c in spec["initContainers"]] == ["fetch-poc", RELAY_CONTAINER]
+    # After the package fetch and the network check, and restarting: up before the
+    # run, stopped with it, and its exit never decides the pod's.
+    names = [c["name"] for c in spec["initContainers"]]
+    assert names == ["fetch-poc", "check-network", RELAY_CONTAINER]
     assert relay["restartPolicy"] == "Always"
     assert relay["image"] == _run_container(manifest)["image"] == IMAGE
     assert relay["command"][:2] == ["python", "-c"]

@@ -1209,7 +1209,7 @@ class SandboxRunner:
                 return
             if state == "never":
                 raise SandboxNotConfiguredError(
-                    f"run {run_id} did not start: its package fetch step failed"
+                    f"run {run_id} did not start: its package fetch or its network check failed"
                 )
             if time.monotonic() >= deadline:
                 raise SandboxNotConfiguredError(

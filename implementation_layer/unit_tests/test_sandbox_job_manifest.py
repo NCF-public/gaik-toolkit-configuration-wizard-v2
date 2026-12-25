@@ -7,6 +7,7 @@ accident and nothing else would notice.
 """
 
 import re
+import socket
 import subprocess
 import sys
 import zipfile
@@ -277,3 +278,42 @@ def test_a_file_over_the_download_limit_is_named_as_skipped(pod_spec: dict, tmp_
     block = _files_block(done.stdout)
     assert "--- skipped huge.bin 4500000 ---" in block
     assert len(done.stdout) < 300_000  # nothing of it was printed
+
+
+def _check_network(pod_spec: dict) -> dict:
+    return next(c for c in pod_spec["initContainers"] if c["name"] == "check-network")
+
+
+def test_the_network_check_is_the_last_step_before_the_run_and_gets_no_secret(
+    pod_spec: dict,
+) -> None:
+    assert [c["name"] for c in pod_spec["initContainers"]] == ["fetch-poc", "check-network"]
+    check = _check_network(pod_spec)
+    assert "env" not in check and "volumeMounts" not in check
+
+
+@pytest.mark.parametrize("policy_in_force", [True, False])
+def test_the_run_starts_only_when_the_clusters_api_cannot_be_reached(
+    pod_spec: dict, policy_in_force: bool
+) -> None:
+    script = _check_network(pod_spec)["command"][-1]
+    # The wait is a minute in the cluster; the test does not need that long.
+    assert script.count("time.monotonic() + 60") == 1
+    script = script.replace("time.monotonic() + 60", "time.monotonic() + 1")
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        port = server.getsockname()[1]
+        if not policy_in_force:
+            server.listen(16)
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={"KUBERNETES_SERVICE_HOST": "127.0.0.1", "KUBERNETES_SERVICE_PORT": str(port)},
+        )
+    if policy_in_force:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1
+        assert "network policy is not in force" in result.stderr
