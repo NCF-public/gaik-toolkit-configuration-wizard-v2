@@ -9,7 +9,8 @@ every other span, and one ``wizard.review`` span per review, with its numbers.
 What a span carries, by what the deployment and the session's user allow:
 
 - nothing at all, for a session whose user did not allow storing;
-- otherwise the file's kind, size and SHA-256 hash, and whether it is text;
+- otherwise the file's kind, size and SHA-256 hash, and whether it is text; a run's
+  output and a review send the hash only where their text may go;
 - its name, except for a test file the user uploaded and a run's output or package
   file, which can be named after one: that name is the user's own words
   (``cv-matti-virtanen.pdf``), so it goes only where its text may;
@@ -58,6 +59,8 @@ KINDS = ("plan", "input", "run_log", "run_output", "package", "review")
 #: output file is often named after the test file it was made from, and so can a file
 #: of the package be (an expected answer in ``evals/ground_truth``).
 _NAMED_BY_USER = frozenset({"input", "run_output", "package"})
+#: Kinds whose hash, like their text, goes only where the text may.
+_HASH_WITH_TEXT = frozenset({"run_output", "review"})
 
 #: The most text one file sends, in characters (at most 4 bytes each in UTF-8).
 CONTENT_MAX_CHARS = 32_000
@@ -86,7 +89,7 @@ class SentFile:
     kind: str
     name: str | None
     size: int
-    sha256: str
+    sha256: str | None
     is_text: bool
     content_chars: int
     truncated: bool
@@ -201,9 +204,11 @@ def record_file(
         "gaik.session.id": session_id,
         telemetry.FILE_KIND: kind,
         telemetry.FILE_SIZE: len(data),
-        telemetry.FILE_SHA256: hashlib.sha256(data).hexdigest(),
         telemetry.FILE_IS_TEXT: text is not None,
     }
+    digest = None
+    if may_show or kind not in _HASH_WITH_TEXT:
+        digest = attributes[telemetry.FILE_SHA256] = hashlib.sha256(data).hexdigest()
     if shown is not None:
         attributes[telemetry.FILE_NAME] = shown
     if with_content:
@@ -224,7 +229,7 @@ def record_file(
         kind=kind,
         name=shown,
         size=len(data),
-        sha256=attributes[telemetry.FILE_SHA256],
+        sha256=digest,
         is_text=text is not None,
         content_chars=len(content),
         truncated=truncated,
