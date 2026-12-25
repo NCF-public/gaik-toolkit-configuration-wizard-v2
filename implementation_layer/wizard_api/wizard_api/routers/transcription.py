@@ -12,6 +12,7 @@ import asyncio
 import logging
 import tempfile
 import threading
+import time
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
@@ -36,6 +37,10 @@ MAX_UPLOADS = 8
 UPLOAD_TIMEOUT_S = 120
 _uploads = threading.BoundedSemaphore(MAX_UPLOADS)
 
+#: How long a recording waits for a free place: gaik's client does not try again.
+#: Less than a run may take, so that the run can still say why it failed.
+WAIT_S = 300
+
 #: What the run's log says, in our words.
 _MESSAGES = {
     "unreachable": "The transcription service did not answer. Ask your administrator.",
@@ -54,6 +59,19 @@ def _no(status: int, code: str, message: str) -> _Refusal:
     refusal = _Refusal({"detail": {"error": code, "message": message}}, status_code=status)
     refusal.message = message
     return refusal
+
+
+async def _place(places: threading.BoundedSemaphore, sender: Request | None = None) -> bool:
+    """Take a place, waiting for one a while. False when none came or ``sender`` has gone.
+
+    ``sender`` only once its body is read: asking whether it is there takes from the body.
+    """
+    until = time.monotonic() + WAIT_S
+    while not places.acquire(blocking=False):
+        if time.monotonic() >= until or (sender and await sender.is_disconnected()):
+            return False
+        await asyncio.sleep(0.2)
+    return True
 
 
 @router.get("/health")
@@ -76,13 +94,15 @@ async def transcribe(request: Request) -> Response:
     run_id, server_ref = known
     if not transcription_relay.start_call(run_id):
         refusal = _no(429, "too_many", "This run has sent too many recordings.")
-        transcription_relay.note(run_id, failed=refusal.message)
+        transcription_relay.note(run_id, failed=refusal.message, reason=refusal.message)
         return refusal
     try:
         answer = await _pass_on(request, run_id, server_ref)
         if isinstance(answer, _Refusal):
             # gaik's client keeps the status only, so the run's own log cannot say why.
-            transcription_relay.note(run_id, failed=answer.message)
+            transcription_relay.note(run_id, failed=answer.message, reason=answer.message)
+        else:
+            transcription_relay.note(run_id, reason="")
         return answer
     finally:
         transcription_relay.end_call(run_id)
@@ -99,7 +119,7 @@ async def _pass_on(request: Request, run_id: str, server_ref: str) -> Response:
         # Also one that has moved since the run began: the user chose the one before.
         return _no(409, "gone", "The transcription service has been removed or changed.")
     with tempfile.TemporaryFile() as body:
-        if not _uploads.acquire(blocking=False):
+        if not await _place(_uploads):
             return _no(503, "busy", _BUSY)
         try:
             async with asyncio.timeout(UPLOAD_TIMEOUT_S):
@@ -115,7 +135,7 @@ async def _pass_on(request: Request, run_id: str, server_ref: str) -> Response:
             _uploads.release()
         body.seek(0)
         # Only now: a run that sends slowly keeps no other run waiting.
-        if not _places.acquire(blocking=False):
+        if not await _place(_places, request):
             return _no(503, "busy", _BUSY)
         try:
             answer = await run_in_threadpool(

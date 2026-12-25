@@ -109,7 +109,7 @@ def save(
     elif phase == "succeeded":
         reason = None
     else:
-        reason = case_service.run_failure_message(phase, log, public_run_message(status))
+        reason = case_service.run_failure_message(phase, log, public_run_message(status), run_id)
     result = case_service.parse_run_output(log, spec, run_id=run_id, files=files)
     summary = {
         "run_id": run_id,

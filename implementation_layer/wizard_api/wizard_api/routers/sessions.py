@@ -651,7 +651,16 @@ def name_transcription(run_id: str, service: dict[str, Any] | None) -> None:
 
 def own_server(service: dict[str, Any] | None) -> str | None:
     """The own server for ``create_run``; None for the deployment's cloud model."""
-    return service["ref"] if service else None
+    from wizard_api.services import transcription
+
+    if service is None or service["id"] == transcription.CLOUD:
+        return None
+    if not service["ref"]:
+        # None would mean the cloud model, which the user did not choose.
+        raise api_error(
+            409, "transcription_not_chosen", "choose the transcription service again in the PoC tab"
+        )
+    return service["ref"]
 
 
 def _busy(exc: Exception) -> HTTPException:
@@ -3925,7 +3934,9 @@ async def stream_poc_run(
             elif phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
-                done["reason"] = case_service.run_failure_message(phase, "\n".join(tail), public)
+                done["reason"] = case_service.run_failure_message(
+                    phase, "\n".join(tail), public, run_id
+                )
             if (
                 phase == "failed"
                 and why_failed != RUN_NOT_SAVED

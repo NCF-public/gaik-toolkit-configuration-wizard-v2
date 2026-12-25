@@ -41,7 +41,8 @@ _sending: dict[str, int] = {}
 _calls_lock = threading.Lock()
 
 
-#: What the log of a run says beside its own lines: the service, and why it failed.
+#: What the log of a run says beside its own lines: the ``service``, and why a recording
+#: ``failed``. ``reason`` is that of the last recording, empty when it was transcribed.
 _notes: OrderedDict[str, dict[str, str]] = OrderedDict()
 
 

@@ -1,10 +1,14 @@
 """A test run's way to the organisation's own transcription server."""
 
+import dataclasses
 import io
 import json
+import threading
 import uuid
 
+import pytest
 import yaml
+from fastapi import HTTPException
 from helpers import requires_postgres
 from transcription_helpers import (
     ADMIN,
@@ -163,9 +167,8 @@ def test_a_runs_recording_reaches_the_server_with_the_servers_key(
     res = client.post("/transcription/transcribe", files=files, headers={"key": ticket})
     assert res.status_code == 429
     assert len(whisper.seen) == sent
-    assert transcription_relay.notes("run-way") == {
-        "failed": "This run has sent too many recordings."
-    }
+    told = transcription_relay.notes("run-way")
+    assert told["failed"] == told["reason"] == "This run has sent too many recordings."
 
     # Moved to an external service since the run began.
     ticket = transcription_relay.ticket("run-moved", ref(server))
@@ -209,3 +212,122 @@ def test_the_package_for_an_own_server_differs_in_its_config_only(client, db_ses
     assert [n for n in plain if plain[n] != own[n]] == ["poc/config.yaml"]
     stage = yaml.safe_load(own["poc/config.yaml"])["stages"]["transcription"]
     assert stage["transcription_model"] == "whisper_local"
+
+
+@requires_postgres
+@pytest.mark.parametrize("change", ["removed", "external"])
+def test_a_server_changed_while_a_run_starts_does_not_send_it_to_the_cloud(
+    client, db_session, tmp_path, data_key, runs, monkeypatch, change
+):
+    from wizard_api.services import case_service
+
+    session = ready(db_session, tmp_path)
+    server = add(client).json()["saved"]
+    client.put(f"/sessions/{session}/transcription", json={"service": server}, headers=USER)
+    case = case_service.create_case(str(tmp_path), created_by=OWNER)["id"]
+    case_service.inputs_dir(str(tmp_path), case).mkdir(parents=True, exist_ok=True)
+    (case_service.inputs_dir(str(tmp_path), case) / "call.wav").write_bytes(b"x")
+    seen = transcription.session_view
+
+    def then_changed(patch):
+        def view(*args):
+            shown = seen(*args)
+            now = [dataclasses.replace(s, processed="external") for s in listed(args[0])]
+            patch.setattr(transcription, "servers", lambda db: now if change == "external" else [])
+            return shown
+
+        return view
+
+    listed = transcription.servers
+    for path in (f"/sessions/{session}/runs", f"/sessions/{session}/cases/{case}/submit"):
+        with monkeypatch.context() as patch:
+            patch.setattr(transcription, "session_view", then_changed(patch))
+            res = client.post(path, json={}, headers=USER)
+        assert res.status_code == 409, res.text
+        assert res.json()["detail"]["error"] == "transcription_not_chosen"
+    assert runs == []
+
+
+def test_an_own_server_without_its_address_is_not_the_cloud():
+    from wizard_api.routers.sessions import own_server
+
+    assert own_server(None) is None
+    assert own_server({"id": transcription.CLOUD, "ref": None}) is None
+    with pytest.raises(HTTPException) as refused:
+        own_server({"id": "abcd1234", "ref": None})
+    assert refused.value.status_code == 409
+
+
+HTTP_ERROR = (
+    "requests.exceptions.HTTPError: 502 Server Error: Bad Gateway for url: "
+    "http://wizard-v2-api:8100/transcription/transcribe"
+)
+
+
+@requires_postgres
+def test_a_failed_run_and_case_say_why_the_recording_was_not_transcribed(
+    client, data_key, whisper, tmp_path
+):
+    from types import SimpleNamespace
+
+    from wizard_api.services import case_service, run_context
+
+    server = add(client, whisper.address, key="wrong-key").json()["saved"]
+    files = {"file": ("call.wav", b"sound")}
+
+    def send(run):
+        ticket = transcription_relay.ticket(run, ref(server))
+        return client.post("/transcription/transcribe", files=files, headers={"key": ticket})
+
+    assert send("run-why").status_code == 502
+    why = "The transcription service did not accept its key. Ask your administrator."
+    assert case_service.run_failure_message("failed", HTTP_ERROR, None, "run-why") == why
+    status = SimpleNamespace(phase="failed", exit_code=1, message=None)
+    assert run_context.save(str(tmp_path), "run-why", status, HTTP_ERROR)["failure_reason"] == why
+
+    case = case_service.create_case(str(tmp_path), created_by=OWNER)["id"]
+    case_service.save_input(str(tmp_path), case, "call.wav", b"x")
+    case_service.mark_submitted(str(tmp_path), case, run_id="run-why", role="user", note="")
+    settled = case_service.finish_run(
+        str(tmp_path), case, phase="failed", log=HTTP_ERROR, message=None, spec=None
+    )
+    assert settled["run_message"] == why
+
+    # A later recording that was transcribed: the run failed for a reason of its own.
+    client.put(
+        f"/admin/transcription/servers/{server}",
+        json={"name": "W", "address": whisper.address, "processed": "own", "key": KEY},
+        headers=ADMIN,
+    )
+    assert send("run-why").status_code == 200
+    assert case_service.run_failure_message("failed", "KeyError: 'x'", None, "run-why") == (
+        "KeyError: 'x'"
+    )
+    assert transcription_relay.notes("run-why")["failed"] == why
+
+
+@requires_postgres
+@pytest.mark.parametrize("places", ["_places", "_uploads"])
+def test_a_recording_waits_for_a_free_place(client, data_key, whisper, monkeypatch, places):
+    from wizard_api.routers import transcription as router
+
+    server = add(client, whisper.address).json()["saved"]
+    full = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(router, places, full)
+    files = {"file": ("call.wav", b"sound")}
+
+    def send(run):
+        ticket = transcription_relay.ticket(run, ref(server))
+        return client.post("/transcription/transcribe", files=files, headers={"key": ticket})
+
+    full.acquire()
+    freed = threading.Timer(0.6, full.release)
+    freed.start()
+    assert send(f"run-waits{places}").status_code == 200
+    freed.join()
+
+    full.acquire()
+    monkeypatch.setattr(router, "WAIT_S", 0.3)
+    assert send(f"run-late{places}").status_code == 503
+    full.release()
+    assert len(whisper.seen) == 1
