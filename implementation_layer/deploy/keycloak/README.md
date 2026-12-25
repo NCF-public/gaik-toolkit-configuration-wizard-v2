@@ -41,6 +41,9 @@ usage in the wizard itself),
 `aiops-viewer` (the AIOps stack's Grafana and MLflow, in project `gaik-aiops`;
 the maintainers' Rahti deployment guide for the AIOps stack says what each gets).
 
+Encrypting Keycloak's database, connections and backups:
+[ENCRYPTION.md](../ENCRYPTION.md).
+
 ## Bringing it up
 
 ```bash
