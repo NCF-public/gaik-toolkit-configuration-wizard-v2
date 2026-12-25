@@ -100,8 +100,8 @@ only from the parts that need it:
 
 | Part | Accepts connections from | Connects to |
 |---|---|---|
-| Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service |
-| API | The web app, the test runs, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs |
+| Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service. Unless `WIZARD_OWN_KEYS=0` is set, also the model providers whose keys users may save: it checks a key before saving it |
+| API | The web app, the test runs, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, and the monitoring collector when one is used |
 | Agent | Nothing | The model provider, and the API's `/agent/` addresses |
 | Test runs | Nothing | The API (to fetch the package), the model provider |
 | Database | The API, the session removal and backup jobs | Nothing |
@@ -146,8 +146,10 @@ code that the agent wrote. Treat both as untrusted.
   run spends. Naming a Secret of its own also lets users edit the package's code,
   which the test runs then execute with that key. So give the key access to nothing
   else, and have the network limits of [section 3](#3-network) in place first.
-- Give the API's service account only the right to create and read Jobs and read
-  their pods and logs, and not to read Secrets ([rbac.yaml](openshift/rbac.yaml)).
+- Give the API's service account only the right to create, read and delete Jobs and
+  to read their pods and logs, and not to read Secrets
+  ([rbac.yaml](openshift/rbac.yaml)). It deletes a Job once the result is saved and
+  when its session is removed.
 
 Web search is off unless `WIZARD_WEB_SEARCH=1` is set. With it, search terms go to
 the model provider's search service.
@@ -155,7 +157,8 @@ the model provider's search service.
 A person has to read a generated solution before it is used for real. The gates in
 the wizard are for that: unless `WIZARD_GATE_APPROVAL` is set,
 the maker approves their own work. `second` asks for another person at every gate,
-`poc` only at the last one.
+`poc` only at Gate 3, the test run. With `poc` the maker still approves the last one,
+Gate 4 (the handover), alone.
 
 ## 5. Uploaded files
 
@@ -231,7 +234,9 @@ macros or scripts. The malware scan is a separate service:
 - **Logs.** Send the containers' logs to a place where they stay when a container
   is replaced. The web app and the API write audit events for changes, with a pseudonym
   instead of the address. With Keycloak, sign-ins and failed attempts are only in
-  Keycloak's own events: turn them on and keep them.
+  Keycloak's own events: turn them on and keep them. Leave the test runs' logs out of
+  the collection, or treat and delete them as user data: a run prints its result files
+  to its log, so the log holds content from users' documents.
 - **Alerts.** Follow at least: a service that is down, repeated failed sign-ins, a
   scanner that does not answer, storage filling up, and spending. The optional
   [AIOps stack](../../gaik-aiops/README.md) can do it.

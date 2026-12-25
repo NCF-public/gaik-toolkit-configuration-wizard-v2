@@ -228,6 +228,7 @@ In the commands below, `<connection>` starts with `postgresql://`, without the
 
    ```bash
    set -o pipefail
+   rm -f wizard.dump.gpg.part   # left by a failed run; gpg does not overwrite it
    pg_dump -Fc "<connection>" | gpg --batch --encrypt --recipient-file backup-public.asc -o wizard.dump.gpg.part \
      && mv wizard.dump.gpg.part wizard.dump.gpg
    ```
