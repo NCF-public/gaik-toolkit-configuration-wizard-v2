@@ -319,16 +319,3 @@ def test_the_cloud_model_turned_off_stops_only_runs_with_a_recording(
     client.put("/admin/transcription", json={"cloud": False}, headers=ADMIN)
     res = client.post(f"/sessions/{session}/runs", headers=USER)
     assert (res.status_code != 409, len(runs)) == (starts, int(starts))
-
-
-@requires_postgres
-def test_a_run_on_an_own_server_is_refused_and_not_sent_to_the_cloud(
-    client, db_session, tmp_path, data_key, runs
-):
-    session = ready(db_session, tmp_path)
-    server = add(client).json()["saved"]
-    client.put(f"/sessions/{session}/transcription", json={"service": server}, headers=USER)
-    refused = client.post(f"/sessions/{session}/runs", headers=USER)
-    assert refused.status_code == 409
-    assert refused.json()["detail"]["error"] == "transcription_not_set_up"
-    assert runs == []

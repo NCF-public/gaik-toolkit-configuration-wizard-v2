@@ -5,7 +5,7 @@ whether the deployment's cloud model may be used too; the user picks one of them
 in the PoC tab. Servers are rows of ``wizard_settings`` (``transcription:<id>``)
 whose key is stored encrypted and never given out.
 
-A run never gets a server's address or key.
+A run never gets a server's address or key (``services/transcription_relay``).
 """
 
 from __future__ import annotations

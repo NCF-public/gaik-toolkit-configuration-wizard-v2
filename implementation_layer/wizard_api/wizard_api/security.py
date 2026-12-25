@@ -32,7 +32,10 @@ EXEMPT_PATHS = frozenset({"/health"})
 # An OpenCode agent's guard and tool calls (routers/agent_callbacks.py): the
 # agent holds no service token, and each of these routes takes only a live
 # agent's own token instead.
-EXEMPT_PREFIXES = ("/agent/",)
+# A test run's recording on its way to the organisation's own transcription server
+# (routers/transcription.py): the run holds no service token, and the route takes
+# only a run's ticket instead.
+EXEMPT_PREFIXES = ("/agent/", "/transcription/")
 
 
 class ServiceTokenMiddleware(BaseHTTPMiddleware):

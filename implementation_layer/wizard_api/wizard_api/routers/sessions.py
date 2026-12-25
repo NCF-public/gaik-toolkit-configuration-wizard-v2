@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
+import yaml
 from fastapi import (
     APIRouter,
     Depends,
@@ -624,22 +625,33 @@ def _run_monitoring(session: Any) -> dict[str, Any]:
     }
 
 
-def run_transcription(db: Session, session: Any, poc: str, inputs: list[str]) -> None:
-    """Refuse a run whose recordings no service may transcribe, before it exists.
+def run_transcription(
+    db: Session, session: Any, poc: str, inputs: list[str]
+) -> dict[str, Any] | None:
+    """The service that transcribes a run's recordings, or None without any.
 
-    A recording is never sent to another service than the one the PoC tab shows,
-    so a run is also refused while runs cannot reach the chosen own server.
+    Refused before a run exists when none suits: a recording is never sent to
+    another service than the one the PoC tab shows.
     """
     from wizard_api.services import transcription
 
     try:
-        service = transcription.for_run(db, session, poc, inputs)
+        return transcription.for_run(db, session, poc, inputs)
     except transcription.TranscriptionError as exc:
         raise api_error(409, exc.code, str(exc)) from exc
-    if service is not None and service["ref"] is not None:
-        raise api_error(
-            409, "transcription_not_set_up", "runs cannot use the organisation's own server yet"
-        )
+
+
+def name_transcription(run_id: str, service: dict[str, Any] | None) -> None:
+    """Have the run's log start with the service that gets its recordings."""
+    from wizard_api.services import transcription_relay
+
+    if service is not None:
+        transcription_relay.note(run_id, service=service["name"] or "cloud model")
+
+
+def own_server(service: dict[str, Any] | None) -> str | None:
+    """The own server for ``create_run``; None for the deployment's cloud model."""
+    return service["ref"] if service else None
 
 
 def _busy(exc: Exception) -> HTTPException:
@@ -967,6 +979,18 @@ def _approved_package_changed(session, poc: str) -> bool:
     return approved.get("package") != _approved_package_digest(poc)
 
 
+def _config_for_own_transcription(poc: str, text: str | None) -> str:
+    from wizard_api.services import poc_service, sandbox_runner
+    from wizard_api.services.transcription_relay import config_for_own_server
+
+    if text is None:
+        settings = poc_service.package_config(poc)
+        if settings is None:
+            raise api_error(409, "transcription_package", "the package has no readable settings")
+        text = yaml.safe_dump(settings, sort_keys=False, allow_unicode=True)
+    return config_for_own_server(text, sandbox_runner.api_host())
+
+
 @router.get("/{session_id}/poc")
 def download_poc(
     session_id: uuid.UUID,
@@ -976,6 +1000,13 @@ def download_poc(
             "A case id: the zip's sample_input/ carries that case's inputs and the "
             "package's own documents (a corpus and its manifest), but not the "
             "package's example inputs. This is how a case run gets its input."
+        ),
+    ),
+    transcription: Literal["own"] | None = Query(
+        None,
+        description=(
+            "For a run whose recordings go to the organisation's own transcription "
+            "server: the package's settings name a self-hosted server."
         ),
     ),
     db: Session = Depends(get_db),
@@ -1022,6 +1053,8 @@ def download_poc(
             raise api_error(409, "input_clash", str(exc)) from exc
     parent = os.path.dirname(poc)  # so archive entries keep the poc/ prefix
     package_config = poc_service.config_with_model_timeout(poc)
+    if transcription == "own":
+        package_config = _config_for_own_transcription(poc, package_config)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         # Real files only: a symlink planted in the session would otherwise
@@ -3351,7 +3384,7 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
         )
 
     inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
-    run_transcription(db, session, poc, inputs)
+    service = run_transcription(db, session, poc, inputs)
     session_service.complete_review_decision(session)
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
@@ -3361,6 +3394,7 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
         run_id = runner.create_run(
             str(session_id),
             user_id=session.user_id,
+            transcription_server=own_server(service),
             **_run_monitoring(session),
         )
     except sandbox_runner.RunLimitError as exc:
@@ -3384,6 +3418,7 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
             }
         ),
     )
+    name_transcription(run_id, service)
     # The inputs as recorded, for the PoC tab: it may not have read the list yet.
     return {"run_id": run_id, "session_id": str(session_id), "phase": "pending", "inputs": inputs}
 
@@ -3698,7 +3733,7 @@ async def stream_poc_run(
     answers — so the heartbeat is what keeps the connection from being dropped
     by a proxy in between.
     """
-    from wizard_api.services import agent_service, case_service, sandbox_runner
+    from wizard_api.services import agent_service, case_service, sandbox_runner, transcription_relay
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3739,6 +3774,9 @@ async def stream_poc_run(
 
         def pump() -> None:
             nonlocal in_output
+            told = transcription_relay.notes(run_id)
+            if "service" in told:
+                queue.put_nowait(("log", f"Transcription service: {told['service']}"))
             try:
                 for line in runner.stream_logs(run_id):
                     tail.append(line)
@@ -3754,6 +3792,10 @@ async def stream_poc_run(
             except Exception as exc:  # noqa: BLE001 - reported to the client below
                 queue.put_nowait(("error", exc))
             finally:
+                if failed := transcription_relay.notes(run_id).get("failed"):
+                    line = f"ERROR: {failed}"
+                    tail.append(line)
+                    queue.put_nowait(("log", line))
                 queue.put_nowait(("eof", None))
 
         task = asyncio.create_task(asyncio.to_thread(pump))

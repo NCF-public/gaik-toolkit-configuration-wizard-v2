@@ -268,6 +268,30 @@ collector's public address). Other stacks, Keycloak and the cloud metadata
 address are not reachable from it. As with the sandbox runs, any public host on
 443 stays reachable; limiting that needs an egress proxy.
 
+The organisation's own Whisper server (Settings, "Transcription") is reached from the
+api only. One at an internal address, or on another port than 443, needs a policy of
+its own beside these, for that address and port. Name its host in
+`WIZARD_TRANSCRIPTION_HOSTS` too when the address is internal or the server uses
+plain `http`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: wizard-v2-api-transcription
+spec:
+  podSelector:
+    matchLabels:
+      app: wizard-v2-api          # wizard-v2-<INSTANCE>-api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.20/32    # the server's address
+      ports:
+        - {protocol: TCP, port: 8443}
+```
+
 Probes, `oc exec` and `oc port-forward` go through the node and keep working.
 
 Policies add up, and a project's own policies count too. A project-wide policy
