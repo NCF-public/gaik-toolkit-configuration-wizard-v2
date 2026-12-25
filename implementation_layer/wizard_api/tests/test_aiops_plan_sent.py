@@ -18,7 +18,7 @@ def _session(client, answer: str = "stored") -> dict:
     ).json()
     client.post(
         f"/sessions/{created['id']}/recording",
-        json={"aiops_recording": answer, "notice_version": 3},
+        json={"aiops_recording": answer, "notice_version": 6},
         headers=USER,
     )
     client.post(

@@ -68,19 +68,32 @@ describe("privacy notice", () => {
     }
   });
 
+  it("says which files' content is stored, what is removed from it and what stays", () => {
+    const item = (locale: "fi" | "en", start: string) =>
+      privacyNotice(locale, {}).sections.flatMap((s) => s.items ?? []).find((i) => i.startsWith(start)) ?? "";
+    const en = item("en", "The content of the session's files");
+    for (const part of ["if you allowed storing and the question said so", "text files you upload", "blueprint", "package", "test runs", "the PoC's answers", "approved record", "reviewer's role and comment", "names and other personal data stay", "a PDF"]) {
+      expect(en).toContain(part);
+    }
+    const fi = item("fi", "Session tiedostojen sisältö");
+    for (const part of ["jos sallit tallennuksen ja kysymyksessä niin sanottiin", "lataamasi tekstitiedostot", "blueprint", "paketti", "testiajojen", "PoC:n vastaukset", "hyväksytty tietue", "tarkastajan rooli ja kommentti", "nimet ja muut henkilötiedot jäävät", "PDF:n"]) {
+      expect(fi).toContain(part);
+    }
+  });
+
   it("says who can read what is stored in the monitoring system, and that the summaries can be removed too", () => {
     const section = (locale: "fi" | "en", heading: string) =>
       privacyNotice(locale, {}).sections.find((s) => s.heading === heading)?.text ?? "";
     const en = section("en", "Recipients and location");
-    for (const part of ["given access to the monitoring system can read", "text of your messages", "summaries of its own reasoning", "comments on test runs"]) {
+    for (const part of ["given access to the monitoring system can read", "text of your messages", "summaries of its own reasoning", "content of the session's files", "comments on test runs"]) {
       expect(en).toContain(part);
     }
-    expect(section("en", "How long data is kept")).toContain("To have the text or the summaries removed, use the contact above.");
+    expect(section("en", "How long data is kept")).toContain("To have the text, the summaries or the content of files removed, use the contact above.");
     const fi = section("fi", "Vastaanottajat ja sijainti");
-    for (const part of ["antanut pääsyn seurantajärjestelmään, voivat lukea", "viestiesi", "tiivistelmät omasta päättelystään", "testiajoista antamasi kommentit"]) {
+    for (const part of ["antanut pääsyn seurantajärjestelmään, voivat lukea", "viestiesi", "tiivistelmät omasta päättelystään", "session tiedostojen sisällön", "testiajoista antamasi kommentit"]) {
       expect(fi).toContain(part);
     }
-    expect(section("fi", "Kuinka kauan tietoja säilytetään")).toContain("Jos haluat tekstin tai tiivistelmät poistettaviksi");
+    expect(section("fi", "Kuinka kauan tietoja säilytetään")).toContain("Jos haluat tekstin, tiivistelmät tai tiedostojen sisällön poistettaviksi");
   });
 
   it("has the same sections in both languages", () => {

@@ -797,15 +797,17 @@ all of these hold:
 
 - the session's answer is `stored`;
 - the answer was given to a notice that names the text: `aiops_notice_version` is 2,
-  3 or 5. Version 1 is the first wording of the question, which said the text of messages
+  3, 5, 6 or 7. Version 1 is the first wording of the question, which said the text of messages
   and replies is not stored; a session that answered it never has its text sent.
   Version 3 says of the text what version 2 says, and adds that audit records are kept
   with either answer. Version 4 says the text is not stored, and the same of the audit
   records. Version 5 says what version 3 says, and that summaries of the model's
-  reasoning are stored too ("The model's reasoning" below). The session detail's
-  `aiops_notice_offered` is 3 where `WIZARD_AIOPS_RECORD_TEXT=1`, 5 where
-  `WIZARD_AIOPS_RECORD_THINKING=1` is set beside it, and 4 elsewhere, and the web app
-  asks with that one. What
+  reasoning are stored too ("The model's reasoning" below). Versions 6 and 7 say what 3
+  and 5 say, and that the content of the session's files is stored too ("A session's
+  files" below). The session detail's `aiops_notice_offered` is 3 where
+  `WIZARD_AIOPS_RECORD_TEXT=1`; beside it, 5 where `WIZARD_AIOPS_RECORD_THINKING=1` is
+  set, 6 where `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is and 7 where both are; and 4
+  elsewhere. The web app asks with that one. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
@@ -846,7 +848,7 @@ span under its `wizard.turn`, at the time it was written, with the text as
 `mlflow.spanOutputs`. The turn has their number (`gaik.turn.thinking.count`).
 
 A session's summaries are recorded only when all the conditions for message text above
-hold and its user answered notice version 5, which names them. They are never in the
+hold and its user answered notice version 5 or 7, which name them. They are never in the
 chat, the transcript, a log line or an error message (`services/agent_thinking.py`).
 A model can repeat a file's content in its reasoning, so keys and passwords, phone
 numbers, email addresses and personal identity codes are removed as from a file's text.
@@ -867,11 +869,11 @@ model generates and costs stays the same. Which models give them:
   this switch, since OpenAI refuses the request when the key's organisation is not
   verified for summaries.
 - Never any other provider's (DeepSeek, Groq, Mistral, Azure, a Gemma model): what
-  OpenCode passes on from them can be the reasoning itself, which notice version 5 does
-  not name, so it is not read.
+  OpenCode passes on from them can be the reasoning itself, which no notice
+  names, so it is not read.
 
 A turn without a summary is not an error: a model decides when to think, and a provider
-may leave a summary out. The web app has to know version 5: an older one asks with
+may leave a summary out. The web app has to know versions 5 and 7: an older one asks with
 version 1, under which no text is stored. The collector has to know the span: an older
 one removes its text.
 
@@ -884,18 +886,20 @@ when it changed. The span has the file's kind, size, SHA-256 hash and whether it
 text. The name of a test, output or package file goes only where its text may; without
 that only its extension does.
 
-The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set and
-all the conditions for message text above hold, except the last one: these spans are
-sent for the session, whoever made the request. Keys and passwords, phone numbers, email addresses and
-personal identity codes are removed, and a file is cut at 32 000 characters. A PDF, an
-image or a recording never sends its content. The wording of the question names
-messages and not files, so the switch is off unless whoever installs the wizard sets it.
+The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set beside
+`WIZARD_AIOPS_RECORD_TEXT=1` and the session's user allowed storing under notice version
+6 or 7, which name the files. These spans are sent for the session, whoever made the
+request. Keys and passwords, phone numbers, email addresses and personal identity codes
+are removed, and a file is cut at 32 000 characters. That is a filter for their usual
+forms, not a guarantee, and names stay; the privacy notice says so. A PDF, an image or a
+recording never sends its content, but what the PoC read from one can be in its answer.
 
-The web app shows the wording that names the text wherever it is deployed, also where
-the switch is off: a user is then told more is stored than is. Switching it on later
-starts recording text from the next turn on, also for a session already in progress
-whose user answered that wording while the switch was off. That is what they agreed
-to; switch an environment on with that in mind.
+The switch is off unless whoever installs the wizard sets it. The web app has to know
+versions 6 and 7: an older one asks with version 1, under which no text is stored.
+
+The web app asks with the wording that names what the deployment stores at that time. A
+switch turned on later adds nothing to a session that answered a wording without it: a
+yes to the text of messages is not one to the reasoning or to files.
 
 The WP5 collector deletes these two attributes from every other producer, and from any
 other span, and lets them through from `wizard-v2-api` on the chat turn, the chat

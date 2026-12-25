@@ -40,7 +40,7 @@ Wizard kysyy jokaisessa sessiossa, saako sen tietoja tallentaa valvontaan.
 | Session jäljet | Tallennetaan | Ei tallenneta |
 | Viestien ja vastausten teksti | Vain jos asennus on ottanut sen käyttöön ja kysymys kertoi siitä | Ei tallenneta |
 | Tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistä ja tiedostoista | Vain jos asennus on ottanut käyttöön sekä viestien tekstin että nämä ja kysymys kertoi siitä | Ei tallenneta |
-| Tiedostojen sisältö: testitiedostot, PoC:n vastaukset ja tarkastajan päätös (hyväksytty tietue, muutetut kentät, tarkastajan rooli ja kommentti) | Vain jos asennus on ottanut käyttöön sekä viestien tekstin että tiedostojen sisällön | Ei tallenneta |
+| Tiedostojen sisältö: testitiedostot, PoC:n vastaukset ja tarkastajan päätös (hyväksytty tietue, muutetut kentät, tarkastajan rooli ja kommentti) | Vain jos asennus on ottanut käyttöön sekä viestien tekstin että tiedostojen sisällön ja kysymys kertoi siitä | Ei tallenneta |
 | Näiden tiedostojen tyyppi ja koko sekä testitiedostojen tarkistussumma | Tallennetaan | Ei tallenneta |
 | Tarkastajan päätös lukuina: montako kenttää muutettiin | Tallennetaan | Ei tallenneta |
 | Mittarit ilman session tunnistetta | Tallennetaan | Tallennetaan |

@@ -11,9 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 from wizard_api import telemetry
-from wizard_api.services import aiops_files
+from wizard_api.services import aiops_files, poc_service
 from wizard_api.session_state import (
     NOTICE_WITH_AUDIT,
+    NOTICE_WITH_FILES,
+    NOTICE_WITH_TEXT,
+    NOTICE_WITH_THINKING,
+    NOTICE_WITH_THINKING_AND_FILES,
     NOTICE_WITHOUT_TEXT,
     RECORDING_NOT_ASKED,
     RECORDING_NOT_STORED,
@@ -21,7 +25,7 @@ from wizard_api.session_state import (
 )
 
 
-def _session(recording=RECORDING_STORED, notice=NOTICE_WITH_AUDIT):
+def _session(recording=RECORDING_STORED, notice=NOTICE_WITH_FILES):
     return SimpleNamespace(
         id="7f1c2a8e-0000-4000-8000-000000000001",
         aiops_recording=recording,
@@ -76,6 +80,30 @@ def test_a_yes_under_the_notice_without_text_sends_no_content(file_spans, switch
     (span,) = file_spans()
     assert telemetry.FILE_CONTENT not in span
     assert span[telemetry.FILE_SHA256]
+
+
+@pytest.mark.parametrize("notice", [NOTICE_WITH_TEXT, NOTICE_WITH_AUDIT, NOTICE_WITH_THINKING])
+@pytest.mark.parametrize("kind", ["plan", "input", "run_log", "run_output", "package", "review"])
+def test_a_yes_to_the_text_of_messages_is_not_one_to_the_content_of_files(
+    file_spans, switches_on, monkeypatch, notice, kind
+):
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "1")
+    sent = aiops_files.record_file(_session(notice=notice), kind, "cv-matti-virtanen.csv", TEXT)
+    (span,) = file_spans()
+    assert telemetry.FILE_CONTENT not in span and sent.content_chars == 0
+    assert span[telemetry.FILE_SIZE] == len(TEXT)
+    if kind in ("input", "run_output", "package"):
+        assert span[telemetry.FILE_NAME] == "file.csv"
+
+
+@pytest.mark.parametrize("notice", [NOTICE_WITH_FILES, NOTICE_WITH_THINKING_AND_FILES])
+def test_a_yes_to_a_notice_that_names_the_files_sends_their_content(
+    file_spans, switches_on, notice
+):
+    aiops_files.record_file(_session(notice=notice), "input", "invoice.csv", TEXT)
+    (span,) = file_spans()
+    assert span[telemetry.FILE_CONTENT] == TEXT.decode()
+    assert span[telemetry.FILE_NAME] == "invoice.csv"
 
 
 def test_a_test_file_keeps_its_name_only_where_its_text_may_go(file_spans, monkeypatch):
@@ -140,6 +168,20 @@ def test_a_binary_file_sends_no_content(file_spans, switches_on):
     assert telemetry.FILE_CONTENT not in span
     assert telemetry.FILE_CONTENT_TRUNCATED not in span
     assert span[telemetry.FILE_SIZE] == len(data)
+
+
+def test_a_pdf_that_is_valid_text_sends_no_content(file_spans, switches_on):
+    """The privacy notice says a PDF's content is not stored; a PDF written without
+    compression is valid UTF-8, with its words readable in it."""
+    data = poc_service._minimal_pdf_bytes("CV", ["Matti Virtanen"])
+    assert "Matti Virtanen" in data.decode("utf-8")
+    for kind in ("input", "run_output", "package"):
+        aiops_files.record_file(_session(), kind, "cv.pdf", data)
+    spans = file_spans()
+    assert len(spans) == 3
+    for span in spans:
+        assert span[telemetry.FILE_IS_TEXT] is False
+        assert telemetry.FILE_CONTENT not in span
 
 
 def test_one_call_sends_at_most_its_budget_of_text(file_spans, switches_on):

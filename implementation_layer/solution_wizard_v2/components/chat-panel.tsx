@@ -1767,9 +1767,13 @@ export function ChatPanel({
                 ? recordingAsk.inForceStoredText
                 : inForceSays === "thinking"
                   ? recordingAsk.inForceStoredThinking
-                  : inForceSays === "unknown"
-                    ? recordingAsk.inForceStoredUnknown
-                    : recordingAsk.inForceStored}
+                  : inForceSays === "files"
+                    ? recordingAsk.inForceStoredFiles
+                    : inForceSays === "thinking_files"
+                      ? recordingAsk.inForceStoredThinkingAndFiles
+                      : inForceSays === "unknown"
+                        ? recordingAsk.inForceStoredUnknown
+                        : recordingAsk.inForceStored}
           </p>
         )}
         {busyNote && (

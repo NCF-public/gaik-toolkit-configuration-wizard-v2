@@ -8,7 +8,8 @@
 // Version 3 says the same of the text, and adds that audit records are kept
 // with either answer. Version 4 says the text is not stored, and the same of
 // the audit records. Version 5 says what version 3 does, and that summaries of
-// the AI model's reasoning are stored with the text.
+// the AI model's reasoning are stored with the text. Versions 6 and 7 say what 3
+// and 5 do, and that the content of the session's files is stored too.
 
 /** The first wording, and what an answer that names no version was given to. */
 export const FIRST_RECORDING_NOTICE = 1;
@@ -23,21 +24,30 @@ export const RECORDING_NOTICE_WITHOUT_TEXT = 4;
 /** The wording now where the model's reasoning is stored too (`bodyWithThinking`). */
 export const RECORDING_NOTICE_WITH_THINKING = 5;
 
+/** The wording now where the content of the session's files is stored too (`bodyWithFiles`). */
+export const RECORDING_NOTICE_WITH_FILES = 6;
+
+/** The wording now where both the reasoning and the files are (`bodyWithThinkingAndFiles`). */
+export const RECORDING_NOTICE_WITH_THINKING_AND_FILES = 7;
+
 /** The newest wording there is; an answer cannot name a later one. */
-const LATEST_NOTICE = 5;
+const LATEST_NOTICE = 7;
 
 /**
  * The version to ask with, from the `aiops_notice_offered` wizard_api gives: the
  * wording that says message text is stored only where the API stores it
- * (WIZARD_AIOPS_RECORD_TEXT), and the one that adds the model's reasoning only
- * where that is stored (WIZARD_AIOPS_RECORD_THINKING). Anything else, a wording this app does not know
+ * (WIZARD_AIOPS_RECORD_TEXT), and the ones that add the model's reasoning and the
+ * files' content only where those are stored (WIZARD_AIOPS_RECORD_THINKING,
+ * WIZARD_AIOPS_RECORD_FILE_CONTENT). Anything else, a wording this app does not know
  * or an API older than the field included, is the first version: the page then
  * says the text is not stored, and the answer allows nothing more than that.
  */
 export function offeredNotice(value: unknown): number {
   return value === RECORDING_NOTICE_VERSION ||
     value === RECORDING_NOTICE_WITHOUT_TEXT ||
-    value === RECORDING_NOTICE_WITH_THINKING
+    value === RECORDING_NOTICE_WITH_THINKING ||
+    value === RECORDING_NOTICE_WITH_FILES ||
+    value === RECORDING_NOTICE_WITH_THINKING_AND_FILES
     ? value
     : FIRST_RECORDING_NOTICE;
 }
@@ -49,7 +59,12 @@ export function noticeNamesText(version: number): boolean {
 
 /** Whether the wording of that version says summaries of the model's reasoning are stored. */
 export function noticeNamesThinking(version: number): boolean {
-  return version === RECORDING_NOTICE_WITH_THINKING;
+  return version === RECORDING_NOTICE_WITH_THINKING || version === RECORDING_NOTICE_WITH_THINKING_AND_FILES;
+}
+
+/** Whether the wording of that version says the content of the session's files is stored. */
+export function noticeNamesFiles(version: number): boolean {
+  return version === RECORDING_NOTICE_WITH_FILES || version === RECORDING_NOTICE_WITH_THINKING_AND_FILES;
 }
 
 /** The question's wordings, from lib/i18n.ts (`recordingChoice`). */
@@ -59,6 +74,9 @@ type Wordings = {
   titleWithoutText: string;
   bodyWithoutText: string;
   bodyWithThinking: string;
+  titleWithFiles: string;
+  bodyWithFiles: string;
+  bodyWithThinkingAndFiles: string;
 };
 
 /**
@@ -74,12 +92,25 @@ export function askedNotice(
   if (!noticeNamesText(noticeVersion)) {
     return { title: wordings.titleWithoutText, body: wordings.bodyWithoutText, noticeVersion };
   }
-  const body = noticeNamesThinking(noticeVersion) ? wordings.bodyWithThinking : wordings.body;
+  const thinking = noticeNamesThinking(noticeVersion);
+  if (noticeNamesFiles(noticeVersion)) {
+    const body = thinking ? wordings.bodyWithThinkingAndFiles : wordings.bodyWithFiles;
+    return { title: wordings.titleWithFiles, body, noticeVersion };
+  }
+  const body = thinking ? wordings.bodyWithThinking : wordings.body;
   return { title: wordings.title, body, noticeVersion };
 }
 
 /** What each wording says of the text; a new wording is added here with what it says. */
-const NAMES_TEXT: Record<number, boolean> = { 1: false, 2: true, 3: true, 4: false, 5: true };
+const NAMES_TEXT: Record<number, boolean> = {
+  1: false,
+  2: true,
+  3: true,
+  4: false,
+  5: true,
+  6: true,
+  7: true,
+};
 
 /** The wording an answer that stands was given to, when this app does not know that wording. */
 export const UNKNOWN_NOTICE = "unknown";
@@ -87,11 +118,12 @@ export const UNKNOWN_NOTICE = "unknown";
 /** A wording this app knows, or `UNKNOWN_NOTICE` for one it does not. */
 export type StandingNotice = number | typeof UNKNOWN_NOTICE;
 
-export type StandingSays = "text" | "thinking" | "no_text" | "unknown";
+export type StandingSays = "text" | "thinking" | "files" | "thinking_files" | "no_text" | "unknown";
 
 /**
  * What the wording of an answer that stands says of the text of messages:
  * "text" (stored), "thinking" (stored with summaries of the model's reasoning),
+ * "files" (stored with the files' content), "thinking_files" (stored with both),
  * "no_text" (not stored), or "unknown" for a wording this app
  * does not know, such as one a newer API added. Nothing may be claimed of an
  * unknown wording either way. A value that names no wording at all is the first.
@@ -99,6 +131,7 @@ export type StandingSays = "text" | "thinking" | "no_text" | "unknown";
 export function standingNoticeSays(notice: unknown): StandingSays {
   if (typeof notice !== "number") return notice === UNKNOWN_NOTICE ? "unknown" : "no_text";
   if (!(notice in NAMES_TEXT)) return "unknown";
+  if (noticeNamesFiles(notice)) return noticeNamesThinking(notice) ? "thinking_files" : "files";
   if (noticeNamesThinking(notice)) return "thinking";
   return NAMES_TEXT[notice] ? "text" : "no_text";
 }

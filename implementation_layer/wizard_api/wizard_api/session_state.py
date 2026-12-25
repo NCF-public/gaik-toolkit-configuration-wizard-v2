@@ -20,15 +20,19 @@ RECORDING_NOT_ASKED = "not_asked"
 #: the text, and adds that audit records (``wizard_api.audit``) are kept with
 #: either answer. Version 4 says the text is not stored, and the same of the audit
 #: records. Version 5 says what version 3 does, and that summaries of the model's
-#: reasoning are stored with the text. A session keeps the version of its one
-#: answer, so text is stored only for a user who was told so.
+#: reasoning are stored with the text. Versions 6 and 7 say what 3 and 5 do, and
+#: that the content of the session's files is stored too, with a reviewer's
+#: decisions and comments. A session keeps the version of its one answer, so text
+#: is stored only for a user who was told so.
 NOTICE_WITHOUT_TEXT = 1
 NOTICE_WITH_TEXT = 2
 NOTICE_WITH_AUDIT = 3
 NOTICE_WITH_AUDIT_WITHOUT_TEXT = 4
 NOTICE_WITH_THINKING = 5
+NOTICE_WITH_FILES = 6
+NOTICE_WITH_THINKING_AND_FILES = 7
 #: The newest notice there is; an answer cannot name a later one.
-NOTICE_LATEST = NOTICE_WITH_THINKING
+NOTICE_LATEST = NOTICE_WITH_THINKING_AND_FILES
 #: Whether each notice told the user that the text is stored. A new notice is
 #: added here with what it says: a later number is not by itself a yes to text.
 _NOTICE_NAMES_TEXT = {
@@ -37,6 +41,8 @@ _NOTICE_NAMES_TEXT = {
     NOTICE_WITH_AUDIT: True,
     NOTICE_WITH_AUDIT_WITHOUT_TEXT: False,
     NOTICE_WITH_THINKING: True,
+    NOTICE_WITH_FILES: True,
+    NOTICE_WITH_THINKING_AND_FILES: True,
 }
 
 
@@ -48,10 +54,14 @@ _NOTICE_NAMES_AUDIT = {
     NOTICE_WITH_AUDIT: True,
     NOTICE_WITH_AUDIT_WITHOUT_TEXT: True,
     NOTICE_WITH_THINKING: True,
+    NOTICE_WITH_FILES: True,
+    NOTICE_WITH_THINKING_AND_FILES: True,
 }
 
 #: The notices that told the user that summaries of the model's reasoning are stored.
-_NOTICES_NAMING_THINKING = frozenset({NOTICE_WITH_THINKING})
+_NOTICES_NAMING_THINKING = frozenset({NOTICE_WITH_THINKING, NOTICE_WITH_THINKING_AND_FILES})
+#: The notices that told the user that the content of the session's files is stored.
+_NOTICES_NAMING_FILES = frozenset({NOTICE_WITH_FILES, NOTICE_WITH_THINKING_AND_FILES})
 
 
 def audit_records_were_named(aiops_recording: str | None, notice_version: int | None) -> bool:
@@ -73,12 +83,16 @@ def notice_offered() -> int:
     Elsewhere the one that says it is not: a user is not told text is stored
     where it is not, and an answer given to that notice does not let text be
     stored if the switch is turned on later. Where the model's reasoning is stored
-    too (``WIZARD_AIOPS_RECORD_THINKING``), the one that says so. All name the
+    too (``WIZARD_AIOPS_RECORD_THINKING``), or the content of files
+    (``WIZARD_AIOPS_RECORD_FILE_CONTENT``), the one that says so. All name the
     audit records.
     """
     from wizard_api import config
 
-    if config.trace_thinking_enabled():
+    thinking = config.trace_thinking_enabled()
+    if config.trace_file_content_enabled():
+        return NOTICE_WITH_THINKING_AND_FILES if thinking else NOTICE_WITH_FILES
+    if thinking:
         return NOTICE_WITH_THINKING
     return NOTICE_WITH_AUDIT if config.trace_text_enabled() else NOTICE_WITH_AUDIT_WITHOUT_TEXT
 
@@ -95,6 +109,12 @@ def thinking_may_be_stored(aiops_recording: str, notice_version: int) -> bool:
     """Whether the user allowed storing and the notice they answered named the
     summaries of the model's reasoning."""
     return aiops_recording == RECORDING_STORED and notice_version in _NOTICES_NAMING_THINKING
+
+
+def files_may_be_stored(aiops_recording: str, notice_version: int) -> bool:
+    """Whether the user allowed storing and the notice they answered named the
+    content of the session's files. A yes to the text of messages is not one."""
+    return aiops_recording == RECORDING_STORED and notice_version in _NOTICES_NAMING_FILES
 
 
 #: The step each gate sits on, mirroring the UI's GATE_STEP_TO_API. The browser
