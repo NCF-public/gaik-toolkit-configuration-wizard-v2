@@ -1499,11 +1499,18 @@ def _pdf_escape(text: str) -> str:
     return one_byte.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+#: The most lines the one page takes, 10 points apart.
+_PDF_PAGE_LINES = 70
+
+
 def _minimal_pdf_bytes(title: str, lines: list[str]) -> bytes:
     """Build a valid, active-content-free PDF 1.4 document with plain Helvetica text."""
     stream_lines = ["BT", "/F1 14 Tf", "50 770 Td", f"({_pdf_escape(title)}) Tj", "/F1 10 Tf"]
-    for idx, line in enumerate(lines[:35]):
-        dy = -24 if idx == 0 else -16
+    shown = lines[:_PDF_PAGE_LINES]
+    # Many lines are set closer together, so that none falls off the page.
+    step = min(16, 700 // max(len(shown), 1))
+    for idx, line in enumerate(shown):
+        dy = -24 if idx == 0 else -step
         stream_lines.append(f"0 {dy} Td ({_pdf_escape(line)}) Tj")
     stream_lines.append("ET")
     stream = ("\n".join(stream_lines) + "\n").encode("cp1252")

@@ -12,13 +12,16 @@ alone, so the same spec always gives the same file.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-#: The most fields one example writes; a PDF page holds about 35 lines.
+#: The most fields one example writes, a row's columns included, so that they all
+#: fit on the PDF's one page (``poc_service._minimal_pdf_bytes``).
 MAX_FIELDS = 30
 #: The longest value written, so that a line stays on the PDF page.
 MAX_VALUE_CHARS = 90
+#: Where a row's line goes on to the next one, for the same reason.
+ROW_LINE_CHARS = 95
 
 
 @dataclass(frozen=True)
@@ -28,23 +31,77 @@ class SampleField:
     type: str = "str"
     description: str = ""
     allowed: tuple[str, ...] = ()
+    #: The columns of one row, for a field that holds many (an order's lines).
+    rows: tuple[SampleField, ...] = ()
 
 
 def _label_of(key: str) -> str:
-    return key.replace("_", " ").replace(".", " ").strip().capitalize() or key
+    return key.replace("_", " ").strip().capitalize() or key
 
 
 def _text(value: Any, limit: int) -> str:
     return " ".join(str(value).split())[:limit] if isinstance(value, (str, int, float)) else ""
 
 
+def _mapping(value: Any) -> dict[Any, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _field_maps(spec: dict[str, Any]) -> tuple[dict, dict, dict]:
+    """The types, descriptions and allowed values of a spec's fields, by field name."""
+    return (
+        _mapping(spec.get("field_types")),
+        _mapping(spec.get("field_descriptions")),
+        _mapping(spec.get("allowed_values")),
+    )
+
+
+def _field(
+    key: str,
+    label: str,
+    ftype: str,
+    description: str,
+    allowed: Any,
+    rows: tuple[SampleField, ...] = (),
+) -> SampleField:
+    values = [_text(a, MAX_VALUE_CHARS) for a in allowed] if isinstance(allowed, list) else []
+    return SampleField(
+        key=key,
+        label=label or _label_of(key),
+        type=_type_of(ftype),
+        description=description,
+        allowed=tuple(v for v in values if v),
+        rows=rows,
+    )
+
+
+def _row_fields(row_spec: Any, limit: int) -> tuple[SampleField, ...]:
+    """The columns of one row, from the block ``nested`` has for its field."""
+    row_spec = _mapping(row_spec)
+    types, descriptions, allowed_map = _field_maps(row_spec)
+    names = row_spec.get("fields")
+    columns = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+    return tuple(
+        _field(
+            _text(name, 100),
+            "",
+            _text(types.get(name) or "str", 40),
+            _text(descriptions.get(name) or "", 500),
+            allowed_map.get(name),
+        )
+        for name in dict.fromkeys(columns)
+        if name.strip()
+    )[:limit]
+
+
 def sample_fields(draft: dict[str, Any] | None, descriptor: dict[str, Any]) -> list[SampleField]:
     """The output fields an example should carry values for.
 
     The draft blueprint's ``target_output_spec`` is the agreed spec, with each
-    field's type, description and allowed values; the package's
-    ``ui/solution.json`` lists the same fields as the PoC page labels them, and
-    stands in when the draft has none.
+    field's type, description and allowed values, and under ``nested`` the
+    columns of a field that holds rows; the package's ``ui/solution.json`` lists
+    the same fields as the PoC page labels them, and stands in when the draft
+    has none.
     """
     page_fields = descriptor.get("output_fields") if isinstance(descriptor, dict) else None
     page: dict[str, dict[str, Any]] = {}
@@ -56,29 +113,23 @@ def sample_fields(draft: dict[str, Any] | None, descriptor: dict[str, Any]) -> l
 
     spec = draft.get("target_output_spec") if isinstance(draft, dict) else None
     spec = spec if isinstance(spec, dict) else {}
-    types = spec.get("field_types") if isinstance(spec.get("field_types"), dict) else {}
-    descriptions = (
-        spec.get("field_descriptions") if isinstance(spec.get("field_descriptions"), dict) else {}
-    )
-    allowed_map = spec.get("allowed_values") if isinstance(spec.get("allowed_values"), dict) else {}
+    types, descriptions, allowed_map = _field_maps(spec)
+    nested = _mapping(spec.get("nested"))
 
     fields: list[SampleField] = []
     seen: set[str] = set()
+    written = 0
 
-    def add(key: str, label: str, ftype: str, description: str, allowed: Any) -> None:
-        if not key or key in seen or len(fields) >= MAX_FIELDS:
+    def add(
+        key: str, label: str, ftype: str, description: str, allowed: Any, row_spec: Any = None
+    ) -> None:
+        nonlocal written
+        if not key or key in seen or written >= MAX_FIELDS:
             return
         seen.add(key)
-        values = [_text(a, MAX_VALUE_CHARS) for a in allowed] if isinstance(allowed, list) else []
-        fields.append(
-            SampleField(
-                key=key,
-                label=label or _label_of(key),
-                type=(ftype or "str").strip().lower(),
-                description=description,
-                allowed=tuple(v for v in values if v),
-            )
-        )
+        rows = _row_fields(row_spec, MAX_FIELDS - written)
+        written += len(rows) or 1
+        fields.append(_field(key, label, ftype, description, allowed, rows))
 
     for raw in spec.get("fields") or []:
         if isinstance(raw, dict):
@@ -96,6 +147,7 @@ def sample_fields(draft: dict[str, Any] | None, descriptor: dict[str, Any]) -> l
             _text(types.get(raw) or shown.get("type") or "str", 40),
             _text(descriptions.get(raw) or shown.get("description") or "", 500),
             allowed_map.get(raw),
+            nested.get(raw),
         )
     if not fields:
         for key, item in page.items():
@@ -107,6 +159,39 @@ def sample_fields(draft: dict[str, Any] | None, descriptor: dict[str, Any]) -> l
                 None,
             )
     return fields
+
+
+# ---------------------------------------------------------------------------
+# A field's type, as the spec's free text gives it
+# ---------------------------------------------------------------------------
+
+_BOOL_TYPES = frozenset({"bool", "boolean"})
+_WHOLE_TYPES = frozenset({"int", "integer"})
+#: ``money`` and ``currency`` are numbers to the scaffolder too (its _TYPE_MAP).
+_NUMBER_TYPES = frozenset({"float", "number", "decimal", "double", "money", "currency"})
+_DATETIME_TYPES = frozenset({"datetime", "timestamp"})
+_TEXT_TYPES = frozenset({"", "str", "string", "text", "enum", "any"})
+_ONE_VALUE_TYPES = (
+    _BOOL_TYPES
+    | _WHOLE_TYPES
+    | _NUMBER_TYPES
+    | _DATETIME_TYPES
+    | _TEXT_TYPES
+    | frozenset({"date", "time"})
+)
+_OPTIONAL_RE = re.compile(r"optional\s*\[(?P<type>.*)\]")
+_NO_VALUE_RE = re.compile(r"\s*\|\s*(?:none|null)\b|\b(?:none|null)\s*\|\s*")
+_LIST_RE = re.compile(r"(?:list|array)\b(?:\s*\[|\s+of\b)?\s*(?P<item>\w*)")
+
+
+def _type_of(ftype: str) -> str:
+    """The type without what only says that the value may be missing: ``float`` for
+    ``float | None`` and ``Optional[float]``."""
+    name = " ".join((ftype or "str").lower().split())
+    optional = _OPTIONAL_RE.fullmatch(name)
+    if optional:
+        name = optional.group("type")
+    return _NO_VALUE_RE.sub("", name).strip() or "str"
 
 
 # ---------------------------------------------------------------------------
@@ -127,14 +212,33 @@ _FREE_TEXT = (
 )
 
 #: Where a description names examples: "e.g. a, b or c", "such as a and b",
-#: "(for example a, b)", and the Finnish "esim." and "kuten".
+#: "(for example a, b)", and the Finnish "esim." and "kuten". The list ends with
+#: its sentence: a full stop inside a value ("1,250.00", "example.com") does not.
 _EXAMPLES_RE = re.compile(
-    r"(?:\be\.\s?g\.|\bfor example\b|\bfor instance\b|\bsuch as\b|\blike\b|\besim\.|\besimerkiksi\b"
-    r"|\bkuten\b)[:,]?\s*(?P<list>[^.;()]+)",
+    r"(?:\be\.\s?g\.|\bfor example\b|\bfor instance\b|\bsuch as\b|\besim\.|\besimerkiksi\b"
+    r"|\bkuten\b)[:,]?\s*(?P<list>(?:[^.;()]|\.(?!\s|$))+)",
     re.IGNORECASE,
 )
 _PARENTHESES_RE = re.compile(r"\((?P<list>[^()]*?(?:,| or | and | tai | ja )[^()]*)\)")
-_SPLIT_RE = re.compile(r",|\s+or\s+|\s+and\s+|\s+tai\s+|\s+ja\s+|/")
+#: What the text before parentheses says when they list the field's values, as in
+#: "The channel (email, phone, chat)". Any others hold a remark about the field:
+#: "Name of the worker (first and last name)".
+_CHOICE_RE = re.compile(
+    r"\b(?:types?|kinds?|categor(?:y|ies)|class|status|state|levels?|priority|severity|urgency"
+    r"|channels?|methods?|modes?|roles?|outcomes?|options?|values?|one of|either"
+    r"|tyyppi|laji|luokka|tila|taso|kanava|tapa|rooli|vaihtoehdot)\b",
+    re.IGNORECASE,
+)
+#: Between two examples. A comma inside a number ("1,250.00") and a slash inside a
+#: unit or a date ("kg/m2", "14/03/2026") belong to the value.
+_SPLIT_RE = re.compile(
+    r",(?!\d)|\s+or\s+|\s+and\s+|\s+tai\s+|\s+ja\s+|(?<=[^\W\d_]{3})/(?=[^\W\d_]{3})"
+)
+#: Words of a rule about the field, which no value of it has: "null if missing".
+_RULE_RE = re.compile(
+    r"\b(?:null|if|when|never|always|required|optional|jos|kun|pakollinen|valinnainen)\b",
+    re.IGNORECASE,
+)
 
 _NUMBER_WORDS: tuple[tuple[tuple[str, ...], tuple[float, ...], bool], ...] = (
     # (words in the name or description, values by row, is a whole number)
@@ -154,6 +258,11 @@ _NUMBER_WORDS: tuple[tuple[tuple[str, ...], tuple[float, ...], bool], ...] = (
         True,
     ),
     (("age", "ikä"), (42, 35, 51), True),
+    (
+        ("length", "width", "height", "thickness", "diameter", "pituus", "leveys", "korkeus"),
+        (1200, 850, 600),
+        True,
+    ),
 )
 
 
@@ -171,9 +280,11 @@ def description_examples(description: str) -> list[str]:
     found: list[str] = []
     for regex in (_EXAMPLES_RE, _PARENTHESES_RE):
         for match in regex.finditer(description):
+            if regex is _PARENTHESES_RE and not _CHOICE_RE.search(description[: match.start()]):
+                continue
             for part in _SPLIT_RE.split(match.group("list")):
                 value = part.strip().strip("\"'“”‘’`").strip(" .:")
-                if value.lower().startswith(("e.g", "for example", "such as")):
+                if _RULE_RE.search(value):
                     continue
                 if value and len(value) <= 60 and value not in found:
                     found.append(value)
@@ -183,7 +294,18 @@ def description_examples(description: str) -> list[str]:
 
 
 def _identifier(field: SampleField, row: int) -> str:
-    stop = {"id", "no", "nr", "number", "code", "ref", "reference", "tunnus", "numero"}
+    stop = {
+        "id",
+        "identifier",
+        "no",
+        "nr",
+        "number",
+        "code",
+        "ref",
+        "reference",
+        "tunnus",
+        "numero",
+    }
     column = field.key.lower().rsplit(".", 1)[-1]
     base = next((w for w in re.split(r"[_\s]+", column) if w and w not in stop), column)
     base = re.sub(r"[^a-z]", "", base)
@@ -200,15 +322,34 @@ def _number(field: SampleField, row: int, whole: bool) -> int | float:
     return (7, 4, 11)[row % 3] if whole else (12.5, 8.25, 3.75)[row % 3]
 
 
+#: A whole date as a description writes its form, and not a part of a longer
+#: code: "CASE-YYYY-NNN" is no date.
+_DATE_FORMS = {
+    "yyyy-mm-dd": "{y}-{m}-{d}",
+    "dd/mm/yyyy": "{d}/{m}/{y}",
+    "mm/dd/yyyy": "{m}/{d}/{y}",
+    "dd.mm.yyyy": "{d}.{m}.{y}",
+    "pp.kk.vvvv": "{d}.{m}.{y}",
+    "dd-mm-yyyy": "{d}-{m}-{y}",
+}
+_DATE_FORM_RE = re.compile(
+    rf"(?<![\w-])(?P<form>{'|'.join(map(re.escape, _DATE_FORMS))})"
+    r"(?P<time>[ T]HH:MM)?(?![A-Z0-9-])",
+    re.IGNORECASE,
+)
+#: A year alone: "Year as YYYY".
+_YEAR_FORM_RE = re.compile(r"(?<![\w./-])(?:YYYY|vvvv)(?![\w/-]|\.\w)")
+
+
 def _date(field: SampleField, row: int) -> str:
-    iso = _DATES[row % len(_DATES)]
-    if "DD/MM/YYYY" in field.description:
-        year, month, day = iso.split("-")
-        return f"{day}/{month}/{year}"
-    if "DD.MM.YYYY" in field.description or "pp.kk.vvvv" in field.description.lower():
-        year, month, day = iso.split("-")
-        return f"{day}.{month}.{year}"
-    return iso
+    year, month, day = _DATES[row % len(_DATES)].split("-")
+    named = _DATE_FORM_RE.search(field.description)
+    form = _DATE_FORMS[named.group("form").lower()] if named else "{y}-{m}-{d}"
+    return form.format(y=year, m=month, d=day)
+
+
+def _datetime(field: SampleField, row: int) -> str:
+    return f"{_date(field, row)} {_TIMES[row % len(_TIMES)]}"
 
 
 _FREE_TEXT_WORDS = (
@@ -249,6 +390,7 @@ _PERSON_WORDS = (
 )
 _ID_WORDS = (
     "id",
+    "identifier",
     "no",
     "nr",
     "number",
@@ -267,15 +409,20 @@ _ID_WORDS = (
 def _text_value(field: SampleField, row: int, use_case: str) -> str:
     words = _words(field)
     pick = row % 3
+    is_phone = _has(words, "phone", "puhelin", "mobile")
+    is_email = _has(words, "email", "e-mail", "sähköposti")
+    # What the name ends with says what it is: a delivery note's number is no note.
+    if words.split()[-1] in _ID_WORDS and not (is_phone or is_email):
+        return _identifier(field, row)
     if _has(words, *_FREE_TEXT_WORDS):
         return _FREE_TEXT[pick]
-    if _has(words, "email", "e-mail", "sähköposti"):
+    if is_email:
         return ("alex.example", "robin.esimerkki", "kim.testinen")[pick] + "@example.com"
-    if _has(words, "phone", "puhelin", "mobile"):
+    if is_phone:
         return ("+358 40 000 0000", "+358 50 000 0001", "+358 44 000 0002")[pick]
     if _has(words, "address", "osoite"):
         return ("Esimerkkikatu 1, 00100 Helsinki", "Testitie 5, 33100 Tampere")[row % 2]
-    if words.split()[-1] in _ID_WORDS or _has(words, "reference", "tunnus"):
+    if _has(words, "reference", "tunnus"):
         return _identifier(field, row)
     if _has(words, "status", "tila"):
         return _STATUSES[pick]
@@ -329,6 +476,9 @@ def _text_value(field: SampleField, row: int, use_case: str) -> str:
         return ("Standard", "Urgent", "Other")[pick]
     if _has(words, "title", "subject", "otsikko", "aihe"):
         return f"{use_case or 'Example'} - case {row + 1}"[:MAX_VALUE_CHARS]
+    if any(_has(words, *names) for names, _values, _whole in _NUMBER_WORDS):
+        # An amount or a quantity whose type the spec leaves out or gives as text.
+        return as_text(_number(replace(field, description=""), row, whole=False))
     # Anything the name does not say more about reads as a short note.
     return _FREE_TEXT[pick]
 
@@ -337,34 +487,53 @@ def field_value(field: SampleField, row: int = 0, use_case: str = "") -> Any:
     """A made-up value for ``field`` in the ``row``-th example record.
 
     Typed as JSON would carry it: a number for a number field, a bool for a
-    yes/no field, a list for a list field, otherwise text.
+    yes/no field, a list for a list field (two rows where it holds rows, as the
+    PoC's records carry them), otherwise text.
     """
+    if field.rows:
+        return [
+            {column.key: field_value(column, row * 2 + entry, use_case) for column in field.rows}
+            for entry in range(2)
+        ]
     if field.allowed:
         return field.allowed[row % len(field.allowed)]
     ftype = field.type
     description = field.description
     examples = description_examples(description)
-    if ftype in {"bool", "boolean"}:
+    if ftype in _BOOL_TYPES:
         return row % 2 == 0
-    if ftype.startswith(("list", "array")):
-        if "dict" in ftype or "object" in ftype:
+    listed = _LIST_RE.match(ftype)
+    if listed:
+        item = listed.group("item")
+        if item not in _ONE_VALUE_TYPES:
+            item = item.removesuffix("s")  # "list of strings"
+        if item not in _ONE_VALUE_TYPES:
+            # Rows whose columns the spec does not name.
             return [
                 {"item": f"Item {row * 2 + 1}", "quantity": 2},
                 {"item": f"Item {row * 2 + 2}", "quantity": 5},
             ]
-        items = examples or [
-            _text_value(field, row, use_case),
-            _text_value(field, row + 1, use_case),
-        ]
+        if item in _TEXT_TYPES:
+            items = examples or [
+                _text_value(field, row, use_case),
+                _text_value(field, row + 1, use_case),
+            ]
+        else:
+            one = replace(field, type=item)
+            items = [field_value(one, row, use_case), field_value(one, row + 1, use_case)]
         return list(dict.fromkeys(items[:3]))
-    if ftype in {"int", "integer"}:
-        return _number(field, row, whole=True)
-    if ftype in {"float", "number", "decimal", "double"}:
+    year_only = _YEAR_FORM_RE.search(description) is not None
+    if ftype in _WHOLE_TYPES:
+        return 2026 if year_only else _number(field, row, whole=True)
+    if ftype in _NUMBER_TYPES:
         return _number(field, row, whole=False)
-    if ftype in {"date"} or "YYYY" in description or "pp.kk.vvvv" in description.lower():
-        return _date(field, row)
-    if ftype in {"datetime", "timestamp"}:
-        return f"{_DATES[row % len(_DATES)]} {_TIMES[row % len(_TIMES)]}"
+    if ftype in _DATETIME_TYPES:
+        return _datetime(field, row)
+    form = _DATE_FORM_RE.search(description)
+    if ftype == "date" or form:
+        return _datetime(field, row) if form and form.group("time") else _date(field, row)
+    if year_only:
+        return "2026"
     if ftype == "time" or "HH:MM" in description:
         return _TIMES[row % len(_TIMES)]
     if examples:
@@ -392,47 +561,30 @@ def as_text(value: Any) -> str:
 
 
 def record(fields: list[SampleField], row: int = 0, use_case: str = "") -> dict[str, Any]:
-    """One example record: each field's key and its made-up value.
-
-    A table's columns (``line_item.quantity``) become two rows under the
-    table's name (``line_item``), as the PoC's records carry them.
-    """
-    out: dict[str, Any] = {}
-    for field in fields:
-        if "." not in field.key:
-            out[field.key] = field_value(field, row, use_case)
-    for table, columns in _tables(fields).items():
-        out[table] = [
-            {c.key.split(".", 1)[1]: field_value(c, row * 2 + entry, use_case) for c in columns}
-            for entry in range(2)
-        ]
-    return out
-
-
-def _tables(fields: list[SampleField]) -> dict[str, list[SampleField]]:
-    tables: dict[str, list[SampleField]] = {}
-    for field in fields:
-        if "." in field.key:
-            tables.setdefault(field.key.split(".", 1)[0], []).append(field)
-    return tables
+    """One example record: each field's key and its made-up value."""
+    return {field.key: field_value(field, row, use_case) for field in fields}
 
 
 def record_lines(fields: list[SampleField], row: int = 0, use_case: str = "") -> list[str]:
     """The example record as ``Label: value`` lines.
 
-    A table's columns (``line_item.quantity``) come after the plain fields as
-    two numbered rows, so that the extractor sees a table with its entries.
+    A field that holds rows comes after the plain ones, as two numbered rows, so
+    that the extractor sees a table with its entries. A row too long for one line
+    goes on in the next: every column has its value in the file.
     """
-    plain = [f for f in fields if "." not in f.key]
-    tables = _tables(fields)
-    lines = [f"{f.label}: {as_text(field_value(f, row, use_case))}" for f in plain]
-    for table, columns in tables.items():
-        lines.append(f"{_label_of(table)}:")
-        for entry in range(2):
-            cells = "; ".join(
-                f"{_label_of(c.key.split('.', 1)[1])}: "
-                f"{as_text(field_value(c, row * 2 + entry, use_case))}"
-                for c in columns
-            )
-            lines.append(f"  {entry + 1}. {cells}"[: MAX_VALUE_CHARS + 40])
+    lines = [f"{f.label}: {as_text(field_value(f, row, use_case))}" for f in fields if not f.rows]
+    for field in fields:
+        if not field.rows:
+            continue
+        lines.append(f"{field.label}:")
+        for number, entry in enumerate(field_value(field, row, use_case), start=1):
+            line = f"  {number}."
+            for column in field.rows:
+                # Not ";" between the columns: a value may hold one.
+                cell = f" {column.label}: {as_text(entry[column.key])} |"
+                if len(line) + len(cell) > ROW_LINE_CHARS and line.strip() != f"{number}.":
+                    lines.append(line)
+                    line = "    "
+                line += cell
+            lines.append(line.rstrip(" |"))
     return lines
