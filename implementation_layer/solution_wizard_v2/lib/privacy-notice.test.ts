@@ -96,6 +96,31 @@ describe("privacy notice", () => {
     expect(section("fi", "Kuinka kauan tietoja säilytetään")).toContain("Jos haluat tekstin, tiivistelmät tai tiedostojen sisällön poistettaviksi");
   });
 
+  it("says where a recording goes, who chooses that, and that its text can go further", () => {
+    for (const part of [
+      "Recordings you give to a test run or a case",
+      "other people's personal data",
+      "sent to a transcription service",
+      "You choose the service in the PoC tab",
+      "the organisation's default is used",
+      "The choice covers the recording only",
+      "how long it keeps the audio",
+    ]) {
+      expect(text("en")).toContain(part);
+    }
+    for (const part of [
+      "Äänitteet, jotka annat testiajolle tai tapaukselle",
+      "muiden ihmisten henkilötietoja",
+      "lähetetään litterointipalveluun",
+      "Valitset palvelun PoC-välilehdellä",
+      "käytetään organisaation oletusta",
+      "Valinta koskee vain äänitettä",
+      "kuinka kauan se säilyttää ääntä",
+    ]) {
+      expect(text("fi")).toContain(part);
+    }
+  });
+
   it("has the same sections in both languages", () => {
     const shape = (locale: "fi" | "en") =>
       privacyNotice(locale, {}).sections.map((s) => [Boolean(s.text), s.items?.length ?? 0]);
