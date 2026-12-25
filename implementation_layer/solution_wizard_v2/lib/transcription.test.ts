@@ -48,6 +48,9 @@ describe("what the PoC tab says of transcription", () => {
     expect(transcriptionBlocks(view([cloud], "cloud"), wav)).toBe(false);
     expect(transcriptionBlocks({ transcribes: false, services: [], chosen: null, language: null }, wav)).toBe(false);
     expect(transcriptionBlocks(null, wav)).toBe(false);
+    const nested = { recording_in_folder: true };
+    expect(transcriptionBlocks(view([cloud], null, nested), ["bundle.json"])).toBe(true);
+    expect(transcriptionBlocks(view([cloud], "cloud", nested), ["bundle.json"])).toBe(false);
   });
   it("an own server the package was not made for: ask the wizard, not the admin", () => {
     const made = { ...own, reason: "package" };

@@ -18,6 +18,8 @@ export type TranscriptionView = {
   choice_gone?: boolean;
   language: string | null;
   text_may_leave?: boolean;
+  /** A recording in a folder of the test material, which the tab does not list. */
+  recording_in_folder?: boolean;
 };
 
 /** Inputs that hold no sound, as wizard_api counts them; any other may be a recording. */
@@ -30,7 +32,8 @@ export const transcriptionBlocks = (view: TranscriptionView | null, files: strin
   view !== null &&
   view.transcribes &&
   view.chosen === null &&
-  files.some((name) => !NO_SOUND.has(name.split(".").pop()?.toLowerCase() ?? ""));
+  (view.recording_in_folder === true ||
+    files.some((name) => !NO_SOUND.has(name.split(".").pop()?.toLowerCase() ?? "")));
 
 /**
  * What the PoC tab says under the services, the most important first: where the

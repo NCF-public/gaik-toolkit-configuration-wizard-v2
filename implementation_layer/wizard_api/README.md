@@ -667,8 +667,11 @@ set, runs use the model in the package's `config.yaml`, as before.
 - A blueprint or a package that allows no external model refuses the cloud model and
   the servers the admin has marked external.
 - An own server needs a package whose code passes `local_transcriber_options()` to
-  its `Transcriber` and names no hosted model there. `ParallelTranscriber`,
-  `SourceNormalizer` and `MultiSourceReportGenerator` cannot use one.
+  every `Transcriber` (or in the `transcriber_ctor` of `AudioToStructuredData`) and
+  names no hosted model. `ParallelTranscriber`, `SourceNormalizer`, `ReportWriter` and
+  `MultiSourceReportGenerator` cannot use one.
+- Every file of `sample_input/` that goes into the run counts, those in its folders
+  too, and in a case the package's own documents.
 - A run's code is the agent's: the api chooses where the recordings it is sent go,
   and cannot stop the code from sending one elsewhere itself. The network policy of
   the runs limits that.

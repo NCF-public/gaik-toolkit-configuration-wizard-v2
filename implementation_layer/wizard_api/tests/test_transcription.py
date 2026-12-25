@@ -1,9 +1,13 @@
 """Transcription services: the admin's list, the user's choice, and a run's way to an own server."""
 
+import ast
 import io
+import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 from helpers import requires_postgres
@@ -12,6 +16,7 @@ from transcription_helpers import (
     ADMIN,
     KEY,
     OTHER,
+    OWNER,
     RUN_POC,
     USER,
     add,
@@ -84,6 +89,13 @@ def test_a_name_that_leads_inside_needs_to_be_listed(monkeypatch, ip, listed, al
     with pytest.raises(transcription.ServerError) as refused:
         transcription._check_reachable("https://whisper.example.org")
     assert refused.value.code == "not_listed"
+
+
+MODULE = """
+pipeline = AudioToStructuredData(api_config=audio)
+ctor = {options}
+pipeline.run(file_path=call, transcriber_ctor=ctor)
+"""
 
 
 # --- the package -----------------------------------------------------------------------
@@ -285,11 +297,63 @@ def test_the_blueprint_forbids_although_the_package_does_not_say_so(tmp_path):
         RUN_POC.replace(
             "Transcriber(audio, ", "Transcriber(audio, transcription_model='whisper', "
         ),
+        "ReportWriter(config)",
+        "ParallelTranscriber(**local_transcriber_options(config, audio))",
+        RUN_POC + "Transcriber(audio).transcribe(second)",
+        RUN_POC + "options = {'transcription_model': 'gpt-4o-transcribe'}",
+        RUN_POC + "MODEL = 'whisper-1'\nTranscriber(audio, transcription_model=MODEL, **options)",
+        RUN_POC + "make = Transcriber\nmake(audio)",
+        RUN_POC + "from gaik.software_components.transcriber import Transcriber as T\nT(audio)",
+        MODULE.format(options="{'language': 'fi'}"),
+        MODULE.format(
+            options="{'transcription_model': 'whisper-1', "
+            "**local_transcriber_options(config, audio)}"
+        ),
+        MODULE.format(options="{**local_transcriber_options(config, audio)}")
+        + "pipeline.run(file_path=second)",
     ],
 )
 def test_code_that_would_not_use_the_own_server_is_known(tmp_path, code):
     made = transcription.package(str(package(tmp_path, code=code)))
     assert made.transcribes and not made.takes_own
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        RUN_POC,
+        MODULE.format(options="{'language': 'fi', **local_transcriber_options(config, audio)}"),
+        MODULE.format(options="local_transcriber_options(config, audio)"),
+        "own = local_transcriber_options(config, audio)\n"
+        "Transcriber(audio, transcription_model='whisper_local', **own)",
+    ],
+)
+def test_code_that_hands_on_the_own_servers_options_can_use_it(tmp_path, code):
+    assert transcription.package(str(package(tmp_path, code=code))).takes_own
+
+
+SKILL = Path(__file__).parents[2] / "solution_wizard"
+
+
+@pytest.mark.parametrize("template", ["audio_to_structured", "hybrid_*", "_generic"])
+def test_the_wizards_own_templates_are_read_right(tmp_path, template):
+    [source] = (SKILL / "templates" / "poc").glob(f"{template}/run_poc.py.tmpl")
+    code = re.sub(r"\$\{\w+\}", "", source.read_text(encoding="utf-8"))
+    ast.parse(code)
+    if template == "_generic":  # it only imports the options
+        code += "\nTranscriber(audio, **local_transcriber_options(config, audio))\n"
+    assert transcription.package(str(package(tmp_path, code=code))).takes_own
+
+
+def test_every_part_of_gaik_that_transcribes_is_recognised(tmp_path):
+    registry = SKILL / "registries" / "gaik_component_registry.json"
+    entries = json.loads(registry.read_text(encoding="utf-8"))
+    names = {e["name"] for e in entries if "Transcriber" in e["uses_components"]}
+    assert {"ReportWriter", "AudioToStructuredData"} <= names
+    for name in names | {"Transcriber", "ParallelTranscriber"}:
+        made = transcription.package(str(package(tmp_path, code=f"{name}(config)")))
+        assert made.transcribes, name
+        assert not made.takes_own, name
 
 
 @requires_postgres
@@ -319,3 +383,39 @@ def test_the_cloud_model_turned_off_stops_only_runs_with_a_recording(
     client.put("/admin/transcription", json={"cloud": False}, headers=ADMIN)
     res = client.post(f"/sessions/{session}/runs", headers=USER)
     assert (res.status_code != 409, len(runs)) == (starts, int(starts))
+
+
+@requires_postgres
+def test_a_recording_in_a_folder_is_noticed(client, db_session, tmp_path, runs):
+    session = ready(db_session, tmp_path, "poc_input_bundle.json")
+    client.put("/admin/transcription", json={"cloud": False}, headers=ADMIN)
+    folder = tmp_path / "poc" / "sample_input" / "input"
+    folder.mkdir()
+    (folder / ".gitkeep").write_text("")
+    path = f"/sessions/{session}/transcription"
+    assert not client.get(path, headers=USER).json()["recording_in_folder"]
+    (folder / "call.wav").write_bytes(b"x")
+    assert client.get(path, headers=USER).json()["recording_in_folder"]
+    res = client.post(f"/sessions/{session}/runs", headers=USER)
+    assert res.json()["detail"]["error"] == "transcription_not_set_up"
+    assert runs == []
+
+
+@requires_postgres
+def test_a_recording_among_the_packages_documents_counts_in_a_case(
+    client, db_session, tmp_path, runs
+):
+    from wizard_api.services import case_service
+
+    session = ready(db_session, tmp_path, "query.json")
+    client.put("/admin/transcription", json={"cloud": False}, headers=ADMIN)
+    folder = tmp_path / "poc" / "sample_input" / "corpus"
+    folder.mkdir()
+    (folder / "call.wav").write_bytes(b"x")
+    (folder / "manifest.json").write_text(json.dumps([{"file": "call.wav"}]))
+    case = case_service.create_case(str(tmp_path), created_by=OWNER)["id"]
+    case_service.save_input(str(tmp_path), case, "question.json", b"{}")
+    res = client.post(f"/sessions/{session}/cases/{case}/submit", json={}, headers=USER)
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"]["error"] == "transcription_not_set_up"
+    assert runs == []

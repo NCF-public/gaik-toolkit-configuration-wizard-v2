@@ -384,8 +384,11 @@ class Package:
 #: Components that transcribe a recording among other work, beside those
 #: ``poc_service.package_transcribes`` knows, and the provider's own client.
 _ALSO_TRANSCRIBES = re.compile(
-    r"\b(SourceNormalizer|MultiSourceReportGenerator)\b|\baudio\s*\.\s*transcriptions\b"
+    r"\b(SourceNormalizer|MultiSourceReportGenerator|ReportWriter)\b"
+    r"|\baudio\s*\.\s*transcriptions\b"
 )
+#: None of those takes an own server, nor does this one.
+_NEVER_OWN = re.compile(_ALSO_TRANSCRIBES.pattern + r"|\bParallelTranscriber\b")
 
 
 def _sources(poc_dir: str) -> Iterator[str]:
@@ -397,34 +400,152 @@ def _sources(poc_dir: str) -> Iterator[str]:
                 continue
 
 
+#: Those whose transcriber can be handed an own server.
+_TAKES_SERVER = frozenset({"Transcriber", "AudioToStructuredData"})
+_OWN_MODELS = (None, "whisper_local")
+
+
+def _called(node: ast.AST) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    return getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+
+
+class _TranscriberCalls:
+    """The transcriber calls of one source file, read without running it.
+
+    What cannot be followed counts as a call that uses the cloud model.
+    """
+
+    def __init__(self, tree: ast.AST):
+        self.nodes = list(ast.walk(tree))
+        self.values: dict[str, list[ast.AST]] = {}
+        for node in self.nodes:
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and node.value:
+                targets, value = [node.target], node.value
+            else:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    self.values.setdefault(target.id, []).append(value)
+
+    def _options(self, node: ast.AST | None, depth: int = 0) -> bool:
+        """Whether the value holds what ``local_transcriber_options()`` returned."""
+        if node is None or depth > 5:
+            return False
+        if _called(node) == "local_transcriber_options":
+            return True
+        if isinstance(node, ast.Dict):
+            return any(
+                key is None and self._options(value, depth + 1)
+                for key, value in zip(node.keys, node.values, strict=True)
+            )
+        if _called(node) == "dict":
+            return any(k.arg is None and self._options(k.value, depth + 1) for k in node.keywords)
+        if isinstance(node, ast.Name):
+            values = self.values.get(node.id)
+            return bool(values) and all(self._options(v, depth + 1) for v in values)
+        return False
+
+    def _other_model(self, node: ast.AST) -> bool:
+        """Whether the value names a model that is not the own server's."""
+        if isinstance(node, ast.Constant):
+            return node.value not in _OWN_MODELS
+        if isinstance(node, ast.Name):
+            return any(
+                isinstance(v, ast.Constant) and v.value not in _OWN_MODELS
+                for v in self.values.get(node.id, [])
+            )
+        return False
+
+    def names_other_model(self) -> bool:
+        for node in self.nodes:
+            given: list[tuple[Any, ast.AST]] = []
+            if isinstance(node, ast.Call):
+                given = [(k.arg, k.value) for k in node.keywords]
+            elif isinstance(node, ast.Dict):
+                given = [
+                    (getattr(k, "value", None), v)
+                    for k, v in zip(node.keys, node.values, strict=True)
+                ]
+            elif isinstance(node, ast.Assign):
+                given = [
+                    (getattr(t.slice, "value", None), node.value)
+                    for t in node.targets
+                    if isinstance(t, ast.Subscript)
+                ]
+            if any(name == "transcription_model" and self._other_model(v) for name, v in given):
+                return True
+        return False
+
+    def hands_on_a_transcriber(self) -> bool:
+        """Whether a transcriber gets another name or is passed on: its calls are not seen."""
+        for node in self.nodes:
+            if isinstance(node, ast.alias):
+                if node.asname and node.name.rsplit(".", 1)[-1] in _TAKES_SERVER:
+                    return True
+                continue
+            passed: list[ast.AST] = []
+            if isinstance(node, ast.Call) and _called(node) not in ("isinstance", "issubclass"):
+                passed = [*node.args, *(k.value for k in node.keywords)]
+            elif isinstance(node, ast.Assign | ast.Return) and node.value:
+                passed = [node.value]
+            for value in passed:
+                name = getattr(value, "id", None) or getattr(value, "attr", None)
+                if name in _TAKES_SERVER:
+                    return True
+        return False
+
+    def _runs_the_module(self, node: ast.AST) -> bool:
+        """Whether this is ``AudioToStructuredData.run()``, which builds a transcriber."""
+        if not (isinstance(node, ast.Call) and _called(node) == "run"):
+            return False
+        given = {k.arg for k in node.keywords}
+        if "transcriber_ctor" in given:
+            return True
+        receiver = getattr(node.func, "value", None)
+        if _called(receiver) == "AudioToStructuredData":
+            return True
+        if isinstance(receiver, ast.Name) and receiver.id in self.values:
+            return any(_called(v) == "AudioToStructuredData" for v in self.values[receiver.id])
+        return "file_path" in given
+
+    def handed_the_server(self) -> list[bool]:
+        """For each call that builds a transcriber, whether it gets the own server's options."""
+        module = any(_called(node) == "AudioToStructuredData" for node in self.nodes)
+        found = []
+        for node in self.nodes:
+            if _called(node) == "Transcriber":
+                spread = [k.value for k in node.keywords if k.arg is None]
+                found.append(any(self._options(value) for value in spread))
+            elif self._runs_the_module(node) and (
+                module or any(k.arg == "transcriber_ctor" for k in node.keywords)
+            ):
+                options = [k.value for k in node.keywords if k.arg == "transcriber_ctor"]
+                found.append(any(self._options(value) for value in options))
+        return found
+
+
 def _takes_own_server(poc_dir: str) -> bool:
-    """Whether the code hands its transcriber an own server, and names no other model.
+    """Whether every transcriber the code builds is handed an own server and no other model.
 
     A model named in the code wins over the config, so the recording would go to
     the cloud whatever the user chose.
     """
-    takes = False
+    handed: list[bool] = []
     for source in _sources(poc_dir):
-        if _ALSO_TRANSCRIBES.search(source):
+        if _NEVER_OWN.search(source):
             return False
         try:
-            tree = ast.parse(source)
-        except (SyntaxError, ValueError):
+            calls = _TranscriberCalls(ast.parse(source))
+        except (SyntaxError, ValueError, RecursionError):
             return False
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            if name == "local_transcriber_options":
-                takes = True
-            for given in node.keywords:
-                if (
-                    given.arg == "transcription_model"
-                    and isinstance(given.value, ast.Constant)
-                    and given.value.value not in (None, "whisper_local")
-                ):
-                    return False
-    return takes
+        if calls.names_other_model() or calls.hands_on_a_transcriber():
+            return False
+        handed += calls.handed_the_server()
+    return bool(handed) and all(handed)
 
 
 def _forbids_external(flags: Any) -> bool:
@@ -540,6 +661,10 @@ def session_view(db: Session, session: WizardSession, poc_dir: str | None) -> di
         "chosen": chosen,
         "choice_gone": picked is not None and chosen is None,
         "language": made.language,
+        # The tab lists only the files at the top; a run gets the folders too.
+        "recording_in_folder": has_recording(
+            name for name in poc_service.run_input_files(poc_dir or "") if "/" in name
+        ),
         # The finished text goes to the package's other models, unless it allows none.
         "text_may_leave": not made.external_forbidden,
     }
@@ -552,7 +677,11 @@ _NO_SOUND = frozenset(
 
 
 def has_recording(names: Iterable[str]) -> bool:
-    return any(name.rpartition(".")[2].lower() not in _NO_SOUND for name in names)
+    """``names`` may be paths. A dotfile such as ``.gitkeep`` is no recording."""
+    files = [name.rpartition("/")[2] for name in names]
+    return any(
+        name.rpartition(".")[2].lower() not in _NO_SOUND for name in files if name.rfind(".") != 0
+    )
 
 
 def for_run(
@@ -560,7 +689,7 @@ def for_run(
 ) -> dict[str, Any] | None:
     """The service a run uses, or None when it transcribes nothing. Raises TranscriptionError.
 
-    ``inputs`` are the names of the run's files: without a recording among them
+    ``inputs`` are the run's files, those in folders too: without a recording among them
     no service is needed.
     """
     view = session_view(db, session, poc_dir)
