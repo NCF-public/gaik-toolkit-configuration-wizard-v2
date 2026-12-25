@@ -1494,7 +1494,12 @@ export function WorkspacePanel({
     if (!pocActive || pocVersion === null || transcriptionSaving) return;
     let cancelled = false;
     fetch(`/api/sessions/${sessionId}/transcription`, { cache: "no-store" })
-      .then(async (r) => (r.ok ? ((await r.json()) as TranscriptionView) : null))
+      .then(async (r) => {
+        if (r.ok) return (await r.json()) as TranscriptionView;
+        // Left unread, a refusal's body keeps the browser's request open.
+        await r.body?.cancel();
+        return null;
+      })
       .catch(() => null)
       .then((view) => {
         if (!cancelled) setTranscription({ version: pocVersion, view });
