@@ -1708,9 +1708,9 @@ const fi: Dict = {
     bodyWithThinking: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti ja tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
     titleWithFiles: "Saako tämän session tiedot, viestit ja tiedostot tallentaa?",
     bodyWithFiles:
-      "Jos sallit, wizardin seurantaa ja kehittämistä varten tallennetaan viestiesi ja wizardin vastausten teksti, session tiedostojen sisältö (lataamasi tekstitiedostot, blueprint, paketti, testiajojen lokit ja tulokset, PoC:n vastaukset sekä tarkastajan päätökset ja kommentit) sekä kestot, token-määrät, kustannukset ja vaiheiden tilat. Teksteissä ja tiedostoissa voi olla nimiä ja muita henkilötietoja. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä tai tiedostojen sisältöä. Vastausta ei voi muuttaa myöhemmin.",
+      "Jos sallit, wizardin seurantaa ja kehittämistä varten tallennetaan viestiesi ja wizardin vastausten teksti, session tiedostojen nimet ja niiden sisältö (lataamasi tekstitiedostot, blueprint, paketti, testiajojen lokit ja tulokset, PoC:n vastaukset sekä tarkastajan päätökset ja kommentit) sekä kestot, token-määrät, kustannukset ja vaiheiden tilat. Teksteissä ja tiedostoissa voi olla nimiä ja muita henkilötietoja. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä tai tiedostojen sisältöä. Vastausta ei voi muuttaa myöhemmin.",
     bodyWithThinkingAndFiles:
-      "Jos sallit, wizardin seurantaa ja kehittämistä varten tallennetaan viestiesi ja wizardin vastausten teksti, session tiedostojen sisältö (lataamasi tekstitiedostot, blueprint, paketti, testiajojen lokit ja tulokset, PoC:n vastaukset sekä tarkastajan päätökset ja kommentit), tekoälymallin tiivistelmät omasta päättelystään sekä kestot, token-määrät, kustannukset ja vaiheiden tilat. Teksteissä ja tiedostoissa voi olla nimiä ja muita henkilötietoja. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä tai tiedostojen sisältöä. Vastausta ei voi muuttaa myöhemmin.",
+      "Jos sallit, wizardin seurantaa ja kehittämistä varten tallennetaan viestiesi ja wizardin vastausten teksti, session tiedostojen nimet ja niiden sisältö (lataamasi tekstitiedostot, blueprint, paketti, testiajojen lokit ja tulokset, PoC:n vastaukset sekä tarkastajan päätökset ja kommentit), tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi, sekä kestot, token-määrät, kustannukset ja vaiheiden tilat. Teksteissä ja tiedostoissa voi olla nimiä ja muita henkilötietoja. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä tai tiedostojen sisältöä. Vastausta ei voi muuttaa myöhemmin.",
     allow: "Saa tallentaa",
     decline: "Älä tallenna",
     failed: "Vastauksen tallennus ei onnistunut. Yritä uudelleen.",
@@ -1720,11 +1720,11 @@ const fi: Dict = {
     inForceStoredThinking:
       "Tähän sessioon on jo vastattu: tiedot, viestien teksti ja tekoälymallin päättelyn tiivistelmät tallennetaan. Vastausta ei voi muuttaa.",
     inForceStoredFiles:
-      "Tähän sessioon on jo vastattu: tiedot, viestien teksti ja tiedostojen sisältö tallennetaan. Vastausta ei voi muuttaa.",
+      "Tähän sessioon on jo vastattu: tiedot, viestien teksti sekä tiedostojen nimet ja sisältö tallennetaan. Vastausta ei voi muuttaa.",
     inForceStoredThinkingAndFiles:
-      "Tähän sessioon on jo vastattu: tiedot, viestien teksti, tekoälymallin päättelyn tiivistelmät ja tiedostojen sisältö tallennetaan. Vastausta ei voi muuttaa.",
+      "Tähän sessioon on jo vastattu: tiedot, viestien teksti, tekoälymallin päättelyn tiivistelmät sekä tiedostojen nimet ja sisältö tallennetaan. Vastausta ei voi muuttaa.",
     inForceStoredUnknown: "Tähän sessioon on jo vastattu: tallennus on sallittu. Vastausta ei voi muuttaa.",
-    inForceNotStored: "Tähän sessioon on jo vastattu: tietoja ja viestejä ei tallenneta. Vastausta ei voi muuttaa.",
+    inForceNotStored: "Tähän sessioon on jo vastattu: tietoja, viestejä ja tiedostoja ei tallenneta seurantaa varten. Vastausta ei voi muuttaa.",
   },
   sessionNotFound: "Sessiota ei löytynyt.",
   done: "Valmis",
@@ -2946,9 +2946,9 @@ const en: Dict = {
     bodyWithThinking: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so are the text of your messages and the wizard's replies and the AI model's summaries of its own reasoning, which can repeat things from your messages and files. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages. The answer cannot be changed later.",
     titleWithFiles: "May this session's data, messages and files be stored?",
     bodyWithFiles:
-      "If you allow it, the text of your messages and the wizard's replies is stored to monitor and improve the wizard, and so are the content of the session's files (text files you upload, the blueprint, the package, the logs and results of test runs, the PoC's answers, and a reviewer's decisions and comments), and durations, token counts, costs and step statuses. The texts and files can hold names and other personal data. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages or the content of files. The answer cannot be changed later.",
+      "If you allow it, the text of your messages and the wizard's replies is stored to monitor and improve the wizard, and so are the names of the session's files and their content (text files you upload, the blueprint, the package, the logs and results of test runs, the PoC's answers, and a reviewer's decisions and comments), and durations, token counts, costs and step statuses. The texts and files can hold names and other personal data. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages or the content of files. The answer cannot be changed later.",
     bodyWithThinkingAndFiles:
-      "If you allow it, the text of your messages and the wizard's replies is stored to monitor and improve the wizard, and so are the content of the session's files (text files you upload, the blueprint, the package, the logs and results of test runs, the PoC's answers, and a reviewer's decisions and comments), the AI model's summaries of its own reasoning, and durations, token counts, costs and step statuses. The texts and files can hold names and other personal data. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages or the content of files. The answer cannot be changed later.",
+      "If you allow it, the text of your messages and the wizard's replies is stored to monitor and improve the wizard, and so are the names of the session's files and their content (text files you upload, the blueprint, the package, the logs and results of test runs, the PoC's answers, and a reviewer's decisions and comments), the AI model's summaries of its own reasoning, which can repeat things from your messages and files, and durations, token counts, costs and step statuses. The texts and files can hold names and other personal data. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages or the content of files. The answer cannot be changed later.",
     allow: "Store it",
     decline: "Do not store",
     failed: "The answer could not be saved. Try again.",
@@ -2958,11 +2958,11 @@ const en: Dict = {
     inForceStoredThinking:
       "This session was already answered: its data, the text of messages and summaries of the AI model's reasoning are stored. The answer cannot be changed.",
     inForceStoredFiles:
-      "This session was already answered: its data, the text of messages and the content of files are stored. The answer cannot be changed.",
+      "This session was already answered: its data, the text of messages and the names and content of files are stored. The answer cannot be changed.",
     inForceStoredThinkingAndFiles:
-      "This session was already answered: its data, the text of messages, summaries of the AI model's reasoning and the content of files are stored. The answer cannot be changed.",
+      "This session was already answered: its data, the text of messages, summaries of the AI model's reasoning and the names and content of files are stored. The answer cannot be changed.",
     inForceStoredUnknown: "This session was already answered: storing is allowed. The answer cannot be changed.",
-    inForceNotStored: "This session was already answered: its data and messages are not stored. The answer cannot be changed.",
+    inForceNotStored: "This session was already answered: its data, messages and files are not stored for monitoring. The answer cannot be changed.",
   },
   sessionNotFound: "Session not found.",
   done: "Done",
