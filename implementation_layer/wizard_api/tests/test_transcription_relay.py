@@ -51,8 +51,12 @@ def test_the_job_gets_this_apis_address_and_a_ticket_and_no_key(monkeypatch):
     )
     spec = manifest["spec"]["template"]["spec"]
     env = {e["name"]: e.get("value") for e in spec["containers"][0]["env"]}
+    # The ticket travels in the variable gaik reads a key from; it is no key itself.
+    [run_ticket] = [
+        e["value"] for e in spec["containers"][0]["env"] if e["name"] == "LOCAL_TRANSCRIBER_API_KEY"
+    ]
     assert env["LOCAL_TRANSCRIBER_API_BASE"] == "http://wizard-v2-s4-api:8100/transcription"
-    assert transcription_relay.read_ticket(env["LOCAL_TRANSCRIBER_API_KEY"]) == (
+    assert transcription_relay.read_ticket(run_ticket) == (
         "run-1",
         "abcd1234",
     )
