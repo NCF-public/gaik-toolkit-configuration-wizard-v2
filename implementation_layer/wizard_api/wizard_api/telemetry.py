@@ -756,8 +756,11 @@ def name_blueprint_version(version: Any, span: Span | None = None) -> None:
     span.set_attribute(BLUEPRINT_VERSION, int(version))
 
 
-#: The model the deployment's agent is set to and how hard it reasons (WP5:
-#: sessions are compared by them). The model that answered a query is
+#: The model the session's agent runs on and how hard it reasons (WP5: sessions
+#: are compared by them). Every request of a session names its choice
+#: (``name_agent``); a chat message names the model its agent was started with
+#: (``name_agent_model``), which on the user's own account is that account's. The
+#: model that answered each query, a fallback model included, is
 #: ``gen_ai.response.model`` on its ``chat`` span.
 AGENT_MODEL = "gaik.agent.model"
 AGENT_REASONING = "gaik.agent.reasoning"
@@ -773,6 +776,17 @@ def name_agent(model: str, effort: str | None, span: Span | None = None) -> None
     if not span.is_recording():
         return
     span.set_attributes({AGENT_MODEL: model, AGENT_REASONING: effort or DEFAULT_REASONING})
+
+
+def name_agent_model(model: str, span: Span | None = None) -> None:
+    """Put the model a chat message's agent runs on on ``span`` (by default the
+    request's own span), over the session's choice ``name_agent`` put there: on
+    the user's own account the agent runs on that account's model
+    (``agent_service.model_run``), and runs are compared by it."""
+    span = span or request_span()
+    if not span.is_recording():
+        return
+    span.set_attribute(AGENT_MODEL, model)
 
 
 def name_agent_reasoning(level: str | None, span: Span | None = None) -> None:
