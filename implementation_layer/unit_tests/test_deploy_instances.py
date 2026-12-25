@@ -9,9 +9,13 @@ nothing else would notice. These tests render the manifests exactly the way
 render`` needs no cluster).
 """
 
+import copy
+import json
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import tempfile
 from pathlib import Path
 
@@ -244,11 +248,11 @@ def test_model_provider_keys_stay_project_wide(docs: list[dict], name: str) -> N
 
 
 def test_no_container_of_the_api_runs_as_root(docs: list[dict], name: str) -> None:
-    """Both containers refuse a root uid and gain no privileges, as the scanner does."""
+    """Every container refuses a root uid and gain no privileges, as the scanner does."""
     api = one(docs, "Deployment", f"{name}-api")["spec"]["template"]["spec"]
     assert api["securityContext"]["runAsNonRoot"] is True
     assert api["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
-    assert {c["name"] for c in api["containers"]} == {f"{name}-api", "agent"}
+    assert {c["name"] for c in api["containers"]} == {f"{name}-api", "agent", "sandbox-gate"}
     for container in api["containers"]:
         ctx = container["securityContext"]
         assert ctx["runAsNonRoot"] is True, container["name"]
@@ -267,12 +271,12 @@ def test_only_the_api_container_gets_the_keys_for_encryption_at_rest(
     ref = env["WIZARD_DATA_KEYS"]["valueFrom"]["secretKeyRef"]
     assert ref["name"] == f"{name}-data-key" and ref["key"] == "WIZARD_DATA_KEYS"
     assert ref.get("optional") is True
-    agent = containers["agent"]
-    assert "WIZARD_DATA_KEYS" not in {e["name"] for e in agent.get("env", [])}
-    assert not any(
-        source.get("secretRef", {}).get("name") == f"{name}-data-key"
-        for source in agent.get("envFrom", [])
-    )
+    for other in (containers["agent"], containers["sandbox-gate"]):
+        assert "WIZARD_DATA_KEYS" not in {e["name"] for e in other.get("env", [])}
+        assert not any(
+            source.get("secretRef", {}).get("name") == f"{name}-data-key"
+            for source in other.get("envFrom", [])
+        )
 
 
 def test_the_api_runs_as_its_own_service_account_with_only_the_sandbox_rights(
@@ -293,6 +297,247 @@ def test_the_api_runs_as_its_own_service_account_with_only_the_sandbox_rights(
     # is Forbidden without it even when `jobs` may be read.
     assert resources == {"jobs", "jobs/status", "pods", "pods/log"}
     assert "secrets" not in resources
+    # Only the calls SandboxRunner makes.
+    assert {r: set(rule["verbs"]) for rule in role["rules"] for r in rule["resources"]} == {
+        "jobs": {"create", "list", "delete"},
+        "jobs/status": {"get"},
+        "pods": {"get", "list"},
+        "pods/log": {"get"},
+    }
+
+
+TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def test_only_the_sandbox_gate_holds_the_cluster_token(docs: list[dict], name: str) -> None:
+    pod = one(docs, "Deployment", f"{name}-api")["spec"]["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False
+    [volume] = [v["name"] for v in pod["volumes"] if "projected" in v]
+    holders = {
+        c["name"]
+        for c in pod["containers"]
+        for m in c["volumeMounts"]
+        if m["name"] == volume or m["mountPath"].startswith("/var/run/secrets")
+    }
+    assert holders == {"sandbox-gate"}
+
+    containers = {c["name"]: c for c in pod["containers"]}
+    gate = containers["sandbox-gate"]
+    # It listens on a socket and no port, the api asks exactly there, and the pod is
+    # ready once it answers, so a rollout refuses no run.
+    socket = "/run/sandbox-gate/gate.sock"
+    assert gate["command"][1:] == ["wizard_api.sandbox_gate:app", "--uds", socket]
+    api = containers[f"{name}-api"]
+    assert env_of(api)["WIZARD_SANDBOX_GATE_SOCKET"]["value"] == socket
+    assert f"connect('{socket}')" in gate["startupProbe"]["exec"]["command"][-1]
+    # The agent container shares the pod's network, so the socket's volume is what
+    # keeps it from the gate, and from standing in for it.
+    assert {
+        c["name"]
+        for c in pod["containers"]
+        for m in c["volumeMounts"]
+        if m["name"] == "sandbox-gate" or m["mountPath"].startswith("/run/sandbox-gate")
+    } == {f"{name}-api", "sandbox-gate"}
+    # The token that opens the gate is not in the agent's container, and the gate
+    # has neither the sessions nor a database address.
+    assert "WIZARD_API_TOKEN" not in env_of(containers["agent"])
+    assert set(env_of(gate)) == {
+        "WIZARD_API_TOKEN",
+        "WIZARD_INSTANCE_NAME",
+        "WIZARD_POC_RUNNER_IMAGE",
+    }
+    assert {m["name"] for m in gate["volumeMounts"]} == {volume, "sandbox-gate"}
+
+
+def cpu(quantity: str) -> float:
+    return float(quantity[:-1]) / 1000 if quantity.endswith("m") else float(quantity)
+
+
+def test_every_container_fits_the_projects_limit_range(docs: list[dict]) -> None:
+    """A CPU limit of at most five times the request (Rahti's default; a project may allow
+    more), and at least 50m. A pod outside it is refused only when it is created, after
+    a Recreate rollout has stopped the old one."""
+    for doc in docs:
+        if doc["kind"] != "Deployment":
+            continue
+        pod = doc["spec"]["template"]["spec"]
+        for container in [*pod["containers"], *pod.get("initContainers", [])]:
+            resources = container["resources"]
+            asked, limit = (resources.get(k, {}).get("cpu") for k in ("requests", "limits"))
+            if asked is None or limit is None:
+                continue  # the limit range's own default
+            assert cpu(asked) >= 0.05, container["name"]
+            assert cpu(limit) <= 5 * cpu(asked), container["name"]
+
+
+#: A stand-in ``oc`` that knows one image, the live api's, by what IMAGE_JSON holds.
+FAKE_OC = """#!/bin/sh
+[ "$1 $2 $3" = "get isimage api@sha256:%s" ] && [ -n "$IMAGE_JSON" ] || { echo "not found" >&2; exit 1; }
+printf '%%s' "$IMAGE_JSON"
+""" % ("a" * 64)
+LIVE_IMAGE = "registry.example/api@sha256:" + "a" * 64
+WITH_GATE = {"wizard-v2.sandbox-gate": "1"}
+
+
+def live_patch(
+    script: str, deployment: dict, instance: str, *args: str, labels: dict | None = WITH_GATE
+) -> subprocess.CompletedProcess:
+    described = {"image": {"dockerImageMetadata": {"Config": {"Labels": labels}}}}
+    with tempfile.TemporaryDirectory() as folder:
+        oc = Path(folder) / "oc"
+        oc.write_text(FAKE_OC)
+        oc.chmod(0o755)
+        return run_script(
+            script,
+            deployment,
+            args,
+            {
+                "PROJECT": PROJECT,
+                "INSTANCE": instance,
+                "PATH": f"{folder}:/usr/bin:/bin",
+                "IMAGE_JSON": json.dumps(described) if labels is not None else "",
+            },
+        )
+
+
+def run_script(
+    script: str, deployment: dict, args: tuple[str, ...], env: dict[str, str]
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(DEPLOY.parent / "scripts" / script), *args],
+        input=json.dumps(deployment),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+@pytest.mark.parametrize(
+    ("image", "labels", "says"),
+    [
+        (LIVE_IMAGE, {}, "does not hold the sandbox gate"),
+        (LIVE_IMAGE, None, "could not read the labels"),
+        ("registry.example/api:latest", WITH_GATE, "deploy.sh pin"),
+    ],
+    ids=["image from before the gate", "labels not readable", "named by a tag"],
+)
+def test_the_gate_is_not_given_to_an_image_not_known_to_hold_it(
+    docs, name, instance, image, labels, says
+) -> None:
+    """The gate's container would not start, and with Recreate there is no old api left."""
+    live = copy.deepcopy(one(docs, "Deployment", f"{name}-api"))
+    live["spec"]["template"]["spec"]["containers"][0]["image"] = image
+
+    done = live_patch("sandbox-gate-patch.py", live, instance, labels=labels)
+
+    assert done.returncode != 0 and done.stdout == ""
+    assert says in done.stderr
+
+
+def test_the_live_patch_moves_the_token_and_takes_the_run_settings_along(
+    docs: list[dict], instance: str, name: str
+) -> None:
+    live = copy.deepcopy(one(docs, "Deployment", f"{name}-api"))
+    pod = live["spec"]["template"]["spec"]
+    pod["containers"] = [c for c in pod["containers"] if c["name"] != "sandbox-gate"]
+    api = pod["containers"][0]
+    api["image"] = LIVE_IMAGE
+    api["volumeMounts"].append({"name": "cluster-token", "mountPath": TOKEN_PATH})
+    env = env_of(api)
+    env["WIZARD_POC_RUNNER_IMAGE"]["value"] = "registry.example/runner@sha256:" + "b" * 64
+    api["env"] += [
+        {"name": "WIZARD_MAX_ACTIVE_RUNS", "value": "7"},
+        {"name": "WIZARD_POC_RUNNER_SECRET", "value": "runs-only"},
+        {"name": "SOMETHING_ELSE", "value": "stays-in-the-api"},
+    ]
+
+    done = live_patch("sandbox-gate-patch.py", live, instance)
+
+    assert done.returncode == 0, done.stderr
+    assert "stays-in-the-api" not in done.stdout
+    spec = json.loads(done.stdout)["spec"]["template"]["spec"]
+    patched_api, gate = spec["containers"]
+    assert patched_api == {
+        "name": f"{name}-api",
+        "env": [{"name": "WIZARD_SANDBOX_GATE_SOCKET", "value": "/run/sandbox-gate/gate.sock"}],
+        "volumeMounts": [
+            {"name": "sandbox-gate", "mountPath": "/run/sandbox-gate"},
+            {"mountPath": TOKEN_PATH, "$patch": "delete"},
+        ],
+    }
+    assert {v["name"] for v in spec["volumes"]} == {"cluster-token", "sandbox-gate"}
+    assert gate["image"] == api["image"]
+    given = env_of(gate)
+    assert given["WIZARD_POC_RUNNER_IMAGE"]["value"].endswith("b" * 64)
+    assert given["WIZARD_MAX_ACTIVE_RUNS"]["value"] == "7"
+    assert given["WIZARD_POC_RUNNER_SECRET"]["value"] == "runs-only"
+    assert secret_ref(given["WIZARD_API_TOKEN"]) == f"{name}-token"
+    assert "WIZARD_DATABASE_URL" not in given and "WIZARD_DATA_KEYS" not in given
+
+
+def test_the_live_patch_is_refused_for_another_stacks_deployment(docs, name, instance) -> None:
+    live = copy.deepcopy(one(docs, "Deployment", f"{name}-api"))
+    live["metadata"]["name"] = "wizard-v2-other-api"
+
+    done = live_patch("sandbox-gate-patch.py", live, instance)
+
+    assert done.returncode != 0 and done.stdout == ""
+
+
+def test_a_token_that_is_no_secret_reference_is_not_printed(docs, name, instance) -> None:
+    live = copy.deepcopy(one(docs, "Deployment", f"{name}-api"))
+    for entry in live["spec"]["template"]["spec"]["containers"][0]["env"]:
+        if entry["name"] == "WIZARD_API_TOKEN":
+            del entry["valueFrom"]
+            entry["value"] = "plain-text-token"
+
+    done = live_patch("sandbox-gate-patch.py", live, instance)
+
+    assert done.returncode != 0
+    assert "plain-text-token" not in done.stdout + done.stderr
+
+
+def test_the_gate_is_taken_out_whole(instance: str, name: str) -> None:
+    """Before an image without the gate: the api gets its token back and asks no gate."""
+    done = live_patch("sandbox-gate-patch.py", {}, instance, "--remove")
+
+    assert done.returncode == 0, done.stderr
+    spec = json.loads(done.stdout)["spec"]["template"]["spec"]
+    api, gate = spec["containers"]
+    assert gate == {"name": "sandbox-gate", "$patch": "delete"}
+    assert api["env"] == [{"name": "WIZARD_SANDBOX_GATE_SOCKET", "$patch": "delete"}]
+    assert {"name": "cluster-token", "mountPath": TOKEN_PATH, "readOnly": True} in api[
+        "volumeMounts"
+    ]
+    assert {"mountPath": "/run/sandbox-gate", "$patch": "delete"} in api["volumeMounts"]
+    assert spec["volumes"] == [{"name": "sandbox-gate", "$patch": "delete"}]
+
+
+def test_the_gate_patch_copies_every_setting_the_runner_reads() -> None:
+    """A run setting the gate does not get would be ignored without a word."""
+    runner = (
+        OPENSHIFT_DIR.parents[1] / "wizard_api" / "wizard_api" / "services" / "sandbox_runner.py"
+    )
+    names = r'"(WIZARD_[A-Z_]+|OTEL_RESOURCE_ATTRIBUTES)"'
+    read = set(re.findall(names, runner.read_text()))
+    script = (DEPLOY.parent / "scripts" / "sandbox-gate-patch.py").read_text()
+    listed = re.search(r"^RUN_SETTINGS = \((.*?)^\)", script, re.S | re.M)
+    assert "OTEL_RESOURCE_ATTRIBUTES" in read
+    # The gate's own address, and a variable of the run's pod: no settings of the gate.
+    assert read - set(re.findall(names, listed[1])) == {
+        "WIZARD_SANDBOX_GATE_SOCKET",
+        "WIZARD_USER_ID",
+    }
+
+
+def test_the_agent_patch_still_gives_the_api_its_token(instance: str, name: str) -> None:
+    """For a Deployment without the gate, which moves the token on afterwards."""
+    done = live_patch("agent-container-patch.py", {}, instance)
+
+    assert done.returncode == 0, done.stderr
+    api, agent = json.loads(done.stdout)["spec"]["template"]["spec"]["containers"]
+    assert api["name"] == f"{name}-api" and agent["name"] == "agent"
+    assert TOKEN_PATH in {m["mountPath"] for m in api["volumeMounts"]}
 
 
 def test_images_are_per_instance(docs: list[dict], name: str) -> None:

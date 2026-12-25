@@ -32,8 +32,8 @@ spec:
     spec:
       # The ServiceAccount from rbac.yaml: Jobs, pods and pod logs, nothing else.
       serviceAccountName: NAME_PLACEHOLDER-api
-      # Not mounted into every container: the api gets its token through the
-      # cluster-token volume below, and the agent container gets none.
+      # Not mounted into every container: the sandbox gate gets its token through
+      # the cluster-token volume below, and the api and the agent get none.
       automountServiceAccountToken: false
       # Neither container may run as root. OpenShift gives the pod an arbitrary
       # non-root uid; the image names no user of its own, so a cluster that does
@@ -164,6 +164,10 @@ spec:
             # through this socket (wizard_api/agent_bridge.py).
             - name: WIZARD_AGENT_BRIDGE_SOCKET
               value: /run/wizard-agent/agent.sock
+            # Sandbox runs go through the gate container below, which holds the
+            # cluster token (wizard_api/sandbox_gate.py).
+            - name: WIZARD_SANDBOX_GATE_SOCKET
+              value: /run/sandbox-gate/gate.sock
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
@@ -174,10 +178,9 @@ spec:
               mountPath: /data/sessions
             - name: agent-socket
               mountPath: /run/wizard-agent
-            # Where the Kubernetes client looks for the in-cluster credentials.
-            - name: cluster-token
-              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
-              readOnly: true
+            # Not in the agent container: the sandbox gate's socket is here.
+            - name: sandbox-gate
+              mountPath: /run/sandbox-gate
           resources:
             requests:
               cpu: 250m
@@ -284,6 +287,67 @@ spec:
             limits:
               cpu: "3"
               memory: 6656Mi
+        # The cluster token's only holder (wizard_api/sandbox_gate.py, SANDBOX.md).
+        # Same image. It takes a run from the api, makes the Job from the reviewed
+        # manifest and answers on a Unix socket in a volume that the agent container
+        # does not mount: that one shares the pod's network, so a port would not keep
+        # the two apart. Variables that decide what a run is (WIZARD_POC_RUNNER_*,
+        # WIZARD_MAX_ACTIVE_RUNS*, WIZARD_POC_OTLP_*, OTEL_RESOURCE_ATTRIBUTES) are
+        # read here: `oc set env` sets them with `-c` in the api and once more here.
+        - name: sandbox-gate
+          image: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-api:latest
+          command:
+            ["uvicorn", "wizard_api.sandbox_gate:app", "--uds", "/run/sandbox-gate/gate.sock"]
+          # The pod takes requests once the gate listens, so no run is refused at a
+          # rollout. The whole pod depends on it: while the gate is down, also when it
+          # is started again later, the pod is not ready and the api gets no requests.
+          # An image without the gate would keep it so, which is why deploy.sh pin and
+          # sandbox-gate-patch.py refuse one.
+          startupProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import socket; socket.socket(socket.AF_UNIX).connect('/run/sandbox-gate/gate.sock')"
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 60
+          # The api serves until the pod's grace period (30 s) ends, as its shell does
+          # not pass the stop on. The gate answers it until then.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "25"]
+          env:
+            - name: WIZARD_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: NAME_PLACEHOLDER-token
+                  key: WIZARD_API_TOKEN
+            - name: WIZARD_INSTANCE_NAME
+              value: NAME_PLACEHOLDER
+            - name: WIZARD_POC_RUNNER_IMAGE
+              value: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-poc-runner:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: sandbox-gate
+              mountPath: /run/sandbox-gate
+            # Where the Kubernetes client looks for the in-cluster credentials.
+            - name: cluster-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+          resources:
+            # A CPU limit of five times the request is the most Rahti's default limit range takes.
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
       volumes:
         - name: session-output
           persistentVolumeClaim:
@@ -292,7 +356,12 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
-        # The ServiceAccount token, CA and namespace, for the api container only.
+        # The sandbox gate's socket, for the api and the gate only.
+        - name: sandbox-gate
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        # The ServiceAccount token, CA and namespace, for the sandbox gate only.
         - name: cluster-token
           projected:
             sources:

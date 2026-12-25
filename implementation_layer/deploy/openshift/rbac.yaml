@@ -1,5 +1,6 @@
-# What the api may do in the project: create sandbox Jobs and read their pods
-# and logs. Nothing else — in particular no `secrets`, which the project's
+# What the api's pod may do in the project: create sandbox Jobs and read their pods
+# and logs. Only its sandbox-gate container holds the token for it
+# (deployment-api.yaml, SANDBOX.md). Nothing else — in particular no `secrets`, which the project's
 # `edit` role would have granted. Until this file existed the api ran as the
 # namespace's default ServiceAccount and sandbox runs failed with Forbidden
 # (or, where someone had given `default` the edit role, the api could read
@@ -32,14 +33,14 @@ items:
       # died with a 503.
       - apiGroups: ["batch"]
         resources: ["jobs"]
-        verbs: ["create", "get", "list", "watch", "delete"]
+        verbs: ["create", "list", "delete"]
       - apiGroups: ["batch"]
         resources: ["jobs/status"]
         verbs: ["get"]
       # Find the Job's pod and follow its log stream.
       - apiGroups: [""]
         resources: ["pods"]
-        verbs: ["get", "list", "watch"]
+        verbs: ["get", "list"]
       - apiGroups: [""]
         resources: ["pods/log"]
         verbs: ["get"]

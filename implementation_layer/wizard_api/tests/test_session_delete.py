@@ -256,6 +256,7 @@ class _Batch:
 def _runner(batch, labels_seen: list) -> sandbox_runner.SandboxRunner:
     runner = sandbox_runner.SandboxRunner.__new__(sandbox_runner.SandboxRunner)
     runner.namespace = "ns"
+    runner._gate = None
     runner._batch = batch
     runner._require_config = lambda: None
     runner._load_clients = lambda: None

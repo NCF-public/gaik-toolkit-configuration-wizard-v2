@@ -181,12 +181,12 @@ def test_the_sdk_starts_the_bridge_client_when_the_socket_is_set(monkeypatch, tm
     assert agent_service._build_options(tmp_path, tmp_path, guard=guard).cli_path is None
 
 
-def test_only_the_api_container_has_the_service_secrets_and_a_cluster_token() -> None:
+def test_the_agent_container_has_no_service_secret_and_no_cluster_token() -> None:
     yaml = pytest.importorskip("yaml")
     manifest = Path(__file__).resolve().parents[2] / "deploy" / "openshift" / "deployment-api.yaml"
     pod = yaml.safe_load(manifest.read_text())["spec"]["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False
-    api, agent = pod["containers"]
+    api, agent, gate = pod["containers"]
     api_env = {e["name"] for e in api["env"]}
     agent_env = {e["name"] for e in agent["env"]}
 
@@ -195,7 +195,9 @@ def test_only_the_api_container_has_the_service_secrets_and_a_cluster_token() ->
     assert "ANTHROPIC_FOUNDRY_API_KEY" in agent_env
     mounts = {m["name"] for m in agent["volumeMounts"]}
     assert mounts == {"session-output", "agent-socket"}
-    assert "cluster-token" in {m["name"] for m in api["volumeMounts"]}
+    # Nor has the api: the sandbox gate beside it holds the token.
+    assert "cluster-token" not in {m["name"] for m in api["volumeMounts"]}
+    assert "cluster-token" in {m["name"] for m in gate["volumeMounts"]}
     assert agent["command"][0] == "wizard-agent-bridge"
 
 

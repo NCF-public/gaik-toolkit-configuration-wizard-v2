@@ -8,6 +8,7 @@ that answers from a small fixed project and records every call.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -47,7 +48,11 @@ if args[:2] == ["get", "istag"]:
         out(digest)
     sys.exit(1)
 if args[:2] == ["get", "isimage"]:
-    sys.exit(0 if args[2] in state["images"] else 1)
+    if args[2] not in state["images"]:
+        sys.exit(1)
+    if "Labels" in jsonpath and state.get("labels") == "unreadable":
+        sys.exit(1)
+    out(json.dumps(state.get("labels", {}).get(args[2], {})) if "Labels" in jsonpath else "")
 if args[:2] == ["get", "pods"]:
     app = arg_after("-l").split("=", 1)[1]
     ids = state["running"].get(app, {}).get(named.group(1), [])
@@ -58,6 +63,10 @@ if args[:1] == ["get"] and args[1].startswith("deployment/"):
         sys.exit(1)
     if not jsonpath:
         out("")
+    entry = re.search(r'env\[\?\(@\.name=="(\w+)"\)\]}', jsonpath)
+    if entry:
+        found = d.get("env", {}).get(named.group(1), {}).get(entry.group(1))
+        out(json.dumps(found) if found else "")
     if "WIZARD_POC_RUNNER_IMAGE" in jsonpath:
         out(d.get("runner", ""))
     if "containers[0]" in jsonpath:
@@ -170,6 +179,78 @@ def test_pin_keeps_the_stack_on_the_images_its_pods_run(tmp_path: Path) -> None:
     ]
 
 
+def test_pin_gives_the_sandbox_gate_the_same_runner_image(tmp_path: Path) -> None:
+    """The gate makes the Jobs, so its runner image is the one that runs."""
+    result, calls = run_deploy(tmp_path, with_gate(), "pin")
+
+    assert result.returncode == 0, result.stderr
+    runner = f"WIZARD_POC_RUNNER_IMAGE={image('wizard-v2-s4-poc-runner', 'sha256:r1')}"
+    given = [c[c.index("-c") + 1] for c in calls if c[:2] == ["set", "env"] and runner in c]
+    assert given == ["wizard-v2-s4-api", "sandbox-gate"]
+
+
+def with_gate() -> dict:
+    state = s4_project()
+    state["deployments"]["wizard-v2-s4-api"]["containers"]["sandbox-gate"] = image(
+        "wizard-v2-s4-api", "latest"
+    )
+    return state
+
+
+@pytest.mark.parametrize("has_gate", [False, True], ids=["older image", "image with the gate"])
+def test_a_stack_with_the_gate_is_pinned_only_to_an_image_that_holds_it(
+    tmp_path: Path, has_gate: bool
+) -> None:
+    """The gate's container would not start from an older image, and the api be down."""
+    state = with_gate()
+    if has_gate:
+        state["labels"] = {"wizard-v2-s4-api@sha256:a0": {"wizard-v2.sandbox-gate": "1"}}
+
+    result, calls = run_deploy(tmp_path, state, "pin", "pre-0.5.2")
+
+    assert (result.returncode == 0) is has_gate, result.stderr
+    assert bool(changes(calls)) is has_gate
+    assert ("sandbox-gate-patch.py --remove" in result.stderr) is not has_gate
+
+
+def test_labels_that_cannot_be_read_are_not_an_older_image(tmp_path: Path) -> None:
+    """The advice to take the gate out would be wrong there."""
+    state = with_gate() | {"labels": "unreadable"}
+
+    result, calls = run_deploy(tmp_path, state, "pin", "pre-0.5.2")
+
+    assert result.returncode != 0 and changes(calls) == []
+    assert "could not read the labels" in result.stderr
+    assert "--remove" not in result.stderr
+
+
+def test_a_setting_that_differs_between_the_api_and_the_gate_is_named(tmp_path: Path) -> None:
+    def token(secret: str) -> dict:
+        return {"valueFrom": {"secretKeyRef": {"name": secret, "key": "WIZARD_API_TOKEN"}}}
+
+    same = {"WIZARD_MAX_ACTIVE_RUNS": {"value": "7"}}
+    state = with_gate()
+    state["deployments"]["wizard-v2-s4-api"]["env"] = {
+        "wizard-v2-s4-api": same | {"WIZARD_API_TOKEN": token("one")},
+        "sandbox-gate": same
+        | {"WIZARD_API_TOKEN": token("another"), "WIZARD_SANDBOX_NAMESPACE": {"value": "x"}},
+    }
+
+    result, _ = run_deploy(tmp_path, state, "pin")
+
+    named = re.findall(r"(\w+) differs between the api and its sandbox gate", result.stdout)
+    assert named == ["WIZARD_API_TOKEN", "WIZARD_SANDBOX_NAMESPACE"]
+
+
+def test_the_manifests_are_not_applied_over_a_stack_without_the_gate(tmp_path: Path) -> None:
+    """They would add it on the image the stack runs, without the live run settings."""
+    result, _ = run_deploy(tmp_path, s4_project(), "manifests")
+
+    assert result.returncode != 0
+    assert "sandbox-gate-patch.py" in result.stderr
+    assert not (tmp_path / "oc.log.applied").exists()
+
+
 def test_pin_to_a_tag_moves_the_api_and_web_to_that_build(tmp_path: Path) -> None:
     result, calls = run_deploy(tmp_path, s4_project(), "pin", "pre-0.5.2")
     assert result.returncode == 0, result.stderr
@@ -243,7 +324,7 @@ def test_applying_the_manifests_keeps_the_digests_the_live_stack_names(tmp_path:
     api = state["deployments"]["wizard-v2-s4-api"]
     pinned_api = image("wizard-v2-s4-api", "sha256:a1")
     pinned_runner = image("wizard-v2-s4-poc-runner", "sha256:r1")
-    api["containers"] = {"wizard-v2-s4-api": pinned_api, "agent": pinned_api}
+    api["containers"] = dict.fromkeys(("wizard-v2-s4-api", "agent", "sandbox-gate"), pinned_api)
     api["runner"] = pinned_runner
     pinned_scanner = image("wizard-v2-s4-scanner", "sha256:s1")
     state["deployments"]["wizard-v2-s4-scanner"] = {"containers": {"clamd": pinned_scanner}}
@@ -260,7 +341,7 @@ def test_applying_the_manifests_keeps_the_digests_the_live_stack_names(tmp_path:
         spec = by_name[("Deployment", name)]["spec"]["template"]["spec"]
         return [c["image"] for c in spec["containers"]]
 
-    assert images("wizard-v2-s4-api") == [pinned_api, pinned_api]
+    assert images("wizard-v2-s4-api") == [pinned_api] * 3  # the api, the agent, the gate
     assert images("wizard-v2-s4-scanner") == [pinned_scanner]
     # The web app still names :latest live, so its manifest is applied as it is.
     assert images("wizard-v2-s4-web") == [image("wizard-v2-s4-web", "latest")]
@@ -274,4 +355,4 @@ def test_applying_the_manifests_keeps_the_digests_the_live_stack_names(tmp_path:
         for e in c.get("env", [])
         if e["name"] == "WIZARD_POC_RUNNER_IMAGE"
     ]
-    assert runner_env == [pinned_runner]
+    assert runner_env == [pinned_runner] * 2  # the api and the sandbox gate
