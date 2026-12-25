@@ -573,6 +573,7 @@ replaced, nothing answers, and the Rahti router shows its own error page.
 | `WIZARD_USD_EUR_RATE` | deployment (`oc set env`) | euros per US dollar for the cost on traces (`gaik.cost.eur`), a fixed rate changed by hand; unset leaves traces in USD. See the API README, "Telemetry for the WP5 stack" |
 | `WIZARD_AIOPS_RECORD_TEXT` | deployment (`oc set env`) | `1` also sends the text of chat messages and replies on a turn's spans, for sessions whose user allowed storing under the question that names the text; unset, no text is sent. See the API README, "Message and reply text on a turn's spans" |
 | `WIZARD_AIOPS_RECORD_THINKING` | deployment (`oc set env`) | `1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also sends summaries of the model's reasoning, for sessions whose user allowed storing under the question that names them; needs a web app and a collector of the same version. See the API README, "The model's reasoning" |
+| `WIZARD_AIOPS_RECORD_FILE_CONTENT` | deployment (`oc set env`) | `1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also sends the content of a session's text files, the PoC's answers and a reviewer's decisions, for sessions whose user allowed storing under the question that names the files; needs a web app of the same version. See the API README, "A session's files" |
 | `WIZARD_API_TOKEN` | secret `wizard-v2-token` | service token, same value on web (#135) |
 | `WIZARD_DATA_KEYS` | secret `wizard-v2-data-key` | keys for encryption at rest ("Encryption at rest") |
 | `WIZARD_DATA_WRITE_PLAIN` | deployment (unset) | see the operations guide |

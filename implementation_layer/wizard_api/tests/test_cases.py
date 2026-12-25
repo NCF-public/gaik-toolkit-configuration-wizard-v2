@@ -1282,7 +1282,7 @@ def test_an_approval_over_the_api_sends_its_review_for_a_stored_session(
     sid = _session_with_package(client, db_session)
     answered = client.post(
         f"/sessions/{sid}/recording",
-        json={"aiops_recording": "stored", "notice_version": 3},
+        json={"aiops_recording": "stored", "notice_version": 6},
         # An answer names the user it is given for: the session's own.
         headers={"X-Wizard-User-Id": "case-user"},
     )

@@ -16,8 +16,7 @@ What a span carries, by what the deployment and the session's user allow:
   (``cv-matti-virtanen.pdf``), so it goes only where its text may;
 - its text only where the deployment switched on both chat text
   (``WIZARD_AIOPS_RECORD_TEXT``) and file text (``WIZARD_AIOPS_RECORD_FILE_CONTENT``,
-  off by default until the data controller has decided that the storing notice
-  covers files), and the user allowed storing under a notice that names the text.
+  off by default), and the user allowed storing under a notice that names the files.
 
 A binary file never sends its content. Text has its keys and passwords
 (``key_removal``), phone numbers, e-mail addresses and personal identity codes
@@ -50,7 +49,7 @@ from typing import Any
 from wizard_api import config, telemetry
 from wizard_api.services.contact_details import remove_contact_details
 from wizard_api.services.key_removal import names_a_credential, remove_keys
-from wizard_api.session_state import RECORDING_STORED
+from wizard_api.session_state import RECORDING_STORED, files_may_be_stored
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +101,7 @@ def session_stored(session: Any) -> bool:
 
 def content_allowed(session: Any) -> bool:
     """Whether a file's text may go with it for this session."""
-    return config.trace_file_content_enabled() and telemetry.text_recorded(
+    return config.trace_file_content_enabled() and files_may_be_stored(
         getattr(session, "aiops_recording", None) or "",
         getattr(session, "aiops_notice_version", None) or 0,
     )
