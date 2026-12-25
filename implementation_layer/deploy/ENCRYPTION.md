@@ -65,7 +65,7 @@ With the hosted service:
 | Session files: uploads, generated packages, run results and the agent's own record of the conversation; also the containers' temporary files | **No** | Storage encryption |
 | Keycloak's database: names, addresses, password hashes, authenticator app secrets, sign-in events, the realm's signing keys and client secrets | **No** (passwords are hashed) | Storage encryption |
 | Accounts in Supabase, when it is the sign-in service: addresses, password hashes and sign-in records | Not by the wizard | [Depends on who runs it](#which-sign-in-service) |
-| Monitoring data, when the AIOps stack is used. With `WIZARD_AIOPS_RECORD_TEXT=1` it holds the text of chats whose user allowed it | No | Storage encryption |
+| [Monitoring data](#the-monitoring-stack), when the AIOps stack is used. With `WIZARD_AIOPS_RECORD_TEXT=1` it holds the text of chats whose user allowed it | No | Storage encryption |
 | Backups | No, unless the backup job does it | Encrypt each backup |
 
 The data key and storage encryption protect against different things, so an
@@ -98,6 +98,29 @@ in the cluster's own store (etcd). A Secret is only base64-encoded, not encrypte
 
 Keycloak has no setting that encrypts its database. Its storage and its
 backups are therefore the only protection for what the table above lists for it.
+
+### The monitoring stack
+
+The same holds for the optional [AIOps stack](../../gaik-aiops/README.md): none of
+its services encrypts what it stores as a whole, so each volume has to be on
+encrypted storage.
+
+| Service | What it stores | Where |
+|---|---|---|
+| MLflow | Traces of the agent's work. With `WIZARD_AIOPS_RECORD_TEXT=1` also the text of messages and replies, for users who allowed it | Its database in the stack's Postgres, and the artifact volume |
+| Postgres | Log and audit events, with pseudonyms instead of users' identifiers, and MLflow's database | Its own volume |
+| Grafana | Accounts, settings and the password it reads the database with | Its own volume |
+| Prometheus | Metrics: counts, durations and costs, no message text | Its own volume |
+
+- **Message text is the most sensitive of these.** Do not set
+  `WIZARD_AIOPS_RECORD_TEXT=1` before you have checked that the storage under
+  Postgres and MLflow is encrypted. The wizard's data key does not cover the text
+  once it is in MLflow.
+- Grafana encrypts the passwords of its data sources itself, but with a publicly known
+  default key unless you set your own (`GF_SECURITY_SECRET_KEY`). Set it before the first
+  start: after a later change the passwords have to be entered again.
+- Limit who may sign in to MLflow and Grafana. Encrypted storage does not stop anyone
+  from reading the data in a running service.
 
 ## 2. Set the two keys
 
@@ -281,7 +304,8 @@ data is not encrypted or `pg_dump` did not reach the right database.
 
 **The rest:**
 
-- [ ] Each volume in step 1 is on encrypted storage, checked and not assumed.
+- [ ] Each volume in step 1 is on encrypted storage, checked and not assumed. With the
+      monitoring stack, its volumes too, before message text is recorded.
 - [ ] The web app's and the sign-in service's addresses do not work over plain HTTP, other
       than to redirect to HTTPS.
 - [ ] The databases and the API cannot be reached from outside the installation.

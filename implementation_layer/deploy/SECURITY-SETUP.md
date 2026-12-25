@@ -102,7 +102,7 @@ only from the parts that need it:
 |---|---|---|
 | Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service. Unless `WIZARD_OWN_KEYS=0` is set, also the model providers whose keys users may save: it checks a key before saving it |
 | API | The web app, the test runs, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, and the monitoring collector when one is used |
-| Agent | Nothing | The model provider, and the API's `/agent/` addresses |
+| Agent | Nothing | The model provider, unless `WIZARD_OWN_KEYS=0` is set also the providers of users' own keys, and the API's `/agent/` addresses |
 | Test runs | Nothing | The API (to fetch the package), the model provider |
 | Database | The API, the session removal and backup jobs | Nothing |
 | Malware scanner | The API | Its signature updates |
