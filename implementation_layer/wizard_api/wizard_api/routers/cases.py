@@ -717,6 +717,10 @@ def submit_case(
         )
     except case_service.InputClashError as exc:
         raise api_error(409, "input_clash", str(exc)) from exc
+    from wizard_api.routers.sessions import run_transcription
+
+    inputs = [str(f["name"]) for f in case_service.list_inputs(session.output_dir, case_id)]
+    run_transcription(db, session, poc, inputs)
     # The case is taken before the Job exists, so two submits at once cannot
     # both start one (#294); it is given back when no Job could be started.
     try:

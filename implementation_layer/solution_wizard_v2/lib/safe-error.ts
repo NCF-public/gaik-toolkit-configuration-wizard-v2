@@ -49,6 +49,11 @@ export const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   // the sandbox
   "sandbox_busy",
   "run_not_started",
+  // the service that transcribes a run's recordings
+  "transcription_not_chosen",
+  "transcription_not_set_up",
+  "transcription_not_allowed",
+  "transcription_package",
   // input files
   "input_rejected",
   "input_type_not_accepted",

@@ -92,6 +92,9 @@ import { FieldSources } from "@/components/poc-field-sources";
 import { GroundingNote, ResultFields } from "@/components/result-value";
 import { formatValue as shownValue, type ValueWords as ShownWords } from "@/lib/case-value";
 import type { Dict } from "@/lib/i18n";
+import { transcriptionBlocks, type TranscriptionView } from "@/lib/transcription";
+import { TRANSCRIPTION_STRINGS } from "@/lib/transcription-strings";
+import { TranscriptionChoice } from "@/components/transcription-choice";
 import {
   documentSections,
   formatSize,
@@ -1181,6 +1184,14 @@ export function WorkspacePanel({
   // The preflight (#252): one sandbox check per package version, run by itself.
   const [pocVersion, setPocVersion] = useState<string | null>(null);
   const [preflight, setPreflight] = useState<PreflightState>(NO_PREFLIGHT);
+  // Which service transcribes the runs' recordings, for the package version it
+  // was read for; `view` null when it could not be read (the api still refuses
+  // a run without one).
+  const [transcription, setTranscription] = useState<{
+    version: string | null;
+    view: TranscriptionView | null;
+  }>({ version: null, view: null });
+  const [transcriptionSaving, setTranscriptionSaving] = useState(false);
   // A check counts only for the package version it looked at, so the result
   // of an earlier version does not describe a rewritten package.
   const checkPhase = preflight.version !== null && preflight.version === pocVersion ? preflight.phase : "idle";
@@ -1477,6 +1488,21 @@ export function WorkspacePanel({
       cancelled = true;
     };
   }, [pocActive, sessionId, pocStatus, pocRefresh]);
+
+  useEffect(() => {
+    // Read again once a choice has been stored: an answer from before it is dropped.
+    if (!pocActive || pocVersion === null || transcriptionSaving) return;
+    let cancelled = false;
+    fetch(`/api/sessions/${sessionId}/transcription`, { cache: "no-store" })
+      .then(async (r) => (r.ok ? ((await r.json()) as TranscriptionView) : null))
+      .catch(() => null)
+      .then((view) => {
+        if (!cancelled) setTranscription({ version: pocVersion, view });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pocActive, sessionId, pocVersion, transcriptionSaving]);
 
   useEffect(() => {
     const update = () => setPageVisible(document.visibilityState !== "hidden");
@@ -2109,6 +2135,13 @@ export function WorkspacePanel({
       ? (t.pocInputKinds as Record<string, string>)[slot.kind]
       : slot.label;
   const someInputRequired = inputReadiness.slots.some((s) => s.slot.required);
+  // A run waits for the service that gets its recording.
+  const transcriptionWaits =
+    transcriptionSaving ||
+    transcriptionBlocks(
+      transcription.view,
+      pocInputs.map((f) => f.name),
+    );
   const autoRun = autoRunDecision({
     onPocTab: pocActive,
     gateApproved: gate2Approved,
@@ -2116,7 +2149,12 @@ export function WorkspacePanel({
     packageStatus: packageState,
     version: pocVersion,
     hasInput: inputsCurrent && ownInputs.length > 0 && inputReadiness.allRequiredPresent,
-    busy: runActive || pocStatus === "running" || inputBusy,
+    busy:
+      runActive ||
+      pocStatus === "running" ||
+      inputBusy ||
+      transcriptionWaits ||
+      transcription.version !== pocVersion,
     ranVersion: ranVersionRef.current,
     hasEarlierRun,
     heldVersion,
@@ -2134,7 +2172,7 @@ export function WorkspacePanel({
   }, [autoRun, pocVersion]);
   // The run the decision bar asked for: after the package has been read, and
   // not while the wizard may still be writing it.
-  const askedRunReady = runAsked && latestRunRead && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
+  const askedRunReady = runAsked && !transcriptionWaits && latestRunRead && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
   useEffect(() => {
     if (!askedRunReady) return;
     void runInSandbox();
@@ -2161,7 +2199,7 @@ export function WorkspacePanel({
     gate2Approved && pocVersion !== null && (packageState === "checking" || packageState === "ready");
   const firstRunAhead = !hasEarlierRun && autoRunAhead;
   const autoRunComing =
-    firstRunAhead && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
+    !transcriptionWaits && firstRunAhead && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
   const autoRunNeedsInput = firstRunAhead && (ownInputs.length === 0 || !inputReadiness.allRequiredPresent);
   // The test material is there for the first run once it is the user's own
   // and covers the required inputs, as the automatic run counts it: with only
@@ -2846,6 +2884,18 @@ export function WorkspacePanel({
           {inputNotice}
         </p>
       )}
+      {/* Beside the recordings, so that it is read before one is added: a run can start by itself. */}
+      {pocGenerated && transcription.view?.transcribes && (
+        <TranscriptionChoice
+          sessionId={sessionId}
+          view={transcription.view}
+          onChange={(view) => setTranscription((now) => ({ ...now, view }))}
+          onSaving={setTranscriptionSaving}
+          disabled={runActive}
+          t={TRANSCRIPTION_STRINGS[t.locale]}
+          locale={t.locale}
+        />
+      )}
     </StepCard>
   );
 
@@ -2943,7 +2993,9 @@ export function WorkspacePanel({
         <button
           type="button"
           onClick={() => void runInSandbox()}
-          disabled={!pocGenerated || !pocReady || runActive || emphasis.runQueued || inputBusy}
+          disabled={
+            !pocGenerated || !pocReady || runActive || emphasis.runQueued || inputBusy || transcriptionWaits
+          }
           title={!pocGenerated || !pocReady ? t.pocRunSandboxHint : undefined}
           className={emphasis.runPrimary ? "btn-brand font-semibold" : "btn-secondary"}
           data-testid="poc-run-sandbox"

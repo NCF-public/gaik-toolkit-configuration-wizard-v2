@@ -628,7 +628,8 @@ uses it at once, another within ten seconds.
 
 | Variable | Default | Setting |
 |---|---|---|
-| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users, `provider` locks its key and resource too, and `cap_reset` its days |
+| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users, `provider` locks its key and resource too, and `cap_reset` its days; `transcription` locks the transcription services |
+| `WIZARD_TRANSCRIPTION_HOSTS` | unset | hosts an own Whisper server may have on plain http or at an internal address, separated by commas (below) |
 | `WIZARD_DEFAULT_TIER` | `normal` | not in the interface |
 | `WIZARD_ALLOWED_MODELS` | the agent's own model | the models an admin may allow, separated by commas; unset, an admin may name any |
 | `WIZARD_NORMAL_MODELS` | the agent's own model | the Normal tier's list |
@@ -643,6 +644,32 @@ shown. A chosen provider without a usable key answers messages with 503, never o
 the environment's account. A key is used only with the provider, and the Foundry
 resource, it was saved for. It is the agent's provider only: PoC test runs and
 `generate_schema.py` call the one in the environment.
+
+**Transcription services** (`services/transcription.py`, `/admin/transcription`). An
+admin adds the organisation's own Whisper servers and says whether the deployment's
+cloud model may be used too. The user picks one in the PoC tab (`GET` and `PUT
+/sessions/{id}/transcription`), for the session's test runs and cases. With nothing
+set, runs use the model in the package's `config.yaml`, as before.
+
+- The server speaks the API of gaik's `whisper_local`: `POST {address}/transcribe`
+  with the recording as `file` and the key in the header `key`; it answers JSON.
+- Its key is stored encrypted (`WIZARD_DATA_KEYS`) and is never shown, logged or
+  given to a run. A new address needs its key again.
+- A chosen or default service that is gone, or that the solution may not use, is
+  never replaced by an external one: a run with a recording does not start (`409
+  transcription_not_chosen`, `transcription_not_set_up` or `transcription_package`).
+  So is a run whose chosen service is an own server: runs cannot reach one yet.
+- A blueprint or a package that allows no external model refuses the cloud model and
+  the servers the admin has marked external.
+- An own server needs a package whose code passes `local_transcriber_options()` to
+  its `Transcriber` and names no hosted model there. `ParallelTranscriber`,
+  `SourceNormalizer` and `MultiSourceReportGenerator` cannot use one.
+- A run's code is the agent's: the api chooses where the recordings it is sent go,
+  and cannot stop the code from sending one elsewhere itself. The network policy of
+  the runs limits that.
+- An address must be `https` and public. `WIZARD_TRANSCRIPTION_HOSTS` lists the
+  hosts that may use plain `http` or an internal address; link-local addresses are
+  never allowed, and redirects are not followed.
 
 **Who approves a gate** (`services/gate_approval.py`). With `second` (every gate)
 or `poc` (Gate 3) the maker's own approval is refused (`403

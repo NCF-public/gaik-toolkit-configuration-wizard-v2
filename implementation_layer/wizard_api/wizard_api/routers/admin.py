@@ -14,12 +14,18 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from wizard_api import audit, config
+from wizard_api import audit, config, data_crypto
 from wizard_api.db import get_db
 from wizard_api.errors import api_error
 from wizard_api.models import WizardSession, WizardUser
 from wizard_api.owner_id import is_address, is_owner_id
-from wizard_api.services import org_settings, session_service, usage_caps, user_tiers
+from wizard_api.services import (
+    org_settings,
+    session_service,
+    transcription,
+    usage_caps,
+    user_tiers,
+)
 from wizard_api.services.user_tiers import require_admin
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -68,6 +74,21 @@ class ProviderKey(BaseModel):
     #: The provider the key is for: it is never used with another.
     provider: Literal["anthropic", "foundry"]
     key: str = Field(min_length=1, max_length=400)
+
+
+class TranscriptionServer(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    address: str = Field(min_length=1, max_length=400)
+    languages: list[str] = Field(default_factory=list, max_length=40)
+    #: Where the audio is processed, as the user is told.
+    processed: Literal["own", "external"]
+    #: Left out: the key stays as it is.
+    key: str | None = Field(default=None, min_length=1, max_length=400, repr=False)
+
+
+class TranscriptionOptions(BaseModel):
+    cloud: bool
+    default: str | None = Field(default=None, max_length=20)
 
 
 def _owner(owner_id: str = Path()) -> str:
@@ -235,6 +256,104 @@ def remove_provider_key(admin: str = Depends(require_admin), db: Session = Depen
         raise _refused(exc) from exc
     fields = {"gaik.setting": org_settings.PROVIDER_KEY, "gaik.change": "removed"}
     audit.write_org(audit.SETTINGS_CHANGE, admin, **fields)
+
+
+def _transcription_changed(admin: str, change: str) -> None:
+    fields = {"gaik.setting": transcription.OPTIONS, "gaik.change": change}
+    audit.write_org(audit.SETTINGS_CHANGE, admin, **fields)
+
+
+@router.get("/transcription")
+def get_transcription(
+    _: str = Depends(require_admin), db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """The transcription services the organisation allows, without their keys."""
+    return transcription.admin_view(db)
+
+
+@router.put("/transcription")
+def change_transcription(
+    payload: TranscriptionOptions,
+    admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Whether the deployment's cloud model may be used, and which service is the default."""
+    try:
+        transcription.save_options(db, admin, cloud=payload.cloud, default=payload.default)
+    except org_settings.SettingError as exc:
+        raise _refused(exc) from exc
+    _transcription_changed(admin, "options")
+    return transcription.admin_view(db)
+
+
+def _save_server(
+    db: Session, admin: str, payload: TranscriptionServer, server_id: str | None
+) -> dict[str, Any]:
+    try:
+        saved = transcription.save_server(
+            db,
+            admin,
+            server_id=server_id,
+            name=payload.name,
+            address=payload.address,
+            languages=payload.languages,
+            processed=payload.processed,
+            key=payload.key.strip() if payload.key else None,
+        )
+    except org_settings.SettingError as exc:
+        db.rollback()
+        if exc.code == "not_found":
+            raise HTTPException(status_code=404, detail="service not found") from exc
+        raise _refused(exc) from exc
+    _transcription_changed(admin, "server_saved")
+    return {**transcription.admin_view(db), "saved": saved}
+
+
+@router.post("/transcription/servers", status_code=201)
+def add_transcription_server(
+    payload: TranscriptionServer,
+    admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return _save_server(db, admin, payload, None)
+
+
+@router.put("/transcription/servers/{server_id}")
+def change_transcription_server(
+    server_id: str,
+    payload: TranscriptionServer,
+    admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return _save_server(db, admin, payload, server_id)
+
+
+@router.delete("/transcription/servers/{server_id}", status_code=204)
+def remove_transcription_server(
+    server_id: str, admin: str = Depends(require_admin), db: Session = Depends(get_db)
+) -> None:
+    try:
+        removed = transcription.remove_server(db, server_id)
+    except org_settings.SettingError as exc:
+        raise _refused(exc) from exc
+    if not removed:
+        raise HTTPException(status_code=404, detail="service not found")
+    _transcription_changed(admin, "server_removed")
+
+
+@router.post("/transcription/servers/{server_id}/test")
+def test_transcription_server(
+    server_id: str, _: str = Depends(require_admin), db: Session = Depends(get_db)
+) -> dict[str, str]:
+    """Send the server a built-in sample: whether its address and key work."""
+    try:
+        server = transcription.server_with_key(db, server_id)
+    except data_crypto.DataKeyError:
+        return {"result": "refused"}
+    if server is None:
+        raise HTTPException(status_code=404, detail="service not found")
+    db.close()  # Not held while the server answers.
+    return {"result": transcription.test_connection(server)}
 
 
 @router.get("/usage")
