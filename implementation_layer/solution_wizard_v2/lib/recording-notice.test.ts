@@ -148,14 +148,14 @@ describe("askedNotice", () => {
     fi: {
       stored: "viestiesi ja wizardin vastausten teksti",
       notStored: "vastausten tekstiä ei tallenneta",
-      thinking: "tiivistelmät omasta päättelystään",
-      files: ["session tiedostojen sisältö", "lataamasi tekstitiedostot", "PoC:n vastaukset", "tarkastajan päätökset ja kommentit", "henkilötietoja"],
+      thinking: "tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi",
+      files: ["session tiedostojen nimet ja niiden sisältö", "lataamasi tekstitiedostot", "PoC:n vastaukset", "tarkastajan päätökset ja kommentit", "henkilötietoja"],
     },
     en: {
       stored: "the text of your messages",
       notStored: "replies is not stored",
-      thinking: "summaries of its own reasoning",
-      files: ["content of the session's files", "text files you upload", "the PoC's answers", "a reviewer's decisions and comments", "personal data"],
+      thinking: "summaries of its own reasoning, which can repeat things from your messages and files",
+      files: ["the names of the session's files and their content", "text files you upload", "the PoC's answers", "a reviewer's decisions and comments", "personal data"],
     },
   } as const;
 

@@ -335,6 +335,37 @@ def test_a_value_fits_the_name_and_the_described_form(key, ftype, description, e
 
 
 @pytest.mark.parametrize(
+    ("ftype", "allowed", "expected"),
+    [
+        ("list[str]", ["a", "b", "c"], [["a", "b"], ["b", "c"]]),
+        ("list of integers", ["1", "2"], [[1, 2], [2, 1]]),
+        ("list[str]", ["only"], [["only"], ["only"]]),
+        ("int", [1, 2, 3], [1, 2]),
+        ("int | null", ["1", "2"], [1, 2]),
+        ("number", [0.125, 2], [0.125, 2.0]),
+        ("bool", [True, False], [True, False]),
+        ("bool", ["no", "yes"], [False, True]),
+        ("str", ["1", "2"], ["1", "2"]),
+        # An allowed value the type does not fit is still the agreed one.
+        ("bool", ["Pass", "Fail"], ["Pass", "Fail"]),
+        ("int", ["low", "high"], ["low", "high"]),
+        ("number", ["nan", "inf"], ["nan", "inf"]),
+    ],
+)
+def test_an_allowed_value_has_the_fields_type(ftype, allowed, expected):
+    spec = {"fields": ["f"], "field_types": {"f": ftype}, "allowed_values": {"f": allowed}}
+    (field,) = sample_content.sample_fields({"target_output_spec": spec}, {})
+
+    values = [sample_content.field_value(field, row) for row in range(2)]
+    # The types too: 1 == True in Python, and not in the example JSON.
+    assert json.dumps(values) == json.dumps(expected)
+
+
+def test_an_allowed_number_is_written_with_all_its_decimals():
+    assert [sample_content.as_text(v) for v in (0.125, 0.5, 12.0)] == ["0.125", "0.50", "12.00"]
+
+
+@pytest.mark.parametrize(
     ("description", "expected"),
     [
         ("Kind of task, e.g. picking, packing or receiving", ["picking", "packing", "receiving"]),
@@ -349,6 +380,8 @@ def test_a_value_fits_the_name_and_the_described_form(key, ftype, description, e
         # Remarks and rules about the field.
         ("Street address (street, postal code, city)", []),
         ("What the customer would like to change", []),
+        ("Worker name, like on the roster", []),
+        ("Contact e-mail, e.g. alex@firm.fi", ["alex@firm.fi"]),
         ("Status (open, closed, or null if missing)", ["open", "closed"]),
     ],
 )

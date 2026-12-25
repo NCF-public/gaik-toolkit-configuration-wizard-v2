@@ -104,9 +104,10 @@ Switch over in this order:
    [ENCRYPTION.md](../../../../implementation_layer/deploy/ENCRYPTION.md#the-monitoring-stack).
 5. **Turn text on** with `WIZARD_AIOPS_RECORD_TEXT=1` on that api container, on a test instance first.
    `WIZARD_AIOPS_RECORD_THINKING=1` beside it adds summaries of the model's reasoning, and
-   `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` the content of a session's files. An older collector
-   removes their text, and an older web app asks with a wording under which no text is stored at all, so
-   roll out both first.
+   `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` the names and content of a session's files. Roll out the
+   collector and the web app first. An older collector removes the summaries' text, and one from before
+   15 Dec 2026 has no rule for file text, so it does not limit that text to the wizard API's own way in.
+   An older web app asks with a wording under which no text is stored at all.
 
 To go back, point the instance at the shared way in and its earlier Secret again, then roll out the
 collector. The Secret, the Route and the NetworkPolicy stay until they are deleted by hand.

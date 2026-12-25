@@ -11,6 +11,7 @@ alone, so the same spec always gives the same file.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, replace
 from typing import Any
@@ -341,6 +342,26 @@ _DATE_FORM_RE = re.compile(
 _YEAR_FORM_RE = re.compile(r"(?<![\w./-])(?:YYYY|vvvv)(?![\w/-]|\.\w)")
 
 
+_YES_WORDS = frozenset({"true", "yes", "kyllä"})
+_NO_WORDS = frozenset({"false", "no", "ei"})
+
+
+def _typed(value: str, ftype: str) -> Any:
+    """An allowed value as JSON carries it for the type: ``2`` for "2" where the type is
+    a number, ``True`` for "yes" where it is a yes/no. Text that is neither stays text."""
+    if ftype in _BOOL_TYPES and value.lower() in _YES_WORDS | _NO_WORDS:
+        return value.lower() in _YES_WORDS
+    if ftype in _WHOLE_TYPES | _NUMBER_TYPES:
+        for read in (int, float) if ftype in _WHOLE_TYPES else (float,):
+            try:
+                number = read(value)
+            except ValueError:
+                continue
+            if math.isfinite(number):
+                return number
+    return value
+
+
 def _date(field: SampleField, row: int) -> str:
     year, month, day = _DATES[row % len(_DATES)].split("-")
     named = _DATE_FORM_RE.search(field.description)
@@ -495,18 +516,22 @@ def field_value(field: SampleField, row: int = 0, use_case: str = "") -> Any:
             {column.key: field_value(column, row * 2 + entry, use_case) for column in field.rows}
             for entry in range(2)
         ]
-    if field.allowed:
-        return field.allowed[row % len(field.allowed)]
     ftype = field.type
+    listed = _LIST_RE.match(ftype)
+    item = listed.group("item") if listed else ""
+    if item not in _ONE_VALUE_TYPES:
+        item = item.removesuffix("s")  # "list of strings"
+    if field.allowed:
+        count = len(field.allowed)
+        if listed:
+            chosen = [_typed(field.allowed[(row + n) % count], item) for n in range(2)]
+            return list(dict.fromkeys(chosen))
+        return _typed(field.allowed[row % count], ftype)
     description = field.description
     examples = description_examples(description)
     if ftype in _BOOL_TYPES:
         return row % 2 == 0
-    listed = _LIST_RE.match(ftype)
     if listed:
-        item = listed.group("item")
-        if item not in _ONE_VALUE_TYPES:
-            item = item.removesuffix("s")  # "list of strings"
         if item not in _ONE_VALUE_TYPES:
             # Rows whose columns the spec does not name.
             return [
@@ -551,7 +576,8 @@ def as_text(value: Any) -> str:
     if isinstance(value, bool):
         return "Yes" if value else "No"
     if isinstance(value, float):
-        return f"{value:.2f}"
+        # An allowed value keeps its decimals: 0.125 is not 0.12.
+        return f"{value:.2f}" if round(value, 2) == value else str(value)
     if isinstance(value, list):
         return "; ".join(
             ", ".join(f"{k}: {v}" for k, v in item.items()) if isinstance(item, dict) else str(item)

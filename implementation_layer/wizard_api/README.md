@@ -895,7 +895,9 @@ forms, not a guarantee, and names stay; the privacy notice says so. A PDF, an im
 recording never sends its content, but what the PoC read from one can be in its answer.
 
 The switch is off unless whoever installs the wizard sets it. The web app has to know
-versions 6 and 7: an older one asks with version 1, under which no text is stored.
+versions 6 and 7: an older one asks with version 1, under which no text is stored. The
+collector has to have its rule for `gaik.file.content` and `gaik.file.name`, which keeps
+them only on these spans and only from the wizard API's own way in.
 
 The web app asks with the wording that names what the deployment stores at that time. A
 switch turned on later adds nothing to a session that answered a wording without it: a
