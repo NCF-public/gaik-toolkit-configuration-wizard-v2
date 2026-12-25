@@ -25,6 +25,7 @@ from wizard_api.services.sandbox_runner import (
     RUN_KIND_LABEL,
     SESSION_LABEL,
     RunNotFoundError,
+    RunNotStartedError,
     SandboxNotConfiguredError,
     SandboxRunner,
     job_name,
@@ -445,9 +446,22 @@ def test_a_run_that_already_finished_can_still_be_followed():
 def test_a_pod_that_failed_before_the_run_container_started_is_named():
     core = FakeCore([], pods=[_pod(started=False, phase="Failed")])
 
-    with pytest.raises(SandboxNotConfiguredError, match="package fetch"):
+    with pytest.raises(RunNotStartedError, match="run-1 did not start"):
         list(_runner(core=core).stream_logs("run-1", poll_seconds=0))
     assert core.log_args == {}
+
+
+def test_the_step_that_kept_a_run_from_starting_is_named():
+    def step(name, exit_code):
+        ended = SimpleNamespace(exit_code=exit_code)
+        return SimpleNamespace(name=name, state=SimpleNamespace(terminated=ended))
+
+    pod = _pod(started=False, phase="Failed")
+    pod.status.init_container_statuses = [step("fetch-poc", 0), step("check-network", 1)]
+
+    why = _runner(core=FakeCore([], pods=[pod])).why_not_started("run-1")
+    assert why == "run run-1 did not start: check-network failed"
+    assert _runner(core=FakeCore([], pods=[_pod()])).why_not_started("run-1") is None
 
 
 class _SettlingBatch(FakeBatch):

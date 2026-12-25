@@ -1862,6 +1862,34 @@ def test_a_run_that_settled_while_its_log_stream_broke_is_reported_by_its_phase(
 
 
 @requires_postgres
+@pytest.mark.parametrize("phase", ["failed", "running"])
+def test_a_run_the_sandbox_did_not_start_is_told_as_one(client, monkeypatch, caplog, phase):
+    """Not as a failure of the package; the step that failed is in the api's log.
+
+    "running": the pod has failed and the Job's status has not caught up.
+    """
+    from wizard_api.services import sandbox_runner
+
+    def never(self, run_id):
+        raise sandbox_runner.RunNotStartedError("run run-1 did not start: check-network failed")
+        yield
+
+    sid = client.post("/sessions", json={"user_id": "a@example.com", "title": "a"}).json()["id"]
+    attrs = {"owner": sid, "phase": phase, "stream_logs": never}
+    monkeypatch.setattr(
+        sandbox_runner, "SandboxRunner", type("R", (_RunnerWhoseStreamBreaks,), attrs)
+    )
+
+    text = client.get(f"/sessions/{sid}/runs/run-1/stream").text
+
+    frames = [json.loads(f[6:]) for f in text.split("\n\n") if f.startswith("data: ")]
+    told = frames[-1]["reason" if phase == "failed" else "message"]
+    assert told == sandbox_runner.RUN_NOT_STARTED
+    assert "check-network" not in text
+    assert "check-network failed" in caplog.text
+
+
+@requires_postgres
 def test_a_run_still_going_when_its_log_stream_breaks_is_an_interruption(client, monkeypatch):
     from wizard_api.services import sandbox_runner
 

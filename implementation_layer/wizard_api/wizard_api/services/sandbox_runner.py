@@ -142,8 +142,19 @@ logger = logging.getLogger(__name__)
 _CREATE_LOCK = threading.RLock()
 
 
+#: What the person is told of a run that ended before its package was started.
+RUN_NOT_STARTED = (
+    "The sandbox did not start the run, so the package was not tested. "
+    "Run the test again; if it happens again, tell the administrator."
+)
+
+
 class SandboxNotConfiguredError(RuntimeError):
     """Raised when the cluster client or the runner image is missing."""
+
+
+class RunNotStartedError(SandboxNotConfiguredError):
+    """A step before the run container (the package fetch, the network check) failed."""
 
 
 class RunLimitError(RuntimeError):
@@ -721,6 +732,16 @@ def status_from_job(run_id: str, job: Any) -> RunStatus:
     return RunStatus(run_id, "pending")
 
 
+def _failed_steps(pod: Any) -> str:
+    """The init containers that ended in an error, for the api's log."""
+    names = []
+    for container in getattr(getattr(pod, "status", None), "init_container_statuses", None) or []:
+        ended = getattr(getattr(container, "state", None), "terminated", None)
+        if getattr(ended, "exit_code", 0):
+            names.append(str(getattr(container, "name", "?")))
+    return ", ".join(names) or "a step before it"
+
+
 def _run_container_state(pod: Any) -> str:
     """``started`` (running or already finished), ``never`` (the pod failed
     before the run container could start), or ``waiting``."""
@@ -1204,18 +1225,31 @@ class SandboxRunner:
         learned it. The wait belongs to the stream, like the wait for the pod.
         """
         while True:
-            state = _run_container_state(self._core.read_namespaced_pod(pod, self.namespace))
+            found = self._core.read_namespaced_pod(pod, self.namespace)
+            state = _run_container_state(found)
             if state == "started":
                 return
             if state == "never":
-                raise SandboxNotConfiguredError(
-                    f"run {run_id} did not start: its package fetch or its network check failed"
+                raise RunNotStartedError(
+                    f"run {run_id} did not start: {_failed_steps(found)} failed"
                 )
             if time.monotonic() >= deadline:
                 raise SandboxNotConfiguredError(
                     f"the run container of {run_id} did not start in time"
                 )
             time.sleep(poll_seconds)
+
+    def why_not_started(self, run_id: str) -> str | None:
+        """For the api's log: why a run ended before its package was started; None if it started."""
+        self._require_config()
+        self._load_clients()
+        name = self._run_pod(run_id)
+        if name is None:
+            return None
+        pod = self._core.read_namespaced_pod(name, self.namespace)
+        if _run_container_state(pod) != "never":
+            return None
+        return f"run {run_id} did not start: {_failed_steps(pod)} failed"
 
     def relay_notes(self, run_id: str) -> list[str] | None:
         """What a monitored run's relay said about its deliveries; empty when all went well.

@@ -2653,6 +2653,30 @@ def test_a_failed_case_run_whose_log_cannot_be_read_settles_with_a_generic_reaso
     assert "backoff" not in settled["run_message"]
 
 
+@requires_postgres
+def test_a_case_run_the_sandbox_did_not_start_says_so(client, db_session, monkeypatch, caplog):
+    from wizard_api.services.sandbox_runner import RUN_NOT_STARTED, RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = _submitted_case(client, sid, monkeypatch)
+
+    def unreadable(self, run_id):
+        raise RuntimeError("PodInitializing")
+
+    failed = lambda self, run_id, **k: RunStatus(run_id, "failed", message="backoff")  # noqa: E731
+    monkeypatch.setattr(SandboxRunner, "status", failed)
+    monkeypatch.setattr(SandboxRunner, "read_log", unreadable)
+    monkeypatch.setattr(
+        SandboxRunner, "why_not_started", lambda self, run_id: "check-network failed"
+    )
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}").json()
+
+    assert settled["status"] == "failed"
+    assert settled["run_message"] == RUN_NOT_STARTED
+    assert "check-network failed" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # A case run of a corpus-based package keeps the corpus (#28)
 # ---------------------------------------------------------------------------

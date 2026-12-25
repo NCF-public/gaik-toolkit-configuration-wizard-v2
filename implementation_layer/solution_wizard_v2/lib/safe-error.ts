@@ -48,6 +48,7 @@ export const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   "file_being_saved",
   // the sandbox
   "sandbox_busy",
+  "run_not_started",
   // input files
   "input_rejected",
   "input_type_not_accepted",
