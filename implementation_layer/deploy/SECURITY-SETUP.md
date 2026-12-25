@@ -2,7 +2,7 @@
 
 This guide is for whoever installs Solution Wizard V2 for real users, on any
 platform. It lists what the installation has to turn on, decide or limit, and how to
-check it. Encryption and its keys have a guide of their own:
+check it. The steps of the installation itself are in [INSTALL.md](INSTALL.md). Encryption and its keys have a guide of their own:
 [ENCRYPTION.md](ENCRYPTION.md). It describes what to do, not how any existing
 installation is set up. The files in [openshift/](openshift/README.md) and
 [keycloak/](keycloak/README.md) do most of this on OpenShift and can be read as an

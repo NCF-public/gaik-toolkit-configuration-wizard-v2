@@ -1,0 +1,522 @@
+# Installing Solution Wizard V2
+
+This guide installs Solution Wizard V2 for real users on any Kubernetes cluster, with
+Keycloak as the sign-in service. It goes from an empty namespace to the first user. It
+describes what to do, not how any existing installation is set up.
+
+- **On OpenShift**, use the scripts in [openshift/](openshift/README.md) and
+  [keycloak/](keycloak/README.md) instead. They do the same with one command a step. Their
+  addresses and image registry are those of CSC's Rahti; change them for another cluster.
+- **On one's own computer, for development**, use Docker Compose:
+  [WIZARD-DEV.md](../WIZARD-DEV.md). It has built-in accounts and is not a base for an
+  installation with real users.
+
+Two guides go with this one, and the steps below point to them where they are needed:
+[ENCRYPTION.md](ENCRYPTION.md) and [SECURITY-SETUP.md](SECURITY-SETUP.md).
+
+## What you install
+
+```text
+browser ──HTTPS──> ingress ──> oauth2-proxy ──> web app ──> API + agent ──> model provider
+                      │         (sign-in)                       │
+                      └──────> Keycloak                         ├──> database
+                                 └──> its database              ├──> malware scanner
+                                                                └──> test runs (Jobs)
+```
+
+| Part | Image | Stores data |
+|---|---|---|
+| Web app | built from `solution_wizard_v2/` | No |
+| API, and the agent in a container of its own | built from `wizard_api/` | Session files, on a volume |
+| Test runs, one Kubernetes Job each | built from `deploy/poc-runner/` | No |
+| Malware scanner (ClamAV) | built from `deploy/scanner/` | No |
+| Database (Postgres) | public image | Yes, on a volume |
+| Keycloak and its Postgres | public images | Yes, on a volume |
+| Sign-in proxy (oauth2-proxy) | public image | No |
+
+The optional monitoring stack has a guide of its own:
+[gaik-aiops](../../gaik-aiops/deploy/k8s/stack/README.md).
+
+## Before you start
+
+**Decide:**
+
+- Two addresses, one for the wizard and one for the sign-in service, for example
+  `wizard.example.org` and `login.example.org`, and a certificate that browsers trust.
+- Who are the wizard's admins, at least two, and who approves accounts.
+- Where the keys and passwords are kept outside the installation.
+- The model provider, and that its terms suit your data
+  ([costs and the model provider](SECURITY-SETUP.md#6-costs-and-the-model-provider)).
+
+**You need:**
+
+- A Kubernetes cluster with an ingress controller, encrypted storage
+  ([why](ENCRYPTION.md#1-encrypt-the-storage)) and a network plugin that enforces network
+  policies. Without the last one no test run starts: each run checks it first.
+- About 2 processors and 6 GiB of memory that the parts reserve together, and room above
+  that: the agent alone may use 6.5 GiB, and each test run 1 processor and 1 GiB.
+- A container registry that the cluster can pull from.
+- On your own computer: `kubectl`, `docker`, `git`, `openssl`, `python3` and a `bash`
+  shell.
+- From Azure: a Foundry resource with a Claude Sonnet deployment for the agent, and an
+  Azure OpenAI deployment for schema generation and the test runs. This guide covers these
+  only.
+
+**Another sign-in service.** Keycloak is the default here, because it runs in your own
+installation and its set-up below requires a second factor of everyone. Supabase is the
+other choice ([comparison](SECURITY-SETUP.md#1-sign-in)). With it, skip steps 5 and 6, set
+the web app as [its README](../solution_wizard_v2/README.md#supabase-sign-in-gaik-demo-accounts)
+says, and send the wizard's address to the web app's Service.
+
+## 1. Get the code and set the values
+
+Use a released version (a tag that starts with `wizard-v2-`), not a branch.
+
+```bash
+git clone --branch <release tag> https://github.com/NCF-public/gaik-toolkit-configuration-wizard-v2.git
+cd gaik-toolkit-configuration-wizard-v2/implementation_layer/deploy
+```
+
+Run everything below in this folder, in one `bash` session. In a new session, set these
+again. Replace the example values:
+
+```bash
+export NS=wizard                                # the namespace
+export REGISTRY=registry.example.org/wizard     # where your images go
+export VERSION=1.0.0                            # your label for this build
+export WEB_HOST=wizard.example.org
+export KC_HOST=login.example.org
+export INGRESS_NS=ingress                       # the namespace of the ingress controller
+export INGRESS_CIDR=10.42.0.0/16                # the addresses its pods get
+export INGRESS_CLASS=nginx                      # kubectl get ingressclass
+
+k() { kubectl -n "$NS" "$@"; }
+
+# The manifests in openshift/ with your names and images in them.
+render() {
+  sed -e "s#image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-\([a-z-]*\):latest#$REGISTRY/wizard-v2-\1:$VERSION#g" \
+      -e "s/NAME_PLACEHOLDER/wizard-v2/g" -e "s/RETENTION_DAYS_PLACEHOLDER/90/g" "openshift/$1"
+}
+
+# OpenShift gives each pod a user that is not root. Elsewhere the pod has to name one.
+as_user() {  # <kind/name> <uid>
+  k patch "$1" --type=merge -p "{\"spec\":{\"template\":{\"spec\":{\"securityContext\":{\"runAsUser\":$2,\"runAsGroup\":$2,\"fsGroup\":$2}}}}}"
+}
+cronjob_as_user() {  # <name> <uid>
+  k patch "cronjob/$1" --type=merge -p "{\"spec\":{\"jobTemplate\":{\"spec\":{\"template\":{\"spec\":{\"securityContext\":{\"runAsUser\":$2,\"runAsGroup\":$2,\"fsGroup\":$2}}}}}}}"
+}
+```
+
+`INGRESS_CIDR` matters for security: the sign-in proxy believes what callers from these
+addresses say about the user's own address. Give the ingress controller's range and nothing
+wider than the cluster's pods.
+
+## 2. Build the images
+
+```bash
+docker build --platform linux/amd64 --target production --build-arg APP_VERSION="$VERSION" \
+  -t "$REGISTRY/wizard-v2-api:$VERSION" -f ../wizard_api/Dockerfile ..
+docker build --platform linux/amd64 --build-arg NEXT_PUBLIC_APP_VERSION="$VERSION" \
+  -t "$REGISTRY/wizard-v2-web:$VERSION" ../solution_wizard_v2
+docker build --platform linux/amd64 -t "$REGISTRY/wizard-v2-poc-runner:$VERSION" poc-runner
+docker build --platform linux/amd64 -t "$REGISTRY/wizard-v2-scanner:$VERSION" scanner
+for i in api web poc-runner scanner; do docker push "$REGISTRY/wizard-v2-$i:$VERSION"; done
+```
+
+- Use `linux/arm64` for a cluster with ARM nodes.
+- Do not set `NEXT_PUBLIC_DEV_AUTH`. It turns on a development sign-in, and is fixed in the
+  image when it is built.
+- If the registry needs a sign-in, give the namespace a pull secret
+  ([Kubernetes documentation](https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/)).
+
+## 3. Make the secrets
+
+The commands write the values into files that only you can read, and print nothing.
+
+```bash
+kubectl create namespace "$NS"
+umask 077
+mkdir ~/wizard-secrets
+S=~/wizard-secrets
+
+DB_PASSWORD=$(openssl rand -hex 24)
+cat > $S/db.env <<END
+database-user=wizard
+database-password=$DB_PASSWORD
+database-name=wizard_v2
+database-url=postgresql+psycopg://wizard:$DB_PASSWORD@wizard-v2-db:5432/wizard_v2
+END
+unset DB_PASSWORD
+echo "WIZARD_API_TOKEN=$(openssl rand -hex 32)" > $S/token.env
+echo "WIZARD_DATA_KEYS=k$(date +%Y%m%d):$(openssl rand -base64 32)" > $S/data-key.env
+cat > $S/web.env <<END
+NEXT_SERVER_ACTIONS_ENCRYPTION_KEY=$(openssl rand -base64 32)
+WIZARD_PSEUDONYM_KEY=$(openssl rand -base64 32)
+END
+printf 'database-user=keycloak\ndatabase-password=%s\n' "$(openssl rand -hex 24)" > $S/keycloak-db.env
+printf 'username=admin\npassword=%s\n' "$(openssl rand -hex 24)" > $S/keycloak-admin.env
+```
+
+Write the model provider's settings into two files with an editor. `models.env` is for the
+API and the agent:
+
+```text
+CLAUDE_CODE_USE_FOUNDRY=1
+ANTHROPIC_FOUNDRY_API_KEY=<key>
+ANTHROPIC_FOUNDRY_RESOURCE=<the resource's name, not its address>
+ANTHROPIC_DEFAULT_SONNET_MODEL=<the name of the Claude Sonnet deployment>
+AZURE_API_KEY=<key>
+AZURE_ENDPOINT=https://<resource>.openai.azure.com/
+AZURE_API_VERSION=<version>
+AZURE_DEPLOYMENT=<the name of the deployment>
+```
+
+`runner.env` has only the four `AZURE_` lines, with a **key of its own that has a spending
+cap at the provider**. The test runs use it, and users can write code that runs with it
+([why](SECURITY-SETUP.md#4-the-agent-and-the-test-runs)).
+
+Then give the files to the cluster:
+
+```bash
+for s in db token data-key web; do k create secret generic "wizard-v2-$s" --from-env-file="$S/$s.env"; done
+for s in db admin; do k create secret generic "gaik-keycloak-$s" --from-env-file="$S/keycloak-$s.env"; done
+k create secret generic gaik-demo-api-keys --from-env-file="$S/models.env"
+k create secret generic wizard-v2-poc-runner --from-env-file="$S/runner.env"
+```
+
+The name `gaik-demo-api-keys` is fixed in the manifests; it has nothing to do with the demo
+in your installation.
+
+**Store `data-key.env` and `web.env` now**, in the organisation's password manager where two
+people can reach them. Without the data key nobody can read the encrypted data, and
+`WIZARD_PSEUDONYM_KEY` must never change
+([ENCRYPTION.md](ENCRYPTION.md#3-store-a-copy-of-both-keys)). Store the Keycloak admin's
+password too. Then delete the folder.
+
+## 4. Start the database, the scanner and the API
+
+The network policy of the test runs comes first, so that no run is ever without it.
+
+```bash
+for m in networkpolicy-sandbox rbac postgres pvc-sessions services deployment-scanner deployment-api; do
+  render $m.yaml | k apply -f -
+done
+as_user deployment/wizard-v2-scanner 1001
+as_user deployment/wizard-v2-api 1001
+k set env deployment/wizard-v2-api -c wizard-v2-api \
+  WIZARD_REQUIRE_USER_HEADER=1 WIZARD_MALWARE_SCAN=required \
+  WIZARD_POC_RUNNER_SECRET=wizard-v2-poc-runner WIZARD_MAX_CHAT_TURNS_PER_MINUTE=10
+k rollout status deployment/wizard-v2-db --timeout=5m
+k rollout status deployment/wizard-v2-scanner --timeout=10m
+k rollout status deployment/wizard-v2-api --timeout=10m
+```
+
+The volumes use the cluster's default storage class. If that one is not encrypted, add
+`storageClassName` to the volume claims before you apply them.
+
+Check that the data is encrypted and that the API asks for its token:
+
+```bash
+k logs deployment/wizard-v2-api -c wizard-v2-api | grep -i 'data at rest'
+k logs deployment/wizard-v2-api -c wizard-v2-api | grep -c 'authentication is DISABLED'   # 0
+```
+
+The caps on spending have default values. Check that they fit
+([costs](SECURITY-SETUP.md#6-costs-and-the-model-provider)).
+
+## 5. Start Keycloak
+
+First the certificate, for both addresses. If the cluster makes certificates by itself (for
+example with cert-manager), let it write them to the Secret `wizard-v2-tls`:
+
+```bash
+k create secret tls wizard-v2-tls --cert=<fullchain.pem> --key=<privkey.pem>
+```
+
+Then Keycloak, with its realm and its pages:
+
+```bash
+t=keycloak/theme/gaik/login
+k create configmap gaik-keycloak-realm --from-file=keycloak/realm-gaik.json
+k create configmap gaik-keycloak-theme --from-file=$t/theme.properties \
+  --from-file=$t/resources/css/gaik.css --from-file=$t/resources/img/gaik-wordmark.svg \
+  --from-file=$t/messages/messages_fi.properties --from-file=$t/messages/messages_en.properties
+
+# The manifest without its last part, an OpenShift Route.
+sed -e '/apiVersion: route.openshift.io/,$d' \
+    -e "s#https://gaik-keycloak-PROJECT_PLACEHOLDER.2.rahtiapp.fi#https://$KC_HOST#" keycloak/keycloak.yaml | k apply -f -
+k set env deployment/gaik-keycloak KC_HOSTNAME_ADMIN=http://localhost:8080
+k rollout status deployment/gaik-keycloak-db --timeout=5m
+k rollout status deployment/gaik-keycloak --timeout=10m
+```
+
+Publish only the paths that signing in needs. The admin console stays inside:
+
+```bash
+k apply -f - <<END
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gaik-keycloak
+spec:
+  ingressClassName: $INGRESS_CLASS
+  tls:
+    - hosts: [$KC_HOST]
+      secretName: wizard-v2-tls
+  rules:
+    - host: $KC_HOST
+      http:
+        paths:
+          - {path: /realms/, pathType: Prefix, backend: {service: {name: gaik-keycloak, port: {number: 8080}}}}
+          - {path: /resources/, pathType: Prefix, backend: {service: {name: gaik-keycloak, port: {number: 8080}}}}
+END
+curl -s "https://$KC_HOST/realms/gaik/.well-known/openid-configuration" | head -c 80; echo
+curl -s -o /dev/null -w '%{http_code}\n' "https://$KC_HOST/admin/"      # 404
+```
+
+The first line has to begin with `{"issuer":"https://` and your sign-in address. **The
+sign-in proxy reads the same address from inside the cluster**, so it has to work there too,
+with a certificate the proxy trusts. Where it does not, see step 6.
+
+Set up the groups, the second factor and the sign-in events, and register the wizard. The
+script is written for OpenShift's `oc`; these commands of it work with `kubectl` too, so if
+you do not have `oc`, stand in for it:
+
+```bash
+mkdir -p ~/oc-shim && printf '#!/bin/sh\nexec kubectl "$@"\n' > ~/oc-shim/oc && chmod +x ~/oc-shim/oc
+export PATH="$PATH:$HOME/oc-shim"
+
+PROJECT=$NS keycloak/deploy.sh setup
+PROJECT=$NS keycloak/deploy.sh add-client wizard-v2 "https://$WEB_HOST"
+```
+
+Use `setup`, `add-client`, `add-users`, `approve`, `join`, `users`, `backup-key` and
+`backup` this way. `up` is for OpenShift only.
+
+**The admin console** opens on your own computer at `http://localhost:8080/admin/` while this
+runs. It signs in through the public address, so `/realms/` is published as a whole:
+
+```bash
+k port-forward service/gaik-keycloak 8080:8080
+```
+
+Approvers who cannot use `kubectl` need an address of their own for the console, open only from
+the organisation's network. Set it as `KC_HOSTNAME_ADMIN` and publish `/admin/` there.
+
+## 6. Start the sign-in proxy and the web app
+
+```bash
+OUT="https://$KC_HOST/realms/gaik/protocol/openid-connect/logout?client_id=wizard-v2\&amp;post_logout_redirect_uri=https%3A%2F%2F$WEB_HOST%2F"
+sed "s#SIGN_OUT_URL_PLACEHOLDER#$OUT#g" openshift/signin-templates/error.html \
+  | k create configmap wizard-v2-signin-templates --from-file=error.html=/dev/stdin
+render signin-proxy.yaml | sed \
+  -e "s#--trusted-proxy-ip=.*#--trusted-proxy-ip=$INGRESS_CIDR#" \
+  -e "s#--redirect-url=.*#--redirect-url=https://$WEB_HOST/oauth2/callback#" \
+  -e "s#--oidc-issuer-url=.*#--oidc-issuer-url=https://$KC_HOST/realms/gaik#" | k apply -f -
+k rollout status deployment/wizard-v2-signin --timeout=5m
+
+render deployment-web.yaml | k apply -f -
+k set env deployment/wizard-v2-web --from=secret/wizard-v2-web --keys=WIZARD_PSEUDONYM_KEY
+k set env deployment/wizard-v2-web WIZARD_AUTH_MODE=proxy \
+  "WIZARD_OIDC_ISSUER=https://$KC_HOST/realms/gaik" \
+  WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs \
+  WIZARD_OIDC_CLIENT_ID=wizard-v2 WIZARD_OIDC_GROUP=wizard-user WIZARD_TRUSTED_PROXY_HOPS=2 \
+  GAIK_DEMO_URL= \
+  "WIZARD_PRIVACY_CONTROLLER=<organisation>" "WIZARD_PRIVACY_CONTACT=<e-mail address>" \
+  "WIZARD_PRIVACY_LEGAL_BASIS=<legal basis>"
+k rollout status deployment/wizard-v2-web --timeout=5m
+```
+
+If the proxy cannot use the sign-in address from inside the cluster, let it talk to
+Keycloak's Service instead. The browser still uses the public address:
+
+```bash
+KC=realms/gaik/protocol/openid-connect
+k set env deployment/wizard-v2-signin OAUTH2_PROXY_SKIP_OIDC_DISCOVERY=true \
+  "OAUTH2_PROXY_LOGIN_URL=https://$KC_HOST/$KC/auth" \
+  "OAUTH2_PROXY_REDEEM_URL=http://gaik-keycloak:8080/$KC/token" \
+  "OAUTH2_PROXY_OIDC_JWKS_URL=http://gaik-keycloak:8080/$KC/certs"
+```
+
+`WIZARD_TRUSTED_PROXY_HOPS` is the number of proxies in front of the web app that add to
+`X-Forwarded-For`: the ingress and the sign-in proxy. Add one for each load balancer in front
+that does so too.
+
+## 7. Close the network
+
+Do this before the wizard has a public address. The rules let only the parts that need each
+other connect ([the table](SECURITY-SETUP.md#3-network)).
+
+```bash
+# The rules know the ingress controller by this label.
+kubectl label namespace "$INGRESS_NS" policy-group.network.openshift.io/ingress=""
+render networkpolicy-app.yaml | k apply -f -
+k apply -f - <<END
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gaik-keycloak-db
+spec:
+  podSelector: {matchLabels: {app: gaik-keycloak-db}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: gaik-keycloak}}
+        - podSelector: {matchLabels: {app: gaik-keycloak-backup}}
+      ports: [{protocol: TCP, port: 5432}]
+END
+```
+
+The API starts the test runs through the cluster's own API, which these rules expect on port
+6443. See yours with `kubectl get endpointslices -n default -l
+kubernetes.io/service-name=kubernetes`. For another port, change it in
+[networkpolicy-app.yaml](openshift/networkpolicy-app.yaml).
+
+If the ingress controller runs on the nodes' own network, the label does not cover it. Allow
+the nodes' addresses with an `ipBlock` in the rule for `wizard-v2-signin`.
+
+Check from the web app's pod that the database is out of reach:
+
+```bash
+k exec deployment/wizard-v2-web -- node -e '
+const s = require("net").connect(5432, "wizard-v2-db");
+s.setTimeout(4000, () => { console.log("closed"); process.exit(); });
+s.on("connect", () => { console.log("OPEN: the policies are not in force"); process.exit(1); });
+s.on("error", () => { console.log("closed"); process.exit(); });'
+```
+
+## 8. Publish the wizard
+
+```bash
+k apply -f - <<END
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wizard-v2
+spec:
+  ingressClassName: $INGRESS_CLASS
+  tls:
+    - hosts: [$WEB_HOST]
+      secretName: wizard-v2-tls
+  rules:
+    - host: $WEB_HOST
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: wizard-v2-signin, port: {number: 4180}}}}
+END
+```
+
+The address leads to the sign-in proxy (`wizard-v2-signin`), never straight to the web app.
+
+Set these in the ingress controller. Their names depend on the controller:
+
+| Setting | Value | Otherwise |
+|---|---|---|
+| Time limit for an answer | 15 minutes | A long reply of the agent is cut off |
+| Buffering of answers | Off | A reply appears all at once at the end |
+| Largest request | 50 MB | Files cannot be uploaded |
+| Plain HTTP | Redirected to HTTPS | The sign-in does not work, or travels unencrypted |
+| `Strict-Transport-Security` | `max-age=31536000` | Browsers may try plain HTTP first |
+| Size of the headers | At least 16 KB | An error 502 after signing in: the session's cookies are large |
+| `X-Forwarded-For` | Set by the controller, and what the browser sent is dropped | A user can hide their address from the limits |
+
+## 9. Add the first users
+
+Write the accounts into a file, one a line, and create them:
+
+```bash
+printf '%s\n' ada@example.org bob@example.org > users.txt
+PROJECT=$NS keycloak/deploy.sh add-users users.txt
+PROJECT=$NS keycloak/deploy.sh join ada@example.org wizard-admin
+PROJECT=$NS keycloak/deploy.sh join bob@example.org wizard-admin
+```
+
+The first passwords are in a file next to `users.txt`. Give each one to its owner over
+another channel than the address, then delete the file. At the first sign-in the user changes
+the password and sets up an authenticator app.
+
+- `wizard-user` may use the wizard. `wizard-admin` also manages its users, models and limits;
+  an admin needs both groups.
+- Approving, closing and removing accounts:
+  [keycloak/README.md](keycloak/README.md#accounts).
+
+## 10. Schedule the removal of old sessions and the backups
+
+Sessions are kept until this job runs. It removes those unchanged for 90 days, every night:
+
+```bash
+render cronjob-session-retention.yaml | k apply -f -
+cronjob_as_user wizard-v2-session-retention 1001
+k create job retention-test --from=cronjob/wizard-v2-session-retention
+k wait job/retention-test --for=condition=complete --timeout=5m && k logs job/retention-test -c purge
+```
+
+The backups are encrypted for a public key. Make the key pair on a computer outside the
+installation and keep the private key there
+([ENCRYPTION.md](ENCRYPTION.md#5-encrypt-the-backups)). Then:
+
+```bash
+k create secret generic wizard-v2-backup-key --from-file=public-key.asc=backup-public.asc
+render db-backup.yaml | k apply -f -
+cronjob_as_user wizard-v2-db-backup 999
+k create job backup-test --from=cronjob/wizard-v2-db-backup
+k wait job/backup-test --for=condition=complete --timeout=10m && k logs job/backup-test
+
+PROJECT=$NS keycloak/deploy.sh backup-key backup-public.asc
+PROJECT=$NS keycloak/deploy.sh backup
+```
+
+- **Copy the backups outside the cluster.** The volumes they are written to are in the same
+  namespace as the databases.
+- The session files (uploads, generated packages) are not in a database backup. Back up the
+  volume `wizard-v2-sessions` with the storage's own snapshots.
+- Restore one backup as a test before the first user
+  ([an example](openshift/README.md#restore-drill)).
+
+## 11. Check the installation
+
+1. Sign in as an ordinary user, start a session and write a message. An answer has to come,
+   a piece at a time.
+2. Take a session to a test run in the PoC tab. This checks the images, the rights, the
+   network rules and the runner's key at once.
+3. Go through [the security checks](SECURITY-SETUP.md#9-check-the-result) and
+   [the encryption checks](ENCRYPTION.md#6-check-the-result).
+4. Go through [the checklist](SECURITY-SETUP.md#checklist) for what is left: agreements,
+   alerts, logs and what users are told.
+
+## Updating
+
+Read the release's notes, take a backup, and tell the users: the API is down while it
+changes, and running replies end.
+
+```bash
+git fetch --tags && git checkout <new release tag>
+export VERSION=<new label>                      # then build and push the images: step 2
+k set image deployment/wizard-v2-api "*=$REGISTRY/wizard-v2-api:$VERSION"
+k set env deployment/wizard-v2-api -c wizard-v2-api "WIZARD_POC_RUNNER_IMAGE=$REGISTRY/wizard-v2-poc-runner:$VERSION"
+k rollout status deployment/wizard-v2-api --timeout=10m
+k set image deployment/wizard-v2-web "*=$REGISTRY/wizard-v2-web:$VERSION"
+k set image deployment/wizard-v2-scanner "*=$REGISTRY/wizard-v2-scanner:$VERSION"
+k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERSION"
+```
+
+- The API updates its database by itself when it starts. An older version may not work with
+  the updated database, so going back means restoring the backup.
+- Compare the manifests of the two versions
+  (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed.
+- Use a new `VERSION` for every build. Under a label already in use, a node may go on running
+  the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
+  it can never name another image.
+
+## When something is wrong
+
+| What you see | Reason | What to do |
+|---|---|---|
+| A pod says `container has runAsNonRoot and image will run as root` | The pod names no user | `as_user` in step 4 |
+| The sign-in proxy restarts, and its log says `failed to discover OIDC configuration` | It does not reach the sign-in address from inside the cluster, or does not trust the certificate | Check the address, the certificate and the DNS of the cluster, or use the second command of step 6 |
+| After signing in: the account awaits approval | The account is not in `wizard-user` | `PROJECT=$NS keycloak/deploy.sh approve <address>` |
+| Sign-in goes round and round, or the wizard answers 401 | The web app does not accept the token | `WIZARD_OIDC_ISSUER` has to be exactly the `issuer` of step 5, and `WIZARD_OIDC_CLIENT_ID` the client of the proxy |
+| The chat answers with an error, and the API's log says `Not logged in` or names the model | The Foundry settings or the deployment's name | Correct the Secret `gaik-demo-api-keys` and restart the API |
+| An upload answers `scanner_unavailable` | The scanner is down or still starting | `k logs deployment/wizard-v2-scanner` |
+| A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to | [SANDBOX.md](openshift/SANDBOX.md) |
+| No test run starts | The API does not reach the cluster's own API | The port in step 7 |
