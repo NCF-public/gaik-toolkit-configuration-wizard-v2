@@ -68,6 +68,21 @@ describe("privacy notice", () => {
     }
   });
 
+  it("says who can read what is stored in the monitoring system, and that the summaries can be removed too", () => {
+    const section = (locale: "fi" | "en", heading: string) =>
+      privacyNotice(locale, {}).sections.find((s) => s.heading === heading)?.text ?? "";
+    const en = section("en", "Recipients and location");
+    for (const part of ["given access to the monitoring system can read", "text of your messages", "summaries of its own reasoning", "comments on test runs"]) {
+      expect(en).toContain(part);
+    }
+    expect(section("en", "How long data is kept")).toContain("To have the text or the summaries removed, use the contact above.");
+    const fi = section("fi", "Vastaanottajat ja sijainti");
+    for (const part of ["antanut pääsyn seurantajärjestelmään, voivat lukea", "viestiesi", "tiivistelmät omasta päättelystään", "testiajoista antamasi kommentit"]) {
+      expect(fi).toContain(part);
+    }
+    expect(section("fi", "Kuinka kauan tietoja säilytetään")).toContain("Jos haluat tekstin tai tiivistelmät poistettaviksi");
+  });
+
   it("has the same sections in both languages", () => {
     const shape = (locale: "fi" | "en") =>
       privacyNotice(locale, {}).sections.map((s) => [Boolean(s.text), s.items?.length ?? 0]);

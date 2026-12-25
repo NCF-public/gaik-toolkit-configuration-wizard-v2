@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { LOCALES, dictionary } from "./i18n";
 import {
   FIRST_RECORDING_NOTICE,
   RECORDING_NOTICE_VERSION,
   RECORDING_NOTICE_WITHOUT_TEXT,
   RECORDING_NOTICE_WITH_THINKING,
   UNKNOWN_NOTICE,
+  askedNotice,
   noticeNamesText,
   noticeNamesThinking,
   noticeVersion,
@@ -107,4 +109,56 @@ describe("offeredNotice", () => {
       expect(noticeNamesText(offeredNotice(value))).toBe(false);
     },
   );
+});
+
+describe("askedNotice", () => {
+  // What each version promises, looked up in the wording itself: a change to the
+  // wordings or to their choice that breaks the pair fails here.
+  const SAYS = {
+    fi: {
+      stored: "tallennetaan wizardin seurantaa",
+      notStored: "vastausten tekstiä ei tallenneta",
+      thinking: "tiivistelmät omasta päättelystään",
+    },
+    en: {
+      stored: "so is the text of your messages",
+      notStored: "replies is not stored",
+      thinking: "summaries of its own reasoning",
+    },
+  } as const;
+
+  describe.each(LOCALES)("in %s", (locale) => {
+    const wordings = dictionary(locale).recordingChoice;
+    const says = SAYS[locale];
+
+    it("version 3 says the text is stored and names no reasoning", () => {
+      const asked = askedNotice(wordings, RECORDING_NOTICE_VERSION);
+      expect(asked.noticeVersion).toBe(3);
+      expect(asked.title).toBe(wordings.title);
+      expect(asked.body).toContain(says.stored);
+      expect(asked.body).not.toContain(says.notStored);
+      expect(asked.body).not.toContain(says.thinking);
+    });
+
+    it("version 5 names the reasoning", () => {
+      const asked = askedNotice(wordings, RECORDING_NOTICE_WITH_THINKING);
+      expect(asked.noticeVersion).toBe(5);
+      expect(asked.title).toBe(wordings.title);
+      expect(asked.body).toContain(says.thinking);
+      expect(asked.body).not.toContain(says.notStored);
+    });
+
+    it.each([
+      [RECORDING_NOTICE_WITHOUT_TEXT, 4],
+      [FIRST_RECORDING_NOTICE, 1],
+      [undefined, 1],
+      [6, 1],
+    ])("offered %j, it says the text is not stored and answers version %d", (offered, version) => {
+      const asked = askedNotice(wordings, offered);
+      expect(asked.noticeVersion).toBe(version);
+      expect(asked.title).toBe(wordings.titleWithoutText);
+      expect(asked.body).toContain(says.notStored);
+      expect(asked.body).not.toContain(says.thinking);
+    });
+  });
 });

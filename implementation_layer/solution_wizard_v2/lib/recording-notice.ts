@@ -52,6 +52,32 @@ export function noticeNamesThinking(version: number): boolean {
   return version === RECORDING_NOTICE_WITH_THINKING;
 }
 
+/** The question's wordings, from lib/i18n.ts (`recordingChoice`). */
+type Wordings = {
+  title: string;
+  body: string;
+  titleWithoutText: string;
+  bodyWithoutText: string;
+  bodyWithThinking: string;
+};
+
+/**
+ * The question as asked for the offered version: its title and body, and the
+ * version the answer carries. Both come from here, so the version sent is always
+ * that of the wording shown (#426).
+ */
+export function askedNotice(
+  wordings: Wordings,
+  offered: unknown,
+): { title: string; body: string; noticeVersion: number } {
+  const noticeVersion = offeredNotice(offered);
+  if (!noticeNamesText(noticeVersion)) {
+    return { title: wordings.titleWithoutText, body: wordings.bodyWithoutText, noticeVersion };
+  }
+  const body = noticeNamesThinking(noticeVersion) ? wordings.bodyWithThinking : wordings.body;
+  return { title: wordings.title, body, noticeVersion };
+}
+
 /** What each wording says of the text; a new wording is added here with what it says. */
 const NAMES_TEXT: Record<number, boolean> = { 1: false, 2: true, 3: true, 4: false, 5: true };
 

@@ -846,6 +846,8 @@ hold and its user answered notice version 5, which names them. They are never in
 chat, the transcript, a log line or an error message (`services/agent_thinking.py`).
 A model can repeat a file's content in its reasoning, so keys and passwords, phone
 numbers, email addresses and personal identity codes are removed as from a file's text.
+That is a filter for their usual forms, not a guarantee: one written another way stays,
+and so do names and other personal data.
 A summary is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
 sends at most 300 summaries and about 200 000 characters (`gaik.turn.thinking.dropped`).
 A reply the provider declined records none.
