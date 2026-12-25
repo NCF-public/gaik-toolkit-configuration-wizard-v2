@@ -1402,6 +1402,13 @@ def list_sample_inputs(poc_dir: str) -> list[dict[str, object]]:
     return entries
 
 
+def run_input_files(poc_dir: str) -> list[str]:
+    """Every file of ``sample_input/`` that goes into a run, those in its folders too."""
+    folder = SAMPLE_INPUT_DIR + "/"
+    files = [Path(relative).as_posix() for relative in package_files(poc_dir)]
+    return [f.removeprefix(folder) for f in files if f.startswith(folder)]
+
+
 def delete_sample_input(poc_dir: str, filename: str) -> bool:
     name = safe_input_name(filename)
     path = os.path.join(sample_input_dir(poc_dir), name)

@@ -50,6 +50,9 @@ export type TranscriptionStrings = {
   notSetUp: string;
   chooseAgain: string;
   choose: string;
+  /** Under a service that is picked but not taken into use yet, and its button. */
+  confirmHint: string;
+  confirm: string;
   failed: string;
 };
 
@@ -123,6 +126,8 @@ export const TRANSCRIPTION_STRINGS: Record<Locale, TranscriptionStrings> = {
     notSetUp: "Tälle ratkaisulle sopivaa litterointipalvelua ei ole käytössä. Pyydä ylläpitäjää lisäämään sellainen.",
     chooseAgain: "Valitsemasi litterointipalvelu ei ole enää käytettävissä. Valitse toinen.",
     choose: "Valitse, mikä palvelu litteroi äänitteen.",
+    confirmHint: "Valinta tulee voimaan, kun vahvistat sen. Testiajo voi alkaa heti sen jälkeen.",
+    confirm: "Käytä tätä palvelua",
     failed: "Valinnan tallennus ei onnistunut. Yritä uudelleen.",
   },
   en: {
@@ -193,6 +198,8 @@ export const TRANSCRIPTION_STRINGS: Record<Locale, TranscriptionStrings> = {
     notSetUp: "No transcription service in use suits this solution. Ask your administrator to add one.",
     chooseAgain: "The transcription service you chose is no longer available. Choose another one.",
     choose: "Choose which service transcribes the recording.",
+    confirmHint: "The choice takes effect when you confirm it. The test run may start right after that.",
+    confirm: "Use this service",
     failed: "The choice could not be saved. Try again.",
   },
 };

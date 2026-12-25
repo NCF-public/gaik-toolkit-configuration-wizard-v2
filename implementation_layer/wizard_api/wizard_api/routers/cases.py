@@ -712,15 +712,15 @@ def submit_case(
         )
     # Refused here, before a Job exists, rather than when the run fetches the package.
     try:
-        case_service.case_package_inputs(
+        placed = case_service.case_package_inputs(
             poc_service.sample_input_dir(poc), case_service.inputs_dir(session.output_dir, case_id)
         )
     except case_service.InputClashError as exc:
         raise api_error(409, "input_clash", str(exc)) from exc
     from wizard_api.routers.sessions import run_transcription
 
-    inputs = [str(f["name"]) for f in case_service.list_inputs(session.output_dir, case_id)]
-    run_transcription(db, session, poc, inputs)
+    # The package's own documents go into the run beside the case's inputs.
+    run_transcription(db, session, poc, [target for _, target in placed])
     # The case is taken before the Job exists, so two submits at once cannot
     # both start one (#294); it is given back when no Job could be started.
     try:

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { fillTemplate } from "@/lib/chat-template";
 import { languageNames, transcriptionNotes, type TranscriptionView } from "@/lib/transcription";
 import type { TranscriptionStrings } from "@/lib/transcription-strings";
@@ -10,7 +10,7 @@ export function TranscriptionChoice({
   sessionId,
   view,
   onChange,
-  onSaving,
+  onPending,
   disabled,
   t,
   locale,
@@ -18,19 +18,29 @@ export function TranscriptionChoice({
   sessionId: string;
   view: TranscriptionView;
   onChange: (view: TranscriptionView) => void;
-  /** While a choice is being stored a run could still start with the one before. */
-  onSaving: (saving: boolean) => void;
+  /** From a pick until it is stored: a run could still start with the service before. */
+  onPending: (pending: boolean) => void;
   /** While a run goes: it keeps the service it started with. */
   disabled: boolean;
   t: TranscriptionStrings;
   locale: string;
 }) {
-  const [saving, setSaving] = useState<string | null>(null);
+  // Picked, not chosen: a run can start by itself once a service is chosen, and an
+  // arrow key picks each service it passes. So what a pick means is shown first.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  useEffect(() => () => onPending(false), [onPending]);
+
+  function pick(service: string) {
+    const change = service !== view.chosen;
+    setPicked(change ? service : null);
+    onPending(change);
+    setFailed(false);
+  }
 
   async function choose(service: string) {
-    setSaving(service);
-    onSaving(true);
+    setSaving(true);
     setFailed(false);
     try {
       const res = await fetch(`/api/sessions/${sessionId}/transcription`, {
@@ -40,11 +50,12 @@ export function TranscriptionChoice({
       });
       if (!res.ok) throw new Error(String(res.status));
       onChange((await res.json()) as TranscriptionView);
+      setPicked(null);
+      onPending(false);
     } catch {
       setFailed(true);
     } finally {
-      setSaving(null);
-      onSaving(false);
+      setSaving(false);
     }
   }
 
@@ -64,9 +75,9 @@ export function TranscriptionChoice({
                 type="radio"
                 name="transcription-service"
                 className="mt-0.5"
-                checked={(saving ?? view.chosen) === service.id}
-                disabled={disabled || saving !== null || service.reason !== null}
-                onChange={() => void choose(service.id)}
+                checked={(picked ?? view.chosen) === service.id}
+                disabled={disabled || saving || service.reason !== null}
+                onChange={() => pick(service.id)}
               />
               <span className="min-w-0">
                 <span className={`break-words ${service.reason ? "text-text-muted" : "text-text"}`}>
@@ -93,13 +104,24 @@ export function TranscriptionChoice({
         })}
       </div>
       <div aria-live="polite" className="mt-1 space-y-1 text-xs leading-snug">
-        {transcriptionNotes(view, t).map((note) => (
+        {transcriptionNotes(picked ? { ...view, chosen: picked } : view, t).map((note) => (
           <p key={note.text} className={note.tone === "warning" ? "text-warning-text" : "text-text-secondary"}>
             {note.text}
           </p>
         ))}
+        {picked && <p className="text-text-secondary">{t.confirmHint}</p>}
         {failed && <p className="text-danger-text">{t.failed}</p>}
       </div>
+      {picked && (
+        <button
+          type="button"
+          className="btn-secondary mt-2"
+          disabled={disabled || saving}
+          onClick={() => void choose(picked)}
+        >
+          {t.confirm}
+        </button>
+      )}
     </fieldset>
   );
 }

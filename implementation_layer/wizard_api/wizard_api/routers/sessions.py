@@ -3351,7 +3351,7 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
         )
 
     inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
-    run_transcription(db, session, poc, inputs)
+    run_transcription(db, session, poc, poc_service.run_input_files(poc))
     session_service.complete_review_decision(session)
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.

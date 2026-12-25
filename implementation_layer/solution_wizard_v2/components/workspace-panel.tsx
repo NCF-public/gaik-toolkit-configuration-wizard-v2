@@ -1191,7 +1191,7 @@ export function WorkspacePanel({
     version: string | null;
     view: TranscriptionView | null;
   }>({ version: null, view: null });
-  const [transcriptionSaving, setTranscriptionSaving] = useState(false);
+  const [transcriptionPending, setTranscriptionPending] = useState(false);
   // A check counts only for the package version it looked at, so the result
   // of an earlier version does not describe a rewritten package.
   const checkPhase = preflight.version !== null && preflight.version === pocVersion ? preflight.phase : "idle";
@@ -1491,7 +1491,7 @@ export function WorkspacePanel({
 
   useEffect(() => {
     // Read again once a choice has been stored: an answer from before it is dropped.
-    if (!pocActive || pocVersion === null || transcriptionSaving) return;
+    if (!pocActive || pocVersion === null || transcriptionPending) return;
     let cancelled = false;
     fetch(`/api/sessions/${sessionId}/transcription`, { cache: "no-store" })
       .then(async (r) => {
@@ -1507,7 +1507,7 @@ export function WorkspacePanel({
     return () => {
       cancelled = true;
     };
-  }, [pocActive, sessionId, pocVersion, transcriptionSaving]);
+  }, [pocActive, sessionId, pocVersion, transcriptionPending]);
 
   useEffect(() => {
     const update = () => setPageVisible(document.visibilityState !== "hidden");
@@ -2142,7 +2142,7 @@ export function WorkspacePanel({
   const someInputRequired = inputReadiness.slots.some((s) => s.slot.required);
   // A run waits for the service that gets its recording.
   const transcriptionWaits =
-    transcriptionSaving ||
+    transcriptionPending ||
     transcriptionBlocks(
       transcription.view,
       pocInputs.map((f) => f.name),
@@ -2895,7 +2895,7 @@ export function WorkspacePanel({
           sessionId={sessionId}
           view={transcription.view}
           onChange={(view) => setTranscription((now) => ({ ...now, view }))}
-          onSaving={setTranscriptionSaving}
+          onPending={setTranscriptionPending}
           disabled={runActive}
           t={TRANSCRIPTION_STRINGS[t.locale]}
           locale={t.locale}
