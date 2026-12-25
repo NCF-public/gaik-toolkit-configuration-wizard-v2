@@ -260,4 +260,6 @@ uvx ruff@0.14.10 format --check implementation_layer/
 
 ## Security
 
-See the repository's [SECURITY.md](../SECURITY.md).
+See the repository's [SECURITY.md](../SECURITY.md). Installing for real users, on any
+platform: [deploy/SECURITY-SETUP.md](deploy/SECURITY-SETUP.md) and
+[deploy/ENCRYPTION.md](deploy/ENCRYPTION.md).

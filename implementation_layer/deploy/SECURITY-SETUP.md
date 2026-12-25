@@ -1,0 +1,266 @@
+# Security setup for an installation
+
+This guide is for whoever installs Solution Wizard V2 for real users, on any
+platform. It lists what the installation has to turn on, decide or limit, and how to
+check it. Encryption and its keys have a guide of their own:
+[ENCRYPTION.md](ENCRYPTION.md). It describes what to do, not how any existing
+installation is set up. The files in [openshift/](openshift/README.md) and
+[keycloak/](keycloak/README.md) do most of this on OpenShift and can be read as an
+example elsewhere.
+
+**The defaults suit development on one's own computer.** Several protections are off
+until they are set: the API's service token, the malware scan, the data key and the
+network rules. The Docker Compose stack in `wizard_api/` is for development only and
+is not a base for an installation with real users.
+
+## Checklist
+
+Before the first user:
+
+- [ ] [Encryption](ENCRYPTION.md#before-the-first-user): storage, keys, connections, backups
+- [ ] [Sign-in](#1-sign-in): a real sign-in service, no development accounts, named admins
+- [ ] [The API](#2-the-api): service token set, not reachable from outside
+- [ ] [Network](#3-network): only the web app and the sign-in service are public
+- [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): separate containers, limits, a key of their own
+- [ ] [Uploaded files](#5-uploaded-files): malware scan on
+- [ ] [Costs and the model provider](#6-costs-and-the-model-provider): caps and agreements
+- [ ] [Personal data](#7-personal-data): retention, deletion, what users are told
+- [ ] [Checks](#9-check-the-result) passed
+
+After that: [running it](#8-running-it).
+
+## 1. Sign-in
+
+Choose one with `WIZARD_AUTH_MODE`:
+
+| | Keycloak (`proxy`) | Supabase (`supabase`) |
+|---|---|---|
+| How | oauth2-proxy in front of the web app; the app checks the token itself too | The web app signs users in to a Supabase project |
+| Who gets in | Members of one group (`WIZARD_OIDC_GROUP`, `wizard-user` unless set) | A confirmed address that is listed in `WIZARD_ALLOWED_EMAILS`, or approved in the project's `access_requests` table (`WIZARD_SUPABASE_ACCESS`) |
+| Admins | Members of a group (`WIZARD_OIDC_ADMIN`, `wizard-admin` unless set) | Addresses in `WIZARD_ADMIN_EMAILS` |
+| Second factor | Required of everyone after `deploy.sh setup` in [keycloak/](keycloak/README.md#second-factor-and-sign-in-events); set the same in a Keycloak of your own | The wizard does not ask for or check one |
+
+With either one:
+
+- **No development sign-in.** Build the web app without `NEXT_PUBLIC_DEV_AUTH=true`,
+  and leave `WIZARD_DEV_USERS` unset. It is a build-time value: a changed setting
+  does not turn it off in an image built with it.
+- **Leave `WIZARD_TEST_HOOKS` unset** on the API. It is for the project's own tests.
+- Name at least two admins, and only those who need it. An admin manages users,
+  models and limits.
+- Agree who approves accounts and who closes them when a person leaves.
+
+With Keycloak:
+
+- Registration is off, or new accounts wait for approval in a group that gets in
+  nowhere.
+- Keep the admin console away from the public internet, on an address of its own
+  (`KC_HOSTNAME_ADMIN`), and block `/admin` on the public address in the proxy. The
+  setting alone does not block it. Change the first admin's password and store it.
+- Limit repeated failed sign-ins (brute force detection) and require long passwords.
+  [realm-gaik.json](keycloak/realm-gaik.json) has both.
+
+With Supabase:
+
+- *Confirm email* and *Secure email change* are on.
+- With `WIZARD_ALLOWED_EMAILS`, turn public sign-up off and invite the users.
+  Then only invited people can hold a listed address.
+- With `access_requests`, the approval is only as good as the table's own rules. Turn
+  row-level security on: a user may read their own row only and write none.
+  [access_requests_rules.sql](../toolkit_demo_app/supabase/access_requests_rules.sql)
+  sets this. Check it with an ordinary account.
+- Leave `WIZARD_SUPABASE_PENDING_HOURS` unset, except for an event: while it is set,
+  open sign-up is open access.
+- Give the wizard the project's public key only, never the secret one.
+
+## 2. The API
+
+The API trusts its caller to say which user it acts for, so only the web app may
+reach it.
+
+1. Make a random service token (`openssl rand -hex 32`) and set it as
+   `WIZARD_API_TOKEN`, the **same value** on the API and the web app. A job that
+   calls the API needs it too, such as the removal of old sessions. **Without the
+   token the API answers anyone who can reach it.**
+2. Set `WIZARD_REQUIRE_USER_HEADER=1` on the API. A call that does not name its user
+   is then refused.
+3. Do not publish the API's address. It has no reason to be reachable from a browser.
+4. Set the web app's `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` to a random value of its
+   own (`openssl rand -base64 32`), never the one in the development files.
+
+Use a different value for each secret and each installation, and keep them in the
+platform's secret store. How to keep and limit them:
+[ENCRYPTION.md](ENCRYPTION.md#who-can-read-the-keys).
+
+## 3. Network
+
+Only two addresses are public: the wizard's (the sign-in proxy with Keycloak, the web
+app with Supabase) and the sign-in service's. Everything else accepts connections
+only from the parts that need it:
+
+| Part | Accepts connections from | Connects to |
+|---|---|---|
+| Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service |
+| API | The web app, the test runs, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs |
+| Agent | Nothing | The model provider, and the API's `/agent/` addresses |
+| Test runs | Nothing | The API (to fetch the package), the model provider |
+| Database | The API, the session removal and backup jobs | Nothing |
+| Malware scanner | The API | Its signature updates |
+
+- In the example deployment the agent is a container in the API's pod. Network rules
+  apply to a whole pod, so there the agent can open the same connections as the API.
+  What keeps them apart is that the agent has none of the API's secrets.
+- Block everything else, also between applications that share a project or a
+  machine, and block the cloud's metadata address from the agent and the test runs.
+- On Kubernetes this is done with network policies.
+  [networkpolicy-app.yaml](openshift/networkpolicy-app.yaml) and
+  [networkpolicy-sandbox.yaml](openshift/networkpolicy-sandbox.yaml) are examples.
+  Policies add up: one that already lets every pod in the project connect cancels
+  these. Not every cluster enforces them, so test it.
+- A network policy cannot name a domain. If the agent and the test runs may reach
+  only the model provider, put an egress proxy or firewall in between.
+
+## 4. The agent and the test runs
+
+The agent reads what users write and upload, and runs commands. A test run executes
+code that the agent wrote. Treat both as untrusted.
+
+**The agent:**
+
+- Run it in a container of its own (`WIZARD_AGENT_BRIDGE_SOCKET`; example in
+  [deployment-api.yaml](openshift/deployment-api.yaml)). It gets the model settings
+  and the session files, and none of the API's secrets.
+- No root, no added privileges, no platform credentials, and a memory limit. The API's
+  image, which the agent uses too, names no user. OpenShift assigns one; elsewhere set
+  a non-root user yourself (`runAsUser`, and `fsGroup` for the session files).
+
+**The test runs:**
+
+- They run as Kubernetes Jobs, so they need Kubernetes or OpenShift. Do not run
+  generated packages directly on the server that runs the wizard.
+- Keep the limits of [sandbox-job.yaml](openshift/sandbox-job.yaml): ten minutes, no
+  root, read-only file system, no platform credentials, no shared volume, limits on
+  memory and processor.
+- Give them a model key of their own with a spending cap at the provider
+  (`WIZARD_POC_RUNNER_SECRET`). The wizard's own cost caps do not count what a test
+  run spends. Naming a Secret of its own also lets users edit the package's code,
+  which the test runs then execute with that key. So give the key access to nothing
+  else, and have the network limits of [section 3](#3-network) in place first.
+- Give the API's service account only the right to create and read Jobs and read
+  their pods and logs, and not to read Secrets ([rbac.yaml](openshift/rbac.yaml)).
+
+Web search is off unless `WIZARD_WEB_SEARCH=1` is set. With it, search terms go to
+the model provider's search service.
+
+A person has to read a generated solution before it is used for real. The gates in
+the wizard are for that: unless `WIZARD_GATE_APPROVAL` is set,
+the maker approves their own work. `second` asks for another person at every gate,
+`poc` only at the last one.
+
+## 5. Uploaded files
+
+The API always checks a file's type from its content and refuses documents with
+macros or scripts. The malware scan is a separate service:
+
+- Run a scanner and name it in `WIZARD_MALWARE_SCANNER`, `host:port` for ClamAV or
+  `icap://…` for another one ([SCANNER.md](openshift/SCANNER.md)). **Without it,
+  files are not scanned.**
+- Set `WIZARD_MALWARE_SCAN=required` as well. If the scanner's address is then
+  missing or it does not answer, uploads are refused instead of let through.
+- Let the scanner fetch its signature updates, and follow that it does.
+
+## 6. Costs and the model provider
+
+- Set the caps for a session, a user and the whole installation
+  (`WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`,
+  `WIZARD_DEPLOYMENT_MAX_COST_USD`). The Advanced tier has caps of its own
+  (`WIZARD_ADVANCED_SESSION_MAX_COST_USD`, `WIZARD_ADVANCED_USER_MAX_COST_USD`). All
+  have default values, 2000 USD a month for the installation; check that they fit.
+  `0` turns a cap off.
+- Set a cap at the provider too. The wizard's caps are estimates, and they do not
+  count test runs or the agent's schema generation.
+- Limit how many messages a user may send in a minute
+  (`WIZARD_MAX_CHAT_TURNS_PER_MINUTE`). It is off unless set.
+- Decide whether users may use their own provider keys. They may unless
+  `WIZARD_OWN_KEYS=0` is set. What such a user writes goes to that provider under the
+  user's own agreement, not yours.
+- Decide which models users may use (`WIZARD_ALLOWED_MODELS`). `WIZARD_LOCKED_SETTINGS` stops changes in the interface.
+- Agree on data processing with the provider: the region, how long it keeps what is
+  sent, and that it is not used for training. Everything a user writes and the agent
+  reads goes to it.
+
+## 7. Personal data
+
+- Decide how long sessions are kept (`WIZARD_SESSION_RETENTION_DAYS`, 90 unless set)
+  and schedule the removal. **Nothing is removed until you do:**
+
+  ```bash
+  python -m wizard_api.session_admin purge           # lists what is due
+  python -m wizard_api.session_admin purge --apply   # removes it; run this daily
+  ```
+
+  A job in a container of its own needs `WIZARD_DATABASE_URL`, `WIZARD_API_TOKEN`,
+  `WIZARD_DATA_KEYS`, `WIZARD_SESSION_RETENTION_DAYS` and the API's address in
+  `WIZARD_API_LOCAL_URL`
+  ([cronjob-session-retention.yaml](openshift/cronjob-session-retention.yaml)).
+- Tell users beforehand when their sessions are removed. The wizard does not send a
+  notice.
+- Set how long backups, logs and monitoring data are kept too. Removing a session
+  does not reach them.
+- Fill in the privacy page: `WIZARD_PRIVACY_CONTROLLER`, `WIZARD_PRIVACY_CONTACT` and
+  `WIZARD_PRIVACY_LEGAL_BASIS` on the web app. Until all three are set, the page says
+  it is a draft. Read the rest of it too: where the service runs, the 90 days and the
+  nightly removal are fixed text in
+  [privacy-notice.ts](../solution_wizard_v2/lib/privacy-notice.ts). If yours differ,
+  correct both languages and build the image again.
+- Tell users what they may enter.
+- Name who answers a person's request for their data. `session_admin`
+  has the commands `list`, `export` and `delete`
+  ([API README](../wizard_api/README.md#deleting-a-session)). To find sessions by
+  e-mail address, give the command the web app's owner key for that one run
+  (`WIZARD_PSEUDONYM_KEY`). **Without it the answer can be "0 sessions" although there
+  are some.** The account in the sign-in service, monitoring data and backups are
+  handled separately.
+
+## 8. Running it
+
+- **Updates.** Use a released version, and follow the releases. Update the images,
+  the database, the sign-in service and the scanner on a schedule, and quickly for a
+  security fix. Pin images to a digest, so that a restart does not change the version.
+  Take a backup first.
+- **Logs.** Send the containers' logs to a place where they stay when a container
+  is replaced. The web app and the API write audit events for changes, with a pseudonym
+  instead of the address. With Keycloak, sign-ins and failed attempts are only in
+  Keycloak's own events: turn them on and keep them.
+- **Alerts.** Follow at least: a service that is down, repeated failed sign-ins, a
+  scanner that does not answer, storage filling up, and spending. The optional
+  [AIOps stack](../../gaik-aiops/README.md) can do it.
+- **Rights.** Go through the admins, the approvers and who can administer the
+  platform every few months, and when someone leaves.
+- **Secrets.** Change the service token, database passwords and provider keys once a
+  year and when someone who has seen them leaves. The web app's owner key is an
+  exception: it [never changes](ENCRYPTION.md#the-web-apps-key).
+- **Incidents.** Write down who is called, how the service is closed
+  (`WIZARD_MAINTENANCE=on` on the web app) and who informs users and authorities.
+  Report a weakness in the software as [SECURITY.md](../../SECURITY.md) says.
+
+## 9. Check the result
+
+Run the checks from outside the installation, unless the table says otherwise.
+
+| Check | Expected |
+|---|---|
+| Open the wizard's address without signing in | The sign-in page |
+| Sign in with an account that has not been approved | Refused |
+| Sign in as an ordinary user and open `/settings` | Only their own tier, limits, usage and preferences; no user list or organisation settings |
+| Open a session's address as another user | Not found |
+| `curl -s -o /dev/null -w '%{http_code}' http://<API address>:8100/sessions`, from a container that can reach the API | `401` |
+| The API's log at start | No line that says `service authentication is DISABLED` |
+| Connect to the API, the database and the scanner from the internet and from another application on the platform | No connection |
+| Upload the [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) (not real malware) saved as `.txt` | Refused |
+| Upload a file without signing in | Refused, and nothing is stored |
+| Stop the scanner and upload any file | Refused; start the scanner again |
+| `python -m wizard_api.session_admin purge`, in the API's container | A list, no error |
+| [The encryption checks](ENCRYPTION.md#6-check-the-result) | As described there |
+
+Repeat them after a change in the sign-in, the network or the version.

@@ -1089,7 +1089,7 @@ python -m wizard_api.session_admin purge --apply          # deletes them through
 python -m wizard_api.session_admin purge --older-than 30  # another period, for this run only
 ```
 
-Each session goes through the same API delete as `delete`, so a session in mid-turn is refused, reported and tried again by the next purge; the command then exits 1. The output names only the session id and its last change. Nothing runs it on a schedule yet: users are to be told a week before their session goes, and that notice is not built, so run it with `--apply` only by hand until it is.
+Each session goes through the same API delete as `delete`, so a session in mid-turn is refused, reported and tried again by the next purge; the command then exits 1. The output names only the session id and its last change. Schedule it daily; `deploy/openshift/cronjob-session-retention.yaml` is an example. The wizard does not send users a notice before a session goes, so tell them the retention period beforehand.
 
 ### Old test runs
 
