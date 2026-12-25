@@ -295,7 +295,7 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
   it.each([
     { sent: 2, standing: 1, notice: 1 },
     { sent: 1, standing: 2, notice: 2 },
-    { sent: 2, standing: 7, notice: "unknown" },
+    { sent: 2, standing: 99, notice: "unknown" },
   ])(
     "answerSessionRecording names the wording that stands ($standing) when the same answer was sent to another ($sent)",
     async ({ sent, standing, notice }) => {
@@ -343,7 +343,7 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
     });
   });
 
-  it.each([6, 7])(
+  it.each([98, 99])(
     "answerSessionRecording says so when the standing answer was given to a wording it does not know (%d)",
     async (version) => {
       // A newer API: version 1 here would say "the text of messages is not stored" of a wording nobody read.

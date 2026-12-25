@@ -19,7 +19,7 @@ def _stored_session(client, db_session, answer: str = "stored"):
     sid = client.post("/sessions", json={"user_id": "pkg", "title": "Package"}).json()["id"]
     client.post(
         f"/sessions/{sid}/recording",
-        json={"aiops_recording": answer, "notice_version": 3},
+        json={"aiops_recording": answer, "notice_version": 6},
         headers={"X-Wizard-User-Id": "pkg"},
     )
     output_dir = _session_output_dir(db_session, sid)

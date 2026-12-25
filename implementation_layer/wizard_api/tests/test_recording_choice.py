@@ -570,7 +570,7 @@ def test_the_same_answer_to_a_later_notice_does_not_change_what_was_agreed(clien
 
 
 @requires_postgres
-@pytest.mark.parametrize("version", [0, 6, 7])
+@pytest.mark.parametrize("version", [0, 8, 9])
 def test_a_notice_version_nobody_was_shown_is_refused(client, version):
     # Below the first, or later than the newest notice there is.
     headers = {"X-Wizard-User-Id": "rec-user"}
@@ -892,6 +892,42 @@ def test_the_notice_naming_the_reasoning_is_offered_only_beside_the_text(monkeyp
     assert not thinking_may_be_stored("not_stored", NOTICE_WITH_THINKING)
     for notice in range(NOTICE_WITH_THINKING):
         assert not thinking_may_be_stored("stored", notice)
+
+
+@pytest.mark.parametrize(
+    "text,thinking,files,offered",
+    [
+        ("0", "0", "1", 4),
+        ("0", "1", "1", 4),
+        ("1", "0", "0", 3),
+        ("1", "1", "0", 5),
+        ("1", "0", "1", 6),
+        ("1", "1", "1", 7),
+    ],
+)
+def test_the_notice_offered_names_what_this_deployment_stores(
+    monkeypatch, text, thinking, files, offered
+):
+    from wizard_api.session_state import (
+        audit_records_were_named,
+        files_may_be_stored,
+        notice_offered,
+        text_may_be_stored,
+        thinking_may_be_stored,
+    )
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", text)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", thinking)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", files)
+    assert notice_offered() == offered
+    # A yes to it lets exactly that be stored; the audit records are named in all.
+    stores_text = text == "1"
+    assert text_may_be_stored("stored", offered) is stores_text
+    assert thinking_may_be_stored("stored", offered) is (stores_text and thinking == "1")
+    assert files_may_be_stored("stored", offered) is (stores_text and files == "1")
+    assert audit_records_were_named("not_stored", offered)
+    for refused in ("not_stored", "not_asked"):
+        assert not files_may_be_stored(refused, offered)
 
 
 @requires_postgres

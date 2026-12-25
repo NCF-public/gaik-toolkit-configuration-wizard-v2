@@ -34,7 +34,7 @@ def _run(client, db_session, monkeypatch, answer: str = "stored") -> str:
     sid = client.post("/sessions", json={"user_id": "runner", "title": "Run"}).json()["id"]
     client.post(
         f"/sessions/{sid}/recording",
-        json={"aiops_recording": answer, "notice_version": 3},
+        json={"aiops_recording": answer, "notice_version": 6},
         headers={"X-Wizard-User-Id": "runner"},
     )
     os.makedirs(_session_output_dir(db_session, sid), exist_ok=True)
