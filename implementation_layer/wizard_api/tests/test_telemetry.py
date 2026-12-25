@@ -1430,7 +1430,7 @@ def test_a_real_request_names_its_session_and_version_on_its_root_span(client, s
     ],
     ids=["DeepSeek on OpenCode", "Anthropic key on Claude Code"],
 )
-def test_a_message_on_the_users_own_account_names_the_model_that_answered_it(
+def test_a_message_on_the_users_own_account_names_the_model_it_runs_on(
     client, monkeypatch, spans, account, model
 ):
     # The session's choice is the tier's model; a message on the user's own
