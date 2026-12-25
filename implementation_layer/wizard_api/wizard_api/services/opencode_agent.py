@@ -286,6 +286,11 @@ def reasoning_level(account: OwnAccount, effort: str | None) -> str | None:
     return below[-1] if below else levels[0]
 
 
+#: The reply item that carries GPT's reasoning to its next request (OpenAI's
+#: Responses API), as OpenCode's own variants include it.
+_ENCRYPTED_REASONING = "reasoning.encrypted_content"
+
+
 def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]:
     """The model options that set the reasoning level (``reasoning_level``), or none.
 
@@ -296,6 +301,13 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     high; Claude Opus and Sonnet 5.6, GPT: medium), whatever level the session chose.
     """
     level = reasoning_level(account, effort)
+    if account.provider in ("openai", "azure") and _levels(account.provider, account.model_id):
+        # OpenCode sends GPT's requests with store=false, so the model's reasoning
+        # reaches its next step only when the reply carries it, encrypted: without
+        # it the model starts its reasoning over at every tool call. OpenCode's own
+        # variants ask for it with the level; ask for it also at the default level.
+        carry = {"reasoningSummary": "auto", "include": [_ENCRYPTED_REASONING]}
+        return {"reasoningEffort": level, **carry} if level else carry
     if level is None:
         return {}
     if account.provider == "anthropic":
