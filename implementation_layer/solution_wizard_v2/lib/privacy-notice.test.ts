@@ -40,10 +40,10 @@ describe("privacy notice", () => {
   it("says where an own key's calls go, with what, and what stays with the service", () => {
     expect(text("en")).toContain("outside the service's data processing agreement");
     expect(text("en")).toContain("the session's earlier messages");
-    expect(text("en")).toContain("Schema generation and the PoC's test runs still use");
+    expect(text("en")).toContain("Schema generation and the PoC's test runs, apart from recordings, still use");
     expect(text("fi")).toContain("palvelun tietojenkäsittelysopimuksen ulkopuolella");
     expect(text("fi")).toContain("session aiemmat viestit");
-    expect(text("fi")).toContain("Skeeman luonti ja PoC:n testiajot käyttävät edelleen");
+    expect(text("fi")).toContain("Skeeman luonti ja PoC:n testiajot käyttävät äänitteitä lukuun ottamatta edelleen");
   });
 
   it("says where a web search's query goes, and that it holds no personal data", () => {
@@ -105,6 +105,9 @@ describe("privacy notice", () => {
       "the organisation's default is used",
       "The choice covers the recording only",
       "how long it keeps the audio",
+      "test runs, apart from recordings, stay with",
+      "the assistant reads the run's log and results, which can include the recording's text",
+      "on your own API key to the provider you chose",
     ]) {
       expect(text("en")).toContain(part);
     }
@@ -116,6 +119,9 @@ describe("privacy notice", () => {
       "käytetään organisaation oletusta",
       "Valinta koskee vain äänitettä",
       "kuinka kauan se säilyttää ääntä",
+      "pysyvät äänitteitä lukuun ottamatta",
+      "avustaja lukee ajon lokin ja tulokset, joissa voi olla äänitteen teksti",
+      "omalla API-avaimellasi valitsemallesi palveluntarjoajalle",
     ]) {
       expect(text("fi")).toContain(part);
     }
