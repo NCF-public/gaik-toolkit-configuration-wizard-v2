@@ -57,7 +57,9 @@ export function RecordingChoice({
     >
       <p
         id="recording-choice-body"
-        className="max-h-[32dvh] overflow-y-auto text-sm leading-relaxed text-text-secondary"
+        // As tall as the window leaves beside the buttons, the field and the header (24rem), so the
+        // longest wording shows whole on a usual phone; a small window scrolls the text here.
+        className="max-h-[max(32dvh,calc(100dvh-24rem))] overflow-y-auto text-sm leading-relaxed text-text-secondary"
       >
         {labels.body}{" "}
         {/* What the question has no room for: how long it is kept and how to have it removed.

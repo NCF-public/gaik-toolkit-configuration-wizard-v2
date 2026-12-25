@@ -108,8 +108,12 @@ def content_allowed(session: Any) -> bool:
 
 
 def _as_text(data: bytes) -> str | None:
-    """``data`` as text, or None when it is not UTF-8 text (a PDF, an image)."""
-    if b"\x00" in data:
+    """``data`` as text, or None when it is not UTF-8 text (a PDF, an image).
+
+    A PDF written without compression can be valid UTF-8 with its words readable in
+    it, so a PDF is told by how it starts, as the upload check tells it.
+    """
+    if data.startswith(b"%PDF-") or b"\x00" in data:
         return None
     try:
         return data.decode("utf-8")

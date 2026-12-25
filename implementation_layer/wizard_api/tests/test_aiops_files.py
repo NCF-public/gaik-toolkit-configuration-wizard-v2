@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from wizard_api import telemetry
-from wizard_api.services import aiops_files
+from wizard_api.services import aiops_files, poc_service
 from wizard_api.session_state import (
     NOTICE_WITH_AUDIT,
     NOTICE_WITH_FILES,
@@ -168,6 +168,20 @@ def test_a_binary_file_sends_no_content(file_spans, switches_on):
     assert telemetry.FILE_CONTENT not in span
     assert telemetry.FILE_CONTENT_TRUNCATED not in span
     assert span[telemetry.FILE_SIZE] == len(data)
+
+
+def test_a_pdf_that_is_valid_text_sends_no_content(file_spans, switches_on):
+    """The privacy notice says a PDF's content is not stored; a PDF written without
+    compression is valid UTF-8, with its words readable in it."""
+    data = poc_service._minimal_pdf_bytes("CV", ["Matti Virtanen"])
+    assert "Matti Virtanen" in data.decode("utf-8")
+    for kind in ("input", "run_output", "package"):
+        aiops_files.record_file(_session(), kind, "cv.pdf", data)
+    spans = file_spans()
+    assert len(spans) == 3
+    for span in spans:
+        assert span[telemetry.FILE_IS_TEXT] is False
+        assert telemetry.FILE_CONTENT not in span
 
 
 def test_one_call_sends_at_most_its_budget_of_text(file_spans, switches_on):
