@@ -104,7 +104,7 @@ def test_the_network_policy_selects_the_pod_and_admits_only_the_api():
         {"from": [api], "ports": [{"protocol": "TCP", "port": agent_pod.PORT}]}
     ]
     ports = [{p["port"] for p in rule["ports"]} for rule in policy["egress"]]
-    assert ports == [{53, 5353}, {8100}, {3128}]
+    assert ports == [{8100}, {3128}]
     app = (DEPLOY / "networkpolicy-app.yaml").read_text().replace("NAME_PLACEHOLDER", "wizard-v2-x")
     (api_policy,) = [
         i for i in yaml.safe_load(app)["items"] if i["metadata"]["name"] == "wizard-v2-x-api"
@@ -450,6 +450,87 @@ def test_without_the_rules_the_bridge_never_listens(cluster_api, monkeypatch):
     monkeypatch.setattr(agent_bridge, "serve_one", lambda *a: pytest.fail("it listened"))
     with pytest.raises(SystemExit, match="network rules are not in force"):
         agent_bridge.server_main(["--listen", "8200"])
+
+
+def test_a_public_address_open_past_the_proxy_stops_the_agent(cluster_api, monkeypatch, capsys):
+    """Policies add up: the proxy is set, and another policy lets the agent past it."""
+    import socket
+
+    public = socket.create_server(("127.0.0.1", 0))
+    monkeypatch.setattr(agent_bridge, "_PUBLIC_PORT", public.getsockname()[1])
+    cluster_api.close()
+    assert asyncio.run(agent_bridge.network_closed(0.3)) is True
+    monkeypatch.setenv(agent_pod.CLOSED_ENV, "127.0.0.1")
+    assert asyncio.run(agent_bridge.network_closed(0.3)) is False
+    assert "past the proxy" in capsys.readouterr().err
+    public.close()
+    assert asyncio.run(agent_bridge.network_closed(0.3)) is True
+
+
+@pytest.fixture
+def names(monkeypatch):
+    """The name service as the api sees it."""
+    known = {
+        "wizard-v2-x-egress-proxy": "10.0.0.1",
+        "wizard-v2-x-api": "10.0.0.2",
+        "models.example.internal": "10.0.0.3",
+        "res.services.ai.azure.com": "20.1.1.1",
+        "api.anthropic.com": "160.79.104.10",
+    }
+
+    def look_up(host, port=443):
+        if host not in known:
+            raise OSError("no such name")
+        return [known[host]]
+
+    monkeypatch.setattr(agent_pod, "_addresses", look_up)
+    monkeypatch.setenv(agent_pod.PROXY_ENV, "http://wizard-v2-x-egress-proxy:3128")
+    for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_RESOURCE"):
+        monkeypatch.delenv(name, raising=False)
+    return known
+
+
+def _closed(job):
+    agent_pod.close_names(job)
+    env = {e["name"]: e.get("value") for e in _container(job)["env"]}
+    return job["spec"]["template"]["spec"], env.get(agent_pod.CLOSED_ENV)
+
+
+def test_a_pod_with_the_proxy_gets_its_addresses_and_no_name_service(pods, names, monkeypatch):
+    monkeypatch.setenv(agent_pod.NO_PROXY_ENV, "models.example.internal,10.9.9.9")
+    spec, _ = _closed(_render(pods))
+    assert {a["hostnames"][0]: a["ip"] for a in spec["hostAliases"]} == {
+        host: names[host]
+        for host in ("wizard-v2-x-egress-proxy", "wizard-v2-x-api", "models.example.internal")
+    }
+    assert spec["dnsPolicy"] == "None" and spec["dnsConfig"] == {"nameservers": ["127.0.0.1"]}
+
+
+def test_without_the_proxy_the_pod_keeps_the_name_service(pods):
+    spec, public = _closed(_render(pods))
+    assert public is None and not {"hostAliases", "dnsPolicy", "dnsConfig"} & set(spec)
+
+
+def test_the_model_providers_address_has_to_be_closed(pods, names, monkeypatch):
+    assert _closed(_render(pods))[1] == names["api.anthropic.com"]
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_RESOURCE", "res")
+    assert _closed(_render(pods))[1] == names["res.services.ai.azure.com"]
+    # A server of one's own is not the one to try: it has a private address or is let through.
+    monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://models.example.internal:8000")
+    assert _closed(_render(pods))[1] == names["api.anthropic.com"]
+    names["models.example.internal"] = "20.1.1.2"
+    monkeypatch.setenv(agent_pod.NO_PROXY_ENV, "models.example.internal")
+    assert _closed(_render(pods))[1] == names["api.anthropic.com"]
+    # A closed network, where no public name is found.
+    del names["api.anthropic.com"]
+    assert _closed(_render(pods))[1] is None
+
+
+def test_a_proxy_whose_address_is_not_found_stops_the_agent(pods, names):
+    del names["wizard-v2-x-egress-proxy"]
+    with pytest.raises(agent_pod.AgentPodError, match="egress-proxy was not found"):
+        agent_pod.close_names(_render(pods))
 
 
 def test_the_pods_last_words_reach_the_log(pods):
