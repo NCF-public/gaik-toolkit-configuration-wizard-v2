@@ -159,6 +159,23 @@ code that the agent wrote. Treat both as untrusted.
 - The proxy's log shows each host the agents asked for. The agent tools also look for
   their own services there, such as OpenCode for its model catalogue. They work without
   them, so a refused line for such a host is no reason to list it.
+- A model server in your own network is not for the proxy, which reaches public addresses
+  only. Name the server's host in `WIZARD_AGENT_NO_PROXY` on the API, and add a network
+  policy that lets the agents connect to that one address and port:
+
+  ```yaml
+  apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: wizard-v2-agent-model}
+  spec:
+    podSelector: {matchLabels: {app: wizard-v2-agent, wizard-v2/instance: wizard-v2}}
+    policyTypes: [Egress]
+    egress:
+      - to: [{ipBlock: {cidr: <the server's address>/32}}]
+        ports: [{protocol: TCP, port: <its port>}]
+  ```
+
+  For a server that runs in the cluster, name its pods in place of the `ipBlock`.
 - To change the list, edit the ConfigMap and restart the proxy
   (`kubectl rollout restart deployment/<name>-egress-proxy`). Running replies end.
   Whoever may do this decides where the agents connect, so the list is not in the

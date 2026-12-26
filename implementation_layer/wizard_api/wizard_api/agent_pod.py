@@ -33,6 +33,9 @@ API_IMAGE = "api"
 #: The proxy through which the agents' pods reach the model provider, for example
 #: ``http://wizard-v2-egress-proxy:3128`` (egress-proxy.yaml). It decides which hosts.
 PROXY_ENV = "WIZARD_AGENT_PROXY"
+#: Hosts the agents connect to without the proxy, separated by commas: a model server
+#: in the installation's own network. A network policy has to allow them too.
+NO_PROXY_ENV = "WIZARD_AGENT_NO_PROXY"
 #: What the CLIs and the agent's scripts read a proxy from.
 PROXY_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
 NO_PROXY_NAMES = ("NO_PROXY", "no_proxy")
@@ -83,7 +86,10 @@ def proxy() -> str | None:
 
 def _proxy_env(address: str, instance: str) -> list[dict[str, str]]:
     # The api is asked directly, by OpenCode's guard.
-    direct = f"{instance}-api,localhost,127.0.0.1"
+    own = [host.strip() for host in os.getenv(NO_PROXY_ENV, "").split(",") if host.strip()]
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host) for host in own):
+        raise AgentPodError(f"{NO_PROXY_ENV} is not a list of whole host names")
+    direct = ",".join([f"{instance}-api", "localhost", "127.0.0.1", *own])
     return [
         {"name": PROXY_ENV, "value": address},
         *({"name": name, "value": address} for name in PROXY_NAMES),

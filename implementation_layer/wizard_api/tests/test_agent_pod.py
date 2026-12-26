@@ -387,3 +387,19 @@ def test_the_pods_proxy_goes_before_the_apis(tmp_path, monkeypatch):
 def test_an_id_that_names_another_folder_has_no_state_folder(pods, session_id):
     with pytest.raises(ValueError, match="session's id"):
         agent_service.own_state_dir(session_id)
+
+
+def test_a_model_server_of_ones_own_is_reached_without_the_proxy(pods, monkeypatch):
+    monkeypatch.setenv(agent_pod.PROXY_ENV, "http://proxy:3128")
+    monkeypatch.setenv(agent_pod.NO_PROXY_ENV, "models.example.internal, 10.1.2.3")
+    env = {e["name"]: e.get("value") for e in _container(_render(pods))["env"]}
+    assert env["NO_PROXY"].split(",")[-2:] == ["models.example.internal", "10.1.2.3"]
+    assert env["no_proxy"] == env["NO_PROXY"]
+
+
+@pytest.mark.parametrize("value", ["*", ".example.org", "http://models:8000"])
+def test_only_whole_names_go_past_the_proxy(pods, monkeypatch, value):
+    monkeypatch.setenv(agent_pod.PROXY_ENV, "http://proxy:3128")
+    monkeypatch.setenv(agent_pod.NO_PROXY_ENV, value)
+    with pytest.raises(agent_pod.AgentPodError, match=agent_pod.NO_PROXY_ENV):
+        _render(pods)
