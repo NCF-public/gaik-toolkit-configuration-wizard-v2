@@ -130,8 +130,8 @@ So open the way from the API only, and none from the test runs:
   `WIZARD_TRANSCRIPTION_HOSTS` on the API. On plain `http` the recordings and the key
   travel unencrypted: use it only inside a network you trust.
 - When the API's outgoing connections are limited, allow that one address and port.
-  In the example policy the agent shares the API's pod, so it can open the same
-  connection; it does not have the server's key.
+  An agent that runs in the API's pod can open the same connection, though it does not
+  have the server's key; one in a pod of its own cannot.
   ([README](openshift/README.md#network-policies-of-the-stacks-own-pods-networkpolicy-appyaml))
 
 ## 4. The agent and the test runs
