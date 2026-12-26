@@ -266,10 +266,40 @@ macros or scripts. The malware scan is a separate service:
   platform every few months, and when someone leaves.
 - **Secrets.** Change the service token, database passwords and provider keys once a
   year and when someone who has seen them leaves. The web app's owner key is an
-  exception: it [never changes](ENCRYPTION.md#the-web-apps-key).
+  exception: it [never changes](ENCRYPTION.md#the-web-apps-key). How:
+  [below](#changing-keys-and-passwords).
 - **Incidents.** Write down who is called, how the service is closed
   (`WIZARD_MAINTENANCE=on` on the web app) and who informs users and authorities.
   Report a weakness in the software as [SECURITY.md](../../SECURITY.md) says.
+
+### Changing keys and passwords
+
+Give every installation its own keys and passwords, test and production too. Then a
+leaked key affects one installation, and changing it does not stop the others.
+
+1. **Make the new value** without showing it on the screen or leaving it in the command
+   history. If the service allows two keys at once, as model providers do, leave the old
+   one valid for now.
+2. **Change it where it is checked and where it is used.** A database password changes
+   in the database and in the secret that the API reads, the sign-in service's client
+   secret in that service and at the sign-in proxy, and the service token in the API and
+   the web app together.
+3. **Restart the parts that use it.** They read their secrets when they start. Do it at a
+   quiet time: running replies end, and a test run in progress can fail.
+   A new cookie secret at the sign-in proxy signs everyone out.
+4. **Check** that signing in, a reply from the wizard and a test run work.
+5. **Revoke the old value**, and check that it no longer works.
+6. **Update the stored copy**, and write down who changed it and when, not the value.
+
+If a key may have leaked, revoke it first and accept the interruption. Then find out from
+the provider's and the installation's logs whether it was used.
+
+The data key has [steps of its own](ENCRYPTION.md#changing-the-data-key): the old key is
+needed until everything is encrypted with the new one.
+
+The platform's own secret storage is enough when few people can read it and the values are
+changed as above. A key vault helps when there are many installations, or when every read
+has to be recorded. The parts read their values at the start in both cases.
 
 ## 9. Check the result
 
