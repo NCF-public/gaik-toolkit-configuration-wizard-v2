@@ -42,6 +42,11 @@ export type AutoRunInput = {
   heldVersion?: string | null;
   /** The package differs from the one last run, or the page has not read whether it does. */
   changesHeld?: boolean;
+  /**
+   * An added file seems to hold personal data and the user has not started a
+   * run since: they take the file off or press "Run" themselves (lib/personal-data).
+   */
+  personalDataHeld?: boolean;
 };
 
 /** One file in the package's sample_input/, as the PoC tab lists it. */
@@ -65,6 +70,6 @@ export function autoRunDecision(input: AutoRunInput): "run" | "adopt" | "wait" {
   if (input.ranVersion === null && input.hasEarlierRun) return "adopt";
   if (input.heldVersion != null && input.heldVersion === input.version) return "wait";
   if (input.changesHeld) return "wait";
-  if (!input.hasInput) return "wait";
+  if (!input.hasInput || input.personalDataHeld) return "wait";
   return "run";
 }

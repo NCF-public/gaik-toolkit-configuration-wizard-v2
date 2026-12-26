@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 
 export const POST = withLogging(
   "poc.run.create",
-  async (_req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
+  async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
     const { id } = await params;
     const owned = await requireOwnedSession(id);
     if (!owned) return new Response("Session not found", { status: 404 });
@@ -37,9 +37,13 @@ export const POST = withLogging(
       );
     }
 
+    // The version the page showed the user: the api refuses another one.
+    const sent: unknown = await req.json().catch(() => null);
+    const version = (sent as { version?: unknown } | null)?.version;
+
     let upstream: Response;
     try {
-      upstream = await apiCreatePocRun(id);
+      upstream = await apiCreatePocRun(id, typeof version === "string" ? version : null);
     } catch (err) {
       logger.error({ traceId: getTraceId(), err, sessionId: id }, "apiCreatePocRun failed");
       return unreachableResponse();

@@ -236,6 +236,23 @@ does not remove it:
 - Before a solution goes to production, assess this again with its real files, its model
   and what its result decides. Record who accepts the risk that is left.
 
+A solution that answers from documents keeps them in an index, and gaik's `owner` setting says
+whose documents each search may use. Before several people use the same index:
+
+- **Documents of one user:** give each user an owner id of their own. Take it from the sign-in,
+  never from what the user sends. A `RAGWorkflow` that remembers the conversation needs an object
+  of its own for each user too.
+- **Documents for everyone**, such as common instructions: keep them in an index of their own with
+  one common owner. A search with a user's own id does not find them.
+- Set `GAIK_RAG_REQUIRE_OWNER=1` where the solution runs: gaik then refuses an index without an
+  owner. This works from gaik 0.17. In an older package the setting does nothing: raise gaik's
+  version in its `requirements.txt`, install again and test it.
+- An index filled without an owner looks empty when it is opened with one. Index it again.
+
+The owner is a filter inside gaik, not access control. Limit who can reach the database or the
+folder of the index separately. The packages the wizard makes use one owner for the whole package,
+which is enough for a test run.
+
 ## 5. Uploaded files
 
 The API always checks a file's type from its content and refuses documents with
@@ -268,6 +285,19 @@ content, violence or self-harm before they are stored
   of use what may be uploaded.
 - Name the admins who review refused files, and agree on what they do if a file may be
   [illegal](openshift/CONTENT-CHECK.md#suspected-illegal-content).
+
+The user is told when a file seems to contain personal data: Finnish personal identity
+codes, bank account and payment card numbers, phone numbers and email addresses.
+
+- The API reads the file itself, so nothing is sent to another service, and only the
+  number of each kind is shown. The file is not refused: the user decides whether to
+  remove it. In the chat the warning comes before the message is sent.
+- **Names, street addresses, health data and what images, scanned pages and recordings
+  contain are not detected.** Say in the terms of use what personal data may be uploaded.
+- In the PoC tab the first test run waits until the user has removed such a file or starts the
+  run. The browser tab remembers this over a reload; another tab does not.
+- It is on unless `WIZARD_PERSONAL_DATA_CHECK=0`. An admin can turn it off in the
+  settings; add `personal_data_check` to `WIZARD_LOCKED_SETTINGS` to prevent that.
 
 ## 6. Costs and the model provider
 

@@ -66,6 +66,13 @@ mode shows each answer, since you asked the question there; `--query` prints the
 only with `--verbose`.) An error is printed as one short line; add `--debug` for the full
 traceback.
 
+When the solution writes a report, a model also reviews and corrects it. A report written with
+gaik's `ReportWriter` or `ReportSynthesizer` gets a list of those changes in
+`output/report_changes.md`, each with the text before and after: read them before the report
+is used, and take back the ones that are wrong. `MultiSourceReportGenerator` keeps no record of
+its reviewer's changes, so a report written with it has no list although the model may have
+changed it: check that report against its sources.
+
 The files in `output/` hold the extracted content as plain, unencrypted files. Who may
 read them and how long they are kept is the owner's decision: delete them when they are
 no longer needed, above all when the inputs hold personal data.

@@ -269,6 +269,14 @@ has, and `output_artifact_types` must be the shape the user asked for -- a mixed
 output is a structured record with citations matches no module today (the per-kind modules read one
 kind; `MultiSourceReportGenerator` reads the mix but writes prose), so it composes from components.
 
+**Owner of a document index.** gaik's `VectorStore`, `PgVectorStore` and `RAGWorkflow` take an
+`owner`, and the generated packages refuse an index without one. Documents that belong to one user
+get that user's id; documents meant for everyone go into an index of their own with one common
+owner, or nobody finds them. A fixed owner is for an index the package fills itself: rows that name
+no owner are left out without an error, so an index filled earlier or by another program is indexed
+again or read without an owner. Ask which of these it is when the solution reads an index it does
+not fill. The owner is a filter inside gaik, not access control to the database or the folder.
+
 **Step 2 -- Compose from components when no module fits**
 
 If no module covers the full chain, or the user needs to skip/add/reorder steps, select individual components by matching each transformation step against `input_artifact_types` and `output_artifact_types` in the registry. Use `best_for` and `known_limitations` to choose between alternatives. Common reasoning:

@@ -15,6 +15,7 @@ How the wizard protects users, their data and the environment it runs in, and wh
 - Office documents with macros or ActiveX controls and PDF files with scripts, launch actions or rich media are refused.
 - With the malware scanner on, every file is scanned. If the scanner does not answer, the file is refused.
 - With the content check on, images and documents with hate, sexual content, violence or self-harm are refused before they are stored. The files are sent to the checking service that the installation names. Recordings and videos are not checked. An admin can turn the check off in the settings, and the change is in the audit records.
+- When an uploaded file seems to contain personal identity codes, bank account or payment card numbers, phone numbers or email addresses, the user is told and decides whether to remove it. The wizard's own server reads the file. Names, addresses and what images show are not detected.
 - A user can ask for a review of a refused file. The file is then kept apart from the sessions for at most 14 days. An admin sees it under Refused files, and either allows it for that user or keeps it refused. The automatic check can be wrong in both directions.
 
 ## The agent and generated code
@@ -23,7 +24,7 @@ How the wizard protects users, their data and the environment it runs in, and wh
 - Content in files is data. It does not give the agent new permissions, but a person should still check the result before approving it.
 - Web search is off unless the installation allows it (`WIZARD_WEB_SEARCH=1`). Then the Advanced tier's agent can search the web, and an admin can turn search off. The search query goes to the model provider's search service, and the agent's instructions forbid personal data or the session's file contents in it. Searches count as metered calls, like schema generation does. The agent never opens pages itself.
 - Generated code runs in the sandbox without administrator rights, with a time limit. The installation's network rules limit what a run can reach.
-- The agent can change the code after a test run. The next run then waits until the user has been shown the changes and starts it.
+- The agent can change the code after a test run. The next test run on the PoC tab then waits until the user has been shown the changes and starts it. This does not apply to the other places where the package's code is run, such as the automatic check of the package and the test cases.
 
 ## Stored data
 

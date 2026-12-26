@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from wizard_api import agent_pod, config, data_crypto
 from wizard_api.models import OrgSetting
-from wizard_api.services import content_safety, malware_scan
+from wizard_api.services import content_safety, malware_scan, personal_data
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +160,13 @@ SETTINGS: dict[str, Setting] = {
         # On where the installation names the check's service; an admin can turn it off.
         _setting(
             "content_check", "WIZARD_CONTENT_SAFETY", content_safety.enabled, "flag", bounded=True
+        ),
+        _setting(
+            "personal_data_check",
+            "WIZARD_PERSONAL_DATA_CHECK",
+            personal_data.enabled,
+            "flag",
+            bounded=True,
         ),
         _setting(
             "deployment_cap_usd",

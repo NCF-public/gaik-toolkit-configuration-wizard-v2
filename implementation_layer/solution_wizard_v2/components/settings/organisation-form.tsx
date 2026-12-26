@@ -306,6 +306,7 @@ export function OrganisationForm({
           {flag("own_keys")}
           {flag("web_search")}
           {flag("content_check")}
+          {flag("personal_data_check")}
           {number("session_input_mb")}
           {data.security && <SecurityState state={data.security} s={s} />}
         </Group>

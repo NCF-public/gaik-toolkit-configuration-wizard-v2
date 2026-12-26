@@ -769,6 +769,8 @@ export type Dict = {
     missing: string;
     /** The changes could not be read. */
     unread: string;
+    /** The package changed after the page read it, so the run did not start. */
+    movedOn: string;
     /** "{n}" files changed. */
     title: string;
     titleOne: string;
@@ -796,6 +798,8 @@ export type Dict = {
   /** The run step, while a run the tab started waits for room in the sandbox. */
   pocAutoRunBusy: string;
   pocAutoRunHeld: string;
+  /** An added file seems to hold personal data, so the run waits for the user ({files}). */
+  pocAutoRunPersonalData: string;
   /** Under the result's title: the test material it is of ({files}). */
   pocResultFrom: string;
   /** Where the result's values come from, when the PoC traced them. */
@@ -1975,6 +1979,7 @@ const fi: Dict = {
     waits: "Paketti on muuttunut edellisen testiajon jälkeen. Katso muutokset ja käynnistä ajo itse.",
     missing: "Lisää vielä: {missing}.",
     unread: "Paketin muutoksia ei voitu lukea. Tarkista paketti ja käynnistä ajo itse.",
+    movedOn: "Ajo ei käynnistynyt, koska paketti muuttui juuri. Katso uudet muutokset ja käynnistä ajo uudelleen.",
     title: "{n} tiedostoa muuttui edellisen testiajon jälkeen",
     titleOne: "1 tiedosto muuttui edellisen testiajon jälkeen",
     status: { added: "Uusi", removed: "Poistettu", changed: "Muuttunut" },
@@ -1995,6 +2000,7 @@ const fi: Dict = {
   },
   pocResultInputsChanged: "Testiaineisto on muuttunut tämän ajon jälkeen.",
   pocAutoRunHeld: "Wizard ei ole vielä päivittänyt pakettia. Voit myös ajaa testin nyt.",
+  pocAutoRunPersonalData: "Testiajo odottaa sinua, koska tiedostossa näyttää olevan henkilötietoja: {files}. Poista tiedosto tai käynnistä ajo itse.",
   pocAutoRunBusy: "Sandbox on varattu. Testiajo käynnistyy itsestään, kun tilaa vapautuu.",
   pocResultFrom: "Aineisto: {files}",
   pocSources: {
@@ -3227,6 +3233,7 @@ const en: Dict = {
     waits: "The package has changed since the last test run. Look at the changes and start the run yourself.",
     missing: "Still needed: {missing}.",
     unread: "The changes to the package could not be read. Check the package and start the run yourself.",
+    movedOn: "The run did not start, as the package has just changed. Look at the new changes and start the run again.",
     title: "{n} files changed since the last test run",
     titleOne: "1 file changed since the last test run",
     status: { added: "New", removed: "Removed", changed: "Changed" },
@@ -3247,6 +3254,7 @@ const en: Dict = {
   },
   pocResultInputsChanged: "The test material has changed since this run.",
   pocAutoRunHeld: "The wizard has not updated the package yet. You can also run the test now.",
+  pocAutoRunPersonalData: "The test run waits for you, as a file seems to contain personal data: {files}. Remove the file or start the run yourself.",
   pocAutoRunBusy: "The sandbox is busy. The test run starts by itself once there is room.",
   pocResultFrom: "Material: {files}",
   pocSources: {

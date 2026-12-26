@@ -148,6 +148,28 @@ def test_the_page_gets_the_changes_until_the_next_run(client, monkeypatch, sandb
 
 
 @requires_postgres
+def test_a_run_of_another_version_than_was_shown_does_not_start(
+    client, monkeypatch, sandbox
+) -> None:
+    created = _session_at_the_poc_step(client, monkeypatch, "changes-moved-on")
+    sid, poc = created["id"], os.path.join(created["output_dir"], "poc")
+    assert client.post(f"/sessions/{sid}/runs").status_code == 201
+    _mend(poc)
+    shown = client.get(f"/sessions/{sid}/poc/changes").json()["version"]
+    _write(poc, "extra.py", "x = 1\n")
+
+    refused = client.post(f"/sessions/{sid}/runs", json={"version": shown})
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error"] == "package_moved_on"
+    changed = client.get(f"/sessions/{sid}/poc/changes").json()
+    assert {f["path"] for f in changed["files"]} == {"run_poc.py", "extra.py"}
+
+    again = client.post(f"/sessions/{sid}/runs", json={"version": changed["version"]})
+    assert again.status_code == 201
+    assert client.get(f"/sessions/{sid}/poc/changes").json()["files"] == []
+
+
+@requires_postgres
 def test_a_run_that_did_not_start_leaves_the_changes(client, monkeypatch, sandbox) -> None:
     created = _session_at_the_poc_step(client, monkeypatch, "changes-busy")
     sid, poc = created["id"], os.path.join(created["output_dir"], "poc")

@@ -37,6 +37,14 @@ describe("the test run that starts by itself", () => {
     expect(autoRunDecision({ ...READY, busy: true })).toBe("wait");
   });
 
+  it("waits for the user when an added file seems to hold personal data", () => {
+    expect(autoRunDecision({ ...READY, personalDataHeld: true })).toBe("wait");
+    expect(autoRunDecision({ ...READY, version: "v2", ranVersion: "v1", hasEarlierRun: true, personalDataHeld: true })).toBe("wait");
+    // An earlier run is still taken as this package's: nothing is sent for it.
+    expect(autoRunDecision({ ...READY, hasEarlierRun: true, personalDataHeld: true })).toBe("adopt");
+    expect(autoRunDecision({ ...READY, personalDataHeld: false })).toBe("run");
+  });
+
   it("waits after a gate was reopened until the wizard has changed the package", () => {
     expect(autoRunDecision({ ...READY, heldVersion: "v1" })).toBe("wait");
     expect(autoRunDecision({ ...READY, version: "v2", heldVersion: "v1" })).toBe("run");

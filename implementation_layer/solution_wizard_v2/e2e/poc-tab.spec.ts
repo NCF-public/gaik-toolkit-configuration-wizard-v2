@@ -1592,6 +1592,50 @@ test.describe("PoC tab", () => {
     await expect(page.getByTestId("poc-auto-run")).toContainText("Katso muutokset ja käynnistä ajo itse.");
   });
 
+  test("a package that changes under the page is not run before its changes are shown", async ({ page }) => {
+    const fake = await fakePoc(page, { recordRun: true });
+    const change = (path: string) => ({ path, status: "added", code: true, added: 1, removed: 0, diff: "@@ -0,0 +1 @@\n+x = 1\n", cut: false });
+    const sent: unknown[] = [];
+    let ran: string | null = null;
+    await page.route(`${API}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "invoice_001.pdf", bytes: 184320, uploaded: true }] } }),
+    );
+    await page.route(`${API}/poc/changes`, (route) =>
+      route.fulfill({
+        json: {
+          compared: ran !== null,
+          version: fake.version,
+          files: ran === null || ran === fake.version ? [] : fake.version === "v2" ? [change("a.py")] : [change("a.py"), change("extra.py")],
+        },
+      }),
+    );
+    await page.route(`${API}/runs`, (route) => {
+      const { version } = route.request().postDataJSON() as { version: string };
+      sent.push(version);
+      if (version !== fake.version) {
+        return route.fulfill({ status: 409, json: { detail: { error: "package_moved_on", message: "x" } } });
+      }
+      ran = version;
+      return route.fallback();
+    });
+    await openCheckedPoc(page);
+    await expect(page.getByTestId("poc-setup-summary")).toContainText("Ajo onnistui", { timeout: 20_000 });
+    fake.version = "v2";
+    await expect(page.getByTestId("poc-changes")).toContainText("a.py", { timeout: 30_000 });
+    await expect(checkPassed(page)).toBeVisible();
+
+    fake.version = "v3";
+    await page.getByTestId("poc-run-sandbox").click();
+    await expect(page.getByText("Ajo ei käynnistynyt, koska paketti muuttui juuri.")).toBeVisible();
+    await expect(page.getByTestId("poc-changes")).toContainText("extra.py");
+    expect(sent).toEqual(["v1", "v2"]);
+    expect(fake.runs).toBe(1);
+
+    await page.getByTestId("poc-run-sandbox").click();
+    await expect.poll(() => fake.runs).toBe(2);
+    expect(sent).toEqual(["v1", "v2", "v3"]);
+  });
+
   test("changes that cannot be read hold the run too", async ({ page }) => {
     const fake = await fakePoc(page, { inputs: false });
     await page.route(`${API}/poc/input`, (route) =>

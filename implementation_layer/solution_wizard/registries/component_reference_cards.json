@@ -897,7 +897,7 @@
   },
   "PgVectorStore": {
     "import": "from gaik.software_components.RAG.pg_vector_store import PgVectorStore",
-    "construct": "store = PgVectorStore(connection_string=connection_string, table_name='documents')",
+    "construct": "store = PgVectorStore(connection_string=connection_string, table_name='documents', owner='poc')",
     "call": "with store:\n        store.setup()\n        store.add(documents, embeddings)\n        hits = store.search_hybrid(query_embedding, query_text, top_k=5)",
     "returns": "list[tuple(Document, float)]",
     "install_extra": "pg-vector-store",
@@ -982,7 +982,7 @@
         "default": null,
         "effect": "A user or session id. Rows added are recorded for it (metadata gaik_owner), and every search_*(), count() and delete() sees only that owner's rows, whatever the filters say; several owners can share one table. Sets hnsw_iterative_scan='relaxed_order' unless given (pgvector 0.8+), since the owner filters every HNSW search. health() and relemmatize() stay table-wide. Without it every caller reads the whole table, add() refuses metadata naming an owner and delete() removes any owner's rows. A filter in gaik, not database access control: any other client of the table reads every row.",
         "selection_relevant": true,
-        "infer_from": "several users or sessions use the same index (a multi-user service, a shared demo) -> pass the signed-in user's or session's id; a single user's own index -> leave None"
+        "infer_from": "several users or sessions use the same index (a multi-user service, a shared demo) and each has documents of their own -> pass the signed-in user's or session's id; documents meant for everyone -> an index of their own with one common owner, as a user's id finds none of them; an index this solution fills itself -> a fixed id, such as 'poc'; an index filled earlier or by another program -> that index's own owner, or None and no GAIK_RAG_REQUIRE_OWNER when its rows name none: with an owner such rows are left out without an error, so the index looks empty"
       }
     ],
     "note": "Since gaik 0.12.0, setup() adds a unique chunk_key column, and add() derives it from the chunk's document (metadata document_id, else source, else document_name; a caller's document_id is kept as given, and the document is also recorded as a string under gaik_document_key) and its text: adding a document again updates its rows instead of inserting copies, add(..., replace=True) also deletes the rows a changed document no longer has (one transaction; two calls replacing the same document wait for each other), and store.delete_document(document_id, owner=None) removes one document. A document_id must be a string or an int and is compared exactly (as its string); a chunk's owner (metadata gaik_owner) is part of its key, and replace and delete_document touch one owner's rows only (without an owner, rows that name none). Rows from an older gaik keep working for search but are never deleted by replace or delete_document (they lack gaik_document_key): re-index into a new table_name. delete(ids) still deletes by row id. close(timeout=None) closes the connection (a later call opens a new one); it waits for a call in another thread to end, and with timeout=<seconds> raises TimeoutError after that long and leaves the connection open."
@@ -1701,7 +1701,7 @@
   },
   "RAGWorkflow": {
     "import": "from gaik.software_modules.RAG_workflow import RAGWorkflow",
-    "construct": "workflow = RAGWorkflow(parser_config=get_stage_config(config, 'parser'), embedding_config=get_stage_config(config, 'embedding'), answer_config=get_stage_config(config, 'answer'), persist=True, persist_path=str(output_dir / 'chroma_store'), citations=True, stream=False)",
+    "construct": "workflow = RAGWorkflow(parser_config=get_stage_config(config, 'parser'), embedding_config=get_stage_config(config, 'embedding'), answer_config=get_stage_config(config, 'answer'), persist=True, persist_path=str(output_dir / 'chroma_store'), owner='poc', citations=True, stream=False)",
     "call": "workflow.index_documents(document_paths)\n    rr = workflow.ask(user_query)\n    answer = rr.answer",
     "returns": "RAGWorkflowResult(.answer, .documents, .citations, .dropped_citations)",
     "install_extra": "rag-workflow",
@@ -1861,7 +1861,7 @@
         "default": null,
         "effect": "A user or session id. Documents indexed are recorded for it (metadata gaik_owner), and ask() retrieves only that owner's documents, also from a collection or folder other owners share (Chroma or in memory). A filter in gaik, not access control. The conversation history is kept on the workflow object, so create one RAGWorkflow per user or session.",
         "selection_relevant": true,
-        "infer_from": "several users or sessions use the same index (a multi-user service, a shared demo) -> pass the signed-in user's or session's id; a single user's own index -> leave None"
+        "infer_from": "several users or sessions use the same index (a multi-user service, a shared demo) and each has documents of their own -> pass the signed-in user's or session's id; documents meant for everyone -> an index of their own with one common owner, as a user's id finds none of them; an index this solution fills itself -> a fixed id, such as 'poc'; an index filled earlier or by another program -> that index's own owner, or None and no GAIK_RAG_REQUIRE_OWNER when its rows name none: with an owner such rows are left out without an error, so the index looks empty"
       }
     ],
     "note": "End-to-end module: embeds, stores in an internal Chroma VectorStore, retrieves, and answers. Do NOT also add Embedder / Retriever / AnswerGenerator as separate steps. PgVectorStore is a separate PostgreSQL component and is not subsumed by this module. Since gaik 0.12.0, index_documents() treats each file as one document identified by its document_ids entry or else its path as given with forward slashes (Path(path).as_posix(), not resolved: 'data/a.pdf' and its absolute path are two documents, and one relative path from two working directories is one; filenames are display names only, so two files with the same name are two documents), and indexing it again replaces its chunks; workflow.delete_document(document_id) removes one. Files saved under a new temporary path each time need document_ids to be replaced. A persisted collection from an older gaik is not replaced this way: use a new collection_name. Since gaik 0.12.0, each file's content is checked against its extension before it is read: an HTML page or image named .pdf raises FileTypeMismatchError (a ValueError), so a PoC that indexes user uploads catches it per file."
@@ -3262,7 +3262,7 @@
   },
   "VectorStore": {
     "import": "from gaik.software_components.RAG.vector_store import VectorStore",
-    "construct": "store = VectorStore(persist=False)",
+    "construct": "store = VectorStore(persist=False, owner='poc')",
     "call": "store.add(documents, embeddings)\n    hits = store.search(query_embedding, top_k=5)",
     "returns": "list[tuple(Document, float)] -- the float is the similarity to the query. add() needs documents and embeddings of the same length; store.count() returns the number of stored documents.",
     "install_extra": "vector-store",
@@ -3297,7 +3297,7 @@
         "default": null,
         "effect": "A user or session id. Chunks added are recorded for it (metadata gaik_owner), and search() and count() see only that owner's chunks, whatever the filters say; several owners can share one collection or folder. A filter in gaik, not access control: any other client of the folder reads every chunk. Without it every caller of the collection reads every chunk, and add() refuses metadata that already names an owner.",
         "selection_relevant": true,
-        "infer_from": "several users or sessions use the same index (a multi-user service, a shared demo) -> pass the signed-in user's or session's id; a single user's own index -> leave None"
+        "infer_from": "several users or sessions use the same index (a multi-user service, a shared demo) and each has documents of their own -> pass the signed-in user's or session's id; documents meant for everyone -> an index of their own with one common owner, as a user's id finds none of them; an index this solution fills itself -> a fixed id, such as 'poc'; an index filled earlier or by another program -> that index's own owner, or None and no GAIK_RAG_REQUIRE_OWNER when its rows name none: with an owner such rows are left out without an error, so the index looks empty"
       }
     ],
     "note": "Similarity search only (no keyword half) and a single process: use PgVectorStore for a shared database index or hybrid search. The embedding dimension is whatever the Embedder produces; no setting is needed. Since gaik 0.11.0, a persisted collection uses Chroma's cosine space, so scores match the in-memory store; a collection made by an older gaik (l2 space) warns and still reports cosine scores. add() sends Chroma at most its maximum batch size per call; if a call fails, the earlier batches stay stored. Since gaik 0.12.0, a chunk's id comes from its document (metadata document_id, else source, else document_name; a caller's document_id is kept as given, and the document is also recorded as a string under gaik_document_key) and its text: adding a document again updates its chunks instead of storing copies, add(..., replace=True) also drops the chunks a changed document no longer has (only after every chunk is stored; a failed add keeps the stored chunks), and store.delete_document(document_id, owner=None) removes one document. A document_id must be a string or an int and is compared exactly (as its string); a chunk's owner (metadata gaik_owner) is part of its id, and replace and delete_document touch one owner's chunks only (without an owner, chunks that name none). A chunk naming no document is added as a new one each time. A persisted collection from an older gaik still searches, but its chunks are never deleted by replace or delete_document (they lack gaik_document_key): re-index into a new collection_name."
