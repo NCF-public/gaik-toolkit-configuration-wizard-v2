@@ -1772,7 +1772,7 @@ export function ChatPanel({
         {uploadReview && (refusedFiles.length > 0 || uploadReviews.length > 0) && (
           <div className="mb-2 max-h-60 overflow-y-auto">
             <UploadAppeals sessionId={sessionId} refused={refusedFiles} s={uploadReview} />
-            <UploadReviewStatus reviews={uploadReviews} s={uploadReview} />
+            <UploadReviewStatus sessionId={sessionId} reviews={uploadReviews} s={uploadReview} />
           </div>
         )}
         {needsAnswer && recordingAsk && (

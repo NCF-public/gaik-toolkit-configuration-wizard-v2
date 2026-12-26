@@ -245,6 +245,11 @@ content, violence or self-harm before they are stored
   is then on, and a file that cannot be checked is refused. **Without it, the content of
   files is not checked.** The files are sent to that service, so agree on the data
   processing with its provider.
+- Choose the resource's region when you create it: the files are processed there. The
+  privacy notice tells users to ask your organisation which region it is, so record it
+  with your other data processing.
+- Keep a limit on what one user's files may cost the service in an hour
+  (`WIZARD_CONTENT_SAFETY_MAX_REQUESTS_PER_HOUR`, 600 requests unless set).
 - An admin can turn the check off in the settings. To prevent that, add `content_check`
   to `WIZARD_LOCKED_SETTINGS`.
 - Recordings and videos are not checked, and the check can miss content. Say in the terms

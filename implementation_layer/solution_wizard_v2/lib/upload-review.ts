@@ -32,6 +32,7 @@ const fi = {
     waiting: "odottaa ylläpitäjän tarkistusta",
     allowed: "hyväksytty: voit lisätä saman tiedoston uudelleen",
     upheld: "hylkäys pysyy voimassa",
+    lost: "tiedosto on kadonnut, eikä sitä ehditty tarkistaa: lähetä se uudelleen",
   },
   admin: {
     tab: "Hylätyt tiedostot",
@@ -92,6 +93,7 @@ const en: UploadReviewStrings = {
     waiting: "waiting for an admin's review",
     allowed: "allowed: you can add the same file again",
     upheld: "stays refused",
+    lost: "the file was lost before it was reviewed: send it again",
   },
   admin: {
     tab: "Refused files",
@@ -136,7 +138,19 @@ export const UPLOAD_REVIEW_STRINGS: Record<Locale, UploadReviewStrings> = { fi, 
 export type RefusedUpload = { reference: string; name: string; file?: File };
 
 /** What became of a refused upload its user sent for review (GET .../upload-refusals). */
-export type UploadReview = { reference: string; kind: string; asked_at: string; decision: "allowed" | "upheld" | null };
+export type UploadReview = {
+  reference: string;
+  kind: string;
+  asked_at: string;
+  decision: "allowed" | "upheld" | null;
+  /** Whether the api still has the file; a decided one's is removed. */
+  file_kept?: boolean;
+};
+
+/** Which line a review gets: one that waits with no file left has to be sent again. */
+export function reviewState(review: UploadReview): "waiting" | "allowed" | "upheld" | "lost" {
+  return review.decision ?? (review.file_kept === false ? "lost" : "waiting");
+}
 
 /** How long an answer is shown: as long as the api keeps the file at most. */
 const SHOWN_MS = 14 * 24 * 60 * 60 * 1000;
@@ -157,7 +171,7 @@ export function refusalReference(body: unknown): string | null {
   const detail = (body as { detail?: unknown } | null)?.detail;
   if (!detail || typeof detail !== "object") return null;
   const { error, reference } = detail as { error?: unknown; reference?: unknown };
-  return error === "input_unsafe" && isReference(reference) ? reference : null;
+  return error === "content_refused" && isReference(reference) ? reference : null;
 }
 
 /** What the form says when the api did not take the request. */

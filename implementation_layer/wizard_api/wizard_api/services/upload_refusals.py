@@ -9,7 +9,8 @@ The person may ask a person to review it, once per refusal and at most
 ``APPEALS_PER_DAY`` times a day: a short note and the same file again (its
 SHA-256 must match the record). That file is kept in the review folder
 (``review_root``), outside every session folder, a directory only the api
-reads (0700, files 0600); the agent, the sandbox and the other routes never
+reads (0700, files 0600), on a volume that outlives the pod; the
+agent, the sandbox and the other routes never
 see it. It is removed when a reviewer decides, or after ``QUARANTINE_DAYS``
 days, whichever is first, and encrypted with the database's key
 (``WIZARD_DATA_KEYS``) while it is kept. An appeal is turned away (503) while the review
@@ -42,11 +43,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from fastapi import HTTPException
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from wizard_api import config, data_crypto
+from wizard_api.errors import api_error
 from wizard_api.models import UploadAllowance, UploadRefusal
 from wizard_api.models.upload_refusal import (
     DECISION_ALLOWED,
@@ -61,9 +65,8 @@ QUARANTINE_DAYS = 14
 APPEALS_PER_DAY = 5
 REVIEW_ROOT_ENV = "WIZARD_UPLOAD_REVIEW_ROOT"
 #: The most the review folder may hold before an appeal is turned away. Kept
-#: well under the ``upload-review`` emptyDir's ``sizeLimit`` (2Gi in
-#: ``deploy/openshift/deployment-api.yaml``): past that the kubelet evicts the
-#: pod. Change the two together.
+#: well under the size of its volume (2Gi in ``deploy/openshift/pvc-upload-review.yaml``).
+#: Change the two together.
 REVIEW_MAX_BYTES = 1536 * 1024 * 1024
 #: The reviewers' copies (``upload_review export``), under the review folder.
 EXPORTS_DIR = "exports"
@@ -103,12 +106,14 @@ class ReviewFullError(AppealError):
 
 
 def review_root() -> Path:
-    """The review folder: ``WIZARD_UPLOAD_REVIEW_ROOT``, else ``upload-review``
-    beside the sessions root (``/data/upload-review`` in the image)."""
+    """The review folder: ``files`` under ``WIZARD_UPLOAD_REVIEW_ROOT``, else under
+    ``upload-review`` beside the sessions root (``/data/upload-review`` in the image).
+
+    A folder of its own, as the one above it may be a volume's mount point, which
+    belongs to root: the api can write there but not change its mode."""
     raw = os.getenv(REVIEW_ROOT_ENV, "").strip()
-    if raw:
-        return Path(raw)
-    return config.get_session_output_root().parent / "upload-review"
+    above = Path(raw) if raw else config.get_session_output_root().parent / "upload-review"
+    return above / "files"
 
 
 def _ensure_root() -> Path:
@@ -170,6 +175,10 @@ async def check(
 ) -> bool:
     """``content_safety.check_upload`` of ``data``, for the owner of ``session``.
 
+    The database connection is given back before the check, which can wait long for
+    its service, and ``session`` is read again after it: 404 when it was removed
+    meanwhile. 429 once the owner's files took the hour's requests.
+
     ``uploaded`` is the file as the person sent it (before image metadata is
     removed): its SHA-256 is what an appeal and an allowance are matched by.
     Skipped for a file a reviewer allowed this owner. A refusal is recorded and
@@ -184,21 +193,32 @@ async def check(
     if not content_safety.enabled() or not content_safety.checks_kind(kind):
         await content_safety.check_upload(kind, data)
         return False
-    sha256 = digest(uploaded)
-    if is_allowed(db, session.user_id, sha256):
+    sha256 = await asyncio.to_thread(digest, uploaded)
+    owner, session_id = session.user_id, session.id
+    if is_allowed(db, owner, sha256):
         ops_metrics.uploads_content_checked.add(1, {"result": "allowed_by_review"})
         logger.info("upload not content-checked: a reviewer allowed this file for its owner")
         return True
+    # Nothing is written so far; the commit only gives the connection back.
+    db.commit()
     try:
-        await content_safety.check_upload(kind, data)
+        await content_safety.check_upload(kind, data, owner)
+    except content_safety.ContentCheckLimitError as exc:
+        raise api_error(
+            429,
+            "upload_rate_limited",
+            str(exc),
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from exc
     except content_safety.RefusedContentError as exc:
+        _read_again(db, session)
         if not appealable:
             raise
         try:
             exc.reference = record(
                 db,
-                owner=session.user_id,
-                session_id=session.id,
+                owner=owner,
+                session_id=session_id,
                 case_id=case_id,
                 kind=kind,
                 uploaded=uploaded,
@@ -208,7 +228,15 @@ async def check(
             db.rollback()
             logger.error("a content check refusal could not be recorded", exc_info=True)
         raise
+    _read_again(db, session)
     return True
+
+
+def _read_again(db: Session, session) -> None:
+    try:
+        db.refresh(session)
+    except InvalidRequestError as exc:
+        raise HTTPException(status_code=404, detail="session not found") from exc
 
 
 def find(db: Session, reference: str, session_id: uuid.UUID | None = None):
@@ -355,7 +383,8 @@ def quarantined_file(row: UploadRefusal) -> Path | None:
 
 
 def read_copy(row: UploadRefusal) -> bytes | None:
-    """The kept file as the person sent it, for the reviewer; None once it is gone."""
+    """The kept file as the person sent it, for the reviewer; None once it is gone,
+    or encrypted for a key that is no longer listed."""
     path = quarantined_file(row)
     if path is None:
         return None
@@ -363,7 +392,33 @@ def read_copy(row: UploadRefusal) -> bytes | None:
         stored = path.read_bytes()
     except FileNotFoundError:
         return None
-    return data_crypto.open_file(stored, f"upload_review.{path.name}")
+    try:
+        return data_crypto.open_file(stored, f"upload_review.{path.name}")
+    except data_crypto.DataKeyError:
+        logger.error("a file kept for review does not open with the data keys", exc_info=True)
+        return None
+
+
+def reseal(db: Session) -> int:
+    """Write the kept files again that are not on the current data key (or, while
+    values are written plain, not plain); returns how many. Before the api serves
+    (``data_crypto.start``), so a replaced key is no longer needed for them."""
+    written = 0
+    for row in db.scalars(select(UploadRefusal).where(UploadRefusal.quarantine_path.is_not(None))):
+        path = quarantined_file(row)
+        if path is None or data_crypto.file_is_current(path):
+            continue
+        data = read_copy(row)
+        if data is None:
+            continue
+        fresh = path.with_name(f"{path.name}.new")
+        fresh.unlink(missing_ok=True)
+        fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            out.write(data_crypto.seal_file(data, f"upload_review.{path.name}"))
+        os.replace(fresh, path)
+        written += 1
+    return written
 
 
 def waiting(db: Session) -> list[UploadRefusal]:
@@ -407,12 +462,15 @@ def decide(db: Session, row: UploadRefusal, decision: str, by: str) -> None:
         db.execute(
             insert(UploadAllowance)
             .values(owner_id=row.owner_id, sha256=row.sha256, refusal_id=row.id)
-            .on_conflict_do_nothing()
+            .on_conflict_do_update(
+                index_elements=[UploadAllowance.owner_id, UploadAllowance.sha256],
+                set_={"refusal_id": row.id},
+            )
         )
     else:
-        # A decision replaces an earlier one; an upheld file is not allowed.
+        # The latest decision on a file holds, also one made on another refusal of it.
         allowance = db.get(UploadAllowance, {"owner_id": row.owner_id, "sha256": row.sha256})
-        if allowance is not None and allowance.refusal_id == row.id:
+        if allowance is not None:
             db.delete(allowance)
     _remove_copy(row)
     db.commit()
@@ -579,7 +637,5 @@ async def purge_periodically(every: float = PURGE_EVERY_SECONDS) -> None:
 
 def refused_answer(exc: content_safety.RefusedContentError):
     """The 422 for a refused upload, with the reference to ask for a review by."""
-    from wizard_api.errors import api_error
-
     extra = {"reference": exc.reference} if exc.reference else {}
-    return api_error(422, "input_unsafe", str(exc), **extra)
+    return api_error(422, "content_refused", str(exc), **extra)

@@ -133,8 +133,15 @@ describe("refusals from the malware check and a document's own content", () => {
     expect(caseErrorText(422, refusal("input_unsafe", message), fi, BUSY)).toBe(expected);
   });
 
+  it("says a content check's refusal, outage and limit in the page's language", () => {
+    const refused = "the file's content is not accepted under the terms of use, so the upload was not stored";
+    expect(caseErrorText(422, refusal("content_refused", refused), en, BUSY)).toBe(en.errors.contentRefused);
+    expect(caseErrorText(503, refusal("content_check_unavailable"), en, BUSY)).toBe(en.errors.scanUnavailable);
+    expect(caseErrorText(429, refusal("upload_rate_limited"), fi, BUSY)).toBe(fi.errors.uploadLimit);
+  });
+
   it("tells a refused PoC test file to be made again, not reviewed", () => {
-    const fromPoc = (message: string) => ({ detail: { error: "input_unsafe", message, from_poc: true } });
+    const fromPoc = (message: string) => ({ detail: { error: "content_refused", message, from_poc: true } });
     expect(caseErrorText(422, fromPoc("the file's content is not accepted under the terms of use"), fi, BUSY)).toBe(
       fi.errors.sampleRefused,
     );

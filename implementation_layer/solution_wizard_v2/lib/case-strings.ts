@@ -59,6 +59,7 @@ const fi = {
     imageUnreadable:
       "Kuvaa ei voitu lukea, joten tiedoston mukana kulkevaa tekstiä ei voitu poistaa. Tallenna kuva uudelleen PNG- tai JPEG-muodossa ja lisää se sitten.",
     scanUnavailable: "Tiedostoja ei voi juuri nyt tarkistaa, joten tiedostoa ei tallennettu. Yritä muutaman minuutin päästä.",
+    uploadLimit: "Olet lisännyt tunnin aikana niin monta tiedostoa kuin voidaan tarkistaa, joten tiedostoa ei tallennettu. Yritä myöhemmin uudelleen.",
   },
   recordingFailed: "Nauhoitusta ei saatu tallennettua. Lataa äänitiedosto.",
   networkError: "Palvelimeen ei saatu yhteyttä. Yritä uudelleen.",
@@ -234,6 +235,7 @@ const en: CaseStrings = {
     imageUnreadable:
       "The image could not be read, so the text its file carries could not be removed. Save it again as PNG or JPEG, then add it.",
     scanUnavailable: "Files cannot be checked right now, so the file was not stored. Try again in a few minutes.",
+    uploadLimit: "You have added as many files as can be checked in an hour, so the file was not stored. Try again later.",
   },
   recordingFailed: "The recording could not be saved. Upload an audio file instead.",
   networkError: "The server could not be reached. Try again.",

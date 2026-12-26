@@ -61,6 +61,10 @@ export const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   "input_exists",
   "input_unsafe",
   "scanner_unavailable",
+  // the content check: a refusal, an outage, the user's limit for the hour
+  "content_refused",
+  "content_check_unavailable",
+  "upload_rate_limited",
   "input_clash",
   // a request for a person to review a refused upload
   "appeal_exists",
@@ -193,7 +197,7 @@ export function safeErrorDetail(body: unknown, traceId: string, strings: ErrorSt
       safe.reason = oneLine(detail.reason, 32);
     }
     // The content check's refusal: the reference a review is asked by, a UUID only.
-    if (code === "input_unsafe" && typeof detail.reference === "string" && UUID_RE.test(detail.reference)) {
+    if (code === "content_refused" && typeof detail.reference === "string" && UUID_RE.test(detail.reference)) {
       safe.reference = detail.reference;
     }
     for (const key of EXTRA_KEYS) {

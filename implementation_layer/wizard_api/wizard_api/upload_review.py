@@ -13,8 +13,8 @@ owner asks for a review, their note and a copy of the file are kept for at most
 
 ``list`` prints one line per refusal (``--open``: appealed and not decided),
 with no file name or content; ``kept`` when the kept file is there, ``lost``
-when the record names one the folder no longer has (a replaced pod starts with
-an empty folder; the person can send it again). ``show`` adds the person's
+when the record names one the folder no longer has (the person can send it
+again). ``show`` adds the person's
 note. ``export`` copies the kept file for the reviewer to open, named by its
 reference and type: into ``exports/`` in the review folder unless ``--out``
 names another folder. A copy in ``exports/`` is removed after an hour; remove
@@ -31,6 +31,9 @@ ago), files no record keeps, exports older than an hour and records past the
 session retention (with their allowances); ``--apply`` removes them. The api
 also does this at startup, every hour and on every appeal.
 
+Each command leaves an audit record (``operator.upload_review``): the command, the
+reference and whether it succeeded.
+
 These commands work on the ``upload_refusals`` and ``upload_allowances``
 tables, as the admin's page does (Settings, Refused files).
 """
@@ -40,9 +43,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import uuid
 
 from sqlalchemy import select
 
+from wizard_api import audit, telemetry
 from wizard_api.db import SessionLocal
 from wizard_api.models import UploadRefusal
 from wizard_api.models.upload_refusal import DECISION_ALLOWED, DECISION_UPHELD
@@ -156,6 +161,41 @@ def main(argv: list[str] | None = None) -> None:
         decide_args.add_argument("--by", required=True)
     commands.add_parser("purge").add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
+    # Each command leaves an audit record: which one, and of which refusal; never
+    # the file's name or content, the person or what --by says.
+    telemetry.setup_for_command()
+    fields = {"gaik.operator.command": args.command}
+    if hasattr(args, "apply"):
+        fields["gaik.operator.apply"] = bool(args.apply)
+    if hasattr(args, "reference"):
+        fields["gaik.review.id"] = _reference(args.reference)
+    outcome = "error"
+    try:
+        _run(args)
+        outcome = "success"
+    finally:
+        audit.write_account(
+            audit.OPERATOR_UPLOAD_REVIEW,
+            None,
+            audit.Caller("operator"),
+            outcome=outcome,
+            **fields,
+        )
+        try:
+            telemetry.shutdown()
+        except Exception as exc:  # noqa: BLE001 - what the command did stands
+            print(f"the record could not be sent: {type(exc).__name__}", file=sys.stderr)
+
+
+def _reference(typed: str) -> str | None:
+    """The refusal's id, or None for something else typed in its place."""
+    try:
+        return str(uuid.UUID(typed))
+    except ValueError:
+        return None
+
+
+def _run(args: argparse.Namespace) -> None:
     if args.command == "list":
         list_refusals(args.open)
     elif args.command == "show":

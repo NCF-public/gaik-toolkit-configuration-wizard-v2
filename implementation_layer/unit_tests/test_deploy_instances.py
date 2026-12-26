@@ -193,7 +193,7 @@ def test_the_api_uses_this_instances_database_token_and_storage(
         for v in api["volumes"]
         if "persistentVolumeClaim" in v
     }
-    assert claims == {f"{name}-sessions"}
+    assert claims == {f"{name}-sessions", f"{name}-upload-review"}
     # The agent container (T9) runs this instance's image too, not another stack's.
     assert {c["image"] for c in api["containers"]} == {api["containers"][0]["image"]}
 

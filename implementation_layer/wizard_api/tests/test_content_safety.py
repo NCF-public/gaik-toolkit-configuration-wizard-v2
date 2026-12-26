@@ -567,7 +567,8 @@ def test_a_large_spreadsheet_of_numbers_is_read_and_passes(service):
         }
     )
     _check("xlsx", xlsx)
-    assert service.texts == ["Quantity"]
+    # The sheet's name is shown to its reader, so it is read too.
+    assert service.texts == ["Data Quantity"]
 
 
 def test_an_office_file_that_decompresses_past_the_read_limit_is_refused(service, monkeypatch):
@@ -591,9 +592,9 @@ def test_json_is_checked_as_its_decoded_keys_and_values(service):
     key = ('{"' + escaped + '": 1}').encode()
     with pytest.raises(content_safety.RefusedContentError):
         _check("json", key)
-    # Not JSON after all: the text as written is checked.
+    # Not JSON after all: its strings and what is between them are checked.
     _check("json", b'{"note": "plain words", ')
-    assert service.texts[-1] == '{"note": "plain words",'
+    assert service.texts[-1] == "note plain words"
 
 
 def test_json_with_a_key_given_twice_is_checked_for_every_value(service):
@@ -653,7 +654,10 @@ def test_a_service_that_does_not_answer_refuses_the_upload_with_its_own_words(mo
     monkeypatch.delenv("WIZARD_CONTENT_SAFETY", raising=False)
     with pytest.raises(content_safety.ContentCheckUnavailableError) as raised:
         _check("txt", b"plain notes\n")
-    assert content_safety.unavailable_message(raised.value) == content_safety.UNAVAILABLE_MESSAGE
+    answer = content_safety.unavailable_answer(raised.value)
+    assert answer.status_code == 503
+    assert answer.detail["error"] == "content_check_unavailable"
+    assert answer.detail["message"] == content_safety.UNAVAILABLE_MESSAGE
 
 
 @pytest.mark.parametrize("code", [400, 413, 422])
@@ -715,7 +719,7 @@ def test_a_case_input_the_check_refuses_is_not_stored(client, db_session, servic
     ok = client.post(url, files={"file": ("plain.txt", b"plain notes\n", "text/plain")})
 
     assert res.status_code == 422, res.text
-    assert res.json()["detail"]["error"] == "input_unsafe"
+    assert res.json()["detail"]["error"] == "content_refused"
     assert "Violence" not in res.text
     assert not (folder / "notes.txt").exists()
     assert ok.status_code == 201, ok.text
@@ -732,7 +736,7 @@ def test_a_case_input_is_not_stored_while_the_check_does_not_answer(
     res = client.post(url, files={"file": ("notes.txt", b"plain notes\n", "text/plain")})
 
     assert res.status_code == 503, res.text
-    assert res.json()["detail"]["error"] == "scanner_unavailable"
+    assert res.json()["detail"]["error"] == "content_check_unavailable"
     assert res.json()["detail"]["message"] == content_safety.UNAVAILABLE_MESSAGE
     assert not (folder / "notes.txt").exists()
 
@@ -746,7 +750,7 @@ def test_a_poc_sample_input_gets_the_same_check(client, db_session, service):
         url, files={"file": ("notes.txt", f"notes {MARKER}\n".encode(), "text/plain")}
     )
 
-    assert res.status_code == 422 and res.json()["detail"]["error"] == "input_unsafe"
+    assert res.status_code == 422 and res.json()["detail"]["error"] == "content_refused"
     assert "notes.txt" not in os.listdir(folder)
 
 
@@ -758,3 +762,255 @@ def test_the_levels_in_force_are_reported_by_category(monkeypatch):
     assert levels == {"Hate": 4.0, "Sexual": 4.0, "Violence": 6.0, "SelfHarm": 4.0}
     monkeypatch.setenv("WIZARD_CONTENT_SAFETY", "off")
     assert list(ops_metrics._content_safety_block_at()) == []
+
+
+# ---------------------------------------------------------------- reading in a process of its own
+
+
+def test_the_reader_gets_none_of_the_apis_settings(service, monkeypatch):
+    """Only the path: a reader that a file takes over finds no key and no address."""
+    import subprocess
+
+    seen = {}
+    real = subprocess.run
+
+    def run(args, **kwargs):
+        seen.update(kwargs["env"], args=args)
+        return real(args, **kwargs)
+
+    monkeypatch.setenv("WIZARD_SOMETHING_SECRET", "s")
+    monkeypatch.setattr(content_safety.subprocess, "run", run)
+    _check("txt", b"plain notes\n")
+    assert set(seen) == {"PATH", "args"}
+    assert "-I" in seen["args"]
+
+
+def test_a_file_that_takes_too_long_to_read_is_not_checkable(service, monkeypatch):
+    monkeypatch.setattr(content_safety, "READ_SECONDS", 0.01)
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("txt", b"plain notes\n")
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+    assert service.texts == []
+
+
+def test_a_reader_that_stops_midway_makes_the_file_not_checkable(service, monkeypatch, tmp_path):
+    reader = tmp_path / "reader.py"
+    monkeypatch.setattr(content_safety, "_READER", reader)
+    for code in ("raise SystemExit(3)", """print('{"status": "ok", "sizes": [9]}')"""):
+        reader.write_text(code)
+        with pytest.raises(content_safety.RefusedContentError) as raised:
+            _check("txt", b"plain notes\n")
+        assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+    assert service.texts == []
+
+
+def test_a_pdf_with_too_many_pages_is_not_checkable(service, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.setattr(content_safety, "MAX_PDF_PAGES", 2)
+    pdf = pymupdf.open()
+    for _ in range(3):
+        pdf.new_page().insert_text((72, 72), "words")
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("pdf", pdf.tobytes())
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+
+
+def test_unclosed_markup_is_read_in_one_pass(service):
+    import time
+
+    part = b"<doc>" + b"<" * 4_000_000 + b" plain words"
+    docx = _zip({"[Content_Types].xml": _types(), "word/document.xml": part})
+    started = time.monotonic()
+    _check("docx", docx)
+    assert time.monotonic() - started < 10
+    assert "plain words" in service.texts[-1]
+
+
+def test_a_large_part_of_markup_is_not_checkable(service, monkeypatch):
+    monkeypatch.setattr(content_safety, "_MAX_MARKUP_BYTES", 100_000)
+    part = b"<p>words<br>" * 20_000
+    docx = _zip({"[Content_Types].xml": _types(), "word/afchunk.htm": part})
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("docx", docx)
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+
+
+def test_text_that_office_shows_from_attributes_is_checked(service):
+    service.text_severity = 4
+    shown = {
+        "a sheet's name": f'<workbook><sheets><sheet name="{MARKER}"/></sheets></workbook>',
+        "WordArt": f'<v:shape xmlns:v="v"><v:textpath string="{MARKER}"/></v:shape>',
+        "alternative text": f'<w:p xmlns:w="w"><wp descr="{MARKER}"/>text</w:p>',
+        "a list's choice": f'<w:p xmlns:w="w"><w:listEntry w:val="{MARKER}"/></w:p>',
+        "in broken markup": f'<v:shape><br><v:textpath string="{MARKER}">',
+    }
+    for what, part in shown.items():
+        data = _zip({"[Content_Types].xml": _types(), "word/document.xml": part.encode()})
+        with pytest.raises(content_safety.RefusedContentError) as raised:
+            _check("docx", data)
+        assert str(raised.value) == content_safety.REFUSED_MESSAGE, what
+
+
+def test_an_attribute_never_splits_a_word_of_the_text(service):
+    part = b'<p><r>zebra</r><pic descr="a chart"/><r>crossing</r></p>'
+    _check("docx", _zip({"[Content_Types].xml": _types(), "word/document.xml": part}))
+    assert service.texts == [f"{MARKER} a chart"]
+
+
+def test_rows_without_spaces_are_counted_a_field_at_a_time(service, monkeypatch):
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_MAX_CHARS", "10000")
+    rows = "".join(f'2026-01-01T10:00:{i % 60:02d}Z,{i}.5,"{i}";{i}\n' for i in range(20_000))
+    _check("csv", f"time,value\n{rows}1,{MARKER},2\n".encode())
+    assert service.texts == [f"time,value {MARKER}"]
+
+
+def test_a_word_is_whole_wherever_the_text_was_cut(monkeypatch):
+    from wizard_api import content_reader
+
+    monkeypatch.setattr(content_reader.Text, "TAKE_EVERY", 7)
+    text = content_reader.Text(1000)
+    for part in ("alpha bet", "a gam", "ma,delta 12", "3 45 ep", "silon"):
+        text.add(part)
+    assert text.value() == "alpha beta gamma, delta epsilon".replace(", ", ",")
+
+
+def test_a_long_run_of_one_word_is_read_in_time():
+    import time
+
+    from wizard_api import content_reader
+
+    for run in ("1" * 3_000_000, "1," * 1_500_000, "," * 3_000_000, "_-" * 1_500_000):
+        text = content_reader.Text(1000)
+        started = time.monotonic()
+        text.add(run)
+        assert text.value() == ""
+        assert time.monotonic() - started < 5, run[:4]
+
+
+@pytest.mark.parametrize("mode", ["I;16", "I", "F"])
+def test_a_grey_picture_of_more_than_8_bits_keeps_its_picture(service, mode):
+    from PIL import Image
+
+    frame = Image.new("I", (200, 200), 20_000)
+    frame.paste(60_000, (50, 50, 150, 150))
+    out = io.BytesIO()
+    frame.convert(mode).save(out, format="TIFF")
+    _check("tiff", out.getvalue())
+    pictures = [Image.open(io.BytesIO(sent)).convert("L") for sent in service.images]
+    # Fitted to its own range, and cut at 255; they may arrive in either order.
+    shades = sorted((p.getpixel((5, 5)), p.getpixel((100, 100))) for p in pictures)
+    assert len(shades) == 2
+    assert shades[0][0] < 50 and shades[0][1] > 200
+    assert shades[1] == (255, 255)
+
+
+def test_a_picture_with_values_that_are_not_numbers_is_not_checkable(service):
+    from PIL import Image
+
+    frame = Image.new("F", (100, 100), 1.0)
+    frame.putpixel((3, 3), float("inf"))
+    out = io.BytesIO()
+    frame.save(out, format="TIFF")
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("tiff", out.getvalue())
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+
+
+def test_a_long_picture_is_sent_in_pieces_that_keep_its_size(service):
+    from PIL import Image
+
+    picture = Image.new("RGB", (1000, 9000), "white")
+    for i in range(9):  # a different grey in each thousand rows
+        picture.paste((i * 25,) * 3, (0, i * 1000, 1000, (i + 1) * 1000))
+    out = io.BytesIO()
+    picture.save(out, format="PNG")
+    _check("png", out.getvalue())
+    pieces = [Image.open(io.BytesIO(sent)) for sent in service.images]
+    assert len(pieces) == 5
+    assert all(p.width == 1000 and p.height <= content_safety.IMAGE_MAX_SIDE for p in pieces)
+    # They overlap, and the last ends where the picture does.
+    assert sum(p.height for p in pieces) == 9000 + 4 * 256
+    seen = {round(p.convert("L").getpixel((500, y)) / 25) for p in pieces for y in range(p.height)}
+    assert seen == set(range(9))
+
+
+def test_a_picture_that_would_take_too_many_pieces_is_not_checkable(service, monkeypatch):
+    monkeypatch.setattr(content_safety, "MAX_IMAGES", 3)
+    with pytest.raises(content_safety.RefusedContentError) as raised:
+        _check("png", _png(1000, 9000))
+    assert str(raised.value) == content_safety.UNCHECKABLE_MESSAGE
+    assert service.images == []
+
+
+def test_a_photo_is_turned_as_its_orientation_says(service):
+    from PIL import Image
+
+    picture = Image.new("RGB", (3000, 2000), "white")
+    picture.paste("black", (0, 0, 1500, 2000))  # the left half; turned right, the top
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    out = io.BytesIO()
+    picture.save(out, format="JPEG", exif=exif)
+    _check("jpeg", out.getvalue())
+    [sent] = service.images
+    with Image.open(io.BytesIO(sent)) as turned:
+        assert turned.height > turned.width
+        grey = turned.convert("L")
+        assert grey.getpixel((turned.width // 2, 50)) < 50
+        assert grey.getpixel((turned.width // 2, turned.height - 50)) > 200
+
+
+# ---------------------------------------------------------------- one user's share
+
+
+@pytest.fixture
+def spent(monkeypatch):
+    monkeypatch.setattr(content_safety, "_spent", {})
+
+
+def test_one_users_files_have_a_limit_for_the_hour(service, monkeypatch, spent):
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_MAX_REQUESTS_PER_HOUR", "4")
+    clock = [1000.0]
+    monkeypatch.setattr(content_safety.time, "monotonic", lambda: clock[0])
+
+    def upload(owner, words):
+        asyncio.run(content_safety.check_upload("txt", ("word " * words).encode(), owner))
+
+    # One file is never too much alone; the next one is, until the hour has passed.
+    upload("a", 10_000)
+    sent = len(service.texts)
+    assert sent > 4
+    with pytest.raises(content_safety.ContentCheckLimitError) as raised:
+        upload("a", 1)
+    assert 0 < raised.value.retry_after_s <= 3600
+    assert len(service.texts) == sent
+    upload("b", 1)
+    clock[0] += 3601
+    upload("a", 1)
+    assert set(content_safety._spent) == {"a"}
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_MAX_REQUESTS_PER_HOUR", "0")
+    upload("a", 10_000)
+    upload("a", 1)
+
+
+def test_one_file_takes_only_part_of_the_requests_at_a_time(service, monkeypatch):
+    import threading as t
+    import time
+
+    running, most, lock = [0], [0], t.Lock()
+    real = content_safety._post
+
+    def post(*args, **kwargs):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.05)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            with lock:
+                running[0] -= 1
+
+    monkeypatch.setattr(content_safety, "_post", post)
+    _check("txt", ("word " * 15_000).encode())
+    assert most[0] == content_safety.PARALLEL_REQUESTS_PER_FILE

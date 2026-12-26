@@ -384,6 +384,11 @@ CHECK_THREADS = 2
 _checks = ThreadPoolExecutor(max_workers=CHECK_THREADS, thread_name_prefix="input-check")
 
 
+async def in_check_pool(work, *args):
+    """``work`` in the input checks' own threads (the content check reads files there)."""
+    return await asyncio.get_running_loop().run_in_executor(_checks, work, *args)
+
+
 async def check_in_pool(filename: str, data: bytes, allowed: frozenset[str] = ALL_KINDS) -> str:
     """``check`` in the input checks' own threads."""
     loop = asyncio.get_running_loop()
