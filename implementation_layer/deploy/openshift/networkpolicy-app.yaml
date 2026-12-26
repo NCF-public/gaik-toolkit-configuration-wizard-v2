@@ -104,6 +104,14 @@ items:
                   app: NAME_PLACEHOLDER-scanner
           ports:
             - {protocol: TCP, port: 3310}
+        # The sign-in service's public keys, for the check of users' tokens
+        # (WIZARD_AUTH_MODE=proxy on the api).
+        - to:
+            - podSelector:
+                matchLabels:
+                  app: gaik-keycloak
+          ports:
+            - {protocol: TCP, port: 8080}
         # The cluster API, after the service address is translated.
         - ports:
             - {protocol: TCP, port: 6443}

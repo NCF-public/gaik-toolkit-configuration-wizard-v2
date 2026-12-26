@@ -88,7 +88,7 @@ MANIFESTS=(rbac.yaml networkpolicy-sandbox.yaml networkpolicy-agent.yaml postgre
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 
 print_usage() {
-    echo "Usage: PROJECT=<project> [INSTANCE=<name>] ./deploy.sh [secrets|manifests|api|web|poc-runner|scanner|retention|netpol|netpol-off|backup-key <file>|backup|backups|all|pin [tag]|signin|signin-off|data-key new|rotate|retire|status|verify|render <file>]"
+    echo "Usage: PROJECT=<project> [INSTANCE=<name>] ./deploy.sh [secrets|manifests|api|web|poc-runner|scanner|retention|netpol|netpol-off|backup-key <file>|backup|backups|all|pin [tag]|signin|signin-off|user-tokens|user-tokens-off|data-key new|rotate|retire|status|verify|render <file>]"
     echo ""
     echo "  secrets    Apply secrets.yaml (untracked) for this instance"
     echo "  manifests  Apply db + PVCs + services + route + deployments"
@@ -107,6 +107,8 @@ print_usage() {
     echo "  pin [tag]  Pin every image of this stack by digest to what runs now (or api and web to <tag>)"
     echo "  signin     Put the Keycloak sign-in proxy in front of $WEB_DEPLOYMENT (signin-proxy.yaml)"
     echo "  signin-off Point the Route straight at $WEB_DEPLOYMENT again, back to its own sign-in"
+    echo "  user-tokens     Have $API_DEPLOYMENT check each user's own Keycloak token (after signin, with both images updated)"
+    echo "  user-tokens-off Take that check away again"
     echo "  data-key new|rotate|retire|status"
     echo "             Encryption at rest of the database's user content ($NAME-data-key)"
     echo "  verify     Show route, images, api env and recent api logs"
@@ -775,7 +777,6 @@ netpol_probe_api() {
         "scanner=$SCANNER_DEPLOYMENT:3310:allow"
         "cluster API=kubernetes.default.svc:443:allow"
         "model provider=provider:allow"
-        "Keycloak=gaik-keycloak:8080:deny"
         "metadata address=169.254.169.254:80:deny"
     ) svc
     # Another stack's api in the same project, which this api must not reach.
@@ -859,7 +860,54 @@ deploy_netpol() {
     echo -e "${GREEN}Network policies of $NAME applied. Run a sandbox test run and a sign-in before calling it done.${NC}"
 }
 
+# --- The api checks each user's own token (wizard_api/user_token.py) ----------
+
+deploy_user_tokens() {
+    if ! signin_enabled; then
+        echo -e "${RED}Error: $NAME does not sign its users in through Keycloak; run ./deploy.sh signin first.${NC}"
+        exit 1
+    fi
+    # Without the keys nobody would get in, so the way to them is tried first.
+    if ! oc exec -n "$PROJECT" "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -- python3 -c '
+import urllib.request
+import wizard_api.user_token
+urllib.request.urlopen("http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs", timeout=5)'; then
+        echo -e "${RED}Error: $API_DEPLOYMENT has no such check yet, or does not reach Keycloak. Update its image, or run ./deploy.sh netpol again. Nothing changed.${NC}"
+        exit 1
+    fi
+    # The key the web app makes the owner ids with: its name there, from the same Secret.
+    local key secret="" env=() line
+    for key in WIZARD_PSEUDONYM_KEY NEXT_SERVER_ACTIONS_ENCRYPTION_KEY; do
+        line="$(oc get "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" -o \
+            jsonpath="{range .spec.template.spec.containers[0].env[?(@.name==\"$key\")]}{.name} {.valueFrom.secretKeyRef.name}{end}")"
+        [ -n "$line" ] || continue
+        secret="${line#"$key"}"; secret="${secret# }"
+        break
+    done
+    if [ -z "$secret" ]; then
+        echo -e "${RED}Error: $WEB_DEPLOYMENT does not read its owner key from a Secret. Nothing changed.${NC}"
+        exit 1
+    fi
+    while IFS= read -r line; do
+        case "$line" in WIZARD_AUTH_MODE=*|WIZARD_OIDC_*) env+=("$line") ;; esac
+    done < <(signin_env)
+    oc set env "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -n "$PROJECT" \
+        --from="secret/$secret" --keys="$key" >/dev/null
+    oc set env "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -n "$PROJECT" "${env[@]}" >/dev/null
+    oc rollout status "deployment/$API_DEPLOYMENT" -n "$PROJECT" --timeout=600s
+    echo -e "${GREEN}$API_DEPLOYMENT checks each user's own token. Sign in and open a session; if that fails, run ./deploy.sh user-tokens-off.${NC}"
+}
+
+remove_user_tokens() {
+    oc set env "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -n "$PROJECT" WIZARD_AUTH_MODE- \
+        WIZARD_OIDC_ISSUER- WIZARD_OIDC_JWKS_URL- WIZARD_OIDC_CLIENT_ID- WIZARD_OIDC_GROUP- \
+        WIZARD_PSEUDONYM_KEY- NEXT_SERVER_ACTIONS_ENCRYPTION_KEY- >/dev/null
+    oc rollout status "deployment/$API_DEPLOYMENT" -n "$PROJECT" --timeout=600s
+}
+
 remove_signin() {
+    # The api first: its check knows no other sign-in than the proxy's.
+    remove_user_tokens
     apply_manifest route.yaml
     oc set env "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" WIZARD_AUTH_MODE- WIZARD_OIDC_ISSUER- \
         WIZARD_OIDC_JWKS_URL- WIZARD_OIDC_CLIENT_ID- WIZARD_OIDC_GROUP- WIZARD_OIDC_LOGOUT_URL- \
@@ -1039,6 +1087,8 @@ case "$1" in
     pin)        [ $# -le 2 ] || { print_usage; exit 1; }; pin_stack "${2:-}" ;;
     signin)     deploy_signin ;;
     signin-off) remove_signin ;;
+    user-tokens)     deploy_user_tokens ;;
+    user-tokens-off) remove_user_tokens ;;
     data-key)   data_key "${2:-status}" ;;
     verify)     verify ;;
     *)          print_usage; exit 1 ;;

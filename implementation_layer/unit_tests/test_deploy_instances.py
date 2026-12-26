@@ -816,7 +816,7 @@ def test_no_pod_accepts_the_other_stack() -> None:
 
 @pytest.mark.parametrize("instance", [STAGING, SECOND])
 def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
-    """The agent may share the api's pod: no other stack, no Keycloak, no metadata address."""
+    """The agent may share the api's pod: no other stack and no metadata address."""
     name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
     egress = app_policies(instance)[f"{name}-api"]["spec"]["egress"]
     assert "Egress" in app_policies(instance)[f"{name}-api"]["spec"]["policyTypes"]
@@ -837,7 +837,12 @@ def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
                     # Agents of both stacks carry this label: only its own are let in.
                     assert labels["wizard-v2/instance"] == name
 
-    assert pods == {f"{name}-db": {5432}, f"{name}-scanner": {3310}, "wizard-v2-agent": {8200}}
+    assert pods == {
+        f"{name}-db": {5432},
+        f"{name}-scanner": {3310},
+        "wizard-v2-agent": {8200},
+        "gaik-keycloak": {8080},
+    }
     # The cluster API's endpoints, to start the sandbox runs.
     assert any_address == [{6443}]
     # Public addresses only, on 443.
@@ -927,6 +932,91 @@ def test_a_denied_connection_still_open_keeps_the_policies_and_says_so(tmp_path:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "delete" not in calls
     assert "may not enforce" in result.stdout
+
+
+# --- The api's check of users' own tokens ---------------------------------------
+
+
+FAKE_OC_TOKENS = """#!/bin/bash
+echo "$*" >> "$FAKE_OC_LOG"
+case "$1" in
+    whoami) echo tester ;;
+    exec) exit "$FAKE_EXEC" ;;
+    get)
+        [[ "$*" == *signin* ]] && exit "$FAKE_SIGNIN"
+        [[ "$*" == *"$FAKE_KEY"* ]] && echo "$FAKE_KEY $FAKE_SECRET"
+        exit 0 ;;
+esac
+"""
+
+
+def user_tokens(tmp_path: Path, command: str = "user-tokens", **env: str):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "oc").write_text(FAKE_OC_TOKENS)
+    (bin_dir / "oc").chmod(0o755)
+    log = tmp_path / "oc.log"
+    defaults = {
+        "FAKE_EXEC": "0",
+        "FAKE_SIGNIN": "0",
+        "FAKE_KEY": "WIZARD_PSEUDONYM_KEY",
+        "FAKE_SECRET": "wizard-v2-s4-web",
+    }
+    result = subprocess.run(
+        ["bash", str(DEPLOY), command],
+        capture_output=True,
+        text=True,
+        env={
+            "PROJECT": PROJECT,
+            "INSTANCE": SECOND,
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "FAKE_OC_LOG": str(log),
+            **defaults,
+            **env,
+        },
+    )
+    return result, [line for line in log.read_text().splitlines() if line.startswith("set env")]
+
+
+@pytest.mark.parametrize("key", ["WIZARD_PSEUDONYM_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"])
+def test_the_api_gets_the_sign_ins_settings_and_the_web_apps_key(tmp_path: Path, key) -> None:
+    result, calls = user_tokens(tmp_path, FAKE_KEY=key)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    with_key, with_settings = calls
+    assert f"--from=secret/wizard-v2-s4-web --keys={key}" in with_key
+    assert (
+        "deployment/wizard-v2-s4-api" in with_key and "deployment/wizard-v2-s4-api" in with_settings
+    )
+    for setting in (
+        "WIZARD_AUTH_MODE=proxy",
+        "WIZARD_OIDC_ISSUER=https://",
+        "WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/",
+        "WIZARD_OIDC_CLIENT_ID=wizard-v2-s4",
+        "WIZARD_OIDC_GROUP=wizard-user",
+    ):
+        assert setting in with_settings
+    # The web app's own settings stay there.
+    assert "HOPS" not in with_settings and "DEV_USERS" not in with_settings
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"FAKE_SIGNIN": "1"}, {"FAKE_EXEC": "1"}, {"FAKE_SECRET": ""}],
+    ids=["no Keycloak sign-in", "Keycloak not reached", "no Secret"],
+)
+def test_nothing_changes_when_the_check_could_let_nobody_in(tmp_path: Path, env) -> None:
+    result, calls = user_tokens(tmp_path, **env)
+
+    assert result.returncode != 0
+    assert calls == []
+
+
+def test_the_check_goes_with_the_sign_in(tmp_path: Path) -> None:
+    _, calls = user_tokens(tmp_path, "signin-off")
+
+    assert "deployment/wizard-v2-s4-api" in calls[0] and "WIZARD_AUTH_MODE-" in calls[0]
+    assert "deployment/wizard-v2-s4-web" in calls[1]
 
 
 # --- Database backups ---------------------------------------------------------

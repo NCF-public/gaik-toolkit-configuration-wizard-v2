@@ -48,6 +48,11 @@ describe("ownerOf", () => {
     expect(ownerOf(user)).not.toBe(ownerId(EMAIL));
   });
 
+  it("is the id wizard_api makes of the account (tests/test_user_token.py)", () => {
+    vi.stubEnv("WIZARD_PSEUDONYM_KEY", "vector-key");
+    expect(ownerOf(user)).toBe("o_e20d39aa287b62b4de4fe0bdee573f19");
+  });
+
   it("goes by the address where the sign-in names no account, and never mixes the two", () => {
     expect(ownerOf({ email: EMAIL })).toBe(VECTOR);
     expect(ownerOf({ email: "x@example.test", account: EMAIL.toLowerCase() })).not.toBe(VECTOR);

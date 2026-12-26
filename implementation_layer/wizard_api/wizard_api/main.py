@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from wizard_api import config, errors, telemetry
+from wizard_api import config, errors, telemetry, user_token
 from wizard_api.routers.admin import router as admin_router
 from wizard_api.routers.agent_callbacks import router as agent_callbacks_router
 from wizard_api.routers.approvals import router as approvals_router
@@ -36,6 +36,7 @@ async def lifespan(app: FastAPI):
             "Any caller able to reach this API can read and modify any user's "
             "sessions. Set WIZARD_API_TOKEN in any deployed environment (#132)."
         )
+    user_token.start()
     telemetry.setup()
     # What OpenCode agents of an earlier process left: their conversations.
     await asyncio.to_thread(opencode_agent.clear_state_root)
@@ -70,6 +71,8 @@ app = FastAPI(
 # The request's own span for the code that names its session and blueprint
 # version (telemetry.RequestSpanMiddleware).
 app.add_middleware(telemetry.RequestSpanMiddleware)
+# Inside the service token's check: who the call acts for, from their own token.
+app.add_middleware(user_token.UserTokenMiddleware)
 app.add_middleware(ServiceTokenMiddleware)
 # Outside the token check: a refused token gets a trace id too.
 app.add_middleware(errors.TraceIdMiddleware)

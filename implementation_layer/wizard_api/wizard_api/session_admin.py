@@ -81,6 +81,7 @@ from wizard_api.ownership import USER_HEADER
 from wizard_api.schemas.session import SessionUpdate
 from wizard_api.security import SERVICE_TOKEN_HEADER
 from wizard_api.services import (
+    call_tickets,
     owner_accounts,
     run_context,
     session_export,
@@ -89,6 +90,7 @@ from wizard_api.services import (
     session_service,
     usage_caps,
 )
+from wizard_api.user_token import TICKET_HEADER
 
 REASONS = ("data-subject-request", "owner-left", "other")
 RETENTION_REASON = "retention"
@@ -164,8 +166,13 @@ def _send_delete(session_id: str, owner: str, reason: str) -> str | None:
     token = config.get_service_token()
     if token:
         headers[SERVICE_TOKEN_HEADER] = token
+    # Taken where the api checks users' tokens, and not looked at elsewhere.
+    path = f"/sessions/{session_id}"
+    headers[TICKET_HEADER] = call_tickets.issue(
+        owner, "DELETE", path, call_tickets.OPERATOR_MINUTES
+    )
     request = urllib.request.Request(
-        f"{_api_url()}/sessions/{session_id}?{query}", method="DELETE", headers=headers
+        f"{_api_url()}{path}?{query}", method="DELETE", headers=headers
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:

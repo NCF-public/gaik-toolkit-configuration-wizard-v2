@@ -41,11 +41,16 @@ DATA_KEYS_ENV = "WIZARD_DATA_KEYS"
 #: The key of the upload content check's service (services/content_safety).
 CONTENT_SAFETY_KEY_ENV = "WIZARD_CONTENT_SAFETY_KEY"
 
+#: The web app's key for owner ids (owner_id), here for the check of users'
+#: tokens (user_token) and the operator commands.
+OWNER_KEY_ENVS = ("WIZARD_PSEUDONYM_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY")
+
 API_SECRET_ENV = (
     "WIZARD_API_TOKEN",
     "WIZARD_DATABASE_URL",
     DATA_KEYS_ENV,
     CONTENT_SAFETY_KEY_ENV,
+    *OWNER_KEY_ENVS,
 )
 
 _consumed: dict[str, str] = {}
@@ -87,6 +92,15 @@ consume_api_secrets()
 def get_data_keys_raw() -> str | None:
     """``WIZARD_DATA_KEYS`` as set; data_crypto parses it."""
     return _consume_secret(DATA_KEYS_ENV)
+
+
+def get_owner_key() -> str | None:
+    """The web app's key for owner ids, or None where this process has none."""
+    for name in OWNER_KEY_ENVS:
+        value = (_consume_secret(name) or "").strip()
+        if value:
+            return value
+    return None
 
 
 def get_content_safety_key() -> str:

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from wizard_api import config
+from wizard_api import config, user_token
 from wizard_api.db import get_db
 from wizard_api.errors import api_error
 from wizard_api.models import WizardUser
@@ -84,8 +84,11 @@ def sign_in(
     payload: SignedIn,
     user_id: str = Depends(named_user),
     admin: bool = Depends(requester_is_admin),
+    user: user_token.SignedIn | None = Depends(user_token.signed_in),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if user is not None and user.email != payload.email.strip().lower():
+        raise HTTPException(status_code=403, detail="that is not the user's address")
     if not is_owner_id(user_id):
         raise HTTPException(status_code=400, detail="the user must be an owner id")
     org_settings.refresh(db)

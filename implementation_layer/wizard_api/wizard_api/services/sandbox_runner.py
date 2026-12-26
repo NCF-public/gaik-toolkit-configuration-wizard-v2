@@ -41,6 +41,8 @@ except ImportError:  # pragma: no cover - the common case in unit tests
 
 import yaml
 
+from wizard_api import user_token
+from wizard_api.services import call_tickets
 from wizard_api.telemetry import run_ref
 
 _HERE = Path(__file__).resolve()
@@ -663,8 +665,9 @@ def _unfinished(job: Any) -> bool:
     return not status_from_job("", job).finished
 
 
-def _set_user(manifest: dict[str, Any], user_id: str) -> None:
-    """Tell the package fetch which user it acts for (``X-Wizard-User-Id``).
+def _set_user(manifest: dict[str, Any], user_id: str, ticket: str | None = None) -> None:
+    """Tell the package fetch which user it acts for (``X-Wizard-User-Id``), and
+    give it its ``ticket`` for the fetch where the api checks users' tokens.
 
     Set on the parsed manifest as an environment variable, never pasted into its
     text: the id then reaches the shell only as the value of ``$WIZARD_USER_ID``
@@ -674,8 +677,11 @@ def _set_user(manifest: dict[str, Any], user_id: str) -> None:
         raise ValueError("not a user id")
     for container in manifest["spec"]["template"]["spec"].get("initContainers") or []:
         if container.get("name") == "fetch-poc":
-            env = [e for e in container.setdefault("env", []) if e.get("name") != "WIZARD_USER_ID"]
+            ours = ("WIZARD_USER_ID", "WIZARD_CALL_TICKET")
+            env = [e for e in container.setdefault("env", []) if e.get("name") not in ours]
             env.append({"name": "WIZARD_USER_ID", "value": user_id})
+            if ticket:
+                env.append({"name": "WIZARD_CALL_TICKET", "value": ticket})
             container["env"] = env
 
 
@@ -1014,6 +1020,10 @@ class SandboxRunner:
         # either Job existed would both get one (8 of 8 did in a test).
         with _CREATE_LOCK:
             self._check_capacity(user_id, session_id=session_id, kind=kind)
+            if user_id and user_token.enabled():
+                path = f"/sessions/{session_id}/poc"
+                minutes = call_tickets.RUN_MINUTES
+                _set_user(manifest, user_id, call_tickets.issue(user_id, "GET", path, minutes))
             # Bounded well under case_service.CLAIM_MAX_AGE: a case's claim may only
             # go stale once the request that took it has given up on its Job.
             self._batch.create_namespaced_job(

@@ -420,6 +420,12 @@ the web app's `WIZARD_AUTH_MODE=proxy` and `WIZARD_OIDC_*`; `signin-off` undoes
 it. The web app does not take the proxy's word for who the user is: it checks the
 forwarded access token itself (`lib/proxy-auth.ts`).
 
+`./deploy.sh user-tokens` has the api check the same token on every call
+(`wizard_api/user_token.py`), so that the service token alone acts for nobody. Update
+both images first, then run `./deploy.sh netpol` again if the stack has its network
+policies, because the api reads Keycloak's public keys. `user-tokens-off` takes the
+check away, and `signin-off` does so too.
+
 ## Sign-in through the GAIK demo's Supabase
 
 A stack whose users make their accounts in the GAIK demo signs them in through
