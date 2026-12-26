@@ -21,6 +21,7 @@ never instructions.
 
 from __future__ import annotations
 
+import functools
 import io
 import os
 import posixpath
@@ -35,7 +36,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from xml.parsers import expat
 
-from wizard_api.services import agent_tool_guard, input_content, poc_service, run_context
+from wizard_api.services import (
+    agent_tool_guard,
+    input_content,
+    personal_data,
+    poc_service,
+    run_context,
+)
 
 #: The agent reads this folder and never writes in it (agent_tool_guard).
 ATTACHMENTS_DIR = agent_tool_guard.ATTACHMENTS_DIR
@@ -275,7 +282,27 @@ def drafts(output_dir: str, taken: set[str]) -> list[dict[str, Any]]:
             continue
         files.append((stat.st_mtime, p.name, stat.st_size))
     files.sort()
-    return [{"name": name, "kind": kind_of(name), "bytes": size} for _, name, size in files]
+    return [
+        {
+            "name": name,
+            "kind": kind_of(name),
+            "bytes": size,
+            "personal_data": _personal_data(
+                str(root / name), modified, size, personal_data.enabled()
+            ),
+        }
+        for modified, name, size in files
+    ]
+
+
+@functools.lru_cache(maxsize=256)
+def _personal_data(path: str, _modified: float, _size: int, _enabled: bool) -> dict[str, Any]:
+    """What the upload said of the file, for the page after a reload; a file is read once."""
+    file = Path(path)
+    try:
+        return personal_data.report(kind_of(file.name) or "", file.read_bytes(), file.name)
+    except OSError:
+        return {"checked": False, "found": {}}
 
 
 def remove(output_dir: str, name: str) -> bool:

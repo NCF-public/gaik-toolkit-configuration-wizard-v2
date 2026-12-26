@@ -134,6 +134,7 @@ import { ENV_EXAMPLE_NAME, pocFileFrom, pocPathOf, type PocFileSaved } from "@/l
 import { BlueprintModeBar } from "@/components/blueprint-mode-bar";
 import { Icon, type IconName } from "@/components/icons";
 import { UploadAppeals, UploadCheckNote } from "@/components/upload-appeal";
+import { personalDataFound, personalDataWarning } from "@/lib/personal-data";
 import {
   type RefusedUpload,
   type UploadReviewStrings,
@@ -1128,6 +1129,8 @@ export function WorkspacePanel({
   const [refusedInputs, setRefusedInputs] = useState<RefusedUpload[]>([]);
   // What the API removed from an image's file as it stored it (EXIF, XMP, ...).
   const [inputNotice, setInputNotice] = useState<string | null>(null);
+  // What was found in the added files that looks like personal data, by file name.
+  const [inputPersonalData, setInputPersonalData] = useState<Record<string, string>>({});
   const [runRecorded, setRunRecorded] = useState(hasSuccessfulRun);
   // Whether the wizard is replying (the chat says so): it may still be
   // writing the package, and a run started on a half-written one says nothing.
@@ -2014,6 +2017,7 @@ export function WorkspacePanel({
     const errors: string[] = [];
     // What the API removed from each image's file as it stored it (EXIF, XMP, ...).
     const notices: string[] = [];
+    const personal: Record<string, string> = {};
     try {
       for (const file of list) {
         try {
@@ -2046,6 +2050,11 @@ export function WorkspacePanel({
             ...prev.filter((f) => f.name !== body.name),
             { name: body.name as string, bytes: body.bytes as number, uploaded: true },
           ]);
+          const found = personalDataFound(body);
+          // Empty for a clean file, which may replace one of the same name.
+          personal[body.name as string] = found
+            ? personalDataWarning(body.name as string, found, uploadReview.personalData)
+            : "";
           const removed = Array.isArray(body.metadata_removed)
             ? body.metadata_removed.filter((part: unknown): part is string => typeof part === "string")
             : [];
@@ -2058,6 +2067,7 @@ export function WorkspacePanel({
         }
       }
       if (errors.length > 0) setInputError(errors.join(" "));
+      setInputPersonalData((prev) => ({ ...prev, ...personal }));
       if (notices.length > 0) setInputNotice(notices.join(" "));
       // The list could not be read before: without it the required inputs are unknown.
       if (!pocInputsRead) setInputsReload((n) => n + 1);
@@ -2915,6 +2925,14 @@ export function WorkspacePanel({
       {refusedInputs.length > 0 && (
         <div className="border-t border-border px-4 pb-2">
           <UploadAppeals sessionId={sessionId} refused={refusedInputs} s={uploadReview} />
+        </div>
+      )}
+      {/* While the file is there: once it is removed, the warning goes too. */}
+      {pocInputs.some((f) => inputPersonalData[f.name]) && (
+        <div className="space-y-1 border-t border-border px-4 py-2 text-xs text-warning-text" role="status" data-testid="poc-input-personal-data">
+          {pocInputs.flatMap((f) =>
+            inputPersonalData[f.name] ? [<p key={f.name} className="m-0">{inputPersonalData[f.name]}</p>] : [],
+          )}
         </div>
       )}
       {/* Beside an error too: in a batch one file can be refused while another was cleaned. */}

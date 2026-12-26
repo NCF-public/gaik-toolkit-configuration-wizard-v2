@@ -15,6 +15,7 @@ Miten wizard suojaa käyttäjiä, heidän tietojaan ja ympäristöä, jossa se t
 - Office-dokumentit, joissa on makroja tai ActiveX-ohjaimia, ja PDF-tiedostot, joissa on skriptejä, käynnistystoimintoja tai rich media -sisältöä, torjutaan.
 - Kun haittaohjelmatarkistus on käytössä, jokainen tiedosto tarkistetaan. Jos tarkistus ei vastaa, tiedosto torjutaan.
 - Kun sisältötarkistus on käytössä, kuvat ja asiakirjat, joissa on vihaa, seksuaalista sisältöä, väkivaltaa tai itsensä vahingoittamista, hylätään ennen tallennusta. Tiedostot lähetetään tarkistuspalveluun, jonka asennus nimeää. Äänitteitä ja videoita ei tarkisteta. Admin voi ottaa tarkistuksen pois asetuksissa, ja muutos jää audit-lokiin.
+- Jos ladatussa tiedostossa näyttää olevan henkilötunnuksia, tilinumeroita, maksukortin numeroita, puhelinnumeroita tai sähköpostiosoitteita, siitä kerrotaan käyttäjälle, joka päättää, poistaako tiedoston. Tiedoston lukee wizardin oma palvelin. Nimiä, osoitteita ja kuvien sisältöä ei tunnisteta.
 - Käyttäjä voi pyytää hylätyn tiedoston tarkistusta. Tiedosto säilytetään silloin erillään sessioista enintään 14 päivää. Admin näkee sen kohdassa Hylätyt tiedostot ja joko hyväksyy sen kyseiselle käyttäjälle tai pitää sen hylättynä. Automaattinen tarkistus voi erehtyä kumpaankin suuntaan.
 
 ## Agentti ja tuotettu koodi

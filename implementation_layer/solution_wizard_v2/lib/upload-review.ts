@@ -17,6 +17,17 @@ const fi = {
     "Kuvat ja asiakirjat tarkistetaan automaattisesti haitallisen sisällön varalta. Automaattinen tarkistus voi erehtyä. Jos tiedosto hylätään, voit pyytää, että ihminen tarkistaa sen.",
   refused: "Tiedosto hylättiin automaattisessa tarkistuksessa.",
   reference: "Viite",
+  personalData: {
+    warning:
+      "Tiedostossa näyttää olevan henkilötietoja: {found}. Poista tiedosto, ellei niitä tarvita. Nimiä, osoitteita ja kuvien sisältöä ei tunnisteta.",
+    kinds: {
+      identity_code: "henkilötunnuksia",
+      bank_account: "tilinumeroita",
+      payment_card: "maksukortin numeroita",
+      phone: "puhelinnumeroita",
+      email: "sähköpostiosoitteita",
+    },
+  },
   askReview: "Pyydä ihmistä tarkistamaan",
   intro:
     "Jos tiedosto on mielestäsi asiallinen, liitä sama tiedosto uudelleen ja kerro halutessasi lyhyesti, mitä se sisältää. Tiedosto säilytetään tarkistajaa varten enintään 14 päivää.",
@@ -77,6 +88,17 @@ const en: UploadReviewStrings = {
     "Images and documents are checked automatically for harmful content. The automatic check can be wrong. If a file is refused, you can ask a person to review it.",
   refused: "The file was refused by the automatic check.",
   reference: "Reference",
+  personalData: {
+    warning:
+      "The file seems to contain personal data: {found}. Remove the file unless it is needed. Names, addresses and what images show are not detected.",
+    kinds: {
+      identity_code: "personal identity codes",
+      bank_account: "bank account numbers",
+      payment_card: "payment card numbers",
+      phone: "phone numbers",
+      email: "email addresses",
+    },
+  },
   askReview: "Ask a person to review it",
   intro:
     "If you think the file is appropriate, attach the same file again and, if you like, say briefly what it contains. The file is kept for the reviewer for at most 14 days.",

@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import html
 import http.client
 import io
@@ -84,6 +85,8 @@ TEXT_PIECE_CHARS = 10_000
 #: More text than this (``WIZARD_CONTENT_SAFETY_MAX_CHARS``) is not checked piece
 #: by piece: the file is refused. Numbers and punctuation are not counted.
 MAX_TEXT_CHARS = 1_000_000
+#: The most characters ``whole_text`` gives: a few seconds' reading for its caller.
+MAX_WHOLE_CHARS = 5_000_000
 #: The image analysis takes at most 4 MB and 50 to 2,048 pixels a side.
 IMAGE_MAX_BYTES = 4 * 1024 * 1024
 IMAGE_MIN_SIDE = 50
@@ -391,6 +394,30 @@ class _Text:
         return text
 
 
+class _WholeText(_Text):
+    """The text as written, numbers too, up to ``MAX_WHOLE_CHARS``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.limit = MAX_WHOLE_CHARS
+
+    def add(self, text: str) -> None:
+        room = self.limit - self.size
+        self.size += len(text)
+        if text and room > 0:
+            self.parts.append(text[:room])
+        if self.size > self.limit:
+            raise _TooMuchTextError
+
+    def space(self) -> None:
+        # A bar, so that the numbers of two cells are not read as one.
+        if self.parts and self.parts[-1] != " | ":
+            self.parts.append(" | ")
+
+    def value(self) -> str:
+        return "".join(self.parts).strip(" |")
+
+
 class _Counted:
     """A part's stream that counts what is read from every part of the file."""
 
@@ -573,16 +600,30 @@ def document_text(kind: str, data: bytes) -> str:
     past ``MAX_TEXT_CHARS``, or when an office file's parts decompress to more
     than ``_MAX_READ_BYTES``."""
     out = _Text()
+    _read_text(kind, data, out)
+    return out.value()
+
+
+def whole_text(kind: str, data: bytes) -> str:
+    """The file's text with its numbers, which ``document_text`` leaves out; the
+    first ``MAX_WHOLE_CHARS`` of a longer one. Raises ``_UnreadableError`` as it does."""
+    out = _WholeText()
+    with contextlib.suppress(_TooMuchTextError):
+        _read_text(kind, data, out)
+    return out.value()
+
+
+def _read_text(kind: str, data: bytes, out: _Text) -> None:
     if kind in ("txt", "md", "csv", "json"):
         _plain_text(kind, data, out)
-        return out.value()
+        return
     if kind in _OFFICE_KINDS:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 _office_text(archive, out)
         except (zipfile.BadZipFile, OSError, ValueError, KeyError, NotImplementedError) as exc:
             raise _UnreadableError(type(exc).__name__) from exc
-        return out.value()
+        return
     if kind == "pdf":
         try:
             import pymupdf
@@ -597,7 +638,7 @@ def document_text(kind: str, data: bytes) -> str:
             raise
         except Exception as exc:  # noqa: BLE001 - any file PyMuPDF cannot read
             raise _UnreadableError(type(exc).__name__) from exc
-        return out.value()
+        return
     raise _UnreadableError(f"no text reader for {kind}")
 
 

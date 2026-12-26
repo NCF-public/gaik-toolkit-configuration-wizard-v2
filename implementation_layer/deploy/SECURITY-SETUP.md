@@ -252,6 +252,17 @@ content, violence or self-harm before they are stored
 - Name the admins who review refused files, and agree on what they do if a file may be
   [illegal](openshift/CONTENT-CHECK.md#suspected-illegal-content).
 
+The user is told when a file seems to contain personal data: Finnish personal identity
+codes, bank account and payment card numbers, phone numbers and email addresses.
+
+- The API reads the file itself, so nothing is sent to another service, and only the
+  number of each kind is shown. The file is not refused: the user decides whether to
+  remove it. In the chat the warning comes before the message is sent.
+- **Names, street addresses, health data and what images, scanned pages and recordings
+  contain are not detected.** Say in the terms of use what personal data may be uploaded.
+- It is on unless `WIZARD_PERSONAL_DATA_CHECK=0`. An admin can turn it off in the
+  settings; add `personal_data_check` to `WIZARD_LOCKED_SETTINGS` to prevent that.
+
 ## 6. Costs and the model provider
 
 - Set the caps for a session, a user and the whole installation

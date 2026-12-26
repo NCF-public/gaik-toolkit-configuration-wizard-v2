@@ -282,6 +282,10 @@ const fi: TierStrings = {
         label: "Ladattujen tiedostojen sisältötarkistus",
         hint: "Hylkää kuvat ja asiakirjat, joissa on vihaa, seksuaalista sisältöä, väkivaltaa tai itsensä vahingoittamista. Tiedosto lähetetään tarkistuspalveluun. Pois päältä ladattujen tiedostojen sisältöä ei tarkisteta. Asennus nimeää palvelun muuttujalla WIZARD_CONTENT_SAFETY_ENDPOINT; ilman sitä valinta on lukittu pois päältä.",
       },
+      personal_data_check: {
+        label: "Varoitus henkilötiedoista",
+        hint: "Kertoo käyttäjälle, jos ladatussa tiedostossa näyttää olevan henkilötunnuksia, tilinumeroita, maksukortin numeroita, puhelinnumeroita tai sähköpostiosoitteita. Tiedosto luetaan wizardin omalla palvelimella, eikä sitä hylätä. Nimiä, osoitteita ja kuvien sisältöä ei tunnisteta.",
+      },
       user_cap_usd: { label: "Normal ja Lite, käyttäjä" },
       session_cap_usd: { label: "Normal ja Lite, sessio" },
       advanced_user_cap_usd: { label: "Advanced, käyttäjä" },
@@ -549,6 +553,10 @@ const en: TierStrings = {
       content_check: {
         label: "Content check of uploaded files",
         hint: "Refuses images and documents with hate, sexual content, violence or self-harm. The file is sent to the checking service. While this is off, the content of uploads is not checked. The installation names the service with WIZARD_CONTENT_SAFETY_ENDPOINT; without it, the choice stays off.",
+      },
+      personal_data_check: {
+        label: "Warning about personal data",
+        hint: "Tells the user when an uploaded file seems to contain personal identity codes, bank account numbers, payment card numbers, phone numbers or email addresses. The file is read on the wizard's own server and is not refused. Names, addresses and what images show are not detected.",
       },
       user_cap_usd: { label: "Normal and Lite, user" },
       session_cap_usd: { label: "Normal and Lite, session" },

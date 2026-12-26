@@ -66,6 +66,7 @@ from wizard_api.services import (
     chat_attachments,
     gate_approval,
     org_settings,
+    personal_data,
     run_rating,
     session_service,
     usage_caps,
@@ -4052,6 +4053,8 @@ async def upload_poc_input(
         "path": f"sample_input/{name}",
         "uploaded": True,
         "metadata_removed": list(removed),
+        # Advice for the person who added the file, never a refusal.
+        "personal_data": await personal_data.report_in_pool(kind, data, name),
     }
 
 
@@ -4283,7 +4286,14 @@ async def upload_chat_attachment(
     except poc_service.InputRejectedError as exc:
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
-    return {"name": name, "bytes": len(data), "kind": kind, "metadata_removed": list(removed)}
+    return {
+        "name": name,
+        "bytes": len(data),
+        "kind": kind,
+        "metadata_removed": list(removed),
+        # Advice before the message is sent, never a refusal.
+        "personal_data": await personal_data.report_in_pool(kind, data, name),
+    }
 
 
 def _attachments(output_dir: str | None, names: list[str]) -> list[chat_attachments.Attached]:
