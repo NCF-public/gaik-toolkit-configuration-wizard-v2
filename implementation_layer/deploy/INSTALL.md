@@ -5,8 +5,9 @@ Keycloak as the sign-in service. It goes from an empty namespace to the first us
 describes what to do, not how any existing installation is set up.
 
 - **On OpenShift**, use the scripts in [openshift/](openshift/README.md) and
-  [keycloak/](keycloak/README.md) instead. They do the same with one command a step. Their
-  addresses and image registry are those of CSC's Rahti; change them for another cluster.
+  [keycloak/](keycloak/README.md) instead. Their addresses and image registry are those of
+  CSC's Rahti; change them for another cluster. The scripts leave some things of this guide
+  to you ([what to add](#on-openshift-after-the-scripts)).
 - **On one's own computer, for development**, use Docker Compose:
   [WIZARD-DEV.md](../WIZARD-DEV.md). It has built-in accounts and is not a base for an
   installation with real users.
@@ -53,6 +54,10 @@ The optional monitoring stack has a guide of its own:
 - A Kubernetes cluster with an ingress controller, encrypted storage
   ([why](ENCRYPTION.md#1-encrypt-the-storage)) and a network plugin that enforces network
   policies. Without the last one no test run starts: each run checks it first.
+- An address for the cluster's own API that is private, or on another port than 443. The
+  test runs may connect to public addresses on port 443, and each run first waits until it
+  cannot reach that API. If the API answers on a public address on port 443, as in some
+  managed clusters, no test run starts. Turn on the cluster's private API address then.
 - About 2 processors and 6 GiB of memory that the parts reserve together, and room above
   that: the agent alone may use 6.5 GiB, and each test run 1 processor and 1 GiB.
 - A container registry that the cluster can pull from.
@@ -64,9 +69,17 @@ The optional monitoring stack has a guide of its own:
 
 **Another sign-in service.** Keycloak is the default here, because it runs in your own
 installation and its set-up below requires a second factor of everyone. Supabase is the
-other choice ([comparison](SECURITY-SETUP.md#1-sign-in)). With it, skip steps 5 and 6, set
-the web app as [its README](../solution_wizard_v2/README.md#supabase-sign-in-gaik-demo-accounts)
-says, and send the wizard's address to the web app's Service.
+other choice ([comparison](SECURITY-SETUP.md#1-sign-in)). With it:
+
+- Step 2: build the web app with your project's address and public key, as
+  `--build-arg NEXT_PUBLIC_SUPABASE_URL=...` and `NEXT_PUBLIC_SUPABASE_ANON_KEY=...`.
+- Step 3: leave out the two Keycloak Secrets. The certificate needs the wizard's address only.
+- Step 5: skip it.
+- Step 6: skip the sign-in proxy and start the web app, with the settings given there for
+  Supabase.
+- Step 7: leave out the two policies of Keycloak.
+- Step 8: the address leads to the Service `wizard-v2-web`, port 3000.
+- Step 9: create and approve the accounts in Supabase.
 
 ## 1. Get the code and set the values
 
@@ -112,6 +125,13 @@ addresses say about the user's own address. Give the ingress controller's range 
 wider than the cluster's pods.
 
 ## 2. Build the images
+
+The web app has a privacy notice, and parts of its text are fixed in the code. It says that
+the application and its data, and the monitoring, run on CSC's Rahti service in Finland.
+Before you build, correct where they run, in both languages, in
+[privacy-notice.ts](../solution_wizard_v2/lib/privacy-notice.ts), and have the person who
+answers for data protection read the whole notice. Until that is done, leave out the three
+`WIZARD_PRIVACY_` settings of step 6: the notice then says that it is a draft.
 
 ```bash
 docker build --platform linux/amd64 --target production --build-arg APP_VERSION="$VERSION" \
@@ -184,6 +204,14 @@ k create secret generic gaik-demo-api-keys --from-env-file="$S/models.env"
 k create secret generic wizard-v2-poc-runner --from-env-file="$S/runner.env"
 ```
 
+Give the cluster the certificate too, for both addresses. If the cluster makes certificates
+by itself (for example with cert-manager), let it write them to the Secret `wizard-v2-tls`
+instead:
+
+```bash
+k create secret tls wizard-v2-tls --cert=<fullchain.pem> --key=<privkey.pem>
+```
+
 The name `gaik-demo-api-keys` is fixed in the manifests; it has nothing to do with the demo
 in your installation.
 
@@ -226,14 +254,7 @@ The caps on spending have default values. Check that they fit
 
 ## 5. Start Keycloak
 
-First the certificate, for both addresses. If the cluster makes certificates by itself (for
-example with cert-manager), let it write them to the Secret `wizard-v2-tls`:
-
-```bash
-k create secret tls wizard-v2-tls --cert=<fullchain.pem> --key=<privkey.pem>
-```
-
-Then Keycloak, with its realm and its pages:
+Keycloak, with its realm and its pages:
 
 ```bash
 t=keycloak/theme/gaik/login
@@ -305,6 +326,8 @@ the organisation's network. Set it as `KC_HOSTNAME_ADMIN` and publish `/admin/` 
 
 ## 6. Start the sign-in proxy and the web app
 
+**The sign-in proxy:**
+
 ```bash
 OUT="https://$KC_HOST/realms/gaik/protocol/openid-connect/logout?client_id=wizard-v2\&amp;post_logout_redirect_uri=https%3A%2F%2F$WEB_HOST%2F"
 sed "s#SIGN_OUT_URL_PLACEHOLDER#$OUT#g" openshift/signin-templates/error.html \
@@ -314,17 +337,6 @@ render signin-proxy.yaml | sed \
   -e "s#--redirect-url=.*#--redirect-url=https://$WEB_HOST/oauth2/callback#" \
   -e "s#--oidc-issuer-url=.*#--oidc-issuer-url=https://$KC_HOST/realms/gaik#" | k apply -f -
 k rollout status deployment/wizard-v2-signin --timeout=5m
-
-render deployment-web.yaml | k apply -f -
-k set env deployment/wizard-v2-web --from=secret/wizard-v2-web --keys=WIZARD_PSEUDONYM_KEY
-k set env deployment/wizard-v2-web WIZARD_AUTH_MODE=proxy \
-  "WIZARD_OIDC_ISSUER=https://$KC_HOST/realms/gaik" \
-  WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs \
-  WIZARD_OIDC_CLIENT_ID=wizard-v2 WIZARD_OIDC_GROUP=wizard-user WIZARD_TRUSTED_PROXY_HOPS=2 \
-  GAIK_DEMO_URL= \
-  "WIZARD_PRIVACY_CONTROLLER=<organisation>" "WIZARD_PRIVACY_CONTACT=<e-mail address>" \
-  "WIZARD_PRIVACY_LEGAL_BASIS=<legal basis>"
-k rollout status deployment/wizard-v2-web --timeout=5m
 ```
 
 If the proxy cannot use the sign-in address from inside the cluster, let it talk to
@@ -338,8 +350,39 @@ k set env deployment/wizard-v2-signin OAUTH2_PROXY_SKIP_OIDC_DISCOVERY=true \
   "OAUTH2_PROXY_OIDC_JWKS_URL=http://gaik-keycloak:8080/$KC/certs"
 ```
 
+**The web app:**
+
+```bash
+render deployment-web.yaml | k apply -f -
+k set env deployment/wizard-v2-web --from=secret/wizard-v2-web --keys=WIZARD_PSEUDONYM_KEY
+k set env deployment/wizard-v2-web WIZARD_AUTH_MODE=proxy \
+  "WIZARD_OIDC_ISSUER=https://$KC_HOST/realms/gaik" \
+  WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs \
+  WIZARD_OIDC_CLIENT_ID=wizard-v2 WIZARD_OIDC_GROUP=wizard-user WIZARD_TRUSTED_PROXY_HOPS=2 \
+  GAIK_DEMO_URL=
+k rollout status deployment/wizard-v2-web --timeout=5m
+```
+
+When the privacy notice is corrected (step 2), add these. They take its draft note away:
+
+```bash
+k set env deployment/wizard-v2-web \
+  "WIZARD_PRIVACY_CONTROLLER=<organisation>" "WIZARD_PRIVACY_CONTACT=<e-mail address>" \
+  "WIZARD_PRIVACY_LEGAL_BASIS=<legal basis>"
+```
+
+**With Supabase**, the same `render` and `WIZARD_PSEUDONYM_KEY` lines, and then these in place
+of the Keycloak settings. The other ways to let accounts in are in
+[the web app's README](../solution_wizard_v2/README.md#supabase-sign-in-gaik-demo-accounts):
+
+```bash
+k set env deployment/wizard-v2-web WIZARD_AUTH_MODE=supabase WIZARD_TRUSTED_PROXY_HOPS=1 \
+  WIZARD_ALLOWED_EMAILS=ada@example.org,bob@example.org WIZARD_ADMIN_EMAILS=ada@example.org \
+  GAIK_DEMO_URL=
+```
+
 `WIZARD_TRUSTED_PROXY_HOPS` is the number of proxies in front of the web app that add to
-`X-Forwarded-For`: the ingress and the sign-in proxy. Add one for each load balancer in front
+`X-Forwarded-For`: the ingress and the sign-in proxy, or the ingress alone with Supabase. Add one for each load balancer in front
 that does so too.
 
 ## 7. Close the network
@@ -350,8 +393,33 @@ other connect ([the table](SECURITY-SETUP.md#3-network)).
 ```bash
 # The rules know the ingress controller by this label.
 kubectl label namespace "$INGRESS_NS" policy-group.network.openshift.io/ingress=""
-render networkpolicy-app.yaml | k apply -f -
+
+# The API starts the test runs through the cluster's own API: open it at its own addresses only.
+SLICES="-n default -l kubernetes.io/service-name=kubernetes"
+CLUSTER_PORT=$(kubectl get endpointslices $SLICES -o jsonpath='{.items[0].ports[0].port}')
+CLUSTER_API=$(kubectl get endpointslices $SLICES \
+  -o jsonpath='{range .items[*].endpoints[*]}{"{ipBlock: {cidr: "}{.addresses[0]}{"/32}}, "}{end}')
+render networkpolicy-app.yaml | sed "s#{protocol: TCP, port: 6443}#{protocol: TCP, port: $CLUSTER_PORT}\\
+          to: [$CLUSTER_API]#" > ~/wizard-network.yaml
+grep -A1 "port: $CLUSTER_PORT}" ~/wizard-network.yaml       # the port, then the addresses
+k apply -f ~/wizard-network.yaml
+
 k apply -f - <<END
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gaik-keycloak
+spec:
+  podSelector: {matchLabels: {app: gaik-keycloak}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {policy-group.network.openshift.io/ingress: ""}}
+        - podSelector: {matchLabels: {app: wizard-v2-signin}}
+        - podSelector: {matchLabels: {app: wizard-v2-web}}
+        - podSelector: {matchLabels: {app: gaik-keycloak-prune-pending}}
+      ports: [{protocol: TCP, port: 8080}]
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -367,13 +435,23 @@ spec:
 END
 ```
 
-The API starts the test runs through the cluster's own API, which these rules expect on port
-6443. See yours with `kubectl get endpointslices -n default -l
-kubernetes.io/service-name=kubernetes`. For another port, change it in
-[networkpolicy-app.yaml](openshift/networkpolicy-app.yaml).
+Repeat the first part when the addresses of the cluster's own API change, for example when a
+control plane node is replaced. Without its address no test run starts.
 
 If the ingress controller runs on the nodes' own network, the label does not cover it. Allow
-the nodes' addresses with an `ipBlock` in the rule for `wizard-v2-signin`.
+the nodes' addresses with an `ipBlock` in the rules for `wizard-v2-signin` and
+`gaik-keycloak`, on their one port. Another application that signs in through the same
+Keycloak needs a line of its own in the rule for `gaik-keycloak`.
+
+Check that a pod that has no part in signing in does not reach Keycloak, and that signing in
+still works:
+
+```bash
+for port in 8080 9000; do
+  k exec deployment/wizard-v2-db -- timeout 4 bash -c "</dev/tcp/gaik-keycloak/$port" 2>/dev/null \
+    && echo "$port OPEN: the policies are not in force" || echo "$port closed"
+done
+```
 
 Check from the web app's pod that the database is out of reach:
 
@@ -406,7 +484,8 @@ spec:
 END
 ```
 
-The address leads to the sign-in proxy (`wizard-v2-signin`), never straight to the web app.
+With Keycloak the address leads to the sign-in proxy (`wizard-v2-signin`), never straight to
+the web app. With Supabase it leads to `wizard-v2-web`, port 3000, which signs users in itself.
 
 Set these in the ingress controller. Their names depend on the controller:
 
@@ -508,6 +587,23 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.
 
+## On OpenShift, after the scripts
+
+The scripts in [openshift/](openshift/README.md) and [keycloak/](keycloak/README.md) install
+the same parts, but leave these to you. Set them before the first user:
+
+- On the API: `WIZARD_REQUIRE_USER_HEADER=1`, `WIZARD_MAX_CHAT_TURNS_PER_MINUTE` (step 4 has
+  10), and `WIZARD_POC_RUNNER_SECRET`, the name of a Secret with a capped key for the test runs
+  (step 3).
+- On the web app: `WIZARD_PSEUDONYM_KEY` (step 3), and what step 2 says of the privacy notice.
+- The network policies: `./deploy.sh netpol`, and the policies for Keycloak and its database
+  from step 7. The namespace label is there already.
+- Keycloak's address: the Route in `keycloak.yaml` publishes every path, the admin console too.
+  Publish only `/realms/` and `/resources/`, with a Route for each path, and give the console an
+  address of its own that is open only from the organisation's network (`KC_HOSTNAME_ADMIN`).
+
+Then go through [the checklist](SECURITY-SETUP.md#checklist).
+
 ## When something is wrong
 
 | What you see | Reason | What to do |
@@ -518,5 +614,5 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 | Sign-in goes round and round, or the wizard answers 401 | The web app does not accept the token | `WIZARD_OIDC_ISSUER` has to be exactly the `issuer` of step 5, and `WIZARD_OIDC_CLIENT_ID` the client of the proxy |
 | The chat answers with an error, and the API's log says `Not logged in` or names the model | The Foundry settings or the deployment's name | Correct the Secret `gaik-demo-api-keys` and restart the API |
 | An upload answers `scanner_unavailable` | The scanner is down or still starting | `k logs deployment/wizard-v2-scanner` |
-| A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to | [SANDBOX.md](openshift/SANDBOX.md) |
-| No test run starts | The API does not reach the cluster's own API | The port in step 7 |
+| A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to. Or its own API has a public address on port 443, which the test runs may reach | [SANDBOX.md](openshift/SANDBOX.md). In the latter case, give the cluster's API a private address |
+| No test run starts | The API does not reach the cluster's own API | The port and the addresses in step 7 |
