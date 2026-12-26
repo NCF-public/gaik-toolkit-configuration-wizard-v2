@@ -777,6 +777,18 @@ def test_a_markdown_report_is_the_result_when_no_json_is():
     assert case_service.record_problems(result["record"], {"fields": ["executive_summary"]}) == []
 
 
+@pytest.mark.parametrize("name", ["report.md", "roof_report.md", "summary.md", None])
+def test_the_list_of_a_reviewers_changes_is_never_the_result(name):
+    changes = ("report_changes.md", "# Changes made\n\n## Made\n\n### 1. Section: roof\n\nx\n")
+    report = "# Roof\n\n## Findings\n\nIt leaks.\n"
+    files = [changes, (name, report)] if name else [changes]
+    result = case_service.parse_run_output(_files_log(*files), None)
+    if name:
+        assert "It leaks." in str(result["record"]) and "Changes made" not in str(result["record"])
+    else:
+        assert result["record"] is None
+
+
 def test_a_markdown_note_without_sections_is_not_a_result():
     log = _files_log(("notes.md", "Run finished.\nSee the logs."))
     assert case_service.parse_run_output(log, SPEC)["record"] is None
