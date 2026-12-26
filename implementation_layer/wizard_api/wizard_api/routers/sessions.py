@@ -951,7 +951,7 @@ def _save_package_file(db: Session, session, poc: str, path: str, payload: PocFi
     session = session_service.record_user_edit(db, session, f"poc/{saved['path']}")
     reopened = None
     try:
-        if _reopen_if_approved_content_changed(db, session):
+        if _reopen_if_approved_content_changed(db, session, by="edit"):
             noted = session.session_metadata.get(session_service.REOPENED_KEY) or {}
             reopened = noted.get("gate")
     except Exception:  # noqa: BLE001 - the file is saved; the approval must not outlive it
@@ -985,7 +985,7 @@ def _reopen_gate_3_after_unchecked_edit(db: Session, session, saved: dict) -> st
         db.refresh(session)
         if session.gate_statuses.get("gate_3") != "approved":
             return None
-        session_service.reopen_gate(db, session, "gate_3", by="change")
+        session_service.reopen_gate(db, session, "gate_3", by="edit")
         logger.info("session %s: gate_3 reopened after an edit that was not compared", session.id)
         return "gate_3"
     except Exception:  # noqa: BLE001 - logged; the download's own check holds
@@ -1843,6 +1843,7 @@ def _reopened_gate_note(session, lang: str = "en") -> str | None:
     who = {
         "agent": "you reopened it with reopen_gate",
         "change": "the server reopened it because what it covers was changed after the approval",
+        "edit": "the server reopened it because the user edited the PoC package after the approval",
     }.get(str(reopened.get("by")), "the user reopened it with Change in the panel")
     reason = str(reopened.get("reason") or "").strip()
     why = (
@@ -1902,14 +1903,21 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
             key, session.output_dir, successful_run=successful_run, sandbox=sandbox
         )
         if missing:
+            # The package is there and only a run of it is not: the way on is
+            # the test run, not the chat.
+            needs_run = missing == artifact_sync.SUCCESSFUL_RUN_MISSING
             raise HTTPException(
                 status_code=409,
                 detail={
                     "error": "gate_not_ready",
                     "gate": key,
                     "missing": missing,
+                    **({"reason": "run_missing"} if needs_run else {}),
                     "message": (
-                        f"{key} cannot be approved yet: the wizard has not produced {missing}."
+                        "No test run of the package as it is now has succeeded. "
+                        "Run the test, then approve."
+                        if needs_run
+                        else f"{key} cannot be approved yet: the wizard has not produced {missing}."
                     ),
                 },
             )

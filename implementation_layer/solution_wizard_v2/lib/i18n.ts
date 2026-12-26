@@ -89,6 +89,8 @@ export type Dict = {
   gateReopenedByWizard: string;
   /** The server reopened it: a chat turn changed what the gate had approved. */
   gateReopenedByChange: string;
+  /** The user changed the package in the PoC tab's editor. */
+  gateReopenedByEdit: string;
   /** Shown in the decision bar while the gate stands rejected. */
   gateRejected: string;
   /** Why Gate 3 cannot be approved now: the result on the PoC tab is an earlier package's. */
@@ -1054,6 +1056,7 @@ export type Dict = {
   noticeSecondApprover: string;
   /** Gate 3 was refused: the package changed after the test run that passed. */
   noticePackageChanged: string;
+  noticeRunMissing: string;
   noticeReviewWaiting: string;
   /** The button in that notice: opens the PoC tab at its run button. */
   noticePackageChangedAction: string;
@@ -1393,6 +1396,8 @@ const fi: Dict = {
     "Wizard avasi Gate {n}:n ({topic}) uudelleen pyytämääsi muutosta varten. Tarkista muutos ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
   gateReopenedByChange:
     "Gate {n} ({topic}) avattiin uudelleen, koska sen hyväksymä sisältö muuttui chatissa pyytämäsi muutoksen myötä. Tarkista muutos ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
+  gateReopenedByEdit:
+    "Gate {n} ({topic}) avattiin uudelleen, koska muokkasit pakettia hyväksynnän jälkeen. Aja testi uudelleen ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
   gateRejected: "Tämä gate on hylätty. Pyydä muutoksia tai hyväksy, kun korjaukset on tehty.",
   gateStaleResult: "Tulos on aiemmasta paketista. Hyväksy, kun nykyisen paketin ajo on onnistunut.",
   gateReviewWaiting: {
@@ -2229,6 +2234,8 @@ const fi: Dict = {
   noticeSecondApprover: "Tämän vaiheen hyväksyy nyt toinen henkilö, joten päätöstäsi ei tallennettu. Lähetä vaihe hyväksyttäväksi.",
   noticePackageChanged:
     "PoC-paketti muuttui viimeisen onnistuneen testiajon jälkeen, joten hyväksyntää ei tallennettu. Aja testi uudelleen ja hyväksy sitten.",
+  noticeRunMissing:
+    "Hyväksyntää ei tallennettu, koska nykyisellä paketilla ei ole vielä onnistunutta testiajoa. Aja testi ja hyväksy sitten.",
   noticeReviewWaiting: "Hyväksyntää ei tallennettu, koska testiajon kohtia odottaa vielä päätöstäsi.",
   noticePackageChangedAction: "Siirry testiajoon",
   bcTitle: "Liiketoimintakonteksti",
@@ -2641,6 +2648,8 @@ const en: Dict = {
     "The wizard reopened Gate {n} ({topic}) for the change you asked for. Check the change and approve the gate. After that you approve the gates after it again too.",
   gateReopenedByChange:
     "Gate {n} ({topic}) was reopened, because the change you asked for in the chat changed what it had approved. Check the change and approve the gate. After that you approve the gates after it again too.",
+  gateReopenedByEdit:
+    "Gate {n} ({topic}) was reopened, because you edited the package after the approval. Run the test again and approve the gate. After that you approve the gates after it again too.",
   gateRejected: "This gate was rejected. Request changes, or approve once the fixes are in.",
   gateStaleResult: "The result is of an earlier package. Approve once a run of the current package has succeeded.",
   gateReviewWaiting: {
@@ -3476,6 +3485,8 @@ const en: Dict = {
   noticeSecondApprover: "A second person now approves this step, so your decision was not saved. Send the step for approval.",
   noticePackageChanged:
     "The PoC package changed after the last successful test run, so the approval was not saved. Run the test again, then approve.",
+  noticeRunMissing:
+    "The approval was not saved, because no test run of the current package has succeeded yet. Run the test, then approve.",
   noticeReviewWaiting: "The approval was not saved, because items of the test run still wait for your decision.",
   noticePackageChangedAction: "Go to the test run",
   bcTitle: "Business context",

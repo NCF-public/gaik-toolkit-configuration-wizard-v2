@@ -1559,6 +1559,39 @@ test.describe("PoC tab", () => {
     await expect(changes).toHaveCount(0);
   });
 
+  test("a reopened Gate 3 with a changed package asks to look at the changes, not to wait for the wizard", async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1");
+    await fakePoc(page, { inputs: false });
+    await page.route(`${API}/poc/changes`, (route) =>
+      route.fulfill({
+        json: {
+          compared: true,
+          version: "v1",
+          files: [
+            { path: "run_poc.py", status: "changed", code: true, added: 1, removed: 0, diff: "@@ -1 +1,2 @@\n a\n+b\n", cut: false },
+          ],
+        },
+      }),
+    );
+    await loginAsDev(page);
+    await page.goto(`/sessions/${SESSION}`);
+    await page.getByTestId("gate3-actions").getByRole("button", { name: "Hyväksy testiajo" }).click();
+    await expect(page.getByTestId("gate4-actions")).toBeVisible({ timeout: 20_000 });
+    const stage = page.getByTestId("timeline-stage-3");
+    if ((await stage.count()) > 0 && (await stage.getAttribute("aria-expanded")) === "false") await stage.click();
+    await page.getByTestId("gate-change-3").click();
+    await page.getByTestId("gate-reopen-confirm-3").click();
+    await expect(page.getByTestId("gate-reopened")).toBeVisible({ timeout: 20_000 });
+    await page.goto(`/sessions/${SESSION}?tab=poc`);
+
+    await expect(page.getByTestId("poc-changes")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("poc-auto-run")).toContainText("Katso muutokset ja käynnistä ajo itse.");
+  });
+
   test("changes that cannot be read hold the run too", async ({ page }) => {
     const fake = await fakePoc(page, { inputs: false });
     await page.route(`${API}/poc/input`, (route) =>

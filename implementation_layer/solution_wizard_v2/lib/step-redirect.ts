@@ -19,6 +19,12 @@ export const GATE_MOVED_NOTICE = "gate_moved";
 export const PACKAGE_CHANGED_NOTICE = "package_changed";
 
 /**
+ * ?notice= for a Gate 3 approval wizard_api refused because no test run of the
+ * package has succeeded, or a reopened gate took it back (reason run_missing).
+ */
+export const RUN_MISSING_NOTICE = "run_missing";
+
+/**
  * ?notice= for a Gate 3 approval wizard_api refused because the last test run
  * left items waiting for a person's decision (reason review_pending).
  */

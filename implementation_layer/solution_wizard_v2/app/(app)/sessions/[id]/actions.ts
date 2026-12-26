@@ -8,7 +8,7 @@ import { apiApprove, apiRequestApproval, WizardApiError } from "@/lib/wizard-api
 import { requireOwnedSession } from "@/lib/session-access";
 import { MIN_REASON } from "@/lib/approval-reason";
 import { approvalError } from "@/lib/gate-approval";
-import { afterStepAction, GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE, REVIEW_WAITING_NOTICE } from "@/lib/step-redirect";
+import { afterStepAction, GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE, REVIEW_WAITING_NOTICE, RUN_MISSING_NOTICE } from "@/lib/step-redirect";
 import {
   advanceSession,
   approveGate,
@@ -83,6 +83,8 @@ function noticeFor(err: unknown): string | null {
   // since: "continue in the chat" (gate_not_ready) is not the way on, a new
   // test run is, so the refusal has a notice of its own.
   if (err.code === "gate_not_ready" && err.reason === "package_changed") return PACKAGE_CHANGED_NOTICE;
+  // Gate 3 with a package and no successful run of it: the test run again.
+  if (err.code === "gate_not_ready" && err.reason === "run_missing") return RUN_MISSING_NOTICE;
   // Gate 3 while the run's items wait for a decision: the bar says how to give it.
   if (err.code === "gate_not_ready" && err.reason === "review_pending") return REVIEW_WAITING_NOTICE;
   return err.code;

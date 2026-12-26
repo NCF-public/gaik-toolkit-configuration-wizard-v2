@@ -2992,10 +2992,12 @@ export function WorkspacePanel({
           pocGenerated ? (
             autoRunWaiting ? (
               <span data-testid="poc-auto-run">{t.pocAutoRunBusy}</span>
+            ) : changesWait ? (
+              // Before the held line: a package with changes to look at has been
+              // updated, by the wizard or in the editor.
+              <span data-testid="poc-auto-run">{changesWait}</span>
             ) : autoRunHeld ? (
               <span data-testid="poc-auto-run">{t.pocAutoRunHeld}</span>
-            ) : changesWait ? (
-              <span data-testid="poc-auto-run">{changesWait}</span>
             ) : emphasis.runQueued && emphasis.ownNames.length > 0 ? (
               <span data-testid="poc-auto-run">
                 {t.pocAutoRunQueued.replace("{files}", emphasis.ownNames.join(", "))}
