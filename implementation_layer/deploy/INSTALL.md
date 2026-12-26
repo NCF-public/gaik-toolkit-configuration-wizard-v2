@@ -516,15 +516,21 @@ PROJECT=$NS keycloak/deploy.sh backup
    A=$(k get pods -l app=wizard-v2-agent --field-selector=status.phase=Running -o name | head -1)
    k exec "$A" -- sh -c 'find /data/sessions -mindepth 2 -maxdepth 2 -not -path "*/.claude-agent/*"'
    k exec "$A" -- python -c '
-   import socket
+   import socket, urllib.request
    for host, port in (("wizard-v2-db", 5432), ("example.com", 443)):
        try:
            socket.create_connection((host, port), 4); print(host, "OPEN: the policies are not in force")
        except OSError:
-           print(host, "closed")'
-   k exec "$A" -- curl -sS -m 10 -o /dev/null https://example.com   # "CONNECT tunnel failed, response 403"
-   k logs deployment/wizard-v2-egress-proxy | tail -5               # example.com DENIED, the provider TUNNEL
+           print(host, "closed")
+   try:
+       urllib.request.urlopen("https://example.com", timeout=10); print("OPEN: the proxy lets every host through")
+   except OSError as e:
+       print("proxy:", e)'
+   k logs deployment/wizard-v2-egress-proxy | tail -5
    ```
+
+   Expected: the session's folder, `closed` twice, and `proxy:` with `403 Forbidden`. The log
+   has the model provider's host with `TCP_TUNNEL` and `example.com` with `TCP_DENIED`.
 3. Take a session to a test run in the PoC tab. This checks the images, the rights, the
    network rules and the runner's key at once.
 4. Go through [the security checks](SECURITY-SETUP.md#9-check-the-result) and

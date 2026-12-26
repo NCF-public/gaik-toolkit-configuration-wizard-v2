@@ -21,7 +21,7 @@ Before the first user:
 - [ ] [Sign-in](#1-sign-in): a real sign-in service, no development accounts, named admins
 - [ ] [The API](#2-the-api): service token set, not reachable from outside
 - [ ] [Network](#3-network): only the web app and the sign-in service are public
-- [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): separate containers, limits, a key of their own
+- [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): a pod for each agent, the list of hosts it may reach, limits, a key of their own
 - [ ] [Uploaded files](#5-uploaded-files): malware scan on
 - [ ] [Costs and the model provider](#6-costs-and-the-model-provider): caps and agreements
 - [ ] [Personal data](#7-personal-data): retention, deletion, what users are told
@@ -156,6 +156,9 @@ code that the agent wrote. Treat both as untrusted.
 - Users' own model keys work only if their providers are on the list. Otherwise turn
   the keys off (`WIZARD_OWN_KEYS=0`). Web search with Claude Code needs nothing on the
   list: the model provider makes the search.
+- The proxy's log shows each host the agents asked for. The agent tools also look for
+  their own services there, such as OpenCode for its model catalogue. They work without
+  them, so a refused line for such a host is no reason to list it.
 - To change the list, edit the ConfigMap and restart the proxy
   (`kubectl rollout restart deployment/<name>-egress-proxy`). Running replies end.
   Whoever may do this decides where the agents connect, so the list is not in the
@@ -294,7 +297,7 @@ Run the checks from outside the installation, unless the table says otherwise.
 | Connect to the API, the database and the scanner from the internet and from another application on the platform | No connection |
 | Upload the [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) (not real malware) saved as `.txt` | Refused |
 | Upload a file without signing in | Refused, and nothing is stored |
-| In an agent's pod, `curl https://example.com` and the same with `--noproxy '*'` | Refused by the proxy; no connection |
+| In an agent's pod, open `https://example.com` through the proxy, and connect to it directly ([the commands](INSTALL.md)) | Refused by the proxy (403); no connection |
 | Stop the scanner and upload any file | Refused; start the scanner again |
 | `python -m wizard_api.session_admin purge`, in the API's container | A list, no error |
 | [The encryption checks](ENCRYPTION.md#6-check-the-result) | As described there |
