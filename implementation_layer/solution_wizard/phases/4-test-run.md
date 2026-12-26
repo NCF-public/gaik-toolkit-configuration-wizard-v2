@@ -60,7 +60,10 @@ Gate 3, or call a run passed, check its output yourself:
    business rule and decision point with its branches, each `human_review` step, each
    output the solution delivers (`technical_spec.output_types`, integration targets) and
    each exception path the test material covers.
-2. **Check every input.** Read the run's log and its output files. In a package you wired,
+2. **Check every input.** Read the run's log and its output files. When the log has a
+   `REPORT CHANGES:` line, tell the user how many passages the reviewing model changed and
+   ask them to read `output/report_changes.md` before they approve Gate 3; nobody else has
+   approved those changes, so never say that somebody has. In a package you wired,
    the `INPUTS:` line must show every test file processed (Phase 10), and so must a fixed
    package you have changed; a fixed audio or document package left as generated reads
    one file a run, so see from the log which one, and a fixed RAG package indexes every

@@ -5,6 +5,7 @@ counts and file names instead of the extracted content unless --verbose is given
 import ast
 import importlib.util
 import io
+import json
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -582,3 +583,58 @@ def test_without_credentials_only_an_unenhanced_local_whisper_run_goes_on(tmp_pa
         "local_api_base": "http://localhost:8080",
         "local_api_key": "test-key",
     }
+
+
+def _reviewed_report(folder: Path) -> None:
+    """A report as gaik saves it, with one applied and one unresolved reviewer edit."""
+    from gaik.software_components.draft_reviewer.models import Edit
+    from gaik.software_components.report_synthesizer import Report, ReportSection
+    from gaik.software_components.report_synthesizer.models import ReviewEntry
+
+    Report(
+        title="Roof",
+        sections=[ReportSection(id="roof", title="Roof", text="Laid in 2012.")],
+        review_log=[
+            ReviewEntry(
+                section_id="roof",
+                applied=[Edit(search="Laid in 2009.", replace="Laid in 2012.", reason="Memo")],
+                unresolved=[Edit(search="# Leak\n```", replace="", reason="Not in the sources")],
+            )
+        ],
+    ).save(folder, docx=False)
+
+
+def test_a_run_lists_what_the_reviewing_model_changed_in_a_report(
+    poc_output, tmp_path, monkeypatch, capsys
+):
+    output = tmp_path / "output"
+    monkeypatch.setattr(poc_output, "OUTPUT_DIR", output)
+    poc_output.run(lambda: _reviewed_report(output / "workspace" / "report"))
+
+    text = (output / "report_changes.md").read_text(encoding="utf-8")
+    assert "Changes made: 1. Changes proposed but not made: 1." in text
+    assert text.index("## Proposed but not made") < text.index("## Made")
+    made = text[text.index("## Made") :]
+    assert made.index("    Laid in 2009.") < made.index("    Laid in 2012.")
+    # Text from the report stays inside its code block: no heading or fence of its own.
+    assert "\n    # Leak\n    ```\n" in text and "    (nothing)" in text
+    printed = capsys.readouterr().out
+    assert "REPORT CHANGES: a model changed 1 passage(s) and left 1 proposal(s)" in printed
+    assert "2009" not in printed
+
+
+def test_the_proofreading_of_the_whole_report_is_listed_too(poc_output, tmp_path):
+    folder = tmp_path / "workspace" / "report"
+    folder.mkdir(parents=True)
+    edit = {"search": "colour", "replace": "color", "reason": "style"}
+    (folder / "proofread_log.json").write_text(json.dumps({"applied": [edit], "unresolved": []}))
+    text = poc_output.show_report_changes(tmp_path).read_text(encoding="utf-8")
+    assert "Section: the whole report" in text and "    color" in text
+
+
+def test_a_run_without_a_reviewed_report_lists_nothing(poc_output, tmp_path):
+    (tmp_path / "report_changes.md").write_text("from an earlier run")
+    assert poc_output.show_report_changes(tmp_path) is None
+    assert not (tmp_path / "report_changes.md").exists()
+    (tmp_path / "review_log.json").write_text("not JSON")
+    assert poc_output.show_report_changes(tmp_path) is None

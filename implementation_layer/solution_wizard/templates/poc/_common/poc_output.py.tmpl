@@ -7,6 +7,10 @@ too. An error is printed as one short line; --debug prints the full traceback.
 The output files are written as plain files. Who may read them and how long they are
 kept is the owner's decision; delete output/ when a test run's results are no longer
 needed, above all when the inputs hold personal data.
+
+A report's reviewer is a model too, and gaik applies its edits on its own. After a run
+they are listed in output/report_changes.md, so that a person can read each one and
+take it back before the report is used.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import argparse
 import json
 import sys
 import traceback
+from pathlib import Path
 from typing import Any, Callable
 
 VERBOSE = False
@@ -70,10 +75,83 @@ def error_detail(exc: BaseException) -> str:
     return traceback.format_exc() if DEBUG else short_error(exc)
 
 
+OUTPUT_DIR = Path(__file__).parent / "output"
+REPORT_CHANGES = "report_changes.md"
+# gaik's own files: one entry for each section, and one for the whole report's proofreading.
+_REVIEW_LOGS = ("review_log.json", "proofread_log.json")
+
+
+def _review_entries(output_dir: Path) -> list[tuple[str, list[dict], list[dict]]]:
+    """(section, applied edits, edits not applied) of every review log under the folder."""
+    found = []
+    for name in _REVIEW_LOGS:
+        for path in sorted(output_dir.rglob(name)):
+            try:
+                log = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError) as exc:
+                print(f"WARNING: {path.name} could not be read: {short_error(exc)}")
+                continue
+            for entry in log if isinstance(log, list) else [log]:
+                if isinstance(entry, dict) and ("applied" in entry or "unresolved" in entry):
+                    section = str(entry.get("section_id") or "the whole report")
+                    applied, left = entry.get("applied") or [], entry.get("unresolved") or []
+                    found.append((section, applied, left))
+    return found
+
+
+def _quoted(text: Any) -> str:
+    """The text as a Markdown code block that no text in it can end."""
+    text = str(text or "").strip("\n") or "(nothing)"
+    return "\n".join(f"    {line}" for line in text.splitlines())
+
+
+def show_report_changes(output_dir: Path | None = None) -> Path | None:
+    """List what the model that reviewed a report changed in it, for a person to check.
+
+    Returns the file, or None when the run wrote no review log (no report was reviewed).
+    """
+    output_dir = output_dir or OUTPUT_DIR
+    target = output_dir / REPORT_CHANGES
+    entries = _review_entries(output_dir)
+    if not entries:
+        target.unlink(missing_ok=True)
+        return None
+    applied = sum(len(done) for _, done, _ in entries)
+    left = sum(len(not_done) for _, _, not_done in entries)
+    lines = [
+        "# Changes made by the model that reviewed the report",
+        "",
+        "Nobody has approved these changes. Read each one before the report is used. To take "
+        "one back, put the text under Before in the report in place of the text under After.",
+        "",
+        f"Changes made: {applied}. Changes proposed but not made: {left}.",
+    ]
+    groups = (
+        ("Proposed but not made", [(s, e) for s, _, edits in entries for e in edits]),
+        ("Made", [(s, e) for s, edits, _ in entries for e in edits]),
+    )
+    for title, edits in groups:
+        if not edits:
+            continue
+        lines += ["", f"## {title}"]
+        for number, (section, edit) in enumerate(edits, start=1):
+            lines += ["", f"### {number}. Section: {section}", ""]
+            lines += ["Before:", "", _quoted(edit.get("search")), ""]
+            lines += ["After:", "", _quoted(edit.get("replace")), ""]
+            lines += ["Reason given:", "", _quoted(edit.get("reason"))]
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(
+        f"REPORT CHANGES: a model changed {applied} passage(s) and left {left} proposal(s) "
+        f"unmade. Read output/{REPORT_CHANGES} before the report is used."
+    )
+    return target
+
+
 def run(main: Callable[[], None]) -> None:
     """Run ``main``; an error ends the run with one short line unless --debug is given."""
     try:
         main()
+        show_report_changes()
     except (SystemExit, KeyboardInterrupt):
         raise
     except Exception as exc:

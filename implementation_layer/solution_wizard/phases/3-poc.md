@@ -401,7 +401,10 @@ The page is the same fixed code in every package that has one:
    with `--decision` on the command line. A run that stops at a pending decision exits 0,
    but it is only the first half of Gate 3's test run: the run with the decision is the
    other half (Phase 11). Say so in the README and in `settings.intro`.
-6. The views read these outputs: synthesis `output/report.md` and `output/sources.json` (a
+6. A report's reviewer edits need no code of yours: `poc_output.run(main)` lists them in
+   `output/report_changes.md` from the `review_log.json` that `ReportWriter` and
+   `Report.save()` write, so keep the workspace or the saved report under `output/`.
+7. The views read these outputs: synthesis `output/report.md` and `output/sources.json` (a
    list of `{"title", "document", "page"}`) beside any `.pdf` or `.docx`; access
    `query_result.json` or `session_results.json` items with `query`, `answer` and
    `citations` (`{"document", "page", "quote"}`), its question arriving as
