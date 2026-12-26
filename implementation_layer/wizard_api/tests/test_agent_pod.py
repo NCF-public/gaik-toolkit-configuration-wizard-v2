@@ -381,3 +381,9 @@ def test_the_pods_proxy_goes_before_the_apis(tmp_path, monkeypatch):
     env = agent_bridge._check_request(request)[3]
     assert env["HTTPS_PROXY"] == "http://proxy:3128"
     assert "ALL_PROXY" not in env
+
+
+@pytest.mark.parametrize("session_id", ["", ".", "..", "../s2", "/etc"])
+def test_an_id_that_names_another_folder_has_no_state_folder(pods, session_id):
+    with pytest.raises(ValueError, match="session's id"):
+        agent_service.own_state_dir(session_id)
