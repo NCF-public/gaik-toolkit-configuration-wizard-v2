@@ -348,13 +348,17 @@ tests:
             exp_annotations:
               summary: "wizard-v2-api: 1 uploads refused as unsafe in 15 minutes"
 
-  - name: content check outages are not counted as scanner outages, and alert on their own
+  # The counters start from different values and are scraped at different moments, as
+  # after a restart of the collector: neither may show in the other check's alert.
+  - name: content check outages alert on their own, whatever the counters start from
     interval: 1m
     input_series:
       - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="scanner_unavailable"}'
-        values: '0x3 3x8'
+        values: '7x12'
+      - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="content_check_unavailable"}'
+        values: '2x3 5x8'
       - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="unavailable"}'
-        values: '0x3 3x8'
+        values: '41x3 44x8'
     alert_rule_test:
       - eval_time: 2m
         alertname: WizardContentCheckUnavailable
@@ -369,15 +373,13 @@ tests:
         alertname: WizardUploadsScannerUnavailable
         exp_alerts: []
 
-  - name: a scanner outage still alerts while the content check answers
+  - name: a scanner outage alerts with its own count while the content check fails too
     interval: 1m
     input_series:
       - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="scanner_unavailable"}'
-        values: '0x3 4x5'
+        values: '0x3 3x5'
       - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="unavailable"}'
-        values: '0x3 1x5'
-      - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="allowed"}'
-        values: '0+2x8'
+        values: '90x3 97x5'
     alert_rule_test:
       - eval_time: 6m
         alertname: WizardUploadsScannerUnavailable
@@ -386,15 +388,20 @@ tests:
             exp_annotations:
               summary: "wizard-v2-api: 3 uploads refused in 10 minutes because they could not be checked"
 
-  - name: content refusals do not fire the unsafe upload alert
+  - name: content refusals never fire the unsafe upload alert, whatever the counters start from
     interval: 1m
     input_series:
       - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="input_unsafe"}'
-        values: '0 0 2 2'
+        values: '3x20'
+      - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="content_refused"}'
+        values: '0 0 2 2 6 6+1x14'
       - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="refused"}'
-        values: '0 0 2 2'
+        values: '_ _ 12 12 16 16+1x14'
     alert_rule_test:
       - eval_time: 3m
+        alertname: WizardUnsafeUploadRefused
+        exp_alerts: []
+      - eval_time: 18m
         alertname: WizardUnsafeUploadRefused
         exp_alerts: []
 

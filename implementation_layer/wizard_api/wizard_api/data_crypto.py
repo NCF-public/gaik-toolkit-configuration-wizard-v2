@@ -21,6 +21,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -152,6 +153,16 @@ def seal_file(data: bytes, aad: str) -> bytes:
     nonce = os.urandom(_NONCE)
     sealed = AESGCM(keys.keys[keys.current]).encrypt(nonce, data, aad.encode())
     return _FILE_MARK + keys.current.encode() + b":" + nonce + sealed
+
+
+def file_is_current(path: Path) -> bool:
+    """Whether the file is as ``seal_file`` would write it now."""
+    keys = data_keys()
+    with path.open("rb") as stored:
+        head = stored.read(len(_FILE_MARK) + 256)
+    if keys is None or plain_writes():
+        return not head.startswith(_FILE_MARK)
+    return head.startswith(_FILE_MARK + keys.current.encode() + b":")
 
 
 def open_file(stored: bytes, aad: str) -> bytes:
@@ -465,10 +476,19 @@ def start(db: Any) -> int:
             return 1
     elif plain_writes():
         print(f"wrote {write_plain(db)} values plain ({PLAIN_ENV}=1)")
+        _reseal_files(db)
     else:
         print(f"re-encrypted {reencrypt(db)} values with key {keys.current}")
+        _reseal_files(db)
     print(startup_report(db))
     return 0
+
+
+def _reseal_files(db: Any) -> None:
+    """The files kept for a review (``upload_refusals``) follow the database's key."""
+    from wizard_api.services import upload_refusals  # noqa: PLC0415
+
+    print(f"wrote {upload_refusals.reseal(db)} files kept for review again")
 
 
 def main(argv: list[str]) -> int:

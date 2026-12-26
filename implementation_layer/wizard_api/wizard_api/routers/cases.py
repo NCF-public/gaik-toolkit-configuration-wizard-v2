@@ -502,9 +502,7 @@ async def upload_case_input(
         except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
             raise api_error(422, "input_unsafe", str(exc)) from exc
         except malware_scan.ScannerUnavailableError as exc:
-            raise api_error(
-                503, "scanner_unavailable", content_safety.unavailable_message(exc)
-            ) from exc
+            raise content_safety.unavailable_answer(exc) from exc
         except poc_service.InputRejectedError as exc:
             raise api_error(422, "input_rejected", str(exc)) from exc
         except case_service.CaseStateError as exc:
@@ -533,7 +531,7 @@ async def upload_case_input(
         "task": task,
         "metadata_removed": list(removed),
         # Advice for the person who added the file, never a refusal.
-        "personal_data": await personal_data.report_in_pool(kind, data, name),
+        "personal_data": await personal_data.report_in_pool(db, kind, data, name),
     }
 
 
@@ -616,13 +614,11 @@ async def reuse_poc_input(
             raise api_error(415, "input_type_not_accepted", str(exc)) from exc
         except content_safety.RefusedContentError as exc:
             # No reference: a new sample is made instead of a review asked for.
-            raise api_error(422, "input_unsafe", str(exc), from_poc=True) from exc
+            raise api_error(422, "content_refused", str(exc), from_poc=True) from exc
         except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
             raise api_error(422, "input_unsafe", str(exc)) from exc
         except malware_scan.ScannerUnavailableError as exc:
-            raise api_error(
-                503, "scanner_unavailable", content_safety.unavailable_message(exc)
-            ) from exc
+            raise content_safety.unavailable_answer(exc) from exc
         except poc_service.InputRejectedError as exc:
             raise api_error(422, "input_rejected", str(exc)) from exc
         except case_service.CaseStateError as exc:

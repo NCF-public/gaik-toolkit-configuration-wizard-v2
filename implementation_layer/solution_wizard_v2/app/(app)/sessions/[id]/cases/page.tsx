@@ -43,7 +43,7 @@ export default async function CasesPage({ params }: { params: Promise<{ id: stri
       />
       <main id="main-content" className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6">
-          <UploadReviewStatus reviews={uploadReviews} s={UPLOAD_REVIEW_STRINGS[locale]} />
+          <UploadReviewStatus sessionId={id} reviews={uploadReviews} s={UPLOAD_REVIEW_STRINGS[locale]} />
           <CaseWorkflow
             sessionId={id}
             strings={s}

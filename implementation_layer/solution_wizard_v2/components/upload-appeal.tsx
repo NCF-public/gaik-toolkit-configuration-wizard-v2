@@ -7,6 +7,7 @@ import {
   type UploadReview,
   type UploadReviewStrings,
   appealErrorText,
+  reviewState,
 } from "@/lib/upload-review";
 import { Icon } from "./icons";
 
@@ -127,8 +128,17 @@ function UploadAppeal({ sessionId, refused, s }: { sessionId: string; refused: R
 }
 
 /** What became of the files sent for review: waiting, allowed or still refused. */
-export function UploadReviewStatus({ reviews, s }: { reviews: UploadReview[]; s: UploadReviewStrings }) {
+export function UploadReviewStatus({
+  sessionId,
+  reviews,
+  s,
+}: {
+  sessionId: string;
+  reviews: UploadReview[];
+  s: UploadReviewStrings;
+}) {
   if (reviews.length === 0) return null;
+  const lost = reviews.filter((r) => reviewState(r) === "lost");
   return (
     <div className="mt-2 px-1 text-xs text-text-secondary" data-testid="upload-review-status">
       <p className="font-medium">{s.status.title}</p>
@@ -137,10 +147,15 @@ export function UploadReviewStatus({ reviews, s }: { reviews: UploadReview[]; s:
           <li key={r.reference}>
             {/* The file's name is not stored; its type and the reference's start tell two apart. */}
             {r.kind.toUpperCase()} (<span className="font-mono">{r.reference.slice(0, 8)}</span>):{" "}
-            {s.status[r.decision ?? "waiting"]}
+            {s.status[reviewState(r)]}
           </li>
         ))}
       </ul>
+      <UploadAppeals
+        sessionId={sessionId}
+        refused={lost.map((r) => ({ reference: r.reference, name: r.kind.toUpperCase() }))}
+        s={s}
+      />
     </div>
   );
 }

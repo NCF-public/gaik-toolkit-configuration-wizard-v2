@@ -297,11 +297,10 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
-        # Kept for at most 14 days and removed on a decision; a new pod starts
-        # empty, and a refusal whose file is gone can be sent for review again.
+        # Kept for at most 14 days and removed on a decision (pvc-upload-review.yaml).
         - name: upload-review
-          emptyDir:
-            sizeLimit: 2Gi
+          persistentVolumeClaim:
+            claimName: NAME_PLACEHOLDER-upload-review
         # The ServiceAccount token, CA and namespace, for the api container only.
         - name: cluster-token
           projected:

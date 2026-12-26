@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { UPLOAD_REVIEW_STRINGS, appealErrorText, isReference, refusalReference } from "@/lib/upload-review";
+import { UPLOAD_REVIEW_STRINGS, appealErrorText, isReference, refusalReference, reviewState } from "@/lib/upload-review";
 
 const REF = "3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
 const refusal = (error: string, extra: Record<string, unknown> = {}) => ({
@@ -7,10 +7,11 @@ const refusal = (error: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("a content check refusal's reference", () => {
-  it("is read from an input_unsafe answer, and only as a UUID", () => {
-    expect(refusalReference(refusal("input_unsafe", { reference: REF }))).toBe(REF);
-    expect(refusalReference(refusal("input_unsafe"))).toBeNull();
-    expect(refusalReference(refusal("input_unsafe", { reference: "../x" }))).toBeNull();
+  it("is read from a content_refused answer, and only as a UUID", () => {
+    expect(refusalReference(refusal("content_refused", { reference: REF }))).toBe(REF);
+    expect(refusalReference(refusal("content_refused"))).toBeNull();
+    expect(refusalReference(refusal("content_refused", { reference: "../x" }))).toBeNull();
+    expect(refusalReference(refusal("input_unsafe", { reference: REF }))).toBeNull();
     expect(refusalReference(refusal("input_rejected", { reference: REF }))).toBeNull();
     expect(refusalReference(null)).toBeNull();
     expect(isReference(REF)).toBe(true);
@@ -29,6 +30,16 @@ describe("what the review form says when the request is not taken", () => {
     [502, {}, fi.errors.failed],
   ])("a %i says it in the page's language", (status, body, expected) => {
     expect(appealErrorText(status, body, fi)).toBe(expected);
+  });
+});
+
+describe("a file sent for review", () => {
+  const review = { reference: REF, kind: "txt", asked_at: "2026-12-26T10:00:00Z", decision: null };
+  it("has to be sent again when the api no longer has it, and only then", () => {
+    expect(reviewState({ ...review, file_kept: true })).toBe("waiting");
+    expect(reviewState(review)).toBe("waiting");
+    expect(reviewState({ ...review, file_kept: false })).toBe("lost");
+    expect(reviewState({ ...review, decision: "upheld", file_kept: false })).toBe("upheld");
   });
 });
 

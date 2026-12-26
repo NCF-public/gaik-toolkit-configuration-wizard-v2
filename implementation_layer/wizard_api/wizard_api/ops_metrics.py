@@ -77,8 +77,8 @@ uploads_scanned = meter.create_counter(
 uploads_content_checked = meter.create_counter(
     "wizard.uploads.content_checked",
     description="Uploaded files by content check result: allowed, refused, too_large, "
-    "uncheckable, no_text, not_checked (audio), unavailable, allowed_by_review (a reviewer "
-    "allowed this owner's exact file)",
+    "uncheckable, no_text, not_checked (audio), unavailable, limited (the user's requests "
+    "of the hour), allowed_by_review (a reviewer allowed this owner's exact file)",
 )
 upload_refusals = meter.create_counter(
     "wizard.uploads.refusals_recorded",
@@ -303,6 +303,9 @@ _PRIMED = {
             "unavailable",
             "input_unsafe",
             "scanner_unavailable",
+            "content_refused",
+            "content_check_unavailable",
+            "upload_rate_limited",
             "usage_cap",
             "session_limit",
         )
@@ -315,6 +318,7 @@ _PRIMED = {
             "refused",
             "too_large",
             "uncheckable",
+            "limited",
             "no_text",
             "not_checked",
             "unavailable",

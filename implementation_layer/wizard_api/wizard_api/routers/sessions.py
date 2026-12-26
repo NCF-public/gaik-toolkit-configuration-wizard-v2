@@ -4036,9 +4036,7 @@ async def upload_poc_input(
         except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
             raise api_error(422, "input_unsafe", str(exc)) from exc
         except malware_scan.ScannerUnavailableError as exc:
-            raise api_error(
-                503, "scanner_unavailable", content_safety.unavailable_message(exc)
-            ) from exc
+            raise content_safety.unavailable_answer(exc) from exc
         except poc_service.InputRejectedError as exc:
             raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
@@ -4054,7 +4052,7 @@ async def upload_poc_input(
         "uploaded": True,
         "metadata_removed": list(removed),
         # Advice for the person who added the file, never a refusal.
-        "personal_data": await personal_data.report_in_pool(kind, data, name),
+        "personal_data": await personal_data.report_in_pool(db, kind, data, name),
     }
 
 
@@ -4132,6 +4130,7 @@ def list_upload_reviews(session_id: uuid.UUID, db: Session = Depends(get_db)) ->
                 "kind": row.kind,
                 "asked_at": row.appealed_at,
                 "decision": row.decision,
+                "file_kept": upload_refusals.quarantined_file(row) is not None,
             }
             for row in upload_refusals.reviews_of_session(db, session_id)
         ]
@@ -4280,9 +4279,7 @@ async def upload_chat_attachment(
     except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
         raise api_error(422, "input_unsafe", str(exc)) from exc
     except malware_scan.ScannerUnavailableError as exc:
-        raise api_error(
-            503, "scanner_unavailable", content_safety.unavailable_message(exc)
-        ) from exc
+        raise content_safety.unavailable_answer(exc) from exc
     except poc_service.InputRejectedError as exc:
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
@@ -4292,7 +4289,7 @@ async def upload_chat_attachment(
         "kind": kind,
         "metadata_removed": list(removed),
         # Advice before the message is sent, never a refusal.
-        "personal_data": await personal_data.report_in_pool(kind, data, name),
+        "personal_data": await personal_data.report_in_pool(db, kind, data, name),
     }
 
 

@@ -67,7 +67,7 @@ def test_a_refusal_is_recorded_without_the_file_and_answers_its_reference(
 
     detail = _refuse(client, url)
 
-    assert detail["error"] == "input_unsafe" and set(detail) >= {"message", "trace_id"}
+    assert detail["error"] == "content_refused" and set(detail) >= {"message", "trace_id"}
     assert detail["reference"] not in detail["message"]
     row = db_session.get(UploadRefusal, uuid.UUID(detail["reference"]))
     assert row.owner_id == "case-user" and str(row.session_id) == _sid(url)
@@ -314,7 +314,7 @@ def test_a_kept_file_is_purged_after_14_days(client, db_session, service, capsys
 def test_the_review_folder_is_beside_the_sessions_unless_set(monkeypatch, tmp_path):
     monkeypatch.delenv(upload_refusals.REVIEW_ROOT_ENV, raising=False)
     monkeypatch.setenv("WIZARD_SESSION_OUTPUT_ROOT", str(tmp_path / "sessions"))
-    assert upload_refusals.review_root() == tmp_path / "upload-review"
+    assert upload_refusals.review_root() == tmp_path / "upload-review" / "files"
 
 
 def test_the_review_counters_are_primed():
@@ -405,16 +405,30 @@ def test_an_appeal_is_turned_away_while_the_review_folder_is_near_its_limit(
     assert _appeal(client, _sid(url), reference).status_code == 201
 
 
-def test_the_review_limit_is_under_the_volumes_size_limit():
+def test_the_review_folder_has_a_volume_of_its_own_larger_than_its_limit():
     from pathlib import Path
 
-    manifest = (
-        Path(__file__).resolve().parents[2] / "deploy" / "openshift" / "deployment-api.yaml"
-    ).read_text()
-    volume = manifest[manifest.index("- name: upload-review\n          emptyDir:") :]
-    limit = volume.split("sizeLimit:", 1)[1].split()[0]
-    assert limit.endswith("Gi")
-    assert upload_refusals.REVIEW_MAX_BYTES <= int(limit[:-2]) * 1024**3 * 0.8
+    import yaml
+
+    folder = Path(__file__).resolve().parents[2] / "deploy" / "openshift"
+    claim = yaml.safe_load((folder / "pvc-upload-review.yaml").read_text())
+    size = claim["spec"]["resources"]["requests"]["storage"]
+    assert size.endswith("Gi")
+    assert upload_refusals.REVIEW_MAX_BYTES <= int(size[:-2]) * 1024**3 * 0.8
+    [spec] = [
+        doc["spec"]["template"]["spec"]
+        for doc in yaml.safe_load_all((folder / "deployment-api.yaml").read_text())
+        if doc and doc["kind"] == "Deployment"
+    ]
+    [volume] = [v for v in spec["volumes"] if v["name"] == "upload-review"]
+    assert volume["persistentVolumeClaim"]["claimName"] == claim["metadata"]["name"]
+    mounting = [
+        c["name"]
+        for c in spec["containers"]
+        if any(m["name"] == "upload-review" for m in c.get("volumeMounts", []))
+    ]
+    assert mounting == ["NAME_PLACEHOLDER-api"]
+    assert " pvc-upload-review.yaml " in (folder / "deploy.sh").read_text()
 
 
 @requires_postgres
@@ -684,7 +698,7 @@ def test_a_poc_input_changed_since_it_was_added_is_checked_again(client, db_sess
 
     assert res.status_code == 422, res.text
     detail = res.json()["detail"]
-    assert detail["error"] == "input_unsafe" and detail["from_poc"] is True
+    assert detail["error"] == "content_refused" and detail["from_poc"] is True
     assert "reference" not in detail
     assert db_session.query(UploadRefusal).count() == 0
 
@@ -857,3 +871,155 @@ def test_reviews_that_wait_are_counted(client, db_session, service):
     assert ops_metrics._review_state() == {"waiting": 1.0}
     client.post(f"/admin/upload-reviews/{reference}", json={"decision": "upheld"}, headers=ADMIN)
     assert ops_metrics._review_state() == {"waiting": 0.0}
+
+
+# ---------------------------------------------------------------- the check beside the api
+
+
+@requires_postgres
+def test_the_database_connection_is_free_while_the_check_waits(
+    client, db_session, service, monkeypatch
+):
+    url, _ = _case_upload(client, db_session, ["text"])
+    in_use = []
+
+    async def check(kind, data, owner=None):
+        in_use.append(held[0].in_transaction())
+
+    held = []
+    real = upload_refusals.check
+
+    async def spy(db, *args, **kwargs):
+        held.append(db)
+        return await real(db, *args, **kwargs)
+
+    monkeypatch.setattr(upload_refusals, "check", spy)
+    monkeypatch.setattr(upload_refusals.content_safety, "check_upload", check)
+    res = client.post(url, files={"file": ("n.txt", b"plain\n", "text/plain")}, headers=OWNER)
+    assert res.status_code == 201, res.text
+    assert in_use == [False]
+
+
+@requires_postgres
+def test_a_session_removed_during_the_check_takes_no_file(client, db_session, service, monkeypatch):
+    from wizard_api.models import WizardSession
+
+    url, folder = _case_upload(client, db_session, ["text"])
+    sid = uuid.UUID(_sid(url))
+
+    async def check(kind, data, owner=None):
+        db_session.query(WizardSession).filter(WizardSession.id == sid).delete()
+        db_session.commit()
+
+    monkeypatch.setattr(upload_refusals.content_safety, "check_upload", check)
+    res = client.post(url, files={"file": ("n.txt", b"plain\n", "text/plain")}, headers=OWNER)
+    assert res.status_code == 404, res.text
+
+
+@requires_postgres
+def test_a_user_over_the_hours_limit_is_told_when_to_try_again(
+    client, db_session, service, monkeypatch
+):
+    monkeypatch.setattr(upload_refusals.content_safety, "_spent", {})
+    monkeypatch.setenv("WIZARD_CONTENT_SAFETY_MAX_REQUESTS_PER_HOUR", "1")
+    url, _ = _case_upload(client, db_session, ["text"])
+    first = client.post(url, files={"file": ("a.txt", b"plain\n", "text/plain")}, headers=OWNER)
+    assert first.status_code == 201, first.text
+    res = client.post(url, files={"file": ("b.txt", b"other\n", "text/plain")}, headers=OWNER)
+    assert res.status_code == 429, res.text
+    assert res.json()["detail"]["error"] == "upload_rate_limited"
+    assert int(res.headers["Retry-After"]) > 0
+
+
+# ---------------------------------------------------------------- the kept file
+
+
+@requires_postgres
+def test_a_review_is_taken_when_the_folder_above_cannot_be_changed(
+    client, db_session, service, monkeypatch
+):
+    """A volume's mount point belongs to root: only what is made in it is the api's."""
+    above = upload_refusals.review_root().parent
+    real = os.chmod
+
+    def chmod(path, mode, **kwargs):
+        if os.fspath(path) == str(above):
+            raise PermissionError(path)
+        real(path, mode, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    _appealed(client, db_session, service)
+    assert stat.S_IMODE(os.stat(upload_refusals.review_root()).st_mode) == 0o700
+
+
+@requires_postgres
+def test_the_sessions_list_says_whether_the_file_is_still_there(client, db_session, service):
+    url, _, _ = _appealed(client, db_session, service)
+
+    def kept():
+        res = client.get(f"/sessions/{_sid(url)}/upload-refusals", headers=OWNER)
+        return [r["file_kept"] for r in res.json()["reviews"]]
+
+    assert kept() == [True]
+    for path in upload_refusals.review_root().iterdir():
+        path.unlink()
+    assert kept() == [False]
+
+
+@requires_postgres
+def test_a_kept_file_follows_a_new_data_key(client, db_session, service, monkeypatch):
+    from wizard_api import config, data_crypto
+
+    def keys(value):
+        config.forget_consumed_secret(config.DATA_KEYS_ENV)
+        monkeypatch.setenv(config.DATA_KEYS_ENV, value)
+
+    def key(name):
+        return f"{name}:{data_crypto.new_key().rpartition(':')[2]}"
+
+    old, new = key("k1"), key("k2")
+    try:
+        keys(old)
+        _, _, reference = _appealed(client, db_session, service)
+        row = db_session.get(UploadRefusal, uuid.UUID(reference))
+        keys(f"{new},{old}")
+        assert upload_refusals.reseal(db_session) == 1
+        assert upload_refusals.reseal(db_session) == 0
+        keys(new)
+        assert upload_refusals.read_copy(row) == REFUSED
+        # A key that is gone: the file counts as lost, not as an error.
+        keys(key("k3"))
+        assert upload_refusals.read_copy(row) is None
+    finally:
+        config.forget_consumed_secret(config.DATA_KEYS_ENV)
+
+
+@requires_postgres
+def test_the_latest_decision_on_a_file_holds(client, db_session, service):
+    url, _, first = _appealed(client, db_session, service)
+    second = _refuse(client, url)["reference"]
+    assert _appeal(client, _sid(url), second).status_code == 201
+    rows = [db_session.get(UploadRefusal, uuid.UUID(r)) for r in (first, second)]
+    upload_refusals.decide(db_session, rows[0], "allowed", "reviewer")
+    assert db_session.query(UploadAllowance).count() == 1
+    upload_refusals.decide(db_session, rows[1], "upheld", "reviewer")
+    assert db_session.query(UploadAllowance).count() == 0
+
+
+@requires_postgres
+def test_an_operators_command_leaves_a_record_without_the_file(
+    client, db_session, service, caplog, monkeypatch
+):
+    from wizard_api import telemetry
+
+    monkeypatch.setattr(telemetry, "setup_for_command", lambda: None)
+    monkeypatch.setattr(telemetry, "shutdown", lambda: None)
+    _, _, reference = _appealed(client, db_session, service)
+    caplog.set_level("INFO")
+    caplog.clear()
+    upload_review.main(["show", reference])
+    upload_review.main(["allow", reference, "--by", "Some Reviewer"])
+    records = [r for r in caplog.records if r.getMessage() == "audit.operator.upload_review"]
+    assert [getattr(r, "gaik.operator.command") for r in records] == ["show", "allow"]
+    assert {getattr(r, "gaik.review.id") for r in records} == {reference}
+    assert "Some Reviewer" not in str([vars(r) for r in records])

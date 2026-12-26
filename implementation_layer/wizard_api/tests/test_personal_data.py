@@ -145,6 +145,31 @@ def test_the_drafts_say_it_again_after_a_reload(tmp_path, monkeypatch):
     )
 
 
-def test_the_routes_wait_off_the_event_loop():
-    said = asyncio.run(personal_data.report_in_pool("txt", CODE.encode(), "a.txt"))
+def test_the_routes_wait_off_the_event_loop_without_a_database_connection():
+    done = []
+
+    class Db:
+        def commit(self):
+            done.append("given back")
+
+    said = asyncio.run(personal_data.report_in_pool(Db(), "txt", CODE.encode(), "a.txt"))
     assert said == {"checked": True, "found": {"identity_code": 1}}
+    assert done == ["given back"]
+
+
+def test_a_long_text_is_searched_in_pieces_that_split_no_number(monkeypatch):
+    monkeypatch.setattr(personal_data, "PIECE_CHARS", 40)
+    lines = [f"{CODE};x", "040 123 4567;y", f"{IBAN};z"] * 20
+    text = "\n".join(lines)
+    assert "".join(personal_data._pieces(text)) == text
+    assert personal_data.find(text) == {"identity_code": 20, "bank_account": 20, "phone": 20}
+    assert personal_data.find("a" * 500) == {}
+
+
+def test_a_long_file_gives_its_beginning(monkeypatch):
+    monkeypatch.setattr(content_safety, "MAX_WHOLE_CHARS", 30)
+    text = f"{CODE} " + "1 " * 100 + CARD
+    assert personal_data.report("txt", text.encode()) == {
+        "checked": True,
+        "found": {"identity_code": 1},
+    }
