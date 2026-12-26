@@ -1,6 +1,7 @@
 # GAIK Solution Wizard V2 — Rahti 2 deployment (staging)
 
-OpenShift/Rahti 2 manifests + deploy script for the V2 stack:
+OpenShift/Rahti 2 manifests + deploy script for the V2 stack. On another Kubernetes
+cluster, install with [INSTALL.md](../INSTALL.md), which uses the same manifests.
 
 - **wizard-v2-web** — `solution_wizard_v2` (Next.js), public HTTPS route.
 - **wizard-v2-api** — `wizard_api` (FastAPI) + live V1 agent, ClusterIP only.
