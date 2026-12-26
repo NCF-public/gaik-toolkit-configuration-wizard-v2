@@ -267,7 +267,8 @@ k rollout status deployment/wizard-v2-api --timeout=10m
 ```
 
 `WIZARD_OWN_KEYS=0` turns off users' own model keys, because their providers are not on the
-list. To allow them, add the providers' hosts to the list and leave the setting out. An
+list. To allow them, add the providers' hosts and `models.dev`, where the prices for the
+spending limits come from, to the list and leave the setting out. An
 administrator who changes the model provider in the settings needs its host on the list too.
 [How to change the list](SECURITY-SETUP.md#the-agents-way-out).
 
@@ -611,18 +612,20 @@ PROJECT=$NS keycloak/deploy.sh backup
 
    ```bash
    A=$(k get pods -l app=wizard-v2-agent --field-selector=status.phase=Running -o name | head -1)
+   # The pod cannot look up names, so it is given addresses. 1.1.1.1 is any public one.
+   DB=$(k get service wizard-v2-db -o jsonpath='{.spec.clusterIP}')
    k exec "$A" -- sh -c 'find /data/sessions -mindepth 2 -maxdepth 2 -not -path "*/.claude-agent/*"'
    k exec "$A" -- python -c '
-   import socket, urllib.request
-   for host, port in (("wizard-v2-db", 5432), ("example.com", 443)):
+   import socket, sys, urllib.request
+   for name, address, port in (("database", sys.argv[1], 5432), ("internet", "1.1.1.1", 443)):
        try:
-           socket.create_connection((host, port), 4); print(host, "OPEN: the policies are not in force")
+           socket.create_connection((address, port), 4); print(name, "OPEN: the policies are not in force")
        except OSError:
-           print(host, "closed")
+           print(name, "closed")
    try:
        urllib.request.urlopen("https://example.com", timeout=10); print("OPEN: the proxy lets every host through")
    except OSError as e:
-       print("proxy:", e)'
+       print("proxy:", e)' "$DB"
    k logs deployment/wizard-v2-egress-proxy | tail -5
    ```
 
@@ -688,9 +691,11 @@ Anthropic API to the agent and the OpenAI API to the test runs, but it takes mor
 
    For a server that runs in the cluster, name its pods in place of the `ipBlock`.
 2. **The API and the agents.** Give the API the server's address and its model
-   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, and a key if the server asks for one) in place of
-   the Foundry settings, and name the server's host in `WIZARD_AGENT_NO_PROXY`, so that the
-   agents go to it directly.
+   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`) in place of the Foundry settings. Always set
+   `ANTHROPIC_AUTH_TOKEN` too: the agent does not call a server without a key. If the server
+   does not check it, any value will do. Then name the server's host in
+   `WIZARD_AGENT_NO_PROXY`, so that the agents go to it directly. The API looks its address
+   up when an agent starts.
 3. **The programs in the pods.** Schema generation and the test runs read their settings from
    the Job manifests, which have the Azure names only. Put your copies of
    [agent-job.yaml](openshift/agent-job.yaml) and

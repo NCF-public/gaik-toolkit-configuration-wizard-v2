@@ -1,12 +1,13 @@
 # Network access of the agents' own pods (agent-job.yaml).
 #
 #   in:  this stack's api, on the bridge's port
-#   out: DNS; this stack's proxy (egress-proxy.yaml), which connects to the
-#        listed hosts such as the model provider; this stack's api on 8100,
-#        which an agent on OpenCode asks before each tool call
+#   out: this stack's proxy (egress-proxy.yaml), which connects to the listed
+#        hosts such as the model provider; this stack's api on 8100, which an
+#        agent on OpenCode asks before each tool call
 #
-# Public addresses, the database, the scanner, the sign-in service, the cluster's
-# own API and every other pod stay out of reach. Policies add up: one that selects
+# Public addresses, the name service, the database, the scanner, the sign-in
+# service, the cluster's own API and every other pod stay out of reach. The api
+# gives the pod the addresses it needs (agent_pod.close_names). Policies add up: one that selects
 # these pods and allows more widens this, as networkpolicy-agent-public.yaml does
 # for an installation without the proxy. networkpolicy-app.yaml has the api's side
 # of the two connections.
@@ -31,21 +32,6 @@ spec:
       ports:
         - {protocol: TCP, port: 8200}
   egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: openshift-dns
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - {protocol: UDP, port: 53}
-        - {protocol: TCP, port: 53}
-        - {protocol: UDP, port: 5353}
-        - {protocol: TCP, port: 5353}
     - to:
         - podSelector:
             matchLabels:

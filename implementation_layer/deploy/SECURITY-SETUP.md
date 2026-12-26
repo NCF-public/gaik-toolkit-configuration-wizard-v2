@@ -163,15 +163,27 @@ code that the agent wrote. Treat both as untrusted.
 - An agent in a pod of its own connects to the internet only through a proxy
   ([egress-proxy.yaml](openshift/egress-proxy.yaml)), and the proxy opens connections
   only to the hosts on its list. Set `WIZARD_AGENT_PROXY` on the API to its address.
+- The pod has no name service either: the API gives it the addresses it needs. Before
+  the agent starts, the pod checks that a public address is closed to it, and ends if it
+  is not. If the API cannot look up any public name, this check is left out.
 - The list is the ConfigMap `<name>-egress-hosts`. List the model provider's hosts by
   their whole names. A name that starts with a dot allows every subdomain, also those
   of the provider's other customers.
+- The list decides which hosts the agents connect to, not what they do there: the proxy
+  does not see inside the encrypted connection. A cloud provider may serve several
+  customers behind one host or address, so do not rely on the list alone to keep the
+  agents to your own resource. If that matters, use a private endpoint for the model. It
+  is in your own network, so allow it as a model server of your own (below) and leave the
+  provider's public hosts off the list.
 - Users' own model keys work only if their providers are on the list. Otherwise turn
   the keys off (`WIZARD_OWN_KEYS=0`). Web search with Claude Code needs nothing on the
   list: the model provider makes the search.
+- When own keys are allowed, list `models.dev` too. OpenCode gets the models' prices
+  there. Without them the use of some models counts as free, and the spending limits do
+  not stop it.
 - The proxy's log shows each host the agents asked for. The agent tools also look for
-  their own services there, such as OpenCode for its model catalogue. They work without
-  them, so a refused line for such a host is no reason to list it.
+  other services of their own. They work without them, so a refused line is not in
+  itself a reason to list a host.
 - A model server in your own network is not for the proxy, which reaches public addresses
   only. Name the server's host in `WIZARD_AGENT_NO_PROXY` on the API, and let the agents
   connect to that one address and port

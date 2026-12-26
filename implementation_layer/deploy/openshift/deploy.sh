@@ -424,6 +424,19 @@ deploy_secrets() {
     echo -e "${GREEN}Secrets applied.${NC}"
 }
 
+# networkpolicy-agent.yaml closes public addresses. Agents in pods of their own that
+# have neither the proxy nor networkpolicy-agent-public.yaml would then start but not
+# reach the model, and nothing here would say so.
+require_agents_way_out() {
+    local env="{.spec.template.spec.containers[?(@.name==\"$API_DEPLOYMENT\")].env"
+    [ -n "$(live_value "$API_DEPLOYMENT" "$env[?(@.name==\"WIZARD_AGENT_IMAGE\")].value}")" ] || return 0
+    [ -z "$(live_value "$API_DEPLOYMENT" "$env[?(@.name==\"WIZARD_AGENT_PROXY\")].value}")" ] || return 0
+    [ -z "$(oc get networkpolicy "$NAME-agent-public" -n "$PROJECT" --ignore-not-found -o name)" ] || return 0
+    echo -e "${RED}The agents of $NAME have pods of their own but no way to the model provider under these network rules.${NC}" >&2
+    echo "Nothing was applied. First set up the proxy, or apply networkpolicy-agent-public.yaml: README.md, \"The agents' way out\"." >&2
+    exit 1
+}
+
 deploy_manifests() {
     echo -e "${YELLOW}Applying manifests for $NAME to project $PROJECT...${NC}"
     local m signin=0
@@ -1011,7 +1024,7 @@ check_oc_login
 
 case "$1" in
     secrets)    deploy_secrets ;;
-    manifests)  deploy_manifests ;;
+    manifests)  require_agents_way_out; deploy_manifests ;;
     api)        check_docker; require_pushed_commit; deploy_api ;;
     web)        check_docker; require_pushed_commit; deploy_web ;;
     poc-runner) check_docker; require_pushed_commit; deploy_poc_runner ;;
@@ -1022,7 +1035,7 @@ case "$1" in
     backup-key) [ $# -eq 2 ] || { print_usage; exit 1; }; backup_key "$2" ;;
     backup)     deploy_backup ;;
     backups)    show_backups ;;
-    all)        check_docker; require_pushed_commit; deploy_scanner; deploy_manifests; deploy_poc_runner nopin; deploy_api; deploy_web ;;
+    all)        check_docker; require_pushed_commit; require_agents_way_out; deploy_scanner; deploy_manifests; deploy_poc_runner nopin; deploy_api; deploy_web ;;
     pin)        [ $# -le 2 ] || { print_usage; exit 1; }; pin_stack "${2:-}" ;;
     signin)     deploy_signin ;;
     signin-off) remove_signin ;;

@@ -229,14 +229,16 @@ can stay for the trial. It is then unused; remove it once the pods stay in use.
 ### The agents' way out
 
 `networkpolicy-agent.yaml` lets the agents' pods reach no public address. They get to the
-model provider in one of two ways:
+model provider in one of two ways. `deploy.sh manifests` and `all` stop when an instance with
+agent pods has neither:
 
 - **Through the proxy** (`egress-proxy.yaml`, image `../egress-proxy/`), which opens
   connections only to the hosts in the ConfigMap `<name>-egress-hosts`. The api needs
   `WIZARD_AGENT_PROXY=http://<name>-egress-proxy:3128`. This is what the
   [installation guide](../INSTALL.md) does; `deploy.sh` does not install it.
 - **Directly**, to every public address on 443: `networkpolicy-agent-public.yaml`. Delete
-  it when the proxy is in use, because policies add up.
+  it when the proxy is in use: policies add up, and an agent that has the proxy does not
+  start while a public address is open to it.
 
 ### The cluster token
 

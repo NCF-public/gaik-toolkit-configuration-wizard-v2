@@ -45,6 +45,10 @@ def render(manifest: str, instance: str) -> dict[str, dict]:
     return {doc["kind"]: doc for doc in yaml.safe_load_all(out.stdout) if doc}
 
 
+def looks_up_names(policy: dict) -> bool:
+    return any("namespaceSelector" in p for r in policy["spec"]["egress"] for p in r["to"])
+
+
 def peers(policy: dict) -> tuple[dict[str, set[int]], list[tuple[dict, set[int]]]]:
     """The pods (by app) and the address blocks a policy lets out to, with the ports."""
     pods, blocks = {}, []
@@ -66,6 +70,8 @@ def test_an_agent_reaches_the_api_and_the_proxy_and_no_address(instance, name) -
     pods, blocks = peers(policy)
     assert pods == {f"{name}-api": {8100}, f"{name}-egress-proxy": {3128}}
     assert blocks == []
+    # The api looks up the addresses it needs (agent_pod.close_names).
+    assert not looks_up_names(policy)
 
 
 def test_the_proxy_serves_its_own_stacks_agents_and_reaches_public_https(instance, name) -> None:
@@ -91,6 +97,7 @@ def test_the_open_way_is_a_policy_of_its_own(instance, name) -> None:
     assert public["metadata"]["name"] != strict["metadata"]["name"]
     assert public["spec"]["podSelector"] == strict["spec"]["podSelector"]
     assert public["spec"]["policyTypes"] == ["Egress"]
+    assert looks_up_names(public)
     pods, ((block, ports),) = peers(public)
     assert pods == {} and ports == {443} and set(block["except"]) == PRIVATE
 
