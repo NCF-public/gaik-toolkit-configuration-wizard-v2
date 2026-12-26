@@ -841,7 +841,6 @@ def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
         f"{name}-db": {5432},
         f"{name}-scanner": {3310},
         "wizard-v2-agent": {8200},
-        "gaik-keycloak": {8080},
     }
     # The cluster API's endpoints, to start the sandbox runs.
     assert any_address == [{6443}]
@@ -941,13 +940,27 @@ FAKE_OC_TOKENS = """#!/bin/bash
 echo "$*" >> "$FAKE_OC_LOG"
 case "$1" in
     whoami) echo tester ;;
-    exec) exit "$FAKE_EXEC" ;;
+    exec)
+        if [[ "$*" == *" node "* ]]; then printf '%b' "$FAKE_WEB_ENV"; exit 0; fi
+        exit "$FAKE_EXEC" ;;
+    apply) echo "applied $(cat | grep -m1 '  name:')" >> "$FAKE_OC_LOG" ;;
     get)
+        [[ "$*" == *networkpolicy/*-api* ]] && exit "$FAKE_NETPOL"
+        [[ "$*" == *networkpolicy/*-user-tokens* ]] && exit 1
         [[ "$*" == *signin* ]] && exit "$FAKE_SIGNIN"
         [[ "$*" == *"$FAKE_KEY"* ]] && echo "$FAKE_KEY $FAKE_SECRET"
         exit 0 ;;
 esac
 """
+
+
+WEB_ENV = (
+    "WIZARD_AUTH_MODE=proxy\\n"
+    "WIZARD_OIDC_ISSUER=https://keycloak.example/realms/gaik\\n"
+    "WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs\\n"
+    "WIZARD_OIDC_CLIENT_ID=wizard-v2-s4\\n"
+    "WIZARD_OIDC_GROUP=wizard-user\\n"
+)
 
 
 def user_tokens(tmp_path: Path, command: str = "user-tokens", **env: str):
@@ -961,6 +974,8 @@ def user_tokens(tmp_path: Path, command: str = "user-tokens", **env: str):
         "FAKE_SIGNIN": "0",
         "FAKE_KEY": "WIZARD_PSEUDONYM_KEY",
         "FAKE_SECRET": "wizard-v2-s4-web",
+        "FAKE_WEB_ENV": WEB_ENV,
+        "FAKE_NETPOL": "1",
     }
     result = subprocess.run(
         ["bash", str(DEPLOY), command],
@@ -998,12 +1013,60 @@ def test_the_api_gets_the_sign_ins_settings_and_the_web_apps_key(tmp_path: Path,
         assert setting in with_settings
     # The web app's own settings stay there.
     assert "HOPS" not in with_settings and "DEV_USERS" not in with_settings
+    # One the web app does not have, left on the api from before, goes.
+    assert "WIZARD_OIDC_ADMIN- WIZARD_OIDC_ADMIN_CLAIM-" in with_settings
+
+
+def test_the_api_gets_the_web_apps_own_group_and_admin_settings(tmp_path: Path) -> None:
+    own = WEB_ENV.replace("GROUP=wizard-user", "GROUP=staff") + (
+        "WIZARD_OIDC_ADMIN=boss\\nWIZARD_OIDC_ADMIN_CLAIM=realm_access.roles\\n"
+        "WIZARD_OIDC_LOGOUT_URL=/out\\n"
+    )
+    result, calls = user_tokens(tmp_path, FAKE_WEB_ENV=own)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WIZARD_OIDC_GROUP=staff " in calls[1]
+    assert calls[1].endswith("WIZARD_OIDC_ADMIN=boss WIZARD_OIDC_ADMIN_CLAIM=realm_access.roles")
+
+
+@pytest.mark.parametrize("limited", [True, False], ids=["with policies", "without policies"])
+def test_the_way_to_keycloak_opens_only_beside_the_stacks_policies(tmp_path: Path, limited) -> None:
+    """Alone, the rule would leave the api no other outgoing connection."""
+    result, _ = user_tokens(tmp_path, FAKE_NETPOL="0" if limited else "1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    applied = "name: wizard-v2-s4-user-tokens" in (tmp_path / "oc.log").read_text()
+    assert applied is limited
+
+
+def test_the_way_to_keycloak_closes_again_when_the_check_is_not_turned_on(tmp_path: Path) -> None:
+    result, calls = user_tokens(tmp_path, FAKE_NETPOL="0", FAKE_EXEC="1")
+
+    assert result.returncode != 0 and calls == []
+    log = (tmp_path / "oc.log").read_text()
+    assert "delete networkpolicy/wizard-v2-s4-user-tokens" in log
+
+
+def test_the_policies_of_a_stack_without_the_check_do_not_reach_keycloak() -> None:
+    policies = app_policies(SECOND)
+    assert "gaik-keycloak" not in str(policies["wizard-v2-s4-api"]["spec"]["egress"])
+    rule = yaml.safe_load(render("networkpolicy-user-tokens.yaml", SECOND))
+    api = pod_labels("deployment-api.yaml", SECOND)
+    assert rule["spec"]["podSelector"]["matchLabels"].items() <= api.items()
+    (egress,) = rule["spec"]["egress"]
+    assert egress["to"] == [{"podSelector": {"matchLabels": {"app": "gaik-keycloak"}}}]
+    assert [p["port"] for p in egress["ports"]] == [8080]
 
 
 @pytest.mark.parametrize(
     "env",
-    [{"FAKE_SIGNIN": "1"}, {"FAKE_EXEC": "1"}, {"FAKE_SECRET": ""}],
-    ids=["no Keycloak sign-in", "Keycloak not reached", "no Secret"],
+    [
+        {"FAKE_SIGNIN": "1"},
+        {"FAKE_EXEC": "1"},
+        {"FAKE_SECRET": ""},
+        {"FAKE_WEB_ENV": "WIZARD_AUTH_MODE=supabase\\n"},
+    ],
+    ids=["no Keycloak sign-in", "Keycloak not reached", "no Secret", "another sign-in"],
 )
 def test_nothing_changes_when_the_check_could_let_nobody_in(tmp_path: Path, env) -> None:
     result, calls = user_tokens(tmp_path, **env)
@@ -1016,6 +1079,9 @@ def test_the_check_goes_with_the_sign_in(tmp_path: Path) -> None:
     _, calls = user_tokens(tmp_path, "signin-off")
 
     assert "deployment/wizard-v2-s4-api" in calls[0] and "WIZARD_AUTH_MODE-" in calls[0]
+    assert "WIZARD_OIDC_ADMIN- WIZARD_OIDC_ADMIN_CLAIM-" in calls[0]
+    log = (tmp_path / "oc.log").read_text()
+    assert "delete networkpolicy/wizard-v2-s4-user-tokens" in log
     assert "deployment/wizard-v2-s4-web" in calls[1]
 
 

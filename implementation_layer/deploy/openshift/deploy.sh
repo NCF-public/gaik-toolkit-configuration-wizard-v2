@@ -724,6 +724,7 @@ deploy_signin() {
     set_signin_env
     oc rollout status "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" --timeout=300s
     echo -e "${GREEN}Sign-in for $NAME now goes through Keycloak: https://$WEB_HOST${NC}"
+    echo -e "${YELLOW}Run ./deploy.sh user-tokens next, also after a change of these settings: $API_DEPLOYMENT checks the users' own tokens only after it.${NC}"
 }
 
 # --- Network policies of the stack's own pods (networkpolicy-app.yaml) ---------
@@ -731,7 +732,8 @@ deploy_signin() {
 # off. `netpol` checks the connections from inside the pods before and after
 # applying and removes the policies again when an allowed one fails.
 
-NETPOL_NAMES=(api db web signin scanner)
+# The rule for users' tokens first: alone it would leave the api no other way out.
+NETPOL_NAMES=(user-tokens api db web signin scanner)
 
 # Run inside the api container. Each argument is label=host:port:allow|deny,
 # or provider:allow, which takes the model provider's host from the pod's own
@@ -836,6 +838,7 @@ deploy_netpol() {
         exit 1
     fi
     apply_manifest networkpolicy-app.yaml
+    if api_checks_tokens; then apply_manifest networkpolicy-user-tokens.yaml; fi
     sleep 5
     echo -e "${YELLOW}Connections with the policies:${NC}"
     local status=0
@@ -862,21 +865,26 @@ deploy_netpol() {
 
 # --- The api checks each user's own token (wizard_api/user_token.py) ----------
 
+# What the api reads of the sign-in (wizard_api/user_token.py).
+USER_TOKEN_SETTINGS=(WIZARD_OIDC_ISSUER WIZARD_OIDC_JWKS_URL WIZARD_OIDC_CLIENT_ID
+    WIZARD_OIDC_GROUP WIZARD_OIDC_ADMIN WIZARD_OIDC_ADMIN_CLAIM)
+USER_TOKEN_PROBE='
+import sys, urllib.request
+import wizard_api.user_token
+urllib.request.urlopen(sys.argv[1], timeout=5)'
+
+api_checks_tokens() {
+    [ "$(oc get "deployment/$API_DEPLOYMENT" -n "$PROJECT" -o \
+        jsonpath="{.spec.template.spec.containers[?(@.name==\"$API_DEPLOYMENT\")].env[?(@.name==\"WIZARD_AUTH_MODE\")].value}")" = proxy ]
+}
+
 deploy_user_tokens() {
     if ! signin_enabled; then
         echo -e "${RED}Error: $NAME does not sign its users in through Keycloak; run ./deploy.sh signin first.${NC}"
         exit 1
     fi
-    # Without the keys nobody would get in, so the way to them is tried first.
-    if ! oc exec -n "$PROJECT" "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -- python3 -c '
-import urllib.request
-import wizard_api.user_token
-urllib.request.urlopen("http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs", timeout=5)'; then
-        echo -e "${RED}Error: $API_DEPLOYMENT has no such check yet, or does not reach Keycloak. Update its image, or run ./deploy.sh netpol again. Nothing changed.${NC}"
-        exit 1
-    fi
     # The key the web app makes the owner ids with: its name there, from the same Secret.
-    local key secret="" env=() line
+    local key secret="" line
     for key in WIZARD_PSEUDONYM_KEY NEXT_SERVER_ACTIONS_ENCRYPTION_KEY; do
         line="$(oc get "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" -o \
             jsonpath="{range .spec.template.spec.containers[0].env[?(@.name==\"$key\")]}{.name} {.valueFrom.secretKeyRef.name}{end}")"
@@ -888,21 +896,67 @@ urllib.request.urlopen("http://gaik-keycloak:8080/realms/gaik/protocol/openid-co
         echo -e "${RED}Error: $WEB_DEPLOYMENT does not read its owner key from a Secret. Nothing changed.${NC}"
         exit 1
     fi
-    while IFS= read -r line; do
-        case "$line" in WIZARD_AUTH_MODE=*|WIZARD_OIDC_*) env+=("$line") ;; esac
-    done < <(signin_env)
+    # The settings the running web app has, wherever they come from: with another
+    # group or admin setting than the web app's, the api would refuse its calls.
+    # One the web app does not have is removed from the api.
+    local web_env setting value mode="" issuer="" client="" jwks="" env=(WIZARD_AUTH_MODE=proxy)
+    if ! web_env="$(oc exec -n "$PROJECT" "deployment/$WEB_DEPLOYMENT" -- node -e '
+        for (const [k, v] of Object.entries(process.env))
+            if (k === "WIZARD_AUTH_MODE" || k.startsWith("WIZARD_OIDC_")) console.log(k + "=" + v.trim());')"; then
+        echo -e "${RED}Error: the settings of $WEB_DEPLOYMENT could not be read. Nothing changed.${NC}"
+        exit 1
+    fi
+    for setting in WIZARD_AUTH_MODE "${USER_TOKEN_SETTINGS[@]}"; do
+        value="$(sed -n "s/^$setting=//p" <<<"$web_env")"
+        case "$setting" in
+            WIZARD_AUTH_MODE) mode="$value"; continue ;;
+            WIZARD_OIDC_ISSUER) issuer="${value%/}" ;;
+            WIZARD_OIDC_CLIENT_ID) client="$value" ;;
+            WIZARD_OIDC_JWKS_URL) jwks="$value" ;;
+        esac
+        if [ -n "$value" ]; then env+=("$setting=$value"); else env+=("$setting-"); fi
+    done
+    if [ "$mode" != proxy ] || [ -z "$issuer" ] || [ -z "$client" ]; then
+        echo -e "${RED}Error: $WEB_DEPLOYMENT does not have the Keycloak sign-in's settings; run ./deploy.sh signin first. Nothing changed.${NC}"
+        exit 1
+    fi
+    # The way to the keys, where the api's outgoing connections are limited.
+    local opened=""
+    if oc get "networkpolicy/$NAME-api" -n "$PROJECT" >/dev/null 2>&1; then
+        oc get "networkpolicy/$NAME-user-tokens" -n "$PROJECT" >/dev/null 2>&1 || opened=1
+        apply_manifest networkpolicy-user-tokens.yaml
+    fi
+    # Without the keys nobody would get in, so the way to them is tried first.
+    # A new rule can take a moment.
+    local try reached=""
+    for try in 1 2 3; do
+        if oc exec -n "$PROJECT" "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -- \
+            python3 -c "$USER_TOKEN_PROBE" "${jwks:-$issuer/protocol/openid-connect/certs}"; then
+            reached=1; break
+        fi
+        [ -n "$opened" ] && [ "$try" -lt 3 ] || break
+        sleep 5
+    done
+    if [ -z "$reached" ]; then
+        if [ -n "$opened" ]; then
+            oc delete "networkpolicy/$NAME-user-tokens" -n "$PROJECT" --ignore-not-found >/dev/null
+        fi
+        echo -e "${RED}Error: $API_DEPLOYMENT has no such check yet, or does not reach Keycloak. Update its image, and check that Keycloak's own network rule admits it. Nothing changed.${NC}"
+        exit 1
+    fi
     oc set env "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -n "$PROJECT" \
         --from="secret/$secret" --keys="$key" >/dev/null
     oc set env "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -n "$PROJECT" "${env[@]}" >/dev/null
     oc rollout status "deployment/$API_DEPLOYMENT" -n "$PROJECT" --timeout=600s
-    echo -e "${GREEN}$API_DEPLOYMENT checks each user's own token. Sign in and open a session; if that fails, run ./deploy.sh user-tokens-off.${NC}"
+    echo -e "${GREEN}$API_DEPLOYMENT checks each user's own token. Sign in as a user and as an admin and open a session; if that fails, run ./deploy.sh user-tokens-off.${NC}"
 }
 
 remove_user_tokens() {
     oc set env "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -n "$PROJECT" WIZARD_AUTH_MODE- \
-        WIZARD_OIDC_ISSUER- WIZARD_OIDC_JWKS_URL- WIZARD_OIDC_CLIENT_ID- WIZARD_OIDC_GROUP- \
+        "${USER_TOKEN_SETTINGS[@]/%/-}" \
         WIZARD_PSEUDONYM_KEY- NEXT_SERVER_ACTIONS_ENCRYPTION_KEY- >/dev/null
     oc rollout status "deployment/$API_DEPLOYMENT" -n "$PROJECT" --timeout=600s
+    oc delete "networkpolicy/$NAME-user-tokens" -n "$PROJECT" --ignore-not-found >/dev/null
 }
 
 remove_signin() {

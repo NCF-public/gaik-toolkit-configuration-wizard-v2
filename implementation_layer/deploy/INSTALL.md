@@ -438,6 +438,7 @@ k set env deployment/wizard-v2-api -c wizard-v2-api WIZARD_AUTH_MODE=proxy \
   "WIZARD_OIDC_ISSUER=https://$KC_HOST/realms/gaik" \
   WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs \
   WIZARD_OIDC_CLIENT_ID=wizard-v2 WIZARD_OIDC_GROUP=wizard-user
+# With WIZARD_OIDC_ADMIN or WIZARD_OIDC_ADMIN_CLAIM on the web app, give the API the same.
 k rollout status deployment/wizard-v2-api --timeout=10m
 k logs deployment/wizard-v2-api -c wizard-v2-api | grep "sign-in tokens"   # are checked
 ```
@@ -483,6 +484,7 @@ render networkpolicy-app.yaml | sed "s#{protocol: TCP, port: 6443}#{protocol: TC
           to: [$CLUSTER_API]#" > ~/wizard-network.yaml
 grep -A1 "port: $CLUSTER_PORT}" ~/wizard-network.yaml       # the port, then the addresses
 k apply -f ~/wizard-network.yaml
+render networkpolicy-user-tokens.yaml | k apply -f -        # the API reads Keycloak's public keys
 
 k apply -f - <<END
 apiVersion: networking.k8s.io/v1
@@ -721,7 +723,7 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   the new sign-in. Do it before the first sign-in with the new service.
 - The API's check of each user's sign-in token is a setting of its own. In an installation from
   before it, update the web app and the API first, add `wizard-v2-api` to Keycloak's network
-  rule and apply `networkpolicy-app.yaml` again (step 7), and then turn it on (step 6). A copy
+  rule and apply `networkpolicy-user-tokens.yaml` (step 7), and then turn it on (step 6). A copy
   of `sandbox-job.yaml` of your own needs the new `X-Wizard-Call-Ticket` line too, or no test
   run gets its package.
 - Use a new `VERSION` for every build. Under a label already in use, a node may go on running

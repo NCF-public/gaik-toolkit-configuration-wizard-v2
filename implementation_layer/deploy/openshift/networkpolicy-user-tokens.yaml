@@ -1,0 +1,24 @@
+# The api's way to Keycloak's public keys, for its check of users' own tokens
+# (WIZARD_AUTH_MODE=proxy on the api). Only beside networkpolicy-app.yaml: alone
+# it would leave the api no other outgoing connection. `./deploy.sh user-tokens`
+# and `netpol` add it where the check is on, and `user-tokens-off` removes it.
+# An agent that runs in the api's pod can open the same connection.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: NAME_PLACEHOLDER-user-tokens
+  labels:
+    app: NAME_PLACEHOLDER-api
+    app.kubernetes.io/part-of: gaik-wizard-v2
+spec:
+  podSelector:
+    matchLabels:
+      app: NAME_PLACEHOLDER-api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: gaik-keycloak
+      ports:
+        - {protocol: TCP, port: 8080}

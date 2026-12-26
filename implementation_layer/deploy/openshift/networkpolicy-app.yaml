@@ -19,9 +19,11 @@
 # public addresses (model providers, the telemetry collector's public
 # address). Private, shared-address, link-local and loopback ranges are
 # excluded from the 443 rule, so the other stacks, Keycloak and the cloud
-# metadata address are not reachable from it. The cluster API is allowed on
-# 6443, the port of its endpoints: OVN-Kubernetes checks the policy after the
-# service address 172.30.0.1:443 is translated to them.
+# metadata address are not reachable from it. Where the api checks users' own
+# tokens, networkpolicy-user-tokens.yaml opens Keycloak's port to it. The
+# cluster API is allowed on 6443, the port of its endpoints: OVN-Kubernetes
+# checks the policy after the service address 172.30.0.1:443 is translated to
+# them.
 #
 # Probes from the node's kubelet are not affected. `oc port-forward` and
 # `oc exec` reach a pod through the node, not the pod network, so they keep
@@ -104,14 +106,6 @@ items:
                   app: NAME_PLACEHOLDER-scanner
           ports:
             - {protocol: TCP, port: 3310}
-        # The sign-in service's public keys, for the check of users' tokens
-        # (WIZARD_AUTH_MODE=proxy on the api).
-        - to:
-            - podSelector:
-                matchLabels:
-                  app: gaik-keycloak
-          ports:
-            - {protocol: TCP, port: 8080}
         # The cluster API, after the service address is translated.
         - ports:
             - {protocol: TCP, port: 6443}
