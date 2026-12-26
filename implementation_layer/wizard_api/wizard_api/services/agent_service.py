@@ -385,6 +385,13 @@ def transcript_files(sdk_session_id: str) -> list[Path]:
     return found
 
 
+def _log_bridge_line(line: str) -> None:
+    """Why the bridge could not start an agent, for the api's log. Not the CLI's own
+    lines, which may quote the conversation."""
+    if line.startswith("agent bridge: "):
+        logger.warning("%s", line.strip()[:300])
+
+
 def _pod_folders(session_id: str, output_dir: Path, resume: str | None = None) -> dict[str, str]:
     """The environment that names the folders of an agent with a pod of its own.
 
@@ -1601,6 +1608,7 @@ def _build_options(
     if config.agent_outside_api():
         # The agent runs in its own container or pod; the SDK starts the bridge's client.
         extra["cli_path"] = agent_cli()
+        extra["stderr"] = _log_bridge_line
     budget = _agent_budget(budget_usd)
     if budget is not None:
         # Counted by the CLI for this agent process from its start or resume.
@@ -2254,7 +2262,13 @@ async def _start_session(
             )
         )
         try:
-            await client.connect()
+            try:
+                await client.connect()
+            except Exception as exc:
+                if not config.agent_has_own_pod():
+                    raise
+                # No room on the node, a missing image: _log_bridge_line has the reason.
+                raise AgentNotConfiguredError("the agent's pod could not be started") from exc
             # Bootstrap turn: invoke the skill + pin output dir. Drained silently —
             # the prompt tells the agent not to greet, so it produces nothing
             # user-facing. After a lost context the stored transcript rides along.

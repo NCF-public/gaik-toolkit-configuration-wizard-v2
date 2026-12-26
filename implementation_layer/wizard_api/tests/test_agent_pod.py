@@ -310,3 +310,33 @@ def test_opencode_asks_the_api_through_its_service(pods, monkeypatch):
     monkeypatch.delenv(agent_pod.IMAGE_ENV)
     assert opencode_agent.callback_url() == "http://127.0.0.1:8100"
     assert config.agent_has_own_pod() is False
+
+
+def test_only_the_bridges_own_lines_are_logged(caplog):
+    with caplog.at_level("WARNING"):
+        agent_service._log_bridge_line("agent bridge: the agent's pod did not start: Unschedulable")
+        agent_service._log_bridge_line("the user's text, from the CLI")
+    assert [r.message for r in caplog.records] == [
+        "agent bridge: the agent's pod did not start: Unschedulable"
+    ]
+
+
+def test_an_agent_whose_pod_does_not_start_is_said_to_be_unavailable(pods, monkeypatch):
+    class _Client:
+        def __init__(self, options):
+            pass
+
+        async def connect(self):
+            raise RuntimeError("Command failed with exit code 127")
+
+        async def disconnect(self):
+            pass
+
+    (pods / "SKILL.md").write_text("x")
+    monkeypatch.setenv("WIZARD_DIR", str(pods))
+    monkeypatch.setattr(agent_service, "ClaudeSDKClient", _Client)
+    monkeypatch.setattr(agent_service, "_build_options", lambda *a, **k: None)
+    with pytest.raises(agent_service.AgentNotConfiguredError, match="could not be started"):
+        asyncio.run(
+            agent_service._start_session("s1", str(pods / "ada/s1"), "en", None, None, "ada")
+        )

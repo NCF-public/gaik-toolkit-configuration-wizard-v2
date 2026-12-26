@@ -27,7 +27,8 @@ browser ──HTTPS──> ingress ──> oauth2-proxy ──> web app ──> 
 | Part | Image | Stores data |
 |---|---|---|
 | Web app | built from `solution_wizard_v2/` | No |
-| API, and the agent in a container of its own | built from `wizard_api/` | Session files, on a volume |
+| API | built from `wizard_api/` | Session files, on a volume |
+| Agents, a pod for each live session | the API's image | No, they use their own session's files |
 | Test runs, one Kubernetes Job each | built from `deploy/poc-runner/` | No |
 | Malware scanner (ClamAV) | built from `deploy/scanner/` | No |
 | Database (Postgres) | public image | Yes, on a volume |
@@ -54,7 +55,9 @@ The optional monitoring stack has a guide of its own:
   ([why](ENCRYPTION.md#1-encrypt-the-storage)) and a network plugin that enforces network
   policies. Without the last one no test run starts: each run checks it first.
 - About 2 processors and 6 GiB of memory that the parts reserve together, and room above
-  that: the agent alone may use 6.5 GiB, and each test run 1 processor and 1 GiB.
+  that: each live agent reserves 0.15 processors and 384 MiB and may use 1 processor and
+  1.5 GiB, and each test run 1 processor and 1 GiB. The agents run on the API's node, so
+  that node needs the room for them (at most 20 at once, `WIZARD_MAX_LIVE_AGENTS`).
 - A container registry that the cluster can pull from.
 - On your own computer: `kubectl`, `docker`, `git`, `openssl`, `python3` and a `bash`
   shell.
@@ -195,16 +198,21 @@ password too. Then delete the folder.
 
 ## 4. Start the database, the scanner and the API
 
-The network policy of the test runs comes first, so that no run is ever without it.
+The network policies of the test runs and the agents come first, so that none is ever
+without them.
 
 ```bash
-for m in networkpolicy-sandbox rbac postgres pvc-sessions services deployment-scanner deployment-api; do
+for m in networkpolicy-sandbox networkpolicy-agent rbac postgres pvc-sessions services deployment-scanner deployment-api; do
   render $m.yaml | k apply -f -
 done
 as_user deployment/wizard-v2-scanner 1001
 as_user deployment/wizard-v2-api 1001
+# Each session's agent gets a pod of its own, so the shared agent container goes.
+k patch deployment/wizard-v2-api \
+  -p '{"spec":{"template":{"spec":{"containers":[{"name":"agent","$patch":"delete"}]}}}}'
 k set env deployment/wizard-v2-api -c wizard-v2-api \
   WIZARD_REQUIRE_USER_HEADER=1 WIZARD_MALWARE_SCAN=required \
+  WIZARD_AGENT_IMAGE=api WIZARD_AGENT_BRIDGE_SOCKET- \
   WIZARD_POC_RUNNER_SECRET=wizard-v2-poc-runner WIZARD_MAX_CHAT_TURNS_PER_MINUTE=10
 k rollout status deployment/wizard-v2-db --timeout=5m
 k rollout status deployment/wizard-v2-scanner --timeout=10m
@@ -375,7 +383,7 @@ kubernetes.io/service-name=kubernetes`. For another port, change it in
 If the ingress controller runs on the nodes' own network, the label does not cover it. Allow
 the nodes' addresses with an `ipBlock` in the rule for `wizard-v2-signin`.
 
-Check from the web app's pod that the database is out of reach:
+Check from the web app's pod that the database is out of reach. Step 11 checks the agent's:
 
 ```bash
 k exec deployment/wizard-v2-web -- node -e '
@@ -477,11 +485,24 @@ PROJECT=$NS keycloak/deploy.sh backup
 
 1. Sign in as an ordinary user, start a session and write a message. An answer has to come,
    a piece at a time.
-2. Take a session to a test run in the PoC tab. This checks the images, the rights, the
+2. While that session is open, look at its agent's pod. It has to see one session's folder,
+   and not reach the database:
+
+   ```bash
+   A=$(k get pods -l app=wizard-v2-agent --field-selector=status.phase=Running -o name | head -1)
+   k exec "$A" -- sh -c 'find /data/sessions -mindepth 2 -maxdepth 2 -not -path "*/.claude-agent/*"'
+   k exec "$A" -- python -c '
+   import socket
+   try:
+       socket.create_connection(("wizard-v2-db", 5432), 4); print("OPEN: the policies are not in force")
+   except OSError:
+       print("closed")'
+   ```
+3. Take a session to a test run in the PoC tab. This checks the images, the rights, the
    network rules and the runner's key at once.
-3. Go through [the security checks](SECURITY-SETUP.md#9-check-the-result) and
+4. Go through [the security checks](SECURITY-SETUP.md#9-check-the-result) and
    [the encryption checks](ENCRYPTION.md#6-check-the-result).
-4. Go through [the checklist](SECURITY-SETUP.md#checklist) for what is left: agreements,
+5. Go through [the checklist](SECURITY-SETUP.md#checklist) for what is left: agreements,
    alerts, logs and what users are told.
 
 ## Updating
