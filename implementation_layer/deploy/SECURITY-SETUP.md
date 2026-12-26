@@ -49,6 +49,9 @@ With either one:
 - Name at least two admins, and only those who need it. An admin manages users,
   models and limits.
 - Agree who approves accounts and who closes them when a person leaves.
+- Sessions belong to an e-mail address. When you remove an account, delete the person's
+  sessions too ([how](#7-personal-data)), and always before the address is given to
+  someone else. Otherwise the new person sees them.
 
 With Keycloak:
 
@@ -339,8 +342,8 @@ content, violence or self-harm before they are stored
   platform every few months, and when someone leaves.
 - **Secrets.** Change the service token, database passwords and provider keys once a
   year and when someone who has seen them leaves. A model provider's key usually does not
-  expire by itself, so put the next change in a calendar and name who does it. How, and which keys are not changed
-  this way: [below](#changing-keys-and-passwords).
+  expire by itself, so put the next change in a calendar and name who does it. How, and
+  which keys are not changed this way: [below](#changing-keys-and-passwords).
 - **Incidents.** Write down who is called, how the service is closed
   (`WIZARD_MAINTENANCE=on` on the web app) and who informs users and authorities.
   Report a weakness in the software as [SECURITY.md](../../SECURITY.md) says.
