@@ -655,10 +655,15 @@ set, runs use the model in the package's `config.yaml`, as before.
   with the recording as `file` and the key in the header `key`; it answers JSON.
 - Its key is stored encrypted (`WIZARD_DATA_KEYS`) and is never shown, logged or
   given to a run. A new address needs its key again.
+- A run sends the recording to this api (`POST /transcription/transcribe`) with a
+  ticket that opens one server, for that run, for 20 minutes. The api passes the
+  recording on and does not keep it. A run may send 50, two at a time, and four
+  are transcribed at once in all. The run's log starts with the service's name and
+  says why a transcription failed.
 - A chosen or default service that is gone, or that the solution may not use, is
   never replaced by an external one: a run with a recording does not start (`409
   transcription_not_chosen`, `transcription_not_set_up` or `transcription_package`).
-  So is a run whose chosen service is an own server: runs cannot reach one yet.
+  One under way fails when its server is removed, moved or marked otherwise.
 - A blueprint or a package that allows no external model refuses the cloud model and
   the servers the admin has marked external.
 - An own server needs a package whose code passes `local_transcriber_options()` to

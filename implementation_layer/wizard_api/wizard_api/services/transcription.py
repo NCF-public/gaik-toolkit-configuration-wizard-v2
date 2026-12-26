@@ -5,7 +5,7 @@ whether the deployment's cloud model may be used too; the user picks one of them
 in the PoC tab. Servers are rows of ``wizard_settings`` (``transcription:<id>``)
 whose key is stored encrypted and never given out.
 
-A run never gets a server's address or key.
+A run never gets a server's address or key (``services/transcription_relay``).
 """
 
 from __future__ import annotations
@@ -714,8 +714,16 @@ def for_run(
             "no transcription service in use suits this solution; ask your administrator",
         )
     service = next(s for s in view["services"] if s["id"] == view["chosen"])
+    if service["id"] == CLOUD:
+        return {**service, "ref": None}
     server = next((s for s in servers(db) if s.id == service["id"]), None)
-    return {**service, "ref": server.ref if server else None}
+    if server is None or server.processed != service["processed"]:
+        # An admin changed it after the list above was read.
+        raise TranscriptionError(
+            "transcription_not_chosen",
+            "the chosen transcription service was removed or changed; choose again in the PoC tab",
+        )
+    return {**service, "ref": server.ref}
 
 
 # --- the server ----------------------------------------------------------------------

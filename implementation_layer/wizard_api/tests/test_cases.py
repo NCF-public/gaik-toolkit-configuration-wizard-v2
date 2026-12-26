@@ -1848,6 +1848,7 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
         kind=None,
         case_id=None,
         user_id=None,
+        transcription_server=None,
         monitored=False,
         blueprint_version=None,
     ):
