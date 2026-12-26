@@ -344,3 +344,9 @@ def test_an_agent_whose_pod_does_not_start_is_said_to_be_unavailable(pods, monke
         asyncio.run(
             agent_service._start_session("s1", str(pods / "ada/s1"), "en", None, None, "ada")
         )
+
+
+@pytest.mark.parametrize("session_id", ["", ".", "..", "../s2", "/etc"])
+def test_an_id_that_names_another_folder_has_no_state_folder(pods, session_id):
+    with pytest.raises(ValueError, match="session's id"):
+        agent_service.own_state_dir(session_id)

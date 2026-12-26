@@ -366,7 +366,13 @@ OWN_STATE = "sessions"
 def own_state_dir(session_id: str) -> Path | None:
     """The state folder of one session's agent when it has a pod of its own."""
     state_dir = agent_state_dir()
-    return state_dir / OWN_STATE / session_id if state_dir else None
+    if state_dir is None:
+        return None
+    root = os.path.normpath(state_dir / OWN_STATE)
+    own = os.path.normpath(os.path.join(root, session_id))
+    if not own.startswith(root + os.sep):
+        raise ValueError("not a session's id")
+    return Path(own)
 
 
 def transcript_files(sdk_session_id: str) -> list[Path]:
