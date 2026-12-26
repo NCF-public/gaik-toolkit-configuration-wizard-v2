@@ -338,7 +338,8 @@ content, violence or self-harm before they are stored
 - **Rights.** Go through the admins, the approvers and who can administer the
   platform every few months, and when someone leaves.
 - **Secrets.** Change the service token, database passwords and provider keys once a
-  year and when someone who has seen them leaves. How, and which keys are not changed
+  year and when someone who has seen them leaves. A model provider's key usually does not
+  expire by itself, so put the next change in a calendar and name who does it. How, and which keys are not changed
   this way: [below](#changing-keys-and-passwords).
 - **Incidents.** Write down who is called, how the service is closed
   (`WIZARD_MAINTENANCE=on` on the web app) and who informs users and authorities.
