@@ -900,6 +900,71 @@ def test_the_database_connection_is_free_while_the_check_waits(
     assert in_use == [False]
 
 
+def _send(client, sid, case_id, route):
+    """One upload by ``route``: the four ways a file comes into a session."""
+    if route == "from-poc":
+        return _reuse(client, sid, case_id)
+    path = {
+        "poc": "poc/input",
+        "case": f"cases/{case_id}/inputs",
+        "chat": "attachments",
+    }[route]
+    return client.post(
+        f"/sessions/{sid}/{path}",
+        files={"file": ("n.txt", b"plain\n", "text/plain")},
+        headers=OWNER,
+    )
+
+
+@requires_postgres
+@pytest.mark.parametrize("route", ["poc", "case", "chat", "from-poc"])
+def test_the_database_connection_is_free_while_a_file_waits_for_its_own_checks(
+    client, db_session, service, monkeypatch, route
+):
+    from wizard_api.services import input_content, malware_scan
+
+    sid, case_id = _poc_input_and_case(client, db_session, service)
+    in_use = []
+
+    def spied(real):
+        async def spy(*args, **kwargs):
+            in_use.append(db_session.in_transaction())
+            return await real(*args, **kwargs)
+
+        return spy
+
+    for module, name in (
+        (input_content, "check_in_pool"),
+        (malware_scan, "check_upload"),
+        (input_content, "without_image_metadata_in_pool"),
+    ):
+        monkeypatch.setattr(module, name, spied(getattr(module, name)))
+    res = _send(client, sid, case_id, route)
+    assert res.status_code == 201, res.text
+    assert in_use == [False, False, False]
+
+
+@requires_postgres
+@pytest.mark.parametrize("route", ["poc", "case", "chat", "from-poc"])
+def test_a_session_removed_during_a_files_own_checks_takes_no_file(
+    client, db_session, service, monkeypatch, route
+):
+    from wizard_api.models import WizardSession
+    from wizard_api.services import malware_scan
+
+    sid, case_id = _poc_input_and_case(client, db_session, service)
+    sent = len(service.texts)
+
+    async def scan(data):
+        db_session.query(WizardSession).filter(WizardSession.id == uuid.UUID(sid)).delete()
+        db_session.commit()
+
+    monkeypatch.setattr(malware_scan, "check_upload", scan)
+    res = _send(client, sid, case_id, route)
+    assert res.status_code == 404, res.text
+    assert len(service.texts) == sent
+
+
 @requires_postgres
 def test_a_session_removed_during_the_check_takes_no_file(client, db_session, service, monkeypatch):
     from wizard_api.models import WizardSession

@@ -40,6 +40,8 @@ import os
 import shutil
 import unicodedata
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -230,6 +232,18 @@ async def check(
         raise
     _read_again(db, session)
     return True
+
+
+@contextmanager
+def connection_given_back(db: Session, session) -> Iterator[None]:
+    """Hold no database connection while a file's own checks wait for a thread
+    or the scanner; ``session`` is read again after them, 404 when it was removed
+    meanwhile. Nothing may be written yet: the commit is only for the connection."""
+    db.commit()
+    try:
+        yield
+    finally:
+        _read_again(db, session)
 
 
 def _read_again(db: Session, session) -> None:

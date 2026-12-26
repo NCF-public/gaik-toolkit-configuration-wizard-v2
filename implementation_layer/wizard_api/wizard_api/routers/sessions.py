@@ -4003,15 +4003,16 @@ async def upload_poc_input(
             # Same check as a case input: what the file is, from its bytes, and
             # only the types the session's input contract asks for.
             allowed = input_content.allowed_kinds(read_draft_blueprint(session.output_dir))
-            kind = await input_content.check_in_pool(file.filename or "", data, allowed)
-            # Then the malware check; a file it reports, or one it could not
-            # check, is never written.
-            await malware_scan.check_upload(data)
-            # An image is stored without the text its file carries besides the
-            # pixels, so neither the agent nor the PoC's model reads that text.
-            # Before the limits below, so they count the bytes that are stored.
             uploaded = data
-            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+            with upload_refusals.connection_given_back(db, session):
+                kind = await input_content.check_in_pool(file.filename or "", data, allowed)
+                # Then the malware check; a file it reports, or one it could not
+                # check, is never written.
+                await malware_scan.check_upload(data)
+                # An image is stored without the text its file carries besides the
+                # pixels, so neither the agent nor the PoC's model reads that text.
+                # Before the limits below, so they count the bytes that are stored.
+                data, removed = await input_content.without_image_metadata_in_pool(kind, data)
             # Then what the file shows or says: a file the terms of use do not
             # allow, or one that could not be checked, is never written; its
             # refusal is recorded, so the person can ask for a review.
@@ -4257,12 +4258,15 @@ async def upload_chat_attachment(
     try:
         await asyncio.to_thread(chat_attachments.check_room, session.output_dir)
         data = await poc_service.read_upload(file, chat_attachments.MAX_BYTES)
-        kind = await input_content.check_in_pool(file.filename or "", data, chat_attachments.KINDS)
-        # A file the scanner reports, or one it could not check, is never written.
-        await malware_scan.check_upload(data)
-        # The agent sees the picture, not the text its file carries besides it.
         uploaded = data
-        data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+        with upload_refusals.connection_given_back(db, session):
+            kind = await input_content.check_in_pool(
+                file.filename or "", data, chat_attachments.KINDS
+            )
+            # A file the scanner reports, or one it could not check, is never written.
+            await malware_scan.check_upload(data)
+            # The agent sees the picture, not the text its file carries besides it.
+            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
         await upload_refusals.check(db, session, kind, uploaded, data)
         name = await asyncio.to_thread(
             chat_attachments.save, session.output_dir, file.filename or "", data, kind
