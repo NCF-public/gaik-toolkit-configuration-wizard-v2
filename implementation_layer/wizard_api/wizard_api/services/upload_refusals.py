@@ -34,12 +34,16 @@ check still run); ``uphold`` keeps it refused.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import logging
 import os
 import shutil
 import unicodedata
 import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -189,18 +193,17 @@ async def check(
     from wizard_api import ops_metrics
 
     # An admin's switch is in force on every worker within its TTL.
-    org_settings.refresh(db)
+    await in_database(db, org_settings.refresh)
     if not content_safety.enabled() or not content_safety.checks_kind(kind):
         await content_safety.check_upload(kind, data)
         return False
     sha256 = await asyncio.to_thread(digest, uploaded)
     owner, session_id = session.user_id, session.id
-    if is_allowed(db, owner, sha256):
+    # The connection is given back after it: the check can wait long for its service.
+    if await in_database(db, is_allowed, owner, sha256):
         ops_metrics.uploads_content_checked.add(1, {"result": "allowed_by_review"})
         logger.info("upload not content-checked: a reviewer allowed this file for its owner")
         return True
-    # Nothing is written so far; the commit only gives the connection back.
-    db.commit()
     try:
         await content_safety.check_upload(kind, data, owner)
     except content_safety.ContentCheckLimitError as exc:
@@ -211,12 +214,12 @@ async def check(
             headers={"Retry-After": str(exc.retry_after_s)},
         ) from exc
     except content_safety.RefusedContentError as exc:
-        _read_again(db, session)
+        await in_database(db, _read_again, session)
         if not appealable:
             raise
         try:
-            exc.reference = record(
-                db,
+            write = functools.partial(
+                record,
                 owner=owner,
                 session_id=session_id,
                 case_id=case_id,
@@ -224,12 +227,60 @@ async def check(
                 uploaded=uploaded,
                 refusal=exc,
             )
+            exc.reference = await in_database(db, write)
         except Exception:  # noqa: BLE001 - the upload stays refused without a reference
-            db.rollback()
             logger.error("a content check refusal could not be recorded", exc_info=True)
         raise
-    _read_again(db, session)
+    await in_database(db, _read_again, session)
     return True
+
+
+@asynccontextmanager
+async def connection_given_back(db: Session, session) -> AsyncIterator[None]:
+    """Hold no database connection while a file's own checks wait for a thread
+    or the scanner; ``session`` is read again after they pass, 404 when it was removed
+    meanwhile. Nothing may be written yet: the commit is only for the connection."""
+    _give_back(db)
+    yield
+    await in_database(db, _read_again, session)
+
+
+#: Threads for the uploads' own reads and writes. When every connection is taken a read
+#: waits for one: on the event loop it would stop the whole api, and in asyncio's
+#: threads it would take the place of the work that gives connections back.
+_database = ThreadPoolExecutor(max_workers=4, thread_name_prefix="upload-database")
+
+
+async def in_database(db: Session, work: Callable, *args):
+    """``work(db, *args)`` off the event loop, and the connection given back after it."""
+
+    def run():
+        try:
+            with _still_loaded(db):
+                done = work(db, *args)
+                db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        return done
+
+    return await asyncio.get_running_loop().run_in_executor(_database, run)
+
+
+def _give_back(db: Session) -> None:
+    with _still_loaded(db):
+        db.commit()
+
+
+@contextmanager
+def _still_loaded(db: Session) -> Iterator[None]:
+    """What was read stays readable after a commit, instead of the next use of a row
+    taking a connection to read it again."""
+    before, db.expire_on_commit = db.expire_on_commit, False
+    try:
+        yield
+    finally:
+        db.expire_on_commit = before
 
 
 def _read_again(db: Session, session) -> None:
