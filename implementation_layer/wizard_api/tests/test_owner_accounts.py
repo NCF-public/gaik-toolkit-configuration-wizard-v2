@@ -98,6 +98,47 @@ def test_the_spend_and_the_rights_given_to_the_address_go_with_it(client, db_ses
     assert (other.tier, other.approver) == (None, False)
 
 
+def test_the_accounts_own_limits_and_rights_stay_when_the_address_has_a_row(client, db_session):
+    _claim(client, FIRST)
+    client.post("/me", json={"email": EMAIL}, headers={USER_HEADER: FIRST})
+    given = {"tier": "advanced", "approver": True, "cap_usd": 3}
+    res = client.patch(f"/admin/users/{FIRST}", json=given, headers=ADMIN)
+    assert res.status_code == 200, res.text
+
+    def values():
+        db_session.expire_all()
+        row = db_session.get(WizardUser, FIRST)
+        return row.tier, row.approver, row.cap_usd
+
+    # An earlier version of the web app made the address an empty row.
+    client.post("/me", json={"email": EMAIL}, headers={USER_HEADER: ADDRESS})
+    _claim(client, FIRST)
+    assert values() == ("advanced", True, 3)
+    assert db_session.get(WizardUser, ADDRESS) is None
+
+    # A row with something in it fills only what the account lacks.
+    client.patch(f"/admin/users/{FIRST}", json={"cap_usd": None}, headers=ADMIN)
+    db_session.add(WizardUser(owner_id=ADDRESS, tier="lite", cap_usd=2))
+    db_session.commit()
+    _claim(client, FIRST)
+    assert values() == ("advanced", True, 2)
+
+
+def test_a_new_accounts_own_limits_stay_when_the_earlier_one_is_released(client, db_session):
+    _claim(client, FIRST)
+    db_session.add(WizardUser(owner_id=FIRST, tier="lite", approver=True, cap_usd=2))
+    db_session.commit()
+    _claim(client, SECOND)
+    db_session.add(WizardUser(owner_id=SECOND, tier="advanced", cap_usd=3))
+    db_session.commit()
+
+    session_admin.main(["release-account", FIRST, "--apply"])
+    _claim(client, SECOND)
+    db_session.expire_all()
+    row = db_session.get(WizardUser, SECOND)
+    assert (row.tier, row.approver, row.cap_usd) == ("advanced", True, 3)
+
+
 def test_a_listed_user_is_not_invited_again_under_the_address(client):
     _claim(client, FIRST)
     client.post("/me", json={"email": EMAIL}, headers={USER_HEADER: FIRST})
@@ -152,6 +193,37 @@ def test_an_operator_finds_an_accounts_sessions_by_address(client, capsys):
     _claim(client, FIRST)
     session_admin.main(["list", EMAIL])
     assert session_id in capsys.readouterr().out
+
+
+def test_two_peoples_sessions_are_listed_apart_and_not_exported_together(client, capsys, tmp_path):
+    first = _create(client, ADDRESS)
+    _claim(client, FIRST)
+    _claim(client, SECOND)
+    second = _create(client, SECOND)
+
+    session_admin.main(["list", EMAIL])
+    lines = capsys.readouterr().out.splitlines()
+    starts = [line.split()[0] for line in lines]
+    assert starts[:4] == [FIRST, first, SECOND, second]
+    assert lines[-1] == "2 session(s)"
+
+    out = tmp_path / "export"
+    with pytest.raises(SystemExit, match="several owners"):
+        session_admin.main(["export", EMAIL, "--out", str(out)])
+    assert not out.exists()
+    session_admin.main(["export", FIRST, "--out", str(out)])
+    assert [path.name for path in out.iterdir()] == [f"session-{first}.zip"]
+
+
+def test_sessions_waiting_under_the_address_are_not_exported_with_an_accounts(
+    client, capsys, tmp_path
+):
+    _claim(client, FIRST)
+    _create(client, FIRST)
+    _create(client, ADDRESS)
+    with pytest.raises(SystemExit, match="several owners"):
+        session_admin.main(["export", EMAIL, "--out", str(tmp_path / "export")])
+    assert f"{ADDRESS}  waiting under the address  1 session(s)" in capsys.readouterr().out
 
 
 def test_a_released_accounts_sessions_go_to_the_next_account(client, db_session, capsys):

@@ -1153,6 +1153,10 @@ the address, which needs the web app's key in the command's environment
 (`WIZARD_PSEUDONYM_KEY=… python -m …`). `owner-id <e-mail>` prints the id, and
 `move-owners [--apply]` moves the sessions still saved under an address.
 
+An address can have belonged to two people. Where it leads to more than one owner id,
+`list` shows the sessions owner by owner, and `export` writes nothing: find out which owner
+id is the person's, from the dates and the titles, and give that id instead of the address.
+
 Deleting a session does not remove what was stored of it for monitoring (its traces in MLflow, where the user
 allowed storing). When a user asks for that too, note the session's id before deleting: the removal goes by it
 (`gaik-aiops/deploy/k8s/stack/README.md`, "Removing one session's traces"), and once the
@@ -1174,6 +1178,22 @@ WIZARD_PSEUDONYM_KEY=… python -m wizard_api.session_admin release-account <e-m
 Without `--apply` it only lists what it would do. Where several accounts have used
 the address, it lists them and changes nothing: name the earlier one by its owner
 id. **Never release an account whose address now belongs to someone else.**
+
+The command runs in the API's container, and the key is the web app's. On Kubernetes
+this passes the key from one to the other without showing it or leaving it in the
+command history:
+
+```bash
+kubectl exec -n <namespace> deployment/<name>-web -- printenv WIZARD_PSEUDONYM_KEY |
+  kubectl exec -i -n <namespace> deployment/<name>-api -c <name>-api -- sh -c \
+  'read -r KEY && WIZARD_PSEUDONYM_KEY="$KEY" python -m wizard_api.session_admin release-account <e-mail>'
+```
+
+Add `--apply` inside the quotes once the list is right. Where the web app has only
+`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, read that one instead.
+
+Until the sessions have moved, the admin's list of users can show the address on two
+rows, one for each account. After the move there is one.
 
 `release-account --all --apply` does it for every account, before a change of
 sign-in service or before going back to a version that knows addresses only. Stop
