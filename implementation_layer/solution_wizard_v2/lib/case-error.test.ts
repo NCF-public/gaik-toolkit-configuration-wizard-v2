@@ -119,8 +119,30 @@ describe("refusals from the malware check and a document's own content", () => {
       "the TIFF image could not be read to remove the text its file carries besides the picture. Save it again as PNG or JPEG and upload it.",
       fi.errors.imageUnreadable,
     ],
+    // content_safety.REFUSED_MESSAGE, TOO_LARGE_MESSAGE and UNCHECKABLE_MESSAGE (test_content_safety keeps their words).
+    [
+      "the file's content is not accepted under the terms of use, so the upload was not stored",
+      fi.errors.contentRefused,
+    ],
+    [
+      "the file's text is too large to check fully, so the upload was not stored; split it into smaller files",
+      fi.errors.uncheckable,
+    ],
+    ["the file is damaged or too complex to be checked, so the upload was not stored", fi.errors.uncheckable],
   ])("says %s in the page's language", (message, expected) => {
     expect(caseErrorText(422, refusal("input_unsafe", message), fi, BUSY)).toBe(expected);
+  });
+
+  it("tells a refused PoC test file to be made again, not reviewed", () => {
+    const fromPoc = (message: string) => ({ detail: { error: "input_unsafe", message, from_poc: true } });
+    expect(caseErrorText(422, fromPoc("the file's content is not accepted under the terms of use"), fi, BUSY)).toBe(
+      fi.errors.sampleRefused,
+    );
+    expect(caseErrorText(422, fromPoc("the file is damaged or too complex to be checked"), en, BUSY)).toBe(
+      en.errors.sampleRefused,
+    );
+    // The malware check keeps its own words.
+    expect(caseErrorText(422, fromPoc("the file was refused by the malware check"), en, BUSY)).toBe(en.errors.unsafe);
   });
 
   it("says the upload was not stored while files cannot be checked", () => {

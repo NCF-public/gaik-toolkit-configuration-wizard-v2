@@ -170,6 +170,17 @@ describe("safeErrorDetail", () => {
     expect(detail.reason).toBe("unreadable");
     expect(detail).not.toHaveProperty("exception");
   });
+
+  it("passes on a content check refusal's reference, a UUID only, and the review codes", () => {
+    const ref = "3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+    const refused = (reference: string) =>
+      safeErrorDetail({ detail: { error: "input_unsafe", message: "m", reference } }, TRACE, en);
+    expect(refused(ref).reference).toBe(ref);
+    expect(refused("/srv/path")).not.toHaveProperty("reference");
+    for (const code of ["appeal_exists", "appeal_rate_limited", "appeal_file_differs"]) {
+      expect(safeErrorDetail({ detail: { error: code, message: "m" } }, TRACE, en).error).toBe(code);
+    }
+  });
 });
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {

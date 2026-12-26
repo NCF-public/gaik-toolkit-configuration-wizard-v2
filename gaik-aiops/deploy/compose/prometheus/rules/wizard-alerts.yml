@@ -268,22 +268,82 @@ groups:
         annotations:
           summary: "{{ $labels.service_name }}: the malware scanner does not answer; uploads are refused"
 
+      # The api answers scanner_unavailable for the malware scanner and for
+      # the content check; the content check's own count is taken off here and
+      # alerted on by WizardContentCheckUnavailable.
       - alert: WizardUploadsScannerUnavailable
         expr: |
-          sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="scanner_unavailable"}[10m])) > 0
+          (
+            sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="scanner_unavailable"}[10m]))
+            - (
+              sum by (service_name, deployment_environment_name) (increase(wizard_uploads_content_checked_total{result="unavailable"}[10m]))
+              or
+              sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="scanner_unavailable"}[10m])) * 0
+            )
+          ) > 0
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} uploads refused in 10 minutes because they could not be checked"
 
       # A file with malware, macros or PDF actions was refused: someone tried
-      # to upload one. The signature name is in the api log.
+      # to upload one. The signature name is in the api log. The content
+      # check's refusals share the code input_unsafe; they are taken off here
+      # and watched by WizardContentRefused.
       - alert: WizardUnsafeUploadRefused
-        expr: sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="input_unsafe"}[15m])) > 0
+        expr: |
+          (
+            sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="input_unsafe"}[15m]))
+            - (
+              sum by (service_name, deployment_environment_name) (increase(wizard_uploads_content_checked_total{result=~"refused|too_large|uncheckable"}[15m]))
+              or
+              sum by (service_name, deployment_environment_name) (increase(wizard_refusals_total{code="input_unsafe"}[15m])) * 0
+            )
+          ) > 0
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} uploads refused as unsafe in 15 minutes"
+
+      # The content check gave no verdict (the service is down, its key or
+      # endpoint is wrong, or it is throttled): uploads of images and
+      # documents are refused until it answers. An outage, not a content matter.
+      - alert: WizardContentCheckUnavailable
+        expr: |
+          sum by (service_name, deployment_environment_name) (increase(wizard_uploads_content_checked_total{result="unavailable"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} uploads refused in 10 minutes because the content check did not answer"
+
+      # An upload the content check stopped. No file name and no content: the
+      # category is in the refusal's record. It clears by itself.
+      - alert: WizardContentRefused
+        expr: |
+          sum by (service_name, deployment_environment_name) (increase(wizard_uploads_content_checked_total{result="refused"}[15m])) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.service_name }}: the content check refused {{ $value | printf `%.0f` }} uploads in 15 minutes"
+
+      # A user asked for a person's review. The kept file is removed after 14
+      # days, so the alert stays until an admin decides (Settings, Refused files).
+      - alert: WizardContentReviewWaiting
+        expr: max by (service_name, deployment_environment_name) (wizard_uploads_reviews_waiting) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service_name }}: {{ $value | printf `%.0f` }} refused uploads wait for an admin's review (Settings, Refused files)"
+
+      # Off in the installation, or an admin turned it off (settings.change in
+      # the audit log says who).
+      - alert: WizardUploadsNotContentChecked
+        expr: max by (service_name, deployment_environment_name) (wizard_config_content_safety) == 0
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.service_name }}: uploads are not checked for harmful content"
 
       - alert: WizardMalwareSignaturesStale
         expr: |

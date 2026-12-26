@@ -139,6 +139,36 @@ def _open(token: str, keys: DataKeys | None, aad: bytes) -> bytes:
         raise DataKeyError(f"a stored value does not decrypt with key {key_id}") from exc
 
 
+#: Starts a file that ``seal_file`` encrypted.
+_FILE_MARK = b"gaik-enc:"
+
+
+def seal_file(data: bytes, aad: str) -> bytes:
+    """``data`` as it is written to disk: encrypted with the first key, or as it
+    is while no key is set (or ``WIZARD_DATA_WRITE_PLAIN``)."""
+    keys = data_keys()
+    if keys is None or plain_writes():
+        return data
+    nonce = os.urandom(_NONCE)
+    sealed = AESGCM(keys.keys[keys.current]).encrypt(nonce, data, aad.encode())
+    return _FILE_MARK + keys.current.encode() + b":" + nonce + sealed
+
+
+def open_file(stored: bytes, aad: str) -> bytes:
+    """What ``seal_file`` was given; a file written without a key as it is."""
+    if not stored.startswith(_FILE_MARK):
+        return stored
+    key_id, _, raw = stored[len(_FILE_MARK) :].partition(b":")
+    name = key_id.decode("ascii", "replace")
+    keys = data_keys()
+    if keys is None or name not in keys.keys:
+        raise DataKeyError(f"a kept file is encrypted for a key that {KEYS_ENV} does not list")
+    try:
+        return AESGCM(keys.keys[name]).decrypt(raw[:_NONCE], raw[_NONCE:], aad.encode())
+    except Exception as exc:  # noqa: BLE001 - wrong key or a changed file
+        raise DataKeyError("a kept file does not decrypt with its key") from exc
+
+
 class EncryptedJSON(TypeDecorator):
     """A JSON value stored encrypted inside a JSONB column.
 
@@ -235,6 +265,7 @@ def _columns() -> list[tuple[Any, Any, Any]]:
     """(table, primary key column, encrypted column) for each encrypted column."""
     from wizard_api.models.blueprint_version import BlueprintVersion  # noqa: PLC0415
     from wizard_api.models.org_setting import OrgSetting  # noqa: PLC0415
+    from wizard_api.models.upload_refusal import UploadRefusal  # noqa: PLC0415
     from wizard_api.models.wizard_session import WizardSession  # noqa: PLC0415
     from wizard_api.models.wizard_user import WizardUser  # noqa: PLC0415
 
@@ -242,12 +273,14 @@ def _columns() -> list[tuple[Any, Any, Any]]:
     settings = OrgSetting.__table__
     sessions = WizardSession.__table__
     versions = BlueprintVersion.__table__
+    refusals = UploadRefusal.__table__
     return [
         (sessions, sessions.c.id, sessions.c.metadata),
         (versions, versions.c.id, versions.c.content),
         (versions, versions.c.id, versions.c.draft),
         (users, users.c.owner_id, users.c.email),
         (settings, settings.c.name, settings.c.secret),
+        (refusals, refusals.c.id, refusals.c.appeal_note),
     ]
 
 

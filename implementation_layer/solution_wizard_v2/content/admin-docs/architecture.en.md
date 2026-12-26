@@ -28,6 +28,7 @@ flowchart TB
 | Database | Sessions, conversations, blueprint versions, users and settings. |
 | Session files | Each session's inputs, package and run results. |
 | Malware scanner | Checks uploaded files before they are stored. Optional. |
+| Content check | An outside service that checks uploaded images and documents for harmful content before they are stored. Optional. |
 | AIOps monitoring | Logs, metrics and traces. Optional: the wizard works without it. |
 
 ## How a session goes

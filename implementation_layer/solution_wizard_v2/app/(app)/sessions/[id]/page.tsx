@@ -6,6 +6,8 @@ import { OpenChatButton } from "@/components/chat-dock";
 import { SessionChatDock } from "@/components/session-chat-dock";
 import { Icon } from "@/components/icons";
 import { WorkspacePanel } from "@/components/workspace-panel";
+import { UPLOAD_REVIEW_STRINGS } from "@/lib/upload-review";
+import { getContentCheckEnabled, getUploadReviews } from "@/lib/wizard-api-client";
 import { GateTimeline, type TimelineGuide } from "@/components/gate-timeline";
 import { SessionBar } from "@/components/session-bar";
 import { StepsDisclosure } from "@/components/steps-disclosure";
@@ -48,6 +50,8 @@ export default async function SessionPage({
   const session = user ? await getSessionForUser(id, user.email) : undefined;
 
   if (!session) notFound();
+  // Said where test files are added (lib/upload-review); kept for a minute.
+  const [contentCheck, uploadReviews] = await Promise.all([getContentCheckEnabled(), getUploadReviews(id)]);
 
   // Gate 1–4 on a gate step, 0 elsewhere.
   const gate = gateNumber(session.step) ?? 0;
@@ -481,6 +485,8 @@ export default async function SessionPage({
                 runRatingAsked={
                   session.recording === "stored" ? true : session.recording === "not_asked" ? "check" : false
                 }
+                contentCheck={contentCheck}
+                uploadReview={UPLOAD_REVIEW_STRINGS[locale]}
                 t={t}
               />
             )}
@@ -541,6 +547,8 @@ export default async function SessionPage({
           busyLabel={t.chatBusy}
           errorLabels={t.chatErrors}
           attachLabels={t.chatAttach}
+          uploadReview={UPLOAD_REVIEW_STRINGS[locale]}
+          uploadReviews={uploadReviews}
           activityLabels={t.chatActivity}
           chatTitle={t.chat}
           greeting={chatGreeting}

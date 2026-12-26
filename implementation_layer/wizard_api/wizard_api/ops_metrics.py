@@ -74,6 +74,25 @@ uploads_scanned = meter.create_counter(
     "wizard.uploads.scanned",
     description="Uploaded files by malware check result: clean, refused, unavailable",
 )
+uploads_content_checked = meter.create_counter(
+    "wizard.uploads.content_checked",
+    description="Uploaded files by content check result: allowed, refused, too_large, "
+    "uncheckable, no_text, not_checked (audio), unavailable, allowed_by_review (a reviewer "
+    "allowed this owner's exact file)",
+)
+upload_refusals = meter.create_counter(
+    "wizard.uploads.refusals_recorded",
+    description="Content check refusals recorded for a possible review, by category",
+)
+upload_appeals = meter.create_counter(
+    "wizard.uploads.appeals",
+    description="Requests for a person to review a refused upload, by outcome: "
+    "received or refused (and why; review_full: the review folder is near its limit)",
+)
+upload_decisions = meter.create_counter(
+    "wizard.uploads.review_decisions",
+    description="Reviewers' decisions on refused uploads, by outcome: allowed or upheld",
+)
 budget_stops = meter.create_counter(
     "wizard.agent.budget_stops",
     description="Chat turns the agent ended at its budget, by limit: agent "
@@ -289,6 +308,35 @@ _PRIMED = {
         )
     ],
     "uploads_scanned": [{"result": r} for r in ("clean", "refused", "unavailable")],
+    "uploads_content_checked": [
+        {"result": r}
+        for r in (
+            "allowed",
+            "refused",
+            "too_large",
+            "uncheckable",
+            "no_text",
+            "not_checked",
+            "unavailable",
+            "allowed_by_review",
+        )
+    ],
+    "upload_refusals": [
+        {"category": c}
+        for c in ("Hate", "Sexual", "Violence", "SelfHarm", "too_large", "uncheckable")
+    ],
+    "upload_appeals": [
+        {"outcome": o}
+        for o in (
+            "received",
+            "rate_limited",
+            "file_differs",
+            "already_appealed",
+            "too_large",
+            "review_full",
+        )
+    ],
+    "upload_decisions": [{"outcome": o} for o in ("allowed", "upheld")],
     "session_deletes": [
         {"reason": r, "outcome": o}
         for r in ("owner", "data-subject-request", "owner-left", "retention", "other")
@@ -648,6 +696,43 @@ def _scanner_state() -> dict[str, float]:
 _scanner = _Cached(_scanner_state, seconds=lambda: 60)
 
 
+def _content_safety() -> Iterable[tuple[float | None, dict]]:
+    from wizard_api.services import content_safety
+
+    yield (1.0 if content_safety.enabled() else 0.0), {}
+
+
+def _content_safety_block_at() -> Iterable[tuple[float | None, dict]]:
+    from wizard_api.services import content_safety
+
+    if not content_safety.enabled():
+        return
+    for category, level in content_safety.thresholds().items():
+        yield float(level), {"category": category}
+
+
+def _review_state() -> dict[str, float]:
+    from sqlalchemy import func, select
+
+    from wizard_api.db import SessionLocal
+    from wizard_api.models import UploadRefusal
+
+    with SessionLocal() as db:
+        count = db.scalar(
+            select(func.count())
+            .select_from(UploadRefusal)
+            .where(UploadRefusal.appealed_at.is_not(None), UploadRefusal.decision.is_(None))
+        )
+    return {"waiting": float(count or 0)}
+
+
+_reviews = _Cached(_review_state, seconds=lambda: 60)
+
+
+def _reviews_waiting() -> Iterable[tuple[float | None, dict]]:
+    yield _reviews.get().get("waiting"), {}
+
+
 def _malware_scan() -> Iterable[tuple[float | None, dict]]:
     from wizard_api.services import malware_scan
 
@@ -712,6 +797,21 @@ _GAUGES = [
         _shared_runner_key,
     ),
     ("wizard.config.malware_scan", "1 while uploads must pass the malware check", _malware_scan),
+    (
+        "wizard.config.content_safety",
+        "1 while uploads must pass the content check",
+        _content_safety,
+    ),
+    (
+        "wizard.config.content_safety_block_at",
+        "The lowest severity the content check refuses, by category (absent while it is off)",
+        _content_safety_block_at,
+    ),
+    (
+        "wizard.uploads.reviews_waiting",
+        "Refused uploads whose user asked for a review and nobody has decided",
+        _reviews_waiting,
+    ),
     ("wizard.malware_scanner.up", "1 while the malware scanner answers", _scanner_up),
     (
         "wizard.malware_scanner.signatures_age",

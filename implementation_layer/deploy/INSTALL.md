@@ -266,6 +266,22 @@ k rollout status deployment/wizard-v2-egress-proxy --timeout=5m
 k rollout status deployment/wizard-v2-api --timeout=10m
 ```
 
+Turn on the content check of uploaded files, too. It needs an Azure AI Content Safety
+resource, and the files are sent to it ([CONTENT-CHECK.md](openshift/CONTENT-CHECK.md)). Write
+its key to a file with an editor, without a line break at the end, and delete the file
+afterwards. The volume is for files that wait for an admin's review:
+
+```bash
+k create secret generic wizard-v2-content-safety --from-file=key=<the file>
+k set env deployment/wizard-v2-api -c wizard-v2-api \
+  --from=secret/wizard-v2-content-safety --prefix=WIZARD_CONTENT_SAFETY_ --keys=key
+k set env deployment/wizard-v2-api -c wizard-v2-api \
+  WIZARD_CONTENT_SAFETY_ENDPOINT=https://<name>.cognitiveservices.azure.com
+k rollout status deployment/wizard-v2-api --timeout=10m
+```
+
+Without it the wizard works, but the content of files is not checked.
+
 `WIZARD_OWN_KEYS=0` turns off users' own model keys, because their providers are not on the
 list. To allow them, add the providers' hosts to the list and leave the setting out. An
 administrator who changes the model provider in the settings needs its host on the list too.
@@ -728,7 +744,7 @@ Then go through [the checklist](SECURITY-SETUP.md#checklist).
 | After signing in: the account awaits approval | The account is not in `wizard-user` | `PROJECT=$NS keycloak/deploy.sh approve <address>` |
 | Sign-in goes round and round, or the wizard answers 401 | The web app does not accept the token | `WIZARD_OIDC_ISSUER` has to be exactly the `issuer` of step 5, and `WIZARD_OIDC_CLIENT_ID` the client of the proxy |
 | The chat answers with an error, and the API's log says `Not logged in` or names the model | The Foundry settings or the deployment's name | Correct the Secret `gaik-demo-api-keys` and restart the API |
-| An upload answers `scanner_unavailable` | The scanner is down or still starting | `k logs deployment/wizard-v2-scanner` |
+| An upload answers `scanner_unavailable` | The scanner is down or still starting, or the content check's service does not answer | `k logs deployment/wizard-v2-scanner` |
 | A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to. Or its own API has a public address on port 443, which the test runs may reach | [SANDBOX.md](openshift/SANDBOX.md). In the latter case, give the cluster's API a private address |
 | The chat answers that the agent is not available, and the API's log says `the agent's network rules are not in force` | As with the test run above: `networkpolicy-agent.yaml` is missing or not enforced | Apply it (step 4), or see the row above |
 | The API restarts once when it starts, and its log says that the database refused the connection | Some clusters, such as k3s, take a moment to let a new pod through the network policies | Nothing, if the next start works |

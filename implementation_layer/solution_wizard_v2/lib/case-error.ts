@@ -40,8 +40,10 @@ function detailMessage(detail: unknown): string {
   return detail && typeof detail === "object" ? String((detail as { message?: unknown }).message ?? "") : "";
 }
 
-/** The api gives input_unsafe for the malware check and for a document's own content. */
+/** The api gives input_unsafe for the malware check, for a document's own
+ * content (macros, PDF actions) and for the content check (terms of use). */
 function unsafeText(message: string, s: CaseStrings): string {
+  if (message.includes("terms of use")) return s.errors.contentRefused;
   if (message.includes("macros")) return s.errors.macros;
   if (message.includes("encrypted") || message.includes("password")) return s.errors.encrypted;
   if (
@@ -94,7 +96,13 @@ export function caseErrorText(
     return s.errors.tooLarge.replace("{mb}", String(Math.floor(MAX_INPUT_BYTES / (1024 * 1024))));
   }
   if (code === "input_exists") return s.errors.exists;
-  if (code === "input_unsafe") return unsafeText(detailMessage(detail), s);
+  if (code === "input_unsafe") {
+    // A PoC test file a case took that the content check refused (a sample the
+    // wizard made, or one changed since): no review is asked, a new one is made.
+    const fromPoc = (detail as { from_poc?: unknown }).from_poc === true;
+    const text = unsafeText(detailMessage(detail), s);
+    return fromPoc && (text === s.errors.contentRefused || text === s.errors.uncheckable) ? s.errors.sampleRefused : text;
+  }
   if (code === "scanner_unavailable") return s.errors.scanUnavailable;
   if (typeof detail === "string") return detail;
   if (detail && typeof detail === "object" && "message" in detail) {

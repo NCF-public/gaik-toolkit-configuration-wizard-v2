@@ -39,12 +39,19 @@ async def lifespan(app: FastAPI):
     telemetry.setup()
     # What OpenCode agents of an earlier process left: their conversations.
     await asyncio.to_thread(opencode_agent.clear_state_root)
+    # Kept copies of appealed uploads past their time, or decided meanwhile,
+    # and refusal records past the session retention: now and then hourly.
+    from wizard_api.services import upload_refusals
+
+    await asyncio.to_thread(upload_refusals.run_purge)
+    review_purge = asyncio.create_task(upload_refusals.purge_periodically())
     # Reap idle live wizard-agent clients so subprocesses don't accumulate.
     reaper = asyncio.create_task(agent_service.cleanup_idle_sessions())
     try:
         yield
     finally:
         reaper.cancel()
+        review_purge.cancel()
         telemetry.shutdown()
 
 
@@ -114,5 +121,14 @@ if os.getenv("WIZARD_TEST_HOOKS") == "1":
 def health() -> dict[str, object]:
     # The harnesses a user's own key can run the agent on: the web app offers
     # other providers than Anthropic only where OpenCode is listed.
+    from wizard_api.services import content_safety
+
     harnesses = ["claude-code", *(["opencode"] if opencode_agent.available() else [])]
-    return {"status": "ok", "version": APP_VERSION, "agent_harnesses": harnesses}
+    return {
+        "status": "ok",
+        "version": APP_VERSION,
+        "agent_harnesses": harnesses,
+        # Whether uploads pass the content check, so the web app can say so where
+        # files are added. A setting, not a secret: the endpoint is named nowhere.
+        "content_check": content_safety.enabled(),
+    }

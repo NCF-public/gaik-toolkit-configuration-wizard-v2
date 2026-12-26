@@ -18,7 +18,29 @@ type Env = Record<string, string | undefined>;
 
 const setting = (env: Env, name: string) => env[name]?.trim() || null;
 
+/** The paragraph on the upload content check. Always shown, worded for when
+ * the check is in use: a page that asked the api first could time out and
+ * leave it out. */
+const CONTENT_CHECK: Record<Locale, PrivacySection> = {
+  en: {
+    heading: "Checking uploaded files",
+    text: "When the check is in use, images and the text of documents you upload are checked automatically for harmful content (hate, sexual content, violence and self-harm) with Azure AI Content Safety, in the Azure region of this deployment. The file's content is sent to the service for classification only and is not kept by the check. When a file is refused, a record of the refusal is kept without the file's content: your user id, the session and case ids, the file's type, size and checksum, the category and level, the time, and your note if you ask for a review. The record is removed with the session, and after 90 days at most. If you ask for a person to review a refused file, an admin of the organisation can see your email address and note, and open the file you attach. The file is kept for at most 14 days and removed when the admin decides. An admin can also turn the check off.",
+  },
+  fi: {
+    heading: "Ladattujen tiedostojen tarkistus",
+    text: "Kun tarkistus on käytössä, lataamasi kuvat ja asiakirjojen teksti tarkistetaan automaattisesti haitallisen sisällön (vihapuhe, seksuaalinen sisältö, väkivalta ja itsensä vahingoittaminen) varalta Azure AI Content Safety -palvelulla tämän palvelun Azure-alueella. Tiedoston sisältö lähetetään palveluun vain luokittelua varten, eikä tarkistus säilytä sitä. Kun tiedosto hylätään, hylkäyksestä säilytetään merkintä ilman tiedoston sisältöä: käyttäjätunnuksesi, session ja tapauksen tunnukset, tiedoston tyyppi, koko ja tarkistussumma, luokka ja taso, aika sekä viestisi, jos pyydät tarkistusta. Merkintä poistetaan session mukana ja viimeistään 90 päivän kuluttua. Jos pyydät, että ihminen tarkistaa hylätyn tiedoston, organisaation ylläpitäjä näkee sähköpostiosoitteesi ja viestisi ja voi avata liittämäsi tiedoston. Tiedosto säilytetään enintään 14 päivää ja poistetaan, kun ylläpitäjä on päättänyt asian. Ylläpitäjä voi myös ottaa tarkistuksen pois käytöstä.",
+  },
+};
+
 export function privacyNotice(locale: Locale, env: Env = process.env): PrivacyNotice {
+  const notice = noticeText(locale, env);
+  // After "AI processing": what happens to a file before the model sees it.
+  const at = Math.min(4, notice.sections.length);
+  const sections = [...notice.sections.slice(0, at), CONTENT_CHECK[locale], ...notice.sections.slice(at)];
+  return { ...notice, sections };
+}
+
+function noticeText(locale: Locale, env: Env): PrivacyNotice {
   const controller = setting(env, "WIZARD_PRIVACY_CONTROLLER");
   const contact = setting(env, "WIZARD_PRIVACY_CONTACT");
   const legalBasis = setting(env, "WIZARD_PRIVACY_LEGAL_BASIS");

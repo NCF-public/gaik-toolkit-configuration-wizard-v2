@@ -10,6 +10,7 @@ import {
   useTransition,
 } from "react";
 import { useRouter } from "next/navigation";
+import { UploadAppeals, UploadReviewStatus } from "./upload-appeal";
 import type { ChatMessage, ChatRole, PendingTurn } from "@/lib/mock-sessions";
 import {
   activityText,
@@ -23,6 +24,7 @@ import {
 } from "@/lib/chat-activity";
 import { START_LINES_ROOM, withStartLines, withoutStartLines } from "@/lib/chat-background";
 import { MAX_CHAT_MESSAGE_CHARS, chatRefusalLabel, type ChatErrorLabels } from "@/lib/chat-limits";
+import { isReference, type RefusedUpload, type UploadReview, type UploadReviewStrings } from "@/lib/upload-review";
 import { dropFirstMessage } from "@/lib/first-message";
 import {
   CHAT_REPLYING_EVENT,
@@ -347,6 +349,8 @@ export function ChatPanel({
   recordingAnswered = false,
   onRecordingAnswered,
   attachLabels,
+  uploadReview,
+  uploadReviews = [],
 }: {
   id: string;
   sessionId: string;
@@ -418,6 +422,9 @@ export function ChatPanel({
   /** Files can be attached to a message: the labels for it. Without them the
    *  chat has no attach button (no wizard_api to keep the files). */
   attachLabels?: ChatAttachLabels;
+  /** The words for a refused file's review, and the reviews asked for in this session. */
+  uploadReview?: UploadReviewStrings;
+  uploadReviews?: UploadReview[];
 }) {
   const panel = activityLabels?.panel;
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -699,6 +706,8 @@ export function ChatPanel({
   // message took, so a reload, or the chat closed and opened, shows them again.
   const [attached, setAttached] = useState<PendingAttachment[]>([]);
   const [attachNote, setAttachNote] = useState<string | null>(null);
+  // Files the content check refused, each with the reference a review is asked by.
+  const [refusedFiles, setRefusedFiles] = useState<RefusedUpload[]>([]);
   // Files of a message on its way: out of the field, still the message's until
   // the wizard starts on it (or back in the field if it never does).
   const [sendingFiles, setSendingFiles] = useState(0);
@@ -767,7 +776,11 @@ export function ChatPanel({
     form.append("file", file, file.name);
     try {
       const res = await fetch(attachmentUrl, { method: "POST", body: form });
-      const body = (await res.json().catch(() => null)) as { name?: unknown; message?: unknown } | null;
+      const body = (await res.json().catch(() => null)) as {
+        name?: unknown;
+        message?: unknown;
+        reference?: unknown;
+      } | null;
       const name = res.ok && typeof body?.name === "string" ? body.name : null;
       if (droppedUploads.current.delete(key)) {
         if (name) void takeOff({ key, label: file.name, state: "ready" }, name);
@@ -782,7 +795,11 @@ export function ChatPanel({
             a.key === key ? [{ ...a, state: "ready" as const, name, label: name }] : a.name === name ? [] : [a],
           ),
         );
-      else markAttachment(key, { state: "failed", error: typeof body?.message === "string" ? body.message : labels.failed });
+      else {
+        markAttachment(key, { state: "failed", error: typeof body?.message === "string" ? body.message : labels.failed });
+        const reference = body?.reference;
+        if (isReference(reference)) setRefusedFiles((prev) => [...prev, { reference, name: file.name, file }]);
+      }
     } catch {
       droppedUploads.current.delete(key);
       markAttachment(key, { state: "failed", error: labels.failed });
@@ -1749,6 +1766,12 @@ export function ChatPanel({
                 <p className="m-0 text-text-muted">{attachLabels.reminder}</p>
               )}
             </div>
+          </div>
+        )}
+        {uploadReview && (refusedFiles.length > 0 || uploadReviews.length > 0) && (
+          <div className="mb-2 max-h-60 overflow-y-auto">
+            <UploadAppeals sessionId={sessionId} refused={refusedFiles} s={uploadReview} />
+            <UploadReviewStatus reviews={uploadReviews} s={uploadReview} />
           </div>
         )}
         {needsAnswer && recordingAsk && (

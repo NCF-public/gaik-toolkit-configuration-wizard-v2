@@ -98,6 +98,7 @@ SETTINGS_CHANGE = "settings.change"
 USER_INVITE = "user.invite"
 USER_CHANGE = "user.change"
 USER_REMOVE = "user.remove"
+UPLOAD_REVIEW = "upload.review"
 
 
 @dataclass(frozen=True)

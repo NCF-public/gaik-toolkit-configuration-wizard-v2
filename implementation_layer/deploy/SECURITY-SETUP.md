@@ -22,7 +22,7 @@ Before the first user:
 - [ ] [The API](#2-the-api): service token set, not reachable from outside
 - [ ] [Network](#3-network): only the web app and the sign-in service are public
 - [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): a pod for each agent, the list of hosts it may reach, limits, a key of their own
-- [ ] [Uploaded files](#5-uploaded-files): malware scan on
+- [ ] [Uploaded files](#5-uploaded-files): malware scan and content check on
 - [ ] [Costs and the model provider](#6-costs-and-the-model-provider): caps and agreements
 - [ ] [Personal data](#7-personal-data): retention, deletion, what users are told
 - [ ] [Checks](#9-check-the-result) passed
@@ -106,6 +106,7 @@ only from the parts that need it:
 | Egress proxy | The agents | The hosts on its list: the model provider, and the providers of users' own keys if those are allowed |
 | Test runs | Nothing | The API (to fetch the package, and to send recordings for an own Whisper server), the model provider |
 | Database | The API, the session removal and backup jobs | Nothing |
+| Content check, an outside service | The API | Not in your network |
 | Malware scanner | The API | Its signature updates |
 
 - An agent in a pod of its own has network rules of its own. As a container in the
@@ -223,6 +224,22 @@ macros or scripts. The malware scan is a separate service:
   missing or it does not answer, uploads are refused instead of let through.
 - Let the scanner fetch its signature updates, and follow that it does.
 
+The content check is another service. It refuses images and documents with hate, sexual
+content, violence or self-harm before they are stored
+([CONTENT-CHECK.md](openshift/CONTENT-CHECK.md)):
+
+- Create an Azure AI Content Safety resource and name it in
+  `WIZARD_CONTENT_SAFETY_ENDPOINT`, with its key in `WIZARD_CONTENT_SAFETY_KEY`. The check
+  is then on, and a file that cannot be checked is refused. **Without it, the content of
+  files is not checked.** The files are sent to that service, so agree on the data
+  processing with its provider.
+- An admin can turn the check off in the settings. To prevent that, add `content_check`
+  to `WIZARD_LOCKED_SETTINGS`.
+- Recordings and videos are not checked, and neither is what a scanned document shows
+  inside a PDF or an office file. Say in the terms of use what may be uploaded.
+- Name the admins who review refused files, and agree on what they do if a file may be
+  [illegal](openshift/CONTENT-CHECK.md#suspected-illegal-content).
+
 ## 6. Costs and the model provider
 
 - Set the caps for a session, a user and the whole installation
@@ -317,6 +334,7 @@ Run the checks from outside the installation, unless the table says otherwise.
 | Upload the [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) (not real malware) saved as `.txt` | Refused |
 | Upload a file without signing in | Refused, and nothing is stored |
 | In an agent's pod, open `https://example.com` through the proxy, and connect to it directly ([the commands](INSTALL.md)) | Refused by the proxy (403); no connection |
+| With the content check on, upload a text the check refuses ([Evaluation](openshift/CONTENT-CHECK.md#evaluation-before-a-rollout)), and ask for a review | Refused; the file waits in the settings under Refused files |
 | Stop the scanner and upload any file | Refused; start the scanner again |
 | `python -m wizard_api.session_admin purge`, in the API's container | A list, no error |
 | [The encryption checks](ENCRYPTION.md#6-check-the-result) | As described there |
