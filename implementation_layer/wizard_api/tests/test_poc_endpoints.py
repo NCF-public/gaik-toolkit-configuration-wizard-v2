@@ -660,7 +660,11 @@ def test_a_run_sends_its_spans_only_for_a_session_whose_data_may_be_stored(
     _write_poc(_session_output_dir(db_session, created["id"]))
 
     assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
-    assert asked == {"monitored": monitored, "blueprint_version": "1"}
+    assert asked == {
+        "monitored": monitored,
+        "blueprint_version": "1",
+        "transcription_server": None,
+    }
 
 
 @requires_postgres

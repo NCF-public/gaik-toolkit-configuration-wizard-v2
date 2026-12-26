@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
+import yaml
 from fastapi import (
     APIRouter,
     Depends,
@@ -624,6 +625,44 @@ def _run_monitoring(session: Any) -> dict[str, Any]:
     }
 
 
+def run_transcription(
+    db: Session, session: Any, poc: str, inputs: list[str]
+) -> dict[str, Any] | None:
+    """The service that transcribes a run's recordings, or None without any.
+
+    Refused before a run exists when none suits: a recording is never sent to
+    another service than the one the PoC tab shows.
+    """
+    from wizard_api.services import transcription
+
+    try:
+        return transcription.for_run(db, session, poc, inputs)
+    except transcription.TranscriptionError as exc:
+        raise api_error(409, exc.code, str(exc)) from exc
+
+
+def name_transcription(run_id: str, service: dict[str, Any] | None) -> None:
+    """Have the run's log start with the service that gets its recordings."""
+    from wizard_api.services import transcription_relay
+
+    if service is not None:
+        transcription_relay.note(run_id, service=service["name"] or "cloud model")
+
+
+def own_server(service: dict[str, Any] | None) -> str | None:
+    """The own server for ``create_run``; None for the deployment's cloud model."""
+    from wizard_api.services import transcription
+
+    if service is None or service["id"] == transcription.CLOUD:
+        return None
+    if not service["ref"]:
+        # None would mean the cloud model, which the user did not choose.
+        raise api_error(
+            409, "transcription_not_chosen", "choose the transcription service again in the PoC tab"
+        )
+    return service["ref"]
+
+
 def _busy(exc: Exception) -> HTTPException:
     """429 for a run the sandbox has no room for yet, with when to try again."""
     from wizard_api.services import sandbox_runner
@@ -949,6 +988,18 @@ def _approved_package_changed(session, poc: str) -> bool:
     return approved.get("package") != _approved_package_digest(poc)
 
 
+def _config_for_own_transcription(poc: str, text: str | None) -> str:
+    from wizard_api.services import poc_service, sandbox_runner
+    from wizard_api.services.transcription_relay import config_for_own_server
+
+    if text is None:
+        settings = poc_service.package_config(poc)
+        if settings is None:
+            raise api_error(409, "transcription_package", "the package has no readable settings")
+        text = yaml.safe_dump(settings, sort_keys=False, allow_unicode=True)
+    return config_for_own_server(text, sandbox_runner.api_host())
+
+
 @router.get("/{session_id}/poc")
 def download_poc(
     session_id: uuid.UUID,
@@ -958,6 +1009,13 @@ def download_poc(
             "A case id: the zip's sample_input/ carries that case's inputs and the "
             "package's own documents (a corpus and its manifest), but not the "
             "package's example inputs. This is how a case run gets its input."
+        ),
+    ),
+    transcription: Literal["own"] | None = Query(
+        None,
+        description=(
+            "For a run whose recordings go to the organisation's own transcription "
+            "server: the package's settings name a self-hosted server."
         ),
     ),
     db: Session = Depends(get_db),
@@ -1004,6 +1062,8 @@ def download_poc(
             raise api_error(409, "input_clash", str(exc)) from exc
     parent = os.path.dirname(poc)  # so archive entries keep the poc/ prefix
     package_config = poc_service.config_with_model_timeout(poc)
+    if transcription == "own":
+        package_config = _config_for_own_transcription(poc, package_config)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         # Real files only: a symlink planted in the session would otherwise
@@ -3332,15 +3392,19 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
             },
         )
 
+    inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
+    service = run_transcription(db, session, poc, poc_service.run_input_files(poc))
     session_service.complete_review_decision(session)
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
     package = _approved_package_digest(poc)
-    inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
     try:
         runner = sandbox_runner.SandboxRunner()
         run_id = runner.create_run(
-            str(session_id), user_id=session.user_id, **_run_monitoring(session)
+            str(session_id),
+            user_id=session.user_id,
+            transcription_server=own_server(service),
+            **_run_monitoring(session),
         )
     except sandbox_runner.RunLimitError as exc:
         raise _busy(exc) from exc
@@ -3363,8 +3427,47 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
             }
         ),
     )
+    name_transcription(run_id, service)
     # The inputs as recorded, for the PoC tab: it may not have read the list yet.
     return {"run_id": run_id, "session_id": str(session_id), "phase": "pending", "inputs": inputs}
+
+
+class TranscriptionChoice(BaseModel):
+    service: str = Field(min_length=1, max_length=20)
+
+
+@router.get("/{session_id}/transcription")
+def get_transcription(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+    """The transcription services this session's runs may use, and the one they use."""
+    from wizard_api.services import transcription
+
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return transcription.session_view(db, session, _poc_dir(session.output_dir))
+
+
+@router.put("/{session_id}/transcription")
+def choose_transcription(
+    session_id: uuid.UUID, payload: TranscriptionChoice, db: Session = Depends(get_db)
+) -> dict:
+    """The user's choice for this session's runs, its cases included."""
+    from wizard_api.services import transcription
+
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    poc = _poc_dir(session.output_dir)
+    view = transcription.session_view(db, session, poc)
+    service = next((s for s in view["services"] if s["id"] == payload.service), None)
+    if service is None or service["reason"] is not None:
+        raise api_error(
+            409, "transcription_not_allowed", "this solution cannot use that transcription service"
+        )
+    session_service.update_session(
+        db, session, SessionUpdate(metadata={transcription.CHOICE_KEY: service["id"]})
+    )
+    return transcription.session_view(db, session, poc)
 
 
 @router.post("/{session_id}/poc/check", status_code=201)
@@ -3639,7 +3742,7 @@ async def stream_poc_run(
     answers — so the heartbeat is what keeps the connection from being dropped
     by a proxy in between.
     """
-    from wizard_api.services import agent_service, case_service, sandbox_runner
+    from wizard_api.services import agent_service, case_service, sandbox_runner, transcription_relay
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3680,6 +3783,9 @@ async def stream_poc_run(
 
         def pump() -> None:
             nonlocal in_output
+            told = transcription_relay.notes(run_id)
+            if "service" in told:
+                queue.put_nowait(("log", f"Transcription service: {told['service']}"))
             try:
                 for line in runner.stream_logs(run_id):
                     tail.append(line)
@@ -3695,6 +3801,10 @@ async def stream_poc_run(
             except Exception as exc:  # noqa: BLE001 - reported to the client below
                 queue.put_nowait(("error", exc))
             finally:
+                if failed := transcription_relay.notes(run_id).get("failed"):
+                    line = f"ERROR: {failed}"
+                    tail.append(line)
+                    queue.put_nowait(("log", line))
                 queue.put_nowait(("eof", None))
 
         task = asyncio.create_task(asyncio.to_thread(pump))
@@ -3824,7 +3934,9 @@ async def stream_poc_run(
             elif phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
-                done["reason"] = case_service.run_failure_message(phase, "\n".join(tail), public)
+                done["reason"] = case_service.run_failure_message(
+                    phase, "\n".join(tail), public, run_id
+                )
             if (
                 phase == "failed"
                 and why_failed != RUN_NOT_SAVED

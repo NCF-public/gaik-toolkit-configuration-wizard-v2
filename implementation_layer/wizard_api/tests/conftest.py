@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from helpers import postgres_available
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from transcription_helpers import data_key, runs, whisper  # noqa: F401 - fixtures
 from wizard_api import config
 from wizard_api.config import get_database_url
 from wizard_api.db import get_db

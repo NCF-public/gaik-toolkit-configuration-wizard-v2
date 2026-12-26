@@ -362,7 +362,7 @@ def test_the_scaffolded_test_page_is_shipped_and_is_no_problem_of_the_package(tm
         "ui/gaik.svg",
     } <= {name.replace("\\", "/") for name in shipped}
     with_page = package_problems(str(poc))
-    assert not poc_service._package_transcribes(str(poc))
+    assert not poc_service.package_transcribes(str(poc))
 
     (poc / "app.py").unlink()
     shutil.rmtree(poc / "ui")

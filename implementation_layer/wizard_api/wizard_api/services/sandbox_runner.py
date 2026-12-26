@@ -414,6 +414,7 @@ def render_job_manifest(
     version: str | None = None,
     monitored: bool = False,
     blueprint_version: str | None = None,
+    transcription_server: str | None = None,
 ) -> dict[str, Any]:
     """The Job for one run, rendered from the manifest the reviewer approved.
 
@@ -423,6 +424,9 @@ def render_job_manifest(
     ``monitored`` sends gaik's spans of the run to the toolkit's way in, when
     one is configured: for a session whose user allowed storing its data. A
     preflight calls no model and is never monitored.
+
+    ``transcription_server`` is the ``ref`` of the organisation's own server that
+    transcribes the run's recordings (``_use_own_transcription``).
     """
     path = template or resolve_manifest()
     if path is None or not path.is_file():
@@ -461,9 +465,59 @@ def render_job_manifest(
     if user_id:
         _set_user(manifest, user_id)
     _use_runner_secret(manifest, runner_secret())
+    if transcription_server and kind != CHECK_KIND:
+        _use_own_transcription(manifest, run_id, transcription_server)
     if monitored and kind != CHECK_KIND:
         _send_spans(manifest, run_id, blueprint_version)
     return manifest
+
+
+def api_host() -> str:
+    """This stack's api, as a run's pod reaches it."""
+    return f"{instance_name()}-api"
+
+
+def _use_own_transcription(manifest: dict[str, Any], run_id: str, server_ref: str) -> None:
+    """Have the run send its recordings through this api to the organisation's server.
+
+    The run container gets this api's address and a ticket for this run, in the
+    variables gaik's transcriber options are read from; the server's address and
+    key stay in the api (``services/transcription_relay``). The package it fetches has
+    its transcription stage set to match (``?transcription=own``).
+    """
+    from wizard_api.services import transcription_relay
+
+    spec = manifest["spec"]["template"]["spec"]
+    rewritten = 0
+    for container in spec.get("initContainers") or []:
+        command = container.get("command") or []
+        for i, part in enumerate(command):
+            if isinstance(part, str):
+                command[i], count = re.subn(
+                    r'/poc(\?case=[0-9a-f-]{36})?"',
+                    lambda m: f'/poc{m[1] + "&" if m[1] else "?"}transcription=own"',
+                    part,
+                )
+                rewritten += count
+    run = next((c for c in spec.get("containers") or [] if c.get("name") == RUN_CONTAINER), None)
+    if rewritten != 1 or run is None:
+        # Never a run on another service than the one the user chose.
+        raise SandboxNotConfiguredError(
+            "the sandbox manifest's package fetch was not found; the run cannot use "
+            "the chosen transcription service"
+        )
+    added = [
+        {
+            "name": "LOCAL_TRANSCRIBER_API_BASE",
+            "value": f"http://{api_host()}:8100/transcription",
+        },
+        {
+            "name": "LOCAL_TRANSCRIBER_API_KEY",
+            "value": transcription_relay.ticket(run_id, server_ref),
+        },
+    ]
+    names = {entry["name"] for entry in added}
+    run["env"] = [e for e in run.get("env") or [] if e.get("name") not in names] + added
 
 
 def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | None) -> None:
@@ -910,13 +964,15 @@ class SandboxRunner:
         version: str | None = None,
         monitored: bool = False,
         blueprint_version: str | None = None,
+        transcription_server: str | None = None,
     ) -> str:
         """Submit one run and return its id. The Job fetches the package itself.
 
         ``kind="check"`` submits the preflight instead of a run of the package;
         ``case_id`` runs the package on that case's inputs; ``version`` labels a
         preflight with the package version it checks. ``monitored`` sends the
-        run's gaik spans to the toolkit's way in (``render_job_manifest``).
+        run's gaik spans to the toolkit's way in, and ``transcription_server`` its
+        recordings to an own transcription server (``render_job_manifest``).
 
         Raises ``RunLimitError`` when this stack or this user already has
         ``max_active_runs`` / ``max_active_runs_per_user`` runs unfinished.
@@ -939,6 +995,7 @@ class SandboxRunner:
                 version=version,
                 monitored=monitored,
                 blueprint_version=blueprint_version,
+                transcription_server=transcription_server,
             )
 
         manifest = render(monitored)

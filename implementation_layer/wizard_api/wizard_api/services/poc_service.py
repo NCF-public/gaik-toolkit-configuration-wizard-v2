@@ -675,6 +675,19 @@ def model_timeout_seconds() -> int:
     return value if value > 0 else _DEFAULT_MODEL_TIMEOUT_SECONDS
 
 
+def package_config(poc_dir: str) -> dict | None:
+    """The package's config.yaml, or None when it has no readable one."""
+    path = os.path.join(poc_dir, CONFIG_NAME)
+    if not regular_file(path, poc_dir) or os.path.getsize(path) > _MAX_CONFIG_BYTES:
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            config = yaml.safe_load(fh)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    return config if isinstance(config, dict) else None
+
+
 def config_with_model_timeout(poc_dir: str) -> str | None:
     """The package's config.yaml with a model call limit on its structured stages.
 
@@ -724,7 +737,7 @@ def _names_a_transcriber(source: str) -> bool:
     return False
 
 
-def _package_transcribes(poc_dir: str) -> bool:
+def package_transcribes(poc_dir: str) -> bool:
     """Whether the package's code reads the transcription stage or builds a transcriber."""
     for relative in regular_files(poc_dir):
         parts = Path(relative).parts
@@ -764,7 +777,7 @@ def _transcription_problems(poc_dir: str) -> list[str]:
         return []
     stages = config.get("stages") if isinstance(config.get("stages"), dict) else {}
     stage = stages.get("transcription")
-    if not isinstance(stage, dict) or not _package_transcribes(poc_dir):
+    if not isinstance(stage, dict) or not package_transcribes(poc_dir):
         return []
 
     def text(value: Any) -> str:
@@ -1387,6 +1400,13 @@ def list_sample_inputs(poc_dir: str) -> list[dict[str, object]]:
             continue
         entries.append({"name": name, "bytes": size, "uploaded": name in uploaded})
     return entries
+
+
+def run_input_files(poc_dir: str) -> list[str]:
+    """Every file of ``sample_input/`` that goes into a run, those in its folders too."""
+    folder = SAMPLE_INPUT_DIR + "/"
+    files = [Path(relative).as_posix() for relative in package_files(poc_dir)]
+    return [f.removeprefix(folder) for f in files if f.startswith(folder)]
 
 
 def delete_sample_input(poc_dir: str, filename: str) -> bool:
