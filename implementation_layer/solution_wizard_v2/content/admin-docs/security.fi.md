@@ -14,6 +14,8 @@ Miten wizard suojaa käyttäjiä, heidän tietojaan ja ympäristöä, jossa se t
 - Tiedoston tyyppi tarkistetaan sisällöstä, ei vain nimestä.
 - Office-dokumentit, joissa on makroja tai ActiveX-ohjaimia, ja PDF-tiedostot, joissa on skriptejä, käynnistystoimintoja tai rich media -sisältöä, torjutaan.
 - Kun haittaohjelmatarkistus on käytössä, jokainen tiedosto tarkistetaan. Jos tarkistus ei vastaa, tiedosto torjutaan.
+- Kun sisältötarkistus on käytössä, kuvat ja asiakirjat, joissa on vihaa, seksuaalista sisältöä, väkivaltaa tai itsensä vahingoittamista, hylätään ennen tallennusta. Tiedostot lähetetään tarkistuspalveluun, jonka asennus nimeää. Äänitteitä ja videoita ei tarkisteta. Admin voi ottaa tarkistuksen pois asetuksissa, ja muutos jää audit-lokiin.
+- Käyttäjä voi pyytää hylätyn tiedoston tarkistusta. Tiedosto säilytetään silloin erillään sessioista enintään 14 päivää. Admin näkee sen kohdassa Hylätyt tiedostot ja joko hyväksyy sen kyseiselle käyttäjälle tai pitää sen hylättynä. Automaattinen tarkistus voi erehtyä kumpaankin suuntaan.
 
 ## Agentti ja tuotettu koodi
 
@@ -44,6 +46,7 @@ Kun käyttäjä käyttää omaa API-avaintaan, session ja käyttäjän katot eiv
 ## Organisaation omat tehtävät
 
 - Päättäkää, kuka saa tunnuksen, kuka on admin ja kuka hyväksyy gatet.
+- Nimetkää, kuka tarkistaa hylätyt tiedostot, ja sopikaa, miten toimitaan, jos tiedosto voi olla laiton: sitä ei kopioida eikä lähetetä eteenpäin.
 - Säilyttäkää salausavaimet turvassa myös asennuksen ulkopuolella: ilman niitä tallennettuja tietoja ei voi lukea.
 - Ottakaa vanhojen sessioiden poisto käyttöön ja tarkistakaa, että se toimii.
 - Ottakaa varmuuskopiot ja testatkaa niiden palautus.

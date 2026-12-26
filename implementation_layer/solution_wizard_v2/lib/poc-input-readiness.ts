@@ -146,6 +146,9 @@ export function formatPocUploadError(
     code === "input_too_large" ||
     code === "input_unsafe" ||
     code === "scanner_unavailable" ||
+    code === "content_refused" ||
+    code === "content_check_unavailable" ||
+    code === "upload_rate_limited" ||
     code === "input_exists" ||
     status === 413 ||
     status === 415

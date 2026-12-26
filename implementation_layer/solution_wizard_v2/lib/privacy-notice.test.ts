@@ -127,6 +127,31 @@ describe("privacy notice", () => {
     }
   });
 
+  it("always says how uploads are checked when the check is in use, and never calls a file safe", () => {
+    const words = { en: "When the check is in use", fi: "Kun tarkistus on käytössä" };
+    for (const locale of ["fi", "en"] as const) {
+      const on = text(locale);
+      expect(on).toContain("Azure AI Content Safety");
+      expect(on).toContain(words[locale]);
+      expect(on.toLowerCase()).not.toMatch(/turvallinen|\bsafe\b/);
+    }
+  });
+
+  it("says what a refusal record holds and how long it and an appealed file are kept", () => {
+    const en = text("en");
+    for (const held of ["user id", "session and case ids", "type, size and checksum", "category and level", "the time", "your note"]) {
+      expect(en).toContain(held);
+    }
+    expect(en).toContain("removed with the session, and after 90 days at most");
+    expect(en).toContain("at most 14 days");
+    const fi = text("fi");
+    for (const held of ["käyttäjätunnuksesi", "session ja tapauksen tunnukset", "tyyppi, koko ja tarkistussumma", "luokka ja taso", "aika", "viestisi"]) {
+      expect(fi).toContain(held);
+    }
+    expect(fi).toContain("session mukana ja viimeistään 90 päivän kuluttua");
+    expect(fi).toContain("enintään 14 päivää");
+  });
+
   it("has the same sections in both languages", () => {
     const shape = (locale: "fi" | "en") =>
       privacyNotice(locale, {}).sections.map((s) => [Boolean(s.text), s.items?.length ?? 0]);

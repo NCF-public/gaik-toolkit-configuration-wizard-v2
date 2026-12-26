@@ -53,7 +53,7 @@ Admin ei voi ottaa tekstin tallennusta käyttöön asetuksista. Siitä päätet�
 
 ## Hälytykset
 
-Valmiit hälytyssäännöt koskevat vastaamatonta API:a, epäonnistuneita vastauksia ja ajoja, lähellä olevia rajoja, täyttyvää tallennustilaa ja haittaohjelmatarkistusta. Hälytykset näkyvät Grafanassa. Jos ne halutaan sähköpostiin tai chattiin, asennukseen lisätään vastaanottaja Alertmanagerissa.
+Valmiit hälytyssäännöt koskevat vastaamatonta API:a, epäonnistuneita vastauksia ja ajoja, lähellä olevia rajoja, täyttyvää tallennustilaa, haittaohjelmatarkistusta ja sisältötarkistusta: hylätty tiedosto, ylläpitäjää odottava tarkistuspyyntö ja pois päältä oleva tarkistus. Hälytyksessä ei näy tiedoston nimeä eikä sisältöä. Hälytykset näkyvät Grafanassa. Jos ne halutaan sähköpostiin tai chattiin, asennukseen lisätään vastaanottaja Alertmanagerissa.
 
 ## Organisaation omat tehtävät
 

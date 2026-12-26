@@ -124,7 +124,10 @@ export function attachmentRefusalText(
   if (
     fields.error === "input_type_not_accepted" ||
     fields.error === "input_unsafe" ||
-    fields.error === "scanner_unavailable"
+    fields.error === "scanner_unavailable" ||
+    fields.error === "content_refused" ||
+    fields.error === "content_check_unavailable" ||
+    fields.error === "upload_rate_limited"
   ) {
     return caseErrorText(status, body, s, labels.failed, CHAT_ATTACHMENT_TYPES);
   }

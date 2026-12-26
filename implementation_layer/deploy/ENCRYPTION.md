@@ -58,6 +58,7 @@ With the hosted service:
 |---|---|---|
 | Conversations and blueprints in the wizard's database | Yes, with a data key | Set the key |
 | Users' e-mail addresses in the wizard's database | Yes, with a data key | Set the key |
+| Refused files that wait for an admin's review, and the user's note | Yes, with a data key | Set the key |
 | Model providers' keys saved in the settings | Always; without a data key they cannot be saved | Set the key |
 | A user's own provider key, kept in the user's browser | Yes, with the web app's key | Set the key |
 | Secrets given to the containers: provider keys, the service token, database passwords and the keys of this guide | No | The platform's secret store; on a server, a file only the administrator can read |

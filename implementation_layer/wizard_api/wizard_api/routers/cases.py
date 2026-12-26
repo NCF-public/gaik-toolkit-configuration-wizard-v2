@@ -28,10 +28,12 @@ from wizard_api.ownership import requesting_user, session_belongs_to_requester
 from wizard_api.services import (
     aiops_files,
     case_service,
+    content_safety,
     input_content,
     malware_scan,
     poc_service,
     session_service,
+    upload_refusals,
 )
 from wizard_api.services.artifact_sync import (
     DRAFT_BLUEPRINT_FILE,
@@ -472,7 +474,11 @@ async def upload_case_input(
             await malware_scan.check_upload(data)
             # An image is stored without the text its file carries besides the
             # pixels, so neither the agent nor the PoC's model reads that text.
+            uploaded = data
             data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+            # Then what the file shows or says (content_safety): refused or not
+            # checked, nothing is written; a refusal is recorded for a review.
+            await upload_refusals.check(db, session, kind, uploaded, data, case_id=case_id)
             # Waits on the session's and the case's file locks and writes the file:
             # off the event loop, so one session's uploads do not stall the worker.
             name = await asyncio.to_thread(
@@ -490,10 +496,12 @@ async def upload_case_input(
             raise api_error(413, "input_too_large", str(exc)) from exc
         except input_content.UnsupportedInputError as exc:
             raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except content_safety.RefusedContentError as exc:
+            raise upload_refusals.refused_answer(exc) from exc
         except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
             raise api_error(422, "input_unsafe", str(exc)) from exc
         except malware_scan.ScannerUnavailableError as exc:
-            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+            raise content_safety.unavailable_answer(exc) from exc
         except poc_service.InputRejectedError as exc:
             raise api_error(422, "input_rejected", str(exc)) from exc
         except case_service.CaseStateError as exc:
@@ -572,7 +580,16 @@ async def reuse_poc_input(
             await malware_scan.check_upload(data)
             # Also a test file stored before images were cleaned, or one the wizard
             # made: the case gets the picture without its file's text.
+            stored = data
             data, _ = await input_content.without_image_metadata_in_pool(kind, data)
+            # A file the person added to the PoC passed the content check (or a
+            # reviewer allowed it) then; while it is that same file it is not
+            # checked again. Any other file, a sample the wizard made among them, is
+            # checked, and a refusal has no review: the person never held the file.
+            if not _checked_poc_input(session, safe_name, stored):
+                await upload_refusals.check(
+                    db, session, kind, stored, data, case_id=case_id, appealable=False
+                )
             name = await asyncio.to_thread(
                 case_service.save_input,
                 session.output_dir,
@@ -587,10 +604,13 @@ async def reuse_poc_input(
             raise api_error(413, "input_too_large", str(exc)) from exc
         except input_content.UnsupportedInputError as exc:
             raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except content_safety.RefusedContentError as exc:
+            # No reference: a new sample is made instead of a review asked for.
+            raise api_error(422, "content_refused", str(exc), from_poc=True) from exc
         except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
             raise api_error(422, "input_unsafe", str(exc)) from exc
         except malware_scan.ScannerUnavailableError as exc:
-            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+            raise content_safety.unavailable_answer(exc) from exc
         except poc_service.InputRejectedError as exc:
             raise api_error(422, "input_rejected", str(exc)) from exc
         except case_service.CaseStateError as exc:
@@ -614,6 +634,16 @@ async def reuse_poc_input(
         case_id=case_id,
     )
     return {"name": name, "bytes": len(data), "task": payload.task}
+
+
+def _checked_poc_input(session, name: str, stored: bytes) -> bool:
+    """Whether ``name`` is a PoC input the person added (``.uploaded``) and
+    the content check passed as these very bytes."""
+    poc = os.path.join(session.output_dir, "poc")
+    if name not in poc_service.uploaded_sample_inputs(poc):
+        return False
+    recorded = session_service.checked_poc_inputs(session.session_metadata).get(name)
+    return recorded is not None and recorded == upload_refusals.digest(stored)
 
 
 @router.get("/{session_id}/cases/{case_id}/inputs/{filename}")

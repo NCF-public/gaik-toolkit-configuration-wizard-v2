@@ -305,6 +305,7 @@ export function OrganisationForm({
         <Group title={s.org.groups.security} testId="security-settings">
           {flag("own_keys")}
           {flag("web_search")}
+          {flag("content_check")}
           {number("session_input_mb")}
           {data.security && <SecurityState state={data.security} s={s} />}
         </Group>

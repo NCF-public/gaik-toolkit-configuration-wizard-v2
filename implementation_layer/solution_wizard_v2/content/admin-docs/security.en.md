@@ -14,6 +14,8 @@ How the wizard protects users, their data and the environment it runs in, and wh
 - The file's type is checked from its content, not only from its name.
 - Office documents with macros or ActiveX controls and PDF files with scripts, launch actions or rich media are refused.
 - With the malware scanner on, every file is scanned. If the scanner does not answer, the file is refused.
+- With the content check on, images and documents with hate, sexual content, violence or self-harm are refused before they are stored. The files are sent to the checking service that the installation names. Recordings and videos are not checked. An admin can turn the check off in the settings, and the change is in the audit records.
+- A user can ask for a review of a refused file. The file is then kept apart from the sessions for at most 14 days. An admin sees it under Refused files, and either allows it for that user or keeps it refused. The automatic check can be wrong in both directions.
 
 ## The agent and generated code
 
@@ -44,6 +46,7 @@ When a user works with their own API key, the session's and the user's caps do n
 ## The organisation's own tasks
 
 - Decide who gets an account, who is an admin and who approves gates.
+- Name who reviews refused files, and agree on what they do if a file may be illegal: do not copy or forward it.
 - Keep the encryption keys safe outside the installation as well: without them the stored data cannot be read.
 - Turn on the removal of old sessions, and check that it runs.
 - Take backups and test that they can be restored.

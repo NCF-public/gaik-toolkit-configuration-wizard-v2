@@ -38,7 +38,15 @@ load_dotenv()
 #: The keys the database's user content is encrypted with (data_crypto).
 DATA_KEYS_ENV = "WIZARD_DATA_KEYS"
 
-API_SECRET_ENV = ("WIZARD_API_TOKEN", "WIZARD_DATABASE_URL", DATA_KEYS_ENV)
+#: The key of the upload content check's service (services/content_safety).
+CONTENT_SAFETY_KEY_ENV = "WIZARD_CONTENT_SAFETY_KEY"
+
+API_SECRET_ENV = (
+    "WIZARD_API_TOKEN",
+    "WIZARD_DATABASE_URL",
+    DATA_KEYS_ENV,
+    CONTENT_SAFETY_KEY_ENV,
+)
 
 _consumed: dict[str, str] = {}
 
@@ -79,6 +87,11 @@ consume_api_secrets()
 def get_data_keys_raw() -> str | None:
     """``WIZARD_DATA_KEYS`` as set; data_crypto parses it."""
     return _consume_secret(DATA_KEYS_ENV)
+
+
+def get_content_safety_key() -> str:
+    """The content check service's key; read when a file is sent."""
+    return (_consume_secret(CONTENT_SAFETY_KEY_ENV) or "").strip()
 
 
 def get_database_url() -> str:

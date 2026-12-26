@@ -2,14 +2,17 @@
 
 Every route is an admin's (``require_admin``). Each change leaves an audit
 record of who changed what; a key's value is in no record and no response.
-The admin sees what users spend, never what they write.
+The admin sees what users spend, never what they write; the one exception is a
+file, and its note, that its user sent for a review (``/admin/upload-reviews``).
 """
 
 from __future__ import annotations
 
+import asyncio
+import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -17,12 +20,14 @@ from sqlalchemy.orm import Session
 from wizard_api import audit, config, data_crypto
 from wizard_api.db import get_db
 from wizard_api.errors import api_error
-from wizard_api.models import WizardSession, WizardUser
+from wizard_api.models import UploadRefusal, WizardSession, WizardUser
+from wizard_api.models.upload_refusal import DECISION_ALLOWED, DECISION_UPHELD
 from wizard_api.owner_id import is_address, is_owner_id
 from wizard_api.services import (
     org_settings,
     session_service,
     transcription,
+    upload_refusals,
     usage_caps,
     user_tiers,
 )
@@ -354,6 +359,92 @@ def test_transcription_server(
         raise HTTPException(status_code=404, detail="service not found")
     db.close()  # Not held while the server answers.
     return {"result": transcription.test_connection(server)}
+
+
+class ReviewDecision(BaseModel):
+    decision: Literal["allowed", "upheld"]
+
+
+def _review(db: Session, reference: uuid.UUID) -> UploadRefusal:
+    """A refusal its user asked a review of; any other is a 404: no one asked for it to be seen."""
+    row = upload_refusals.find(db, str(reference))
+    if row is None or row.appealed_at is None:
+        raise HTTPException(status_code=404, detail="review not found")
+    return row
+
+
+@router.get("/upload-reviews")
+def list_upload_reviews(
+    _: str = Depends(require_admin), db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """The refused uploads whose users asked for a review, the longest waiting first."""
+    emails = {row.owner_id: row.email for row in db.scalars(select(WizardUser))}
+    return {
+        "waiting": [
+            {
+                "reference": str(row.id),
+                "email": emails.get(row.owner_id),
+                "kind": row.kind,
+                "size": row.size,
+                "category": row.category,
+                "severity": row.severity,
+                "note": row.appeal_note,
+                "asked_at": row.appealed_at,
+                "file_kept": upload_refusals.quarantined_file(row) is not None,
+            }
+            for row in upload_refusals.waiting(db)
+        ],
+        "kept_days": upload_refusals.QUARANTINE_DAYS,
+    }
+
+
+@router.get("/upload-reviews/{reference}/file")
+def read_upload_review(
+    reference: uuid.UUID, admin: str = Depends(require_admin), db: Session = Depends(get_db)
+) -> Response:
+    """The kept file, to save and open; never shown by the browser itself."""
+    row = _review(db, reference)
+    if row.decision is not None:
+        raise HTTPException(status_code=404, detail="review not found")
+    data = upload_refusals.read_copy(row)
+    if data is None:
+        raise api_error(404, "review_file_gone", "the file is no longer kept")
+    audit.write_org(
+        audit.UPLOAD_REVIEW, admin, **{"gaik.review.id": str(row.id), "gaik.change": "opened"}
+    )
+    return Response(
+        data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{row.id}.{row.kind}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/upload-reviews/{reference}", status_code=204)
+async def decide_upload_review(
+    reference: uuid.UUID,
+    payload: ReviewDecision,
+    admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    """Allow the file for its user, or keep it refused. The kept copy is removed either way."""
+    decision = DECISION_ALLOWED if payload.decision == "allowed" else DECISION_UPHELD
+
+    def decide() -> None:
+        row = _review(db, reference)
+        db.refresh(row, with_for_update=True)
+        if row.decision is not None:
+            db.rollback()
+            raise api_error(409, "review_decided", "this file has already been decided")
+        upload_refusals.decide(db, row, decision, admin)
+
+    await asyncio.to_thread(decide)
+    audit.write_org(
+        audit.UPLOAD_REVIEW, admin, **{"gaik.review.id": str(reference), "gaik.change": decision}
+    )
 
 
 @router.get("/usage")

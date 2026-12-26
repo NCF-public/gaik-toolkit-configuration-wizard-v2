@@ -1023,6 +1023,11 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("POST", _SESSION + "/attachments"): "File attached to the chat",
     ("GET", _SESSION + "/attachments"): "Chat attachments listed",
     ("DELETE", _SESSION + "/attachments"): "Chat attachment removed",
+    (
+        "POST",
+        _SESSION + "/upload-refusals/{reference}/appeal",
+    ): "Review of a refused file requested",
+    ("GET", _SESSION + "/upload-refusals"): "Reviews of refused files listed",
     ("POST", _SESSION + "/poc/check"): "Package check started",
     ("POST", _SESSION + "/runs"): "Test run started",
     ("GET", _RUN): "Test run status read",

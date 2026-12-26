@@ -1003,6 +1003,7 @@ Two kinds of record:
 | `usage.cap_reached` | a message refused at a cap | code: `session`, `user` or `deployment` |
 | `usage.budget_stop` | the agent stopped at its budget | `gaik.usage.limit`: `agent` or `usage_cap`; no session |
 | `operator.session_admin` | each `session_admin` command | `gaik.operator.command`, `gaik.operator.apply`, `gaik.audit.reason` (delete reason, protect on/off); no session |
+| `operator.upload_review` | each `upload_review` command | `gaik.operator.command`, `gaik.operator.apply`, `gaik.review.id`; no session, file or name |
 
 The pod's log gets one `INFO` line per record (`audit.<event>`) where its log level lets
 INFO through. `session_admin` prints and sends its own records from the pod with the

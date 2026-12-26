@@ -34,6 +34,9 @@ dependencies = [
     "cryptography>=44.0",
     # Passes a test run's recording on to the organisation's transcription server.
     "requests>=2.32",
+    # The content check reads an uploaded PDF's text (services/content_safety.py);
+    # the image also has it through gaik's parser extras.
+    "pymupdf>=1.24",
 ]
 
 [project.scripts]
