@@ -6,16 +6,22 @@ Run in this folder: python -m unittest test_run_usecases
 import argparse
 import io
 import json
+import re
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import make_inputs
 import run_usecases
 
 HERE = Path(__file__).resolve().parent
 EVALUATION = HERE.parents[2] / "evaluation_layer/eval_methods/Solution wizard evaluation/use cases"
+WEB_APP = HERE.parents[2] / "implementation_layer/solution_wizard_v2"
+# Invented keys of each provider's form: never real ones.
+ANTHROPIC_KEY = "sk-ant-" + "x" * 30
+OPENAI_KEY = "sk-" + "y" * 30
 ANSWERS = [
     {"id": "A1", "topic": "users_and_reviewers", "text": "Technicians use it."},
     {"id": "A2", "keywords": ["schema", "fields", "types"], "text": "Use the Ticket schema."},
@@ -572,6 +578,479 @@ class Snapshots(unittest.TestCase):
             self.assertIn(
                 "not saved: no such session", Path(folder, "inv.log").read_text(encoding="utf-8")
             )
+
+
+def i18n_text(locale: str, block: str, key: str) -> str:
+    """A string of the web app's dictionary for a locale (solution_wizard_v2/lib/i18n.ts)."""
+    source = (WEB_APP / "lib/i18n.ts").read_text(encoding="utf-8")
+    start = source.index(f"\nconst {locale}: Dict = {{")
+    words = source[start : source.index("\n};", start)]
+    begin = words.index(f"\n  {block}: {{")
+    found = re.search(
+        rf'^\s*{key}: ("(?:[^"\\]|\\.)*"),$', words[begin : words.index("\n  },", begin)], re.M
+    )
+    return json.loads(found[1])
+
+
+def account_args(**given) -> argparse.Namespace:
+    options = ("agent_provider", "agent_key_env", "agent_model", "agent_harness", "agent_resource")
+    return argparse.Namespace(**{name: given.get(name) for name in options})
+
+
+class OwnAccount(unittest.TestCase):
+    def own(self, environ, **given):
+        return run_usecases.own_account(account_args(**given), environ)
+
+    def test_no_options_is_the_deployments_own_account(self):
+        self.assertEqual(self.own({}), (None, ""))
+        self.assertEqual(run_usecases.account_label(None), "the deployment's own model account")
+
+    def test_an_option_without_a_provider_is_refused(self):
+        account, problem = self.own({}, agent_model="gpt-6.2-sol")
+        self.assertIsNone(account)
+        self.assertEqual(problem, "--agent-model needs --agent-provider")
+
+    def test_an_anthropic_key_runs_on_claude_code_and_carries_the_older_header(self):
+        account, problem = self.own(
+            {"K": ANTHROPIC_KEY + "\n"}, agent_provider="anthropic", agent_key_env="K"
+        )
+        self.assertEqual(problem, "")
+        self.assertEqual(
+            run_usecases.account_headers(account),
+            {
+                "X-Wizard-Agent-Provider": "anthropic",
+                "X-Wizard-Agent-Key": ANTHROPIC_KEY,
+                "X-Wizard-Agent-Harness": "claude-code",
+                "X-Wizard-Anthropic-Key": ANTHROPIC_KEY,
+            },
+        )
+        on_opencode, _ = self.own(
+            {"K": ANTHROPIC_KEY},
+            agent_provider="anthropic",
+            agent_key_env="K",
+            agent_harness="opencode",
+        )
+        self.assertNotIn("X-Wizard-Anthropic-Key", run_usecases.account_headers(on_opencode))
+
+    def test_another_provider_runs_on_opencode_with_the_model_named(self):
+        account, _ = self.own(
+            {"K": OPENAI_KEY}, agent_provider="openai", agent_key_env="K", agent_model="gpt-6-luna"
+        )
+        self.assertEqual(
+            run_usecases.account_headers(account),
+            {
+                "X-Wizard-Agent-Provider": "openai",
+                "X-Wizard-Agent-Key": OPENAI_KEY,
+                "X-Wizard-Agent-Harness": "opencode",
+                "X-Wizard-Agent-Model": "gpt-6-luna",
+            },
+        )
+        self.assertEqual(
+            run_usecases.account_label(account),
+            "own key: openai, model gpt-6-luna, harness opencode",
+        )
+
+    def test_claude_code_takes_an_anthropic_key_only(self):
+        _, problem = self.own(
+            {"K": OPENAI_KEY},
+            agent_provider="openai",
+            agent_key_env="K",
+            agent_harness="claude-code",
+        )
+        self.assertIn("Anthropic key only", problem)
+
+    def test_azure_needs_its_resource_and_no_one_else_takes_one(self):
+        env = {"K": "a" * 32}
+        _, problem = self.own(env, agent_provider="azure", agent_key_env="K")
+        self.assertIn("--agent-resource", problem)
+        _, problem = self.own(
+            env, agent_provider="azure", agent_key_env="K", agent_resource="My_Resource"
+        )
+        self.assertIn("not an Azure OpenAI resource name", problem)
+        account, _ = self.own(
+            env, agent_provider="azure", agent_key_env="K", agent_resource="contoso-ai"
+        )
+        self.assertEqual(
+            run_usecases.account_headers(account)["X-Wizard-Agent-Resource"], "contoso-ai"
+        )
+        self.assertIn("(resource contoso-ai)", run_usecases.account_label(account))
+        _, problem = self.own(
+            {"K": OPENAI_KEY}, agent_provider="openai", agent_key_env="K", agent_resource="x1"
+        )
+        self.assertEqual(problem, "--agent-resource is for Azure OpenAI only")
+
+    def test_a_missing_or_odd_key_is_refused_without_showing_it(self):
+        _, problem = self.own({}, agent_provider="openai")
+        self.assertIn("--agent-key-env", problem)
+        _, problem = self.own({"K": "  "}, agent_provider="openai", agent_key_env="K")
+        self.assertEqual(problem, "the environment variable K is empty or not set")
+        odd = 'sk-"' + "z" * 30
+        account, problem = self.own({"K": odd}, agent_provider="openai", agent_key_env="K")
+        self.assertIsNone(account)
+        self.assertEqual(problem, "K does not hold an API key")
+        _, problem = self.own(
+            {"K": OPENAI_KEY}, agent_provider="openai", agent_key_env="K", agent_model="a b"
+        )
+        self.assertIn("is not a model id", problem)
+
+    def test_the_longest_key_the_web_app_takes_is_taken(self):
+        # lib/providers.ts: sk-ant- and up to 250 characters after it.
+        longest = "sk-ant-" + "a" * 250
+        account, problem = self.own({"K": longest}, agent_provider="anthropic", agent_key_env="K")
+        self.assertEqual(problem, "")
+        self.assertEqual(account.key, longest)
+
+    def test_the_key_is_not_in_the_accounts_repr_or_label(self):
+        account, _ = self.own({"K": OPENAI_KEY}, agent_provider="openai", agent_key_env="K")
+        self.assertNotIn(OPENAI_KEY, repr(account))
+        self.assertNotIn(OPENAI_KEY, run_usecases.account_label(account))
+        self.assertIn("the provider's default", run_usecases.account_label(account))
+
+    def test_the_providers_formats_and_headers_are_the_web_apps(self):
+        source = (WEB_APP / "lib/providers.ts").read_text(encoding="utf-8")
+        ids = re.search(r"PROVIDER_IDS = \[(.*?)\] as const", source, re.S)[1]
+        self.assertEqual(tuple(re.findall(r'"([a-z]+)"', ids)), run_usecases.PROVIDER_IDS)
+        harnesses = re.search(r"export type Harness = (.*);", source)[1]
+        self.assertEqual(tuple(re.findall(r'"([a-z-]+)"', harnesses)), run_usecases.HARNESSES)
+        for name in ("MODEL_FORMAT", "RESOURCE_FORMAT"):
+            web = re.search(rf"export const {name} = /\^(.*)\$/;", source)[1]
+            self.assertEqual(web, getattr(run_usecases, name).pattern, name)
+        account = run_usecases.Account("anthropic", ANTHROPIC_KEY, "claude-code", "m", "r")
+        for header in run_usecases.account_headers(account):
+            self.assertIn(f'"{header}"', source)
+
+
+class FakeResponse(io.BytesIO):
+    status = 200
+
+
+class AccountOnTheWire(unittest.TestCase):
+    def sent(self, account, method, path, token=None):
+        """The request Api.call made: its headers, and those a redirect would not take on."""
+        seen = []
+
+        def urlopen(request, timeout):
+            seen.append(request)
+            return FakeResponse(b"{}")
+
+        with mock.patch.object(run_usecases.urllib.request, "urlopen", urlopen):
+            api = run_usecases.Api("http://localhost:8100", "u", token, account)
+            api.call(method, path, {"message": "m"} if method != "GET" else None)
+        return seen[0]
+
+    def test_only_a_chat_message_carries_the_account(self):
+        account = run_usecases.Account("openai", OPENAI_KEY, "opencode", "gpt-6-luna")
+        chat = self.sent(account, "POST", "/sessions/s1/chat")
+        headers = {name.lower(): value for name, value in chat.header_items()}
+        self.assertEqual(headers["x-wizard-agent-key"], OPENAI_KEY)
+        self.assertEqual(headers["x-wizard-agent-model"], "gpt-6-luna")
+        for method, path in (
+            ("POST", "/sessions"),
+            ("GET", "/sessions/s1"),
+            ("GET", "/sessions/s1/chat/stream"),
+            ("POST", "/sessions/s1/runs"),
+            ("PATCH", "/sessions/s1"),
+        ):
+            other = self.sent(account, method, path)
+            names = {name.lower() for name, _ in other.header_items()}
+            self.assertFalse(any(n.startswith("x-wizard-agent") for n in names), path)
+
+    def test_a_redirect_does_not_take_the_key_along(self):
+        account = run_usecases.Account("anthropic", ANTHROPIC_KEY, "claude-code")
+        chat = self.sent(account, "POST", "/sessions/s1/chat")
+        moved = urllib_redirect(chat, "http://elsewhere.example/chat")
+        self.assertNotIn(ANTHROPIC_KEY, json.dumps(moved.header_items()))
+        self.assertIn("X-wizard-user-id", dict(moved.header_items()))
+
+    def test_a_redirect_does_not_take_the_service_token_along(self):
+        token = "service-token-" + "t" * 24
+        for method, path in (("GET", "/sessions/s1"), ("POST", "/sessions/s1/chat")):
+            sent = self.sent(None, method, path, token=token)
+            self.assertEqual(dict(sent.header_items())["X-wizard-service-token"], token)
+            moved = urllib_redirect(sent, "http://elsewhere.example/sessions/s1")
+            self.assertNotIn(token, json.dumps(moved.header_items()), path)
+
+    def test_no_account_sends_no_account_headers(self):
+        chat = self.sent(None, "POST", "/sessions/s1/chat")
+        names = {name.lower() for name, _ in chat.header_items()}
+        self.assertFalse(any(n.startswith("x-wizard-agent") for n in names))
+
+    def test_a_secret_goes_over_https_or_to_this_machine_only(self):
+        for base, plain in (
+            ("http://localhost:8100", False),
+            ("http://127.0.0.1:8100", False),
+            ("http://[::1]:8100", False),
+            ("https://wizard.example", False),
+            ("http://wizard.example", True),
+            ("http://localhost.example:8100", True),
+        ):
+            self.assertEqual(run_usecases.plain_to_remote(base), plain, base)
+
+    def test_a_harness_the_api_does_not_list_is_not_offered(self):
+        offered = run_usecases.harness_offered
+        self.assertTrue(offered({"agent_harnesses": ["claude-code", "opencode"]}, "opencode"))
+        self.assertFalse(offered({"agent_harnesses": ["claude-code"]}, "opencode"))
+        self.assertFalse(offered({"status": "ok"}, "claude-code"))  # from before own keys
+        self.assertFalse(offered({"_error": 0, "_body": "down"}, "claude-code"))
+
+
+def urllib_redirect(request, to: str):
+    """The request urllib makes when a POST is answered with 303 See Other."""
+    handler = run_usecases.urllib.request.HTTPRedirectHandler()
+    return handler.redirect_request(request, io.BytesIO(), 303, "See Other", {}, to)
+
+
+class OwnAccountRun(unittest.TestCase):
+    """main() with an own key: what it refuses before a chat message is sent."""
+
+    def main(self, argv, calls, answers=None):
+        def call(api, method, path, body=None, stream=False, raw=None):
+            calls.append((method, path))
+            if answers and path in answers:
+                return answers[path]
+            raise AssertionError(f"{method} {path} was not to be called")
+
+        env = {"MY_TEST_KEY": OPENAI_KEY}
+        argv = [*argv, "--token-env", "NO_TOKEN_IN_THIS_TEST", "--agent-key-env", "MY_TEST_KEY"]
+        self.addCleanup(run_usecases.HIDDEN.clear)
+        with (
+            mock.patch.object(run_usecases.Api, "call", call),
+            mock.patch.dict(run_usecases.os.environ, env),
+            mock.patch.object(run_usecases.sys, "argv", ["run_usecases.py", *argv]),
+        ):
+            return run_usecases.main()
+
+    def test_a_key_is_not_sent_over_plain_http_to_another_machine(self):
+        calls = []
+        code = self.main(["--base", "http://wizard.example", "--agent-provider", "openai"], calls)
+        self.assertEqual((code, calls), (2, []))
+
+    def test_an_api_that_does_not_offer_the_harness_gets_no_turn(self):
+        calls = []
+        answers = {
+            "/sessions/00000000-0000-0000-0000-000000000000": {"_error": 404, "_body": ""},
+            "/health": {"status": "ok", "agent_harnesses": ["claude-code"]},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            argv = [
+                "--base",
+                "http://localhost:8100",
+                "--out",
+                folder,
+                "--agent-provider",
+                "openai",
+            ]
+            code = self.main(argv, calls, answers)
+        self.assertEqual(code, 2)
+        self.assertEqual([path for _, path in calls], list(answers))
+
+
+class Redaction(unittest.TestCase):
+    def setUp(self):
+        run_usecases.hide(OPENAI_KEY)
+        self.addCleanup(run_usecases.HIDDEN.clear)
+
+    def test_the_key_stays_out_of_the_log_and_the_summary_which_names_the_account(self):
+        with tempfile.TemporaryDirectory() as folder:
+            case = {"id": "t", "title": "t", "locale": "en", "description": "d"}
+            walk = run_usecases.Walk(None, case, Path(folder), argparse.Namespace(pace=None))
+            walk.note(f"the agent printed {OPENAI_KEY}")
+            walk.log_file.close()
+            log = Path(folder, "t.log").read_text(encoding="utf-8")
+            self.assertNotIn(OPENAI_KEY, log)
+            self.assertIn("[hidden]", log)
+            failed = {"name": "walk", "result": "fail", "detail": f"refused: {OPENAI_KEY}"}
+            result = {
+                "id": "t",
+                "title": "t",
+                "session": "s",
+                "step": 5,
+                "minutes": 1,
+                "question_rounds": 0,
+                "questions": 0,
+                "components": [],
+                "package_files": 0,
+                "runs": 0,
+                "checks": [failed],
+            }
+            opts = argparse.Namespace(
+                base="http://localhost:8100", run=False, pace=None, stop_at_gate=0
+            )
+            account = run_usecases.Account("openai", OPENAI_KEY, "opencode", "gpt-6.2-sol")
+            run_usecases.write_summary(Path(folder), [result], opts, account)
+            summary = Path(folder, "summary.md").read_text(encoding="utf-8")
+            data = Path(folder, "summary.json").read_text(encoding="utf-8")
+        self.assertIn("Agent: own key: openai, model gpt-6.2-sol, harness opencode", summary)
+        self.assertNotIn(OPENAI_KEY, summary + data)
+
+    def test_an_error_body_that_echoes_the_key_is_redacted(self):
+        def urlopen(request, timeout):
+            body = io.BytesIO(f"bad key {OPENAI_KEY}".encode())
+            raise run_usecases.urllib.error.HTTPError(request.full_url, 422, "x", {}, body)
+
+        with mock.patch.object(run_usecases.urllib.request, "urlopen", urlopen):
+            refused = run_usecases.Api("http://localhost:8100", "u", None).call("GET", "/x")
+        self.assertEqual(refused, {"_error": 422, "_body": "bad key [hidden]"})
+
+
+def proposal_detail(gate_1="approved", gate_2="pending", proposal=None, **more) -> dict:
+    gates = {"gate_1": gate_1, "gate_2": gate_2, "gate_3": "pending", "gate_4": "pending"}
+    awaiting = {"prompt_markdown": "# Rules", "schema_generated": False}
+    detail = {"step": 5, "gate_statuses": gates, "extraction_proposal": proposal or awaiting}
+    detail.update(more)
+    return detail
+
+
+class ExtractionButton(unittest.TestCase):
+    def test_the_label_and_message_are_the_web_apps(self):
+        for locale in ("fi", "en"):
+            with self.subTest(locale):
+                self.assertEqual(
+                    run_usecases.BUTTON_LABEL[locale],
+                    i18n_text(locale, "extractionProposal", "approve"),
+                )
+                self.assertEqual(
+                    run_usecases.BUTTON_MESSAGE[locale],
+                    i18n_text(locale, "extractionProposal", "approveMessage"),
+                )
+
+    def test_a_reply_that_names_the_button_asks_for_it(self):
+        asks = run_usecases.asks_for_button
+        self.assertTrue(asks("Tarkista ehdotus ja paina **Hyväksy poimintaohje** -painiketta."))
+        self.assertTrue(asks('Use the "Approve extraction rules" button when it looks right.'))
+        self.assertTrue(asks("Paina Hyväksy\npoimintaohje, kun olet valmis."))
+        self.assertFalse(asks("Hyvä. Jatketaan ratkaisun rakenteeseen."))
+
+    def test_the_button_is_shown_as_the_web_app_shows_it(self):
+        shown = run_usecases.button_shown
+        self.assertTrue(shown(proposal_detail()))
+        self.assertFalse(shown(proposal_detail(gate_2="approved")))  # #325
+        self.assertFalse(shown(proposal_detail(gate_1="pending")))
+        generated = {"prompt_markdown": "# Rules", "schema_generated": True}
+        self.assertFalse(shown(proposal_detail(proposal=generated)))
+        self.assertFalse(shown(proposal_detail(extraction_proposal=None)))  # nothing written
+        older = proposal_detail()
+        del older["extraction_proposal"]  # an API from before the proposal
+        self.assertTrue(shown(older))
+        self.assertFalse(
+            shown({**older, "gate_statuses": proposal_detail(gate_2="approved")["gate_statuses"]})
+        )
+
+    def walk(self, folder, api, locale="en"):
+        case = {"id": "t", "title": "t", "locale": locale, "description": "d"}
+        walk = run_usecases.Walk(api, case, Path(folder), argparse.Namespace(pace=None))
+        walk.sid = "s1"
+        return walk
+
+    def test_pressed_when_asked_and_shown_at_most_a_few_times(self):
+        with tempfile.TemporaryDirectory() as folder:
+            api = FakeApi()
+            walk = self.walk(folder, api)
+            walk.last_reply = "Review it and press Approve extraction rules."
+            presses = [walk.press_button(proposal_detail()) for _ in range(4)]
+            walk.log_file.close()
+            log = Path(folder, "t.log").read_text(encoding="utf-8")
+        self.assertEqual(presses, [True, False, False, False])  # FakeApi replies "ok"
+        self.assertEqual(api.said, [run_usecases.BUTTON_MESSAGE["en"]])
+        self.assertIn('BUTTON "Approve extraction rules" pressed at step 5 (1 of at most 3)', log)
+        with tempfile.TemporaryDirectory() as folder:
+            api = FakeApi()
+            walk = self.walk(folder, api)
+            for _ in range(run_usecases.MAX_PRESSES + 1):
+                walk.last_reply = "Press Approve extraction rules."
+                walk.press_button(proposal_detail())
+            walk.log_file.close()
+        self.assertEqual(len(api.said), run_usecases.MAX_PRESSES)
+
+    def test_never_pressed_past_gate_2_or_unasked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            api = FakeApi()
+            walk = self.walk(folder, api)
+            walk.last_reply = "Press Approve extraction rules."
+            self.assertFalse(walk.press_button(proposal_detail(gate_2="approved")))
+            walk.last_reply = "The fields are ready."
+            self.assertFalse(walk.press_button(proposal_detail()))
+            walk.log_file.close()
+            log = Path(folder, "t.log").read_text(encoding="utf-8")
+        self.assertEqual(api.said, [])
+        self.assertIn("does not show it now", log)
+
+
+class ButtonApi:
+    """A session that waits at step 5 for the extraction button, as Haiku's did."""
+
+    user = "u"
+
+    def __init__(self, generates=True):
+        self.generates = generates  # whether the button's message gets the definitions made
+        self.step = 4
+        self.gates = {f"gate_{n}": "pending" for n in (1, 2, 3, 4)}
+        self.proposal = None
+        self.said = []
+
+    def detail(self):
+        return {
+            "id": "s1",
+            "step": self.step,
+            "status": "active",
+            "gate_statuses": dict(self.gates),
+            "blueprint": {"steps": []},
+            "metadata": {},
+            "extraction_proposal": self.proposal,
+        }
+
+    def call(self, method, path, body=None, stream=False, raw=None):
+        if (method, path) == ("POST", "/sessions"):
+            return {"id": "s1"}
+        if (method, path) == ("GET", "/sessions/s1"):
+            return self.detail()
+        if (method, path) == ("PATCH", "/sessions/s1"):
+            self.gates.update(body.get("gate_statuses") or {})
+            self.step = body.get("step", self.step)
+            return self.detail()
+        if (method, path) == ("POST", "/sessions/s1/chat"):
+            self.said.append(body["message"])
+            if body["message"] == run_usecases.BUTTON_MESSAGE["fi"] and self.generates:
+                self.proposal = {"prompt_markdown": "# Säännöt", "schema_generated": True}
+                self.step = 9
+                text = "Kenttämääritelmät on luotu."
+            elif self.step == 5:
+                self.proposal = {"prompt_markdown": "# Säännöt", "schema_generated": False}
+                text = "Tarkista ehdotus työtilassa ja paina **Hyväksy poimintaohje**."
+            else:
+                text = "Tässä on määrittely."
+            return [f"data: {json.dumps({'delta': text})}\n".encode(), b'data: {"done": true}\n']
+        return {"_error": 404, "_body": "not here"}
+
+
+class ButtonInTheWalk(unittest.TestCase):
+    OPTS = argparse.Namespace(pace=None, snapshot="", stop_at_gate=2, run=False)
+
+    def walk(self, api):
+        case = {"id": "inv", "title": "t", "locale": "fi", "description": "Laskut."}
+        with tempfile.TemporaryDirectory() as folder:
+            result = run_usecases.Walk(api, case, Path(folder), self.OPTS).walk()
+            log = Path(folder, "inv.log").read_text(encoding="utf-8")
+        return result, log
+
+    def test_the_walk_presses_the_button_where_the_wizard_waits_for_it(self):
+        api = ButtonApi()
+        result, log = self.walk(api)
+        wake = run_usecases.WAKE["fi"].format(n=1)
+        self.assertEqual(api.said, ["Laskut.", wake, run_usecases.BUTTON_MESSAGE["fi"]])
+        self.assertIn('BUTTON "Hyväksy poimintaohje" pressed at step 5', log)
+        checks = {c["name"]: c for c in result["checks"]}
+        self.assertEqual(checks["reaches_gate_2"]["result"], "pass")
+        self.assertEqual(checks["extraction_button"]["detail"], "pressed 1 times, at steps 5")
+        self.assertEqual(result["button_presses"], 1)
+
+    def test_a_wizard_that_keeps_asking_gets_a_few_presses_then_the_generic_line(self):
+        api = ButtonApi(generates=False)
+        result, _ = self.walk(api)
+        presses = api.said.count(run_usecases.BUTTON_MESSAGE["fi"])
+        self.assertEqual(presses, run_usecases.MAX_PRESSES)
+        self.assertIn(run_usecases.GO_ON["fi"], api.said)
+        self.assertEqual(result["button_presses"], run_usecases.MAX_PRESSES)
 
 
 if __name__ == "__main__":

@@ -8,13 +8,16 @@
     python run_usecases.py --pace quick         # start as the web app's Quick choice does
     python run_usecases.py --list
     python run_usecases.py --from-evaluation <folder>   # write a cases file from evaluation cases
+    python run_usecases.py --agent-provider openai --agent-key-env MY_OPENAI_KEY
+                                                # the agent on a user's own model account
 
 Each case plays the user: it describes the use case, answers a question with the
 case's scripted answer for it when it has one and anything else with
-"make sensible assumptions and go on", approves each gate, and at set points
-does what a tester would try by hand (reload during a reply, reopen a gate,
-ask for a change after approval, write in another language, end the session).
-It talks to wizard_api only; the web app is not involved.
+"make sensible assumptions and go on", presses the workspace's extraction-prompt
+button when a reply asks for it, approves each gate, and at set points does what
+a tester would try by hand (reload during a reply, reopen a gate, ask for a change
+after approval, write in another language, end the session). It talks to
+wizard_api only; the web app is not involved.
 
 Standard library only. Needs a running wizard_api (see WIZARD-DEV.md).
 """
@@ -36,6 +39,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -102,13 +106,175 @@ NOT_ASKING = (
 LOST_STREAM = (OSError, http.client.HTTPException)
 QUIET_FRAMES = {"delta", "narration_end", "activity", "heartbeat", "done"}
 PRINT_LOCK = threading.Lock()
+# The workspace's extraction-prompt button, which the agent asks the user to press in
+# Phase 4: its label and the message it sends (extractionProposal.approve and
+# .approveMessage in solution_wizard_v2/lib/i18n.ts; test_run_usecases.py compares).
+BUTTON_LABEL = {"fi": "Hyväksy poimintaohje", "en": "Approve extraction rules"}
+BUTTON_MESSAGE = {
+    "fi": "Hyväksyn poimintaohjeen. Luo kenttämääritelmät tämän pohjalta.",
+    "en": "I approve the extraction rules. Create the field definitions from this.",
+}
+MAX_PRESSES = 3  # presses of the button a case, should the agent keep asking for it
+# A user's own model account, as the web app sends it with each chat message
+# (accountHeaders in solution_wizard_v2/lib/providers.ts, read by wizard_api/own_key.py).
+PROVIDER_IDS = (
+    "anthropic",
+    "openai",
+    "google",
+    "azure",
+    "openrouter",
+    "mistral",
+    "groq",
+    "xai",
+    "deepseek",
+)
+HARNESSES = ("claude-code", "opencode")
+MODEL_FORMAT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}")
+RESOURCE_FORMAT = re.compile(r"[a-z0-9][a-z0-9-]{1,62}")
+# What every provider's keys are made of; the API checks each provider's own form. The
+# longest the web app takes is a prefix such as "sk-ant-" and 250 characters after it.
+KEY_CHARACTERS = re.compile(r"[A-Za-z0-9_-]{20,260}")
+CHAT = re.compile(r"/sessions/[^/]+/chat")  # the one route the account goes to
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+HIDDEN: list[str] = []  # secrets no log, summary or file of the run may hold
+
+
+def hide(secret: str | None) -> None:
+    """Keep a secret out of everything the run writes or prints (``redact``)."""
+    if secret and secret not in HIDDEN:
+        HIDDEN.append(secret)
+
+
+def redact(text: str) -> str:
+    for secret in HIDDEN:
+        text = text.replace(secret, "[hidden]")
+    return text
+
+
+@dataclass(frozen=True)
+class Account:
+    """A user's own model account. The key is never in its repr, a log or the summary."""
+
+    provider: str
+    key: str = field(repr=False)
+    harness: str
+    model: str = ""  # empty: the provider's default model, as the API chooses it
+    resource: str = ""  # Azure OpenAI only: <resource>.openai.azure.com
+
+
+def account_headers(account: Account) -> dict[str, str]:
+    """The headers that carry the account on a chat message, as ``accountHeaders`` sends them."""
+    headers = {
+        "X-Wizard-Agent-Provider": account.provider,
+        "X-Wizard-Agent-Key": account.key,
+        "X-Wizard-Agent-Harness": account.harness,
+    }
+    if account.model:
+        headers["X-Wizard-Agent-Model"] = account.model
+    if account.resource:
+        headers["X-Wizard-Agent-Resource"] = account.resource
+    if account.provider == "anthropic" and account.harness == "claude-code":
+        # A wizard_api from before the other providers reads only this one.
+        headers["X-Wizard-Anthropic-Key"] = account.key
+    return headers
+
+
+def account_label(account: Account | None) -> str:
+    """Whose model account the agent runs on, for the summary. Never the key."""
+    if account is None:
+        return "the deployment's own model account"
+    resource = f" (resource {account.resource})" if account.resource else ""
+    model = account.model or "the provider's default"
+    return f"own key: {account.provider}{resource}, model {model}, harness {account.harness}"
+
+
+def own_account(args: argparse.Namespace, environ) -> tuple[Account | None, str]:
+    """The run's own model account from its options, or None; else what is wrong with them.
+
+    The key comes from the environment variable ``--agent-key-env`` names, never from an
+    option, and no message here holds it. The checks are the web app's ``accountProblem``
+    except the key's provider-specific form, which the API checks.
+    """
+    named = [
+        f"--{name.replace('_', '-')}"
+        for name in ("agent_model", "agent_harness", "agent_resource", "agent_key_env")
+        if getattr(args, name, None)
+    ]
+    provider = getattr(args, "agent_provider", None)
+    if not provider:
+        return None, (f"{', '.join(named)} needs --agent-provider" if named else "")
+    harness = args.agent_harness or ("claude-code" if provider == "anthropic" else "opencode")
+    if harness == "claude-code" and provider != "anthropic":
+        return None, "Claude Code runs on an Anthropic key only: use --agent-harness opencode"
+    if not args.agent_key_env:
+        return None, "--agent-provider needs --agent-key-env, the variable that holds the key"
+    key = environ.get(args.agent_key_env, "").strip()
+    if not key:
+        return None, f"the environment variable {args.agent_key_env} is empty or not set"
+    if not KEY_CHARACTERS.fullmatch(key):
+        return None, f"{args.agent_key_env} does not hold an API key"
+    model = args.agent_model or ""
+    if model and not MODEL_FORMAT.fullmatch(model):
+        return None, f"--agent-model {model!r} is not a model id"
+    resource = args.agent_resource or ""
+    if provider == "azure" and not resource:
+        return None, "Azure OpenAI needs --agent-resource, the <name> of <name>.openai.azure.com"
+    if provider == "azure" and not RESOURCE_FORMAT.fullmatch(resource):
+        return None, f"--agent-resource {resource!r} is not an Azure OpenAI resource name"
+    if provider != "azure" and resource:
+        return None, "--agent-resource is for Azure OpenAI only"
+    return Account(provider, key, harness, model, resource), ""
+
+
+def plain_to_remote(base: str) -> bool:
+    """Whether a secret sent to this API would cross the network unencrypted."""
+    parsed = urllib.parse.urlsplit(base)
+    return parsed.scheme != "https" and parsed.hostname not in LOCAL_HOSTS
+
+
+def harness_offered(health, harness: str) -> bool:
+    """Whether ``GET /health`` lists the harness for an own key.
+
+    An API that lists none, such as one from before own keys, ignores the account and
+    runs the agent on the deployment's own: the web app sends no turn there either.
+    """
+    listed = health.get("agent_harnesses") if isinstance(health, dict) else None
+    return isinstance(listed, list) and harness in listed
+
+
+def asks_for_button(reply: str) -> bool:
+    """Whether a reply names the extraction-prompt button, in either language."""
+    text = " ".join(reply.split()).casefold()
+    return any(label.casefold() in text for label in BUTTON_LABEL.values())
+
+
+def button_shown(detail: dict) -> bool:
+    """Whether the web app shows the extraction-prompt button for the session now.
+
+    As ``extractionProposalStatus`` in solution_wizard_v2/lib/extraction-proposal.ts:
+    the rules are written, their field definitions not yet generated, Gate 1 is
+    approved and Gate 2 is not; past Gate 2 the app no longer offers it (#325). An API
+    from before the proposal, whose detail has no ``extraction_proposal``, is taken by
+    the gates alone.
+    """
+    gates = detail.get("gate_statuses") or {}
+    if gates.get("gate_1") != "approved" or gates.get("gate_2") == "approved":
+        return False
+    if "extraction_proposal" not in detail:
+        return True
+    proposal = detail.get("extraction_proposal") or {}
+    written = str(proposal.get("prompt_markdown") or "").strip()
+    return bool(written) and not proposal.get("schema_generated")
 
 
 class Api:
-    def __init__(self, base: str, user: str, token: str | None) -> None:
+    def __init__(
+        self, base: str, user: str, token: str | None, account: Account | None = None
+    ) -> None:
         self.base = base.rstrip("/")
         self.user = user
         self.token = token
+        self.account = account
 
     def call(
         self,
@@ -120,8 +286,6 @@ class Api:
     ):
         """JSON in, JSON out. An HTTP error comes back as {"_error": code, "_body": text}."""
         headers = {"X-Wizard-User-Id": self.user}
-        if self.token:
-            headers["X-Wizard-Service-Token"] = self.token
         data = None
         if raw is not None:
             data, headers["Content-Type"] = raw
@@ -131,6 +295,14 @@ class Api:
         request = urllib.request.Request(
             self.base + path, data=data, method=method, headers=headers
         )
+        if self.token:
+            # Unredirected, as the account below: a redirect does not take the token along.
+            request.add_unredirected_header("X-Wizard-Service-Token", self.token)
+        if self.account and method == "POST" and CHAT.fullmatch(path):
+            # Only a chat message carries the account, as in the web app. Unredirected:
+            # a redirect does not take the key along (the web app's fetch refuses one).
+            for name, value in account_headers(self.account).items():
+                request.add_unredirected_header(name, value)
         # A read is safe to repeat, and a port-forward drops a connection now and then.
         tries = 4 if method == "GET" and not stream else 1
         lost = ""
@@ -147,9 +319,11 @@ class Api:
                 text = response.read().decode()
                 return json.loads(text) if text else {}
             except urllib.error.HTTPError as err:
-                return {"_error": err.code, "_body": err.read().decode(errors="replace")[:600]}
+                with err:
+                    body = redact(err.read().decode(errors="replace"))
+                return {"_error": err.code, "_body": body[:600]}
             except LOST_STREAM as err:
-                lost = str(err)[:300]
+                lost = redact(str(err))[:300]
         return {"_error": 0, "_body": lost}
 
 
@@ -542,15 +716,17 @@ class Walk:
         self.version_before_reopen = None
         self.out = out
         self.snapshotted: set[int] = set()  # the gates approved with their snapshot saved
+        self.presses: list[int] = []  # the steps at which the extraction button was pressed
         self.log_file = (out / f"{self.id}.log").open("w", encoding="utf-8")
         self.started = time.time()
 
     # -- output ---------------------------------------------------------
     def log(self, *parts) -> None:
-        self.log_file.write(" ".join(str(p) for p in parts) + "\n")
+        self.log_file.write(redact(" ".join(str(p) for p in parts)) + "\n")
         self.log_file.flush()
 
     def note(self, text: str) -> None:
+        text = redact(text)
         self.log(text)
         with PRINT_LOCK:
             print(f"{datetime.now():%H:%M:%S} [{self.id}] {text}", flush=True)
@@ -678,6 +854,30 @@ class Walk:
         if not lines:
             return go_on, False
         return "\n".join(lines) + (f"\n\n{go_on}" if unmatched else ""), True
+
+    def press_button(self, d: dict) -> bool:
+        """Press the extraction-prompt button when the last reply asks for it.
+
+        Pressed as the web app's button sends its message, and only while the web app
+        shows the button (``button_shown``), so never past Gate 2; at most
+        ``MAX_PRESSES`` times a case. True when the message was said.
+        """
+        if not asks_for_button(self.last_reply):
+            return False
+        step = d.get("step")
+        if not button_shown(d):
+            self.note(f"BUTTON named at step {step}, but the web app does not show it now")
+            return False
+        if len(self.presses) >= MAX_PRESSES:
+            self.note(f"BUTTON named at step {step}, already pressed {MAX_PRESSES} times")
+            return False
+        self.presses.append(step)
+        self.note(
+            f'BUTTON "{BUTTON_LABEL[self.locale]}" pressed at step {step} '
+            f"({len(self.presses)} of at most {MAX_PRESSES})"
+        )
+        self.say(BUTTON_MESSAGE[self.locale])
+        return True
 
     def send_unsent_answers(self) -> bool:
         """Before Gate 1: give the scripted answers no question drew out, once.
@@ -1043,7 +1243,7 @@ class Walk:
             self.log(f"RUN {number} output: not readable ({output['_error']})")
             return
         (self.out / f"{self.id}.run{number}.output.json").write_text(
-            json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8"
+            redact(json.dumps(output, ensure_ascii=False, indent=2)), encoding="utf-8"
         )
         record = output.get("record")
         self.log(
@@ -1134,7 +1334,8 @@ class Walk:
                     if refusals > 6:
                         self.note("gave up: the gate stays refused")
                         return
-                    self.say(GO_ON[self.locale])
+                    if not self.press_button(d):
+                        self.say(GO_ON[self.locale])
                     continue
                 self.note(f"GATE {gate} approved")
                 self.snapshotted.add(gate)
@@ -1167,6 +1368,8 @@ class Walk:
             if idle > 10:
                 self.note("gave up: the session does not move on")
                 return
+            if self.press_button(d):
+                continue  # what a user does when the wizard asks for the button
             message, answered = self.reply_to(asked)
             if answered:
                 idle = 0  # a round of questions that got its answers is not a stall
@@ -1227,6 +1430,13 @@ class Walk:
                     else ""
                 ),
             )
+        if self.presses:
+            self.check(
+                "extraction_button",
+                "info",
+                f"pressed {len(self.presses)} times, at steps "
+                + ", ".join(str(step) for step in self.presses),
+            )
         if self.runs:
             self.check(
                 "poc_runs",
@@ -1269,21 +1479,23 @@ class Walk:
                 ok = "_error" not in ended and "_error" not in after and not live
                 self.check("end_session", "pass" if ok else "fail", detail)
         (self.out / f"{self.id}.json").write_text(
-            json.dumps(
-                {
-                    k: final.get(k)
-                    for k in (
-                        "id",
-                        "step",
-                        "status",
-                        "gate_statuses",
-                        "blueprint",
-                        "target_output_spec",
-                        "metadata",
-                    )
-                },
-                ensure_ascii=False,
-                indent=2,
+            redact(
+                json.dumps(
+                    {
+                        k: final.get(k)
+                        for k in (
+                            "id",
+                            "step",
+                            "status",
+                            "gate_statuses",
+                            "blueprint",
+                            "target_output_spec",
+                            "metadata",
+                        )
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
             ),
             encoding="utf-8",
         )
@@ -1300,12 +1512,15 @@ class Walk:
             "components": components,
             "package_files": len(getattr(self, "package", [])),
             "runs": len(self.runs),
+            "button_presses": len(self.presses),
             "answers_sent": [{"answer": label, "at": at} for label, at in self.answer_log],
             "checks": self.checks,
         }
 
 
-def write_summary(out: Path, results: list[dict], args: argparse.Namespace) -> None:
+def write_summary(
+    out: Path, results: list[dict], args: argparse.Namespace, account: Account | None = None
+) -> None:
     mark = {"pass": "ok", "fail": "FAIL", "skip": "skip", "info": "info"}
     lines = [
         "# Wizard use case run",
@@ -1313,6 +1528,8 @@ def write_summary(out: Path, results: list[dict], args: argparse.Namespace) -> N
         f"{datetime.now():%Y-%m-%d %H:%M} · API `{args.base}` · PoC run {'on' if args.run else 'off'}"
         + (f" · pace {args.pace}" if args.pace else "")
         + (f" · stopped at Gate {args.stop_at_gate}" if args.stop_at_gate else ""),
+        "",
+        f"Agent: {account_label(account)}",
         "",
         "| Case | Result | Step | Min | Question rounds | Questions | Components | Package files | Runs |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -1336,9 +1553,9 @@ def write_summary(out: Path, results: list[dict], args: argparse.Namespace) -> N
             f"- **{mark[c['result']]}** {c['name']}" + (f": {c['detail']}" if c["detail"] else "")
             for c in r["checks"]
         ]
-    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "summary.md").write_text(redact("\n".join(lines) + "\n"), encoding="utf-8")
     (out / "summary.json").write_text(
-        json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+        redact(json.dumps(results, ensure_ascii=False, indent=2)), encoding="utf-8"
     )
 
 
@@ -1383,6 +1600,33 @@ def main() -> int:
         default="",
         help="save each case's session as <case>-gate<n>.zip when a gate waits for approval, "
         "for session_admin import; outside any repository",
+    )
+    account = parser.add_argument_group(
+        "a user's own model account",
+        "Run the agent on a model account of your own, as the web app's own key does: "
+        "each chat message carries it, the API runs the turn on it, and the user's and "
+        "the session's usage caps do not count it.",
+    )
+    account.add_argument(
+        "--agent-provider", choices=PROVIDER_IDS, help="the provider the key is for"
+    )
+    account.add_argument(
+        "--agent-key-env",
+        metavar="NAME",
+        help="environment variable that holds the key (never the key itself)",
+    )
+    account.add_argument(
+        "--agent-model", metavar="ID", help="the model (default: the provider's default)"
+    )
+    account.add_argument(
+        "--agent-harness",
+        choices=HARNESSES,
+        help="what runs the agent (default: claude-code for anthropic, else opencode)",
+    )
+    account.add_argument(
+        "--agent-resource",
+        metavar="NAME",
+        help="Azure OpenAI only: the resource, <NAME>.openai.azure.com",
     )
     parser.add_argument("--list", action="store_true")
     parser.add_argument(
@@ -1439,6 +1683,24 @@ def main() -> int:
             )
         return 0
 
+    own, problem = own_account(args, os.environ)
+    if problem:
+        parser.error(problem)
+    token = os.environ.get(args.token_env, "").strip() or None
+    hide(token)
+    hide(own.key if own else None)
+    # Only the names of what would be sent go into the message, never the values.
+    sending = []
+    if token:
+        sending.append("service token")
+    if own:
+        sending.append("agent key")
+    if sending and plain_to_remote(args.base):
+        print(
+            f"Not sending the {' and the '.join(sending)} to {args.base}: "
+            "use https, or a port-forward to localhost."
+        )
+        return 2
     out = (
         Path(args.out)
         if args.out
@@ -1451,27 +1713,24 @@ def main() -> int:
             parser.error(f"{folder} is inside a repository: keep snapshots outside it")
         folder.mkdir(parents=True, exist_ok=True)
         args.snapshot = str(folder)
-    token = os.environ.get(args.token_env, "").strip() or None
-    parsed = urllib.parse.urlsplit(args.base)
-    if (
-        token
-        and parsed.scheme != "https"
-        and parsed.hostname not in ("localhost", "127.0.0.1", "::1")
-    ):
-        print(
-            f"Not sending the service token to {args.base}: "
-            "use https, or a port-forward to localhost."
-        )
-        return 2
-    api = Api(args.base, args.user, token)
+    api = Api(args.base, args.user, token, own)
     probe = api.call("GET", "/sessions/00000000-0000-0000-0000-000000000000")
     if probe.get("_error") == 0:
         print(f"No wizard_api at {args.base}: {probe['_body']}")
         return 2
-    print(f"{len(cases)} use cases against {args.base}; results in {out}", flush=True)
+    if own and not harness_offered(api.call("GET", "/health"), own.harness):
+        print(
+            f"{args.base} does not offer {own.harness} for an own key (GET /health, "
+            "agent_harnesses): it would run the agent on the deployment's own account."
+        )
+        return 2
+    print(
+        f"{len(cases)} use cases against {args.base} on {account_label(own)}; results in {out}",
+        flush=True,
+    )
     with ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
         results = list(pool.map(lambda c: Walk(api, c, out, args).walk(), cases))
-    write_summary(out, results, args)
+    write_summary(out, results, args, own)
     failed = sum(1 for r in results for c in r["checks"] if c["result"] == "fail")
     print(f"Summary: {out / 'summary.md'} · {failed} failed checks")
     return 1 if failed else 0

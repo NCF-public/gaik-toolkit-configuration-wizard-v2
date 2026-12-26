@@ -7,9 +7,10 @@ description: Walks a set of different use cases (document extraction, RAG, audio
 
 `run_usecases.py` plays the user against `wizard_api`: it creates a session for each case in
 `usecases.json`, describes the use case, answers every other question with "make sensible
-assumptions and go on" (or with the case's scripted answers, below), approves the gates, and
-tries the scenarios the case lists. It needs
-Python only, and a running API with a working agent (`implementation_layer/WIZARD-DEV.md`).
+assumptions and go on" (or with the case's scripted answers, below), presses the extraction
+rules button when the wizard asks for it, approves the gates, and tries the scenarios the case
+lists. It needs Python only, and a running API with a working agent
+(`implementation_layer/WIZARD-DEV.md`).
 
 ## Run it
 
@@ -60,7 +61,40 @@ Python only, and a running API with a working agent (`implementation_layer/WIZAR
      lets one user have two sessions working at a time, and a third waits (the runner retries
      a `429 agent_busy` for ten minutes). For the same reason do not start a second run beside
      one that is going.
+   - `--agent-provider` runs the agent on a model account of your own (below).
 3. When it ends, read `summary.md` in the output folder and report from it.
+
+### On a user's own model account
+
+The web app lets a user run the agent on their own provider key; the runner does the same, so
+models and harnesses can be compared on one instance:
+
+```bash
+python .claude/skills/wizard-usecase-run/run_usecases.py --agent-provider openai \
+  --agent-key-env MY_OPENAI_KEY --agent-model gpt-6.1-terra --out <folder>
+```
+
+- `--agent-key-env` names the environment variable that holds the key. There is no option for
+  the key itself; put it in the variable without printing it. The runner never prints or
+  logs it, and writes `[hidden]` wherever it would appear in a log, `summary.*` or a
+  `<case>.json`.
+- `--agent-provider` is one of the web app's providers (`lib/providers.ts`). `--agent-model`
+  is optional (the API takes the provider's default), and `--agent-harness` is `claude-code`
+  for Anthropic and `opencode` for the rest unless given; Claude Code takes an Anthropic key
+  only. Azure OpenAI needs `--agent-resource`, the `<name>` of `<name>.openai.azure.com`.
+- Only a chat message (`POST /sessions/{id}/chat`) carries the account, in the headers the web
+  app sends (`accountHeaders`): `X-Wizard-Agent-Provider`, `-Key`, `-Harness`, `-Model` and
+  `-Resource` when given, and `X-Wizard-Anthropic-Key` for Anthropic on Claude Code. A redirect
+  does not take them along. The key goes to an `https` API or one on `localhost` (a
+  port-forward) only, as the service token does.
+- The run does not start when `GET /health` does not list the harness in `agent_harnesses`: such
+  an API ignores the account and answers on the deployment's own, so the web app sends no turn
+  there either.
+- `summary.md` names the account on its `Agent:` line (provider, model, harness, never the key).
+  A turn on an own key does not count towards the user's or the session's usage cap, but the
+  deployment's cap still applies, and a `--user` whose usage tier has no own key is refused
+  with `403 own_key_not_allowed`. The PoC test run (`--run`) and the wizard's own scripts run
+  on the deployment's account, whatever the agent runs on.
 
 ### A deployed test instance
 
@@ -124,9 +158,10 @@ the UI, not the agent's quality. Its replies are quick: the first one can end be
 
 ## Read the result
 
-`summary.md` has one row a case (failed checks, last step, minutes, question rounds and
-questions, components, package files, test runs started) and the checks of each case below it. Beside it are `<case>.log` (the whole conversation) and
-`<case>.json` (the final blueprint, output definition and gates).
+`summary.md` names the model account the agent ran on (`Agent:`), has one row a case (failed
+checks, last step, minutes, question rounds and questions, components, package files, test
+runs started) and the checks of each case below it. Beside it are `<case>.log` (the whole
+conversation) and `<case>.json` (the final blueprint, output definition and gates).
 
 - A failed check is a finding only after its log has been read: quote the lines that show it.
   `expected_component` fails when the wizard chose something else, which can be a fair choice;
@@ -152,6 +187,19 @@ questions, components, package files, test runs started) and the checks of each 
   (`question_rounds`); with pace quick more than one round fails `quick_pace_one_round`:
   read the `QUESTIONS` lines in the log before calling that a finding. A lost reply makes
   that check `info`, not `pass`, as the lost reply may have asked a round of its own.
+- In Phase 4 the wizard writes the extraction rules and asks the user to approve them with the
+  workspace's "Hyväksy poimintaohje" / "Approve extraction rules" button. When a reply names
+  that button and the web app would show it (the rules are written and their field
+  definitions not yet made, Gate 1 approved and Gate 2 not, as `extractionProposalStatus` in
+  `lib/extraction-proposal.ts` decides), the runner sends what the button sends
+  (`extractionProposal.approveMessage` in `lib/i18n.ts`, in the case's language) instead of
+  the generic line, at most three times a case, and logs a `BUTTON` line;
+  `extraction_button` in the summary counts the presses. Past Gate 2 it never presses it: the
+  web app no longer offers it then, and the message would make the agent rewrite the package
+  (#325). Without this a model that waits for the button, as the prompt tells it to, stalls at
+  step 5 while one that takes the generic line goes on, which makes models compare unfairly.
+  A `BUTTON named ... but the web app does not show it now` line is a reply that asked for a
+  button the user could not press.
 - `sample_input` fails when the API took none of the case's files: it accepts only the file
   types the session's blueprint names as input, so read the refusal in the log. A failed
   `poc_run` is the PoC's own failure: quote the run's reason from the log, do not mend it here.
