@@ -162,6 +162,7 @@ export const POST = withLogging("chat.post", async (
           return new Response(JSON.stringify({ error: "attachment_missing" }), { status: 422, headers: json });
         }
       }
+      let unavailable = false;
       if (upstream.status === 503) {
         // The user's own key needs OpenCode, which this wizard_api does not run:
         // to be changed, not waited for as a full house is.
@@ -169,11 +170,14 @@ export const POST = withLogging("chat.post", async (
         if (upstreamBody?.detail?.error === "own_key_unavailable") {
           return new Response(JSON.stringify({ error: "own_key_unavailable" }), { status: 422, headers: json });
         }
+        // The agent could not start: not a full house, which passes by itself.
+        unavailable = upstreamBody?.detail?.error === "agent_unavailable";
       }
       if (upstream.status === 413 || upstream.status === 503) {
-        // Too long, or no free agent slot: the chat says which, and the gate
-        // wake-up waits for a slot as it does for a busy agent.
-        const error = upstream.status === 413 ? "too_long" : "capacity";
+        // Too long, no free agent slot, or no agent at all: the chat says which,
+        // and the gate wake-up tries again as it does for a busy agent.
+        const error =
+          upstream.status === 413 ? "too_long" : unavailable ? "agent_unavailable" : "capacity";
         return new Response(JSON.stringify({ error }), { status: upstream.status, headers: json });
       }
       logger.error(
