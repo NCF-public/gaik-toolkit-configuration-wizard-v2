@@ -14,6 +14,7 @@ them only when the spoken text below changes.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import tempfile
@@ -263,6 +264,9 @@ def speak(text: str, target: Path) -> None:
             [*piper, "piper", "-m", VOICE, "-f", "speech.wav"],
             cwd=work,
             input=text.encode("utf-8"),
+            # Piper reads stdin in the system's encoding: on Windows it would speak
+            # every ä and ö as two other characters.
+            env={**os.environ, "PYTHONUTF8": "1"},
             check=True,
         )
         subprocess.run(
