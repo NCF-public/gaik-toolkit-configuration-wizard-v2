@@ -6,8 +6,10 @@ a text with the marker word gets the severity a test asks for.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -963,6 +965,68 @@ def test_a_session_removed_during_a_files_own_checks_takes_no_file(
     res = _send(client, sid, case_id, route)
     assert res.status_code == 404, res.text
     assert len(service.texts) == sent
+
+
+@requires_postgres
+@pytest.mark.parametrize("route", ["poc", "case", "chat", "from-poc"])
+def test_more_uploads_at_once_than_the_pool_has_connections(
+    client, db_session, service, monkeypatch, route
+):
+    """None of them may wait for a connection on the event loop, where the ones that
+    hold a connection could not go on to give it back."""
+    import httpx
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from wizard_api.config import get_database_url
+    from wizard_api.db import get_db
+    from wizard_api.main import app
+
+    sid, case_id = _poc_input_and_case(client, db_session, service)
+    engine = create_engine(get_database_url(), pool_size=2, max_overflow=0, pool_timeout=10)
+    make = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+    def own_session():
+        db = make()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, own_session)
+
+    async def all_at_once():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
+            if route == "from-poc":
+                url = f"/sessions/{sid}/cases/{case_id}/inputs/from-poc"
+                sends = [
+                    http.post(url, json={"filename": "notes.txt"}, headers=OWNER) for _ in range(8)
+                ]
+            else:
+                path = {
+                    "poc": "poc/input",
+                    "case": f"cases/{case_id}/inputs",
+                    "chat": "attachments",
+                }[route]
+                sends = [
+                    http.post(
+                        f"/sessions/{sid}/{path}",
+                        files={"file": (f"n{n}.txt", b"plain\n", "text/plain")},
+                        headers=OWNER,
+                    )
+                    for n in range(8)
+                ]
+            return await asyncio.gather(*sends)
+
+    started = time.monotonic()
+    try:
+        answers = asyncio.run(all_at_once())
+    finally:
+        engine.dispose()
+    # The same PoC file is in the case after the first: 409 for the others.
+    expected = {201, 409} if route == "from-poc" else {201}
+    assert {a.status_code for a in answers} == expected, [a.text for a in answers]
+    assert time.monotonic() - started < 8
 
 
 @requires_postgres

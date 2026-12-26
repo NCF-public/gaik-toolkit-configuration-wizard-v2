@@ -466,7 +466,7 @@ async def upload_case_input(
             # the types the session's input contract asks for.
             allowed = input_content.allowed_kinds(_draft(session.output_dir))
             uploaded = data
-            with upload_refusals.connection_given_back(db, session):
+            async with upload_refusals.connection_given_back(db, session):
                 kind = await input_content.check_in_pool(file.filename or "", data, allowed)
                 # Then the malware check; a file it reports, or one it could not
                 # check, is never written.
@@ -575,7 +575,7 @@ async def reuse_poc_input(
                     "the session's input contract has no file types for this step"
                 )
             stored = data
-            with upload_refusals.connection_given_back(db, session):
+            async with upload_refusals.connection_given_back(db, session):
                 kind = await input_content.check_in_pool(safe_name, data, allowed)
                 await malware_scan.check_upload(data)
                 # Also a test file stored before images were cleaned, or one the wizard

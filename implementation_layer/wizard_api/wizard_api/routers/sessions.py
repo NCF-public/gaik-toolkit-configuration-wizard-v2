@@ -4004,7 +4004,7 @@ async def upload_poc_input(
             # only the types the session's input contract asks for.
             allowed = input_content.allowed_kinds(read_draft_blueprint(session.output_dir))
             uploaded = data
-            with upload_refusals.connection_given_back(db, session):
+            async with upload_refusals.connection_given_back(db, session):
                 kind = await input_content.check_in_pool(file.filename or "", data, allowed)
                 # Then the malware check; a file it reports, or one it could not
                 # check, is never written.
@@ -4025,7 +4025,9 @@ async def upload_poc_input(
             if checked:
                 # A case may take this file from the PoC inputs later: it is not
                 # checked again while it is the same file (routers/cases.py).
-                session_service.record_checked_poc_input(db, session, name, data)
+                await upload_refusals.in_database(
+                    db, session_service.record_checked_poc_input, session, name, data
+                )
         # Both name the user's own file and the limit it broke.
         except poc_service.InputTooLargeError as exc:
             raise api_error(413, "input_too_large", str(exc)) from exc
@@ -4259,7 +4261,7 @@ async def upload_chat_attachment(
         await asyncio.to_thread(chat_attachments.check_room, session.output_dir)
         data = await poc_service.read_upload(file, chat_attachments.MAX_BYTES)
         uploaded = data
-        with upload_refusals.connection_given_back(db, session):
+        async with upload_refusals.connection_given_back(db, session):
             kind = await input_content.check_in_pool(
                 file.filename or "", data, chat_attachments.KINDS
             )
