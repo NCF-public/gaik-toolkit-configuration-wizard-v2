@@ -70,6 +70,10 @@ def test_the_poc_cannot_reach_the_kubernetes_api(pod_spec: dict) -> None:
     assert pod_spec["automountServiceAccountToken"] is False
 
 
+def test_the_run_is_not_told_of_the_other_services(pod_spec: dict) -> None:
+    assert pod_spec["enableServiceLinks"] is False
+
+
 def test_containers_run_unprivileged_as_non_root(pod_spec: dict) -> None:
     assert pod_spec["securityContext"]["runAsNonRoot"] is True
     for c in pod_spec["containers"] + pod_spec.get("initContainers", []):

@@ -369,6 +369,17 @@ data and backups impossible to open.
 5. **Revoke the old value**, and check that it no longer works.
 6. **Update the stored copy**, and write down who changed it and when, not the value.
 
+What to restart, and what users notice:
+
+| Changed | Restart | Users notice |
+|---|---|---|
+| The wizard's database password | The API, right after the database and both values in the Secret | The API is away for a moment, and running replies end |
+| The service token | The API and the web app, one right after the other | Errors until both have the new one, and running replies end |
+| The sign-in service's client secret | The sign-in proxy, right after the change | New sign-ins fail until the proxy has it |
+| The sign-in proxy's cookie secret | The sign-in proxy | Everyone signs in again |
+| The model provider's key | The API. An agent that runs in a container next to it restarts too | Running replies end. If the old key is already revoked, replies fail until the restart |
+| The test runs' own key | Nothing: the next run reads it | Nothing |
+
 If a key may have leaked:
 
 1. Copy the logs of the parts that use it to a safe place. A restart can remove them.
