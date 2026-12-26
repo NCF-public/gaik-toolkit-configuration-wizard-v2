@@ -218,7 +218,9 @@ made again.** Before the first user:
 To compare without showing either value, compare their checksums. The first command goes in
 the container: the API's for `WIZARD_DATA_KEYS`, the web app's for `WIZARD_PSEUDONYM_KEY`. The
 second one, in `bash` on your own computer, waits for you to paste the stored value and press
-Enter. It shows nothing of the value:
+Enter. **Paste only what follows the first `=`, one value at a time:** never a whole line or
+file, because `bash` runs a second line as a command, which shows it and keeps it in the
+history. Used so, it shows nothing of the value:
 
 ```bash
 printf %s "$WIZARD_DATA_KEYS" | sha256sum
