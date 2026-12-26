@@ -205,6 +205,12 @@ def _check_request(request: object) -> tuple[str, list[str], str, dict[str, str]
     ):
         raise ValueError("env must map strings to strings")
     cli_env = {**os.environ, **passed_env(env, kind), "PWD": str(folder)}
+    if os.getenv(agent_pod.PROXY_ENV):
+        # The pod's own way out goes before a proxy the api itself uses.
+        ways_out = (*agent_pod.PROXY_NAMES, *agent_pod.NO_PROXY_NAMES)
+        cli_env.update({name: os.environ[name] for name in ways_out if name in os.environ})
+        cli_env.pop("ALL_PROXY", None)
+        cli_env.pop("all_proxy", None)
     return kind, argv, str(folder), without_emptied(cli_env) if kind == OPENCODE else cli_env
 
 

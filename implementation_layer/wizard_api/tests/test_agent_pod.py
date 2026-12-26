@@ -103,7 +103,7 @@ def test_the_network_policy_selects_the_pod_and_admits_only_the_api():
         {"from": [api], "ports": [{"protocol": "TCP", "port": agent_pod.PORT}]}
     ]
     ports = [{p["port"] for p in rule["ports"]} for rule in policy["egress"]]
-    assert ports == [{53, 5353}, {8100}, {443}]
+    assert ports == [{53, 5353}, {8100}, {3128}]
     app = (DEPLOY / "networkpolicy-app.yaml").read_text().replace("NAME_PLACEHOLDER", "wizard-v2-x")
     (api_policy,) = [
         i for i in yaml.safe_load(app)["items"] if i["metadata"]["name"] == "wizard-v2-x-api"
@@ -344,3 +344,40 @@ def test_an_agent_whose_pod_does_not_start_is_said_to_be_unavailable(pods, monke
         asyncio.run(
             agent_service._start_session("s1", str(pods / "ada/s1"), "en", None, None, "ada")
         )
+
+
+def test_the_pod_goes_out_through_the_proxy(pods, monkeypatch):
+    address = "http://wizard-v2-x-egress-proxy:3128"
+    monkeypatch.setenv(agent_pod.PROXY_ENV, address)
+    env = {e["name"]: e.get("value") for e in _container(_render(pods))["env"]}
+    assert env["HTTPS_PROXY"] == env["https_proxy"] == env["HTTP_PROXY"] == address
+    # OpenCode's guard asks the api, which the proxy does not serve.
+    assert "wizard-v2-x-api" in env["NO_PROXY"].split(",")
+
+
+def test_without_a_proxy_the_pod_is_told_of_none(pods):
+    names = {e["name"] for e in _container(_render(pods))["env"]}
+    assert not names & {agent_pod.PROXY_ENV, *agent_pod.PROXY_NAMES, *agent_pod.NO_PROXY_NAMES}
+
+
+@pytest.mark.parametrize("value", ["proxy:3128", "https://proxy:3128", "http://u:p@proxy:3128"])
+def test_a_proxy_that_cannot_be_used_stops_the_agent(pods, monkeypatch, value):
+    monkeypatch.setenv(agent_pod.PROXY_ENV, value)
+    with pytest.raises(agent_pod.AgentPodError, match=agent_pod.PROXY_ENV):
+        _render(pods)
+
+
+def test_the_pods_proxy_goes_before_the_apis(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIZARD_SESSION_OUTPUT_ROOT", str(tmp_path))
+    request = {
+        "cli": "opencode",
+        "argv": [],
+        "cwd": str(tmp_path),
+        "env": {"HTTPS_PROXY": "http://other:1", "ALL_PROXY": "http://other:1"},
+    }
+    assert agent_bridge._check_request(request)[3]["HTTPS_PROXY"] == "http://other:1"
+    monkeypatch.setenv(agent_pod.PROXY_ENV, "http://proxy:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy:3128")
+    env = agent_bridge._check_request(request)[3]
+    assert env["HTTPS_PROXY"] == "http://proxy:3128"
+    assert "ALL_PROXY" not in env

@@ -1,13 +1,15 @@
 # Network access of the agents' own pods (agent-job.yaml).
 #
 #   in:  this stack's api, on the bridge's port
-#   out: DNS; TCP 443 to public addresses, for the model provider; this stack's
-#        api on 8100, which an agent on OpenCode asks before each tool call
+#   out: DNS; this stack's proxy (egress-proxy.yaml), which connects to the
+#        listed hosts such as the model provider; this stack's api on 8100,
+#        which an agent on OpenCode asks before each tool call
 #
-# The database, the scanner, the sign-in service, the cluster's own API and
-# every other pod stay out of reach. Policies add up: one that selects these
-# pods and allows more would widen this. networkpolicy-app.yaml has the api's
-# side of the two connections.
+# Public addresses, the database, the scanner, the sign-in service, the cluster's
+# own API and every other pod stay out of reach. Policies add up: one that selects
+# these pods and allows more widens this, as networkpolicy-agent-public.yaml does
+# for an installation without the proxy. networkpolicy-app.yaml has the api's side
+# of the two connections.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -51,14 +53,8 @@ spec:
       ports:
         - {protocol: TCP, port: 8100}
     - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - 10.0.0.0/8
-              - 172.16.0.0/12
-              - 192.168.0.0/16
-              - 100.64.0.0/10
-              - 169.254.0.0/16
-              - 127.0.0.0/8
+        - podSelector:
+            matchLabels:
+              app: NAME_PLACEHOLDER-egress-proxy
       ports:
-        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 3128}

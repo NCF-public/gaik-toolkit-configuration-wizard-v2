@@ -102,7 +102,8 @@ only from the parts that need it:
 |---|---|---|
 | Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service. Unless `WIZARD_OWN_KEYS=0` is set, also the model providers whose keys users may save: it checks a key before saving it |
 | API | The web app, the test runs, the agents, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, and the monitoring collector when one is used |
-| Agent in a pod of its own | The API | The model provider, unless `WIZARD_OWN_KEYS=0` is set also the providers of users' own keys, and the API's `/agent/` addresses |
+| Agent in a pod of its own | The API | The egress proxy, and the API's `/agent/` addresses |
+| Egress proxy | The agents | The hosts on its list: the model provider, and the providers of users' own keys if those are allowed |
 | Test runs | Nothing | The API (to fetch the package), the model provider |
 | Database | The API, the session removal and backup jobs | Nothing |
 | Malware scanner | The API | Its signature updates |
@@ -118,8 +119,10 @@ only from the parts that need it:
   [networkpolicy-sandbox.yaml](openshift/networkpolicy-sandbox.yaml) are examples.
   Policies add up: one that already lets every pod in the project connect cancels
   these. Not every cluster enforces them, so test it.
-- A network policy cannot name a domain. If the agent and the test runs may reach
-  only the model provider, put an egress proxy or firewall in between.
+- A network policy cannot name a domain. For the agents the example has a proxy that
+  can ([the agent's way out](#the-agents-way-out)). The test runs do not use it: they
+  reach every public address on port 443. If they may reach only the model provider,
+  put an egress firewall in between.
 
 ## 4. The agent and the test runs
 
@@ -141,6 +144,25 @@ code that the agent wrote. Treat both as untrusted.
 - No root, no added privileges, no platform credentials, and a memory limit. The API's
   image, which the agent uses too, names no user. OpenShift assigns one; elsewhere set
   a non-root user yourself (`runAsUser`, and `fsGroup` for the session files).
+
+<a id="the-agents-way-out"></a>**The agent's way out:**
+
+- An agent in a pod of its own connects to the internet only through a proxy
+  ([egress-proxy.yaml](openshift/egress-proxy.yaml)), and the proxy opens connections
+  only to the hosts on its list. Set `WIZARD_AGENT_PROXY` on the API to its address.
+- The list is the ConfigMap `<name>-egress-hosts`. List the model provider's hosts by
+  their whole names. A name that starts with a dot allows every subdomain, also those
+  of the provider's other customers.
+- Users' own model keys work only if their providers are on the list. Otherwise turn
+  the keys off (`WIZARD_OWN_KEYS=0`). Web search with Claude Code needs nothing on the
+  list: the model provider makes the search.
+- To change the list, edit the ConfigMap and restart the proxy
+  (`kubectl rollout restart deployment/<name>-egress-proxy`). Running replies end.
+  Whoever may do this decides where the agents connect, so the list is not in the
+  wizard's own settings. An administrator sees there that the proxy is in use.
+- Without the proxy, [networkpolicy-agent-public.yaml](openshift/networkpolicy-agent-public.yaml)
+  opens every public address on port 443 to the agents. Without either, the agents
+  cannot reach the model provider.
 
 **The test runs:**
 
@@ -272,6 +294,7 @@ Run the checks from outside the installation, unless the table says otherwise.
 | Connect to the API, the database and the scanner from the internet and from another application on the platform | No connection |
 | Upload the [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) (not real malware) saved as `.txt` | Refused |
 | Upload a file without signing in | Refused, and nothing is stored |
+| In an agent's pod, `curl https://example.com` and the same with `--noproxy '*'` | Refused by the proxy; no connection |
 | Stop the scanner and upload any file | Refused; start the scanner again |
 | `python -m wizard_api.session_admin purge`, in the API's container | A list, no error |
 | [The encryption checks](ENCRYPTION.md#6-check-the-result) | As described there |

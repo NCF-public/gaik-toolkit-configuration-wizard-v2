@@ -731,3 +731,38 @@ def test_a_locked_reset_day_leaves_the_interval_open(client, monkeypatch) -> Non
     monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "cap_reset_day")
     assert put(client, cap_reset_day="15").status_code == 409
     assert put(client, cap_reset="weekly", cap_reset_weekday="3").status_code == 200
+
+
+# --- the installation's protections, shown to the admin ----------------------------
+
+
+def protections(client) -> dict:
+    return client.get("/admin/settings", headers=ADMIN).json()["security"]
+
+
+def test_the_admin_sees_what_the_installation_protects(client, monkeypatch, data_key):
+    monkeypatch.setenv("WIZARD_AGENT_IMAGE", "api")
+    monkeypatch.setenv("WIZARD_AGENT_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("WIZARD_MALWARE_SCAN", "required")
+    assert protections(client) == {
+        "agent": "pod",
+        "agent_network": "listed",
+        "malware_scan": True,
+        "data_encrypted": True,
+    }
+    monkeypatch.delenv("WIZARD_AGENT_PROXY")
+    assert protections(client)["agent_network"] == "public"
+
+
+def test_a_proxy_without_the_agents_own_pod_protects_nothing(client, monkeypatch):
+    monkeypatch.delenv("WIZARD_AGENT_IMAGE", raising=False)
+    monkeypatch.setenv("WIZARD_AGENT_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("WIZARD_AGENT_BRIDGE_SOCKET", "/run/bridge.sock")
+    seen = protections(client)
+    assert (seen["agent"], seen["agent_network"]) == ("container", "shared")
+
+
+@pytest.mark.parametrize("name", ["agent", "agent_network", "malware_scan", "security"])
+def test_the_admin_cannot_change_a_protection(client, name):
+    res = put(client, **{name: False})
+    assert res.status_code >= 400

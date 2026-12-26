@@ -30,6 +30,12 @@ IMAGE_ENV = "WIZARD_AGENT_IMAGE"
 #: The value of it that stands for the image the api itself runs, so that an
 #: update of the api updates its agents too.
 API_IMAGE = "api"
+#: The proxy through which the agents' pods reach the model provider, for example
+#: ``http://wizard-v2-egress-proxy:3128`` (egress-proxy.yaml). It decides which hosts.
+PROXY_ENV = "WIZARD_AGENT_PROXY"
+#: What the CLIs and the agent's scripts read a proxy from.
+PROXY_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
+NO_PROXY_NAMES = ("NO_PROXY", "no_proxy")
 MANIFEST_ENV = "WIZARD_AGENT_MANIFEST"
 #: Set by the api for each agent (``agent_service``): the two folders of the
 #: sessions volume its pod mounts.
@@ -62,6 +68,27 @@ def manifest_path() -> Path:
     if installed.is_file():
         return installed
     return Path(__file__).resolve().parents[2] / "deploy" / "openshift" / "agent-job.yaml"
+
+
+def proxy() -> str | None:
+    """The agents' proxy, or None. A value that is not a proxy's address is an error:
+    ignored, it would leave the agents without the proxy and nobody would know."""
+    raw = os.getenv(PROXY_ENV, "").strip()
+    if not raw:
+        return None
+    if not re.fullmatch(r"http://[A-Za-z0-9.-]+:[0-9]{1,5}", raw):
+        raise AgentPodError(f"{PROXY_ENV} is not http://<host>:<port>")
+    return raw
+
+
+def _proxy_env(address: str, instance: str) -> list[dict[str, str]]:
+    # The api is asked directly, by OpenCode's guard.
+    direct = f"{instance}-api,localhost,127.0.0.1"
+    return [
+        {"name": PROXY_ENV, "value": address},
+        *({"name": name, "value": address} for name in PROXY_NAMES),
+        *({"name": name, "value": direct} for name in NO_PROXY_NAMES),
+    ]
 
 
 def _sub_path(folder: str, root: Path) -> str:
@@ -109,6 +136,8 @@ def render(
     container.setdefault("env", []).append(
         {"name": TOKEN_DIGEST_ENV, "value": hashlib.sha256(token.encode()).hexdigest()}
     )
+    if address := proxy():
+        container["env"].extend(_proxy_env(address, instance))
     # Both sides write the session's files: the pod runs as the user the api runs as.
     # The api itself never runs as root (its manifest), and neither may the agent.
     if os.getuid() != 0:

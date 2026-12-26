@@ -28,6 +28,7 @@ browser ──HTTPS──> ingress ──> oauth2-proxy ──> web app ──> 
 |---|---|---|
 | Web app | built from `solution_wizard_v2/` | No |
 | API | built from `wizard_api/` | Session files, on a volume |
+| Egress proxy, the agents' only way out | built from `deploy/egress-proxy/` | No |
 | Agents, a pod for each live session | the API's image | No, they use their own session's files |
 | Test runs, one Kubernetes Job each | built from `deploy/poc-runner/` | No |
 | Malware scanner (ClamAV) | built from `deploy/scanner/` | No |
@@ -123,7 +124,8 @@ docker build --platform linux/amd64 --build-arg NEXT_PUBLIC_APP_VERSION="$VERSIO
   -t "$REGISTRY/wizard-v2-web:$VERSION" ../solution_wizard_v2
 docker build --platform linux/amd64 -t "$REGISTRY/wizard-v2-poc-runner:$VERSION" poc-runner
 docker build --platform linux/amd64 -t "$REGISTRY/wizard-v2-scanner:$VERSION" scanner
-for i in api web poc-runner scanner; do docker push "$REGISTRY/wizard-v2-$i:$VERSION"; done
+docker build --platform linux/amd64 -t "$REGISTRY/wizard-v2-egress-proxy:$VERSION" egress-proxy
+for i in api web poc-runner scanner egress-proxy; do docker push "$REGISTRY/wizard-v2-$i:$VERSION"; done
 ```
 
 - Use `linux/arm64` for a cluster with ARM nodes.
@@ -201,11 +203,26 @@ password too. Then delete the folder.
 The network policies of the test runs and the agents come first, so that none is ever
 without them.
 
+The agents reach the internet only through a proxy, and the proxy only the hosts on a list.
+List the hosts that the agents need, one per line. With the settings of step 3 these are
+the two of the model provider:
+
 ```bash
-for m in networkpolicy-sandbox networkpolicy-agent rbac postgres pvc-sessions services deployment-scanner deployment-api; do
+cat > ~/egress-hosts <<END
+<ANTHROPIC_FOUNDRY_RESOURCE>.services.ai.azure.com
+<resource>.openai.azure.com
+END
+k create configmap wizard-v2-egress-hosts --from-file=hosts="$HOME/egress-hosts"
+```
+
+Write whole names. `.azure.com` would let through every customer of Azure.
+
+```bash
+for m in networkpolicy-sandbox networkpolicy-agent egress-proxy rbac postgres pvc-sessions services deployment-scanner deployment-api; do
   render $m.yaml | k apply -f -
 done
 as_user deployment/wizard-v2-scanner 1001
+as_user deployment/wizard-v2-egress-proxy 1001
 as_user deployment/wizard-v2-api 1001
 # Each session's agent gets a pod of its own, so the shared agent container goes.
 k patch deployment/wizard-v2-api \
@@ -213,11 +230,18 @@ k patch deployment/wizard-v2-api \
 k set env deployment/wizard-v2-api -c wizard-v2-api \
   WIZARD_REQUIRE_USER_HEADER=1 WIZARD_MALWARE_SCAN=required \
   WIZARD_AGENT_IMAGE=api WIZARD_AGENT_BRIDGE_SOCKET- \
+  WIZARD_AGENT_PROXY=http://wizard-v2-egress-proxy:3128 WIZARD_OWN_KEYS=0 \
   WIZARD_POC_RUNNER_SECRET=wizard-v2-poc-runner WIZARD_MAX_CHAT_TURNS_PER_MINUTE=10
 k rollout status deployment/wizard-v2-db --timeout=5m
 k rollout status deployment/wizard-v2-scanner --timeout=10m
+k rollout status deployment/wizard-v2-egress-proxy --timeout=5m
 k rollout status deployment/wizard-v2-api --timeout=10m
 ```
+
+`WIZARD_OWN_KEYS=0` turns off users' own model keys, because their providers are not on the
+list. To allow them, add the providers' hosts to the list and leave the setting out. An
+administrator who changes the model provider in the settings needs its host on the list too.
+[How to change the list](SECURITY-SETUP.md#the-agents-way-out).
 
 The volumes use the cluster's default storage class. If that one is not encrypted, add
 `storageClassName` to the volume claims before you apply them.
@@ -486,17 +510,20 @@ PROJECT=$NS keycloak/deploy.sh backup
 1. Sign in as an ordinary user, start a session and write a message. An answer has to come,
    a piece at a time.
 2. While that session is open, look at its agent's pod. It has to see one session's folder,
-   and not reach the database:
+   and reach neither the database nor the internet past the proxy:
 
    ```bash
    A=$(k get pods -l app=wizard-v2-agent --field-selector=status.phase=Running -o name | head -1)
    k exec "$A" -- sh -c 'find /data/sessions -mindepth 2 -maxdepth 2 -not -path "*/.claude-agent/*"'
    k exec "$A" -- python -c '
    import socket
-   try:
-       socket.create_connection(("wizard-v2-db", 5432), 4); print("OPEN: the policies are not in force")
-   except OSError:
-       print("closed")'
+   for host, port in (("wizard-v2-db", 5432), ("example.com", 443)):
+       try:
+           socket.create_connection((host, port), 4); print(host, "OPEN: the policies are not in force")
+       except OSError:
+           print(host, "closed")'
+   k exec "$A" -- curl -sS -m 10 -o /dev/null https://example.com   # "CONNECT tunnel failed, response 403"
+   k logs deployment/wizard-v2-egress-proxy | tail -5               # example.com DENIED, the provider TUNNEL
    ```
 3. Take a session to a test run in the PoC tab. This checks the images, the rights, the
    network rules and the runner's key at once.
@@ -518,6 +545,7 @@ k set env deployment/wizard-v2-api -c wizard-v2-api "WIZARD_POC_RUNNER_IMAGE=$RE
 k rollout status deployment/wizard-v2-api --timeout=10m
 k set image deployment/wizard-v2-web "*=$REGISTRY/wizard-v2-web:$VERSION"
 k set image deployment/wizard-v2-scanner "*=$REGISTRY/wizard-v2-scanner:$VERSION"
+k set image deployment/wizard-v2-egress-proxy "*=$REGISTRY/wizard-v2-egress-proxy:$VERSION"
 k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERSION"
 ```
 

@@ -1063,6 +1063,15 @@ export type ApiSettings = {
   /** The provider a key is stored for; it is not used with another. */
   provider_key_for: string | null;
   keys_can_be_stored: boolean;
+  /** What the installation has set; an api from before it was shown leaves it out. */
+  security?: ApiSecurityState;
+};
+
+export type ApiSecurityState = {
+  agent: "pod" | "container" | "api";
+  agent_network: "listed" | "public" | "shared";
+  malware_scan: boolean;
+  data_encrypted: boolean;
 };
 
 export async function apiGetSettings() {
