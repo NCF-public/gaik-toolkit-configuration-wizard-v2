@@ -56,9 +56,9 @@ The optional monitoring stack has a guide of its own:
   ([why](ENCRYPTION.md#1-encrypt-the-storage)) and a network plugin that enforces network
   policies. Without the last one no test run starts: each run checks it first.
 - An address for the cluster's own API that is private, or on another port than 443. The
-  test runs may connect to public addresses on port 443, and each run first waits until it
-  cannot reach that API. If the API answers on a public address on port 443, as in some
-  managed clusters, no test run starts. Turn on the cluster's private API address then.
+  test runs and the agents may connect to public addresses on port 443, and each of them first
+  waits until it cannot reach that API. If the API answers on a public address on port 443, as in some
+  managed clusters, none of them starts. Turn on the cluster's private API address then.
 - About 2 processors and 6 GiB of memory that the parts reserve together, and room above
   that: each live agent reserves 0.15 processors and 384 MiB and may use 1 processor and
   1.5 GiB, and each test run 1 processor and 1 GiB. The agents run on the API's node, so
@@ -636,4 +636,5 @@ Then go through [the checklist](SECURITY-SETUP.md#checklist).
 | The chat answers with an error, and the API's log says `Not logged in` or names the model | The Foundry settings or the deployment's name | Correct the Secret `gaik-demo-api-keys` and restart the API |
 | An upload answers `scanner_unavailable` | The scanner is down or still starting | `k logs deployment/wizard-v2-scanner` |
 | A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to. Or its own API has a public address on port 443, which the test runs may reach | [SANDBOX.md](openshift/SANDBOX.md). In the latter case, give the cluster's API a private address |
+| The chat answers that the agent is not available, and the API's log says `the agent's network rules are not in force` | As with the test run above: `networkpolicy-agent.yaml` is missing or not enforced | Apply it (step 4), or see the row above |
 | No test run starts | The API does not reach the cluster's own API | The port and the addresses in step 7 |

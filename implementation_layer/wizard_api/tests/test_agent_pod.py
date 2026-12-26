@@ -498,7 +498,9 @@ def test_a_conversation_outlives_a_pod_that_does_not_start(pods, monkeypatch, po
         f"#!{sys.executable}\nimport sys, time\n"
         "if '-v' in sys.argv or '--version' in sys.argv:\n"
         "    print('9.9.9 (Claude Code)'); sys.exit()\n"
-        f"open({str(starts)!r}, 'a').write('resume\\n' if '--resume' in str(sys.argv) else 'new\\n')\n"
+        f"log = open({str(starts)!r}, 'a')\n"
+        "log.write('resume\\n' if '--resume' in str(sys.argv) else 'new\\n')\n"
+        "log.close()\n"
         f"sys.stderr.write({said!r} + '\\n'); sys.stderr.flush()\n"
         "time.sleep(0.5); sys.exit(127)\n"
     )
