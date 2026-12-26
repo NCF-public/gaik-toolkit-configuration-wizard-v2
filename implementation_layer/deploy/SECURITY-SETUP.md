@@ -136,8 +136,8 @@ code that the agent wrote. Treat both as untrusted.
 - Without Kubernetes, or where the pods do not fit, run the agent in a container next
   to the API (`WIZARD_AGENT_BRIDGE_SOCKET`; example in
   [deployment-api.yaml](openshift/deployment-api.yaml)). That keeps the API's secrets
-  from it, but the container holds every session's files, and only the agent's tool
-  rules keep it to its own session.
+  from it, but the container is shared by all sessions. Use the pods when the
+  installation has several users.
 - No root, no added privileges, no platform credentials, and a memory limit. The API's
   image, which the agent uses too, names no user. OpenShift assigns one; elsewhere set
   a non-root user yourself (`runAsUser`, and `fsGroup` for the session files).
