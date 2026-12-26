@@ -196,6 +196,8 @@ AZURE_API_VERSION=<version>
 AZURE_DEPLOYMENT=<the name of the deployment>
 ```
 
+With a key straight from Anthropic, see [below](#a-key-straight-from-anthropic).
+
 `runner.env` has only the four `AZURE_` lines, with a **key of its own that has a spending
 cap at the provider**. The test runs use it, and users can write code that runs with it
 ([why](SECURITY-SETUP.md#4-the-agent-and-the-test-runs)).
@@ -615,7 +617,8 @@ PROJECT=$NS keycloak/deploy.sh backup
 - **Copy the backups outside the cluster.** The volumes they are written to are in the same
   namespace as the databases.
 - The session files (uploads, generated packages) are not in a database backup. Back up the
-  volume `wizard-v2-sessions` with the storage's own snapshots.
+  volume `wizard-v2-sessions` with the storage's own snapshots, but not
+  `wizard-v2-upload-review` ([why](ENCRYPTION.md#5-encrypt-the-backups)).
 - Restore one backup as a test before the first user
   ([an example](openshift/README.md#restore-drill)).
 
@@ -684,6 +687,22 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 - Use a new `VERSION` for every build. Under a label already in use, a node may go on running
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.
+
+## A key straight from Anthropic
+
+The steps above use Claude through Azure. The agent can use Anthropic's own API instead. The
+manifests have no place for that key, so:
+
+1. Leave the `CLAUDE_CODE_USE_FOUNDRY` line and the `ANTHROPIC_` lines out of `models.env`. Keep
+   the `AZURE_` lines: schema generation and the test runs use them.
+2. Put the key in a Secret of its own as `ANTHROPIC_API_KEY`, and give it to the API from there
+   (`k set env deployment/wizard-v2-api -c wizard-v2-api --from=secret/<name>`). The API passes it
+   on to the agents. Choose the model with `ANTHROPIC_MODEL`.
+3. On the proxy's list, put `api.anthropic.com` in place of the Foundry address.
+4. Use a key of an organisation or workspace made for this installation, with a spending limit
+   there. The agent also follows the settings that the key's organisation has set for Claude Code.
+
+Try a conversation and a test run before the first user.
 
 ## A model server of your own
 
