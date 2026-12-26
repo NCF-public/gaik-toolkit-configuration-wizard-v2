@@ -771,6 +771,25 @@ export async function apiGetPocZip(id: string): Promise<Response> {
 
 // --- Sandbox PoC runs (#91 / #92 / #94) -------------------------------------
 
+/** The transcription services the session's runs may use, and the one they use. */
+export async function apiGetTranscription(id: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/transcription`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
+export async function apiChooseTranscription(id: string, service: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/transcription`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...(await outgoingHeaders()) },
+    body: JSON.stringify({ service }),
+    cache: "no-store",
+  });
+}
+
 /** Start a sandbox run of the session's generated package. */
 export async function apiCreatePocRun(id: string): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
@@ -1085,6 +1104,57 @@ export async function apiSaveProviderKey(provider: string, key: string) {
 
 export async function apiRemoveProviderKey() {
   return wizardFetch<void>("/admin/settings/provider-key", { method: "DELETE" });
+}
+
+export type ApiTranscriptionServer = {
+  id: string;
+  name: string;
+  address: string;
+  languages: string[];
+  processed: "own" | "external";
+};
+
+export type ApiTranscriptionSettings = {
+  cloud: boolean;
+  default: string | null;
+  servers: ApiTranscriptionServer[];
+  locked: boolean;
+  keys_can_be_stored: boolean;
+};
+
+export async function apiGetTranscriptionSettings() {
+  return wizardFetch<ApiTranscriptionSettings>("/admin/transcription");
+}
+
+export async function apiSaveTranscriptionOptions(cloud: boolean, service: string | null) {
+  return wizardFetch<ApiTranscriptionSettings>("/admin/transcription", {
+    method: "PUT",
+    body: JSON.stringify({ cloud, default: service }),
+  });
+}
+
+/** Add a server (`id` null) or change one; without `key` the saved key stays. */
+export async function apiSaveTranscriptionServer(
+  id: string | null,
+  server: Omit<ApiTranscriptionServer, "id"> & { key?: string },
+) {
+  return wizardFetch<ApiTranscriptionSettings>(
+    `/admin/transcription/servers${id ? `/${encodeURIComponent(id)}` : ""}`,
+    { method: id ? "PUT" : "POST", body: JSON.stringify(server) },
+  );
+}
+
+export async function apiRemoveTranscriptionServer(id: string) {
+  return wizardFetch<void>(`/admin/transcription/servers/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function apiTestTranscriptionServer(id: string) {
+  return wizardFetch<{ result: string }>(
+    `/admin/transcription/servers/${encodeURIComponent(id)}/test`,
+    { method: "POST" },
+  );
 }
 
 export type ApiUsage = {

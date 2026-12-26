@@ -624,6 +624,24 @@ def _run_monitoring(session: Any) -> dict[str, Any]:
     }
 
 
+def run_transcription(db: Session, session: Any, poc: str, inputs: list[str]) -> None:
+    """Refuse a run whose recordings no service may transcribe, before it exists.
+
+    A recording is never sent to another service than the one the PoC tab shows,
+    so a run is also refused while runs cannot reach the chosen own server.
+    """
+    from wizard_api.services import transcription
+
+    try:
+        service = transcription.for_run(db, session, poc, inputs)
+    except transcription.TranscriptionError as exc:
+        raise api_error(409, exc.code, str(exc)) from exc
+    if service is not None and service["ref"] is not None:
+        raise api_error(
+            409, "transcription_not_set_up", "runs cannot use the organisation's own server yet"
+        )
+
+
 def _busy(exc: Exception) -> HTTPException:
     """429 for a run the sandbox has no room for yet, with when to try again."""
     from wizard_api.services import sandbox_runner
@@ -3332,15 +3350,18 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
             },
         )
 
+    inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
+    run_transcription(db, session, poc, poc_service.run_input_files(poc))
     session_service.complete_review_decision(session)
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
     package = _approved_package_digest(poc)
-    inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
     try:
         runner = sandbox_runner.SandboxRunner()
         run_id = runner.create_run(
-            str(session_id), user_id=session.user_id, **_run_monitoring(session)
+            str(session_id),
+            user_id=session.user_id,
+            **_run_monitoring(session),
         )
     except sandbox_runner.RunLimitError as exc:
         raise _busy(exc) from exc
@@ -3365,6 +3386,44 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     )
     # The inputs as recorded, for the PoC tab: it may not have read the list yet.
     return {"run_id": run_id, "session_id": str(session_id), "phase": "pending", "inputs": inputs}
+
+
+class TranscriptionChoice(BaseModel):
+    service: str = Field(min_length=1, max_length=20)
+
+
+@router.get("/{session_id}/transcription")
+def get_transcription(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+    """The transcription services this session's runs may use, and the one they use."""
+    from wizard_api.services import transcription
+
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return transcription.session_view(db, session, _poc_dir(session.output_dir))
+
+
+@router.put("/{session_id}/transcription")
+def choose_transcription(
+    session_id: uuid.UUID, payload: TranscriptionChoice, db: Session = Depends(get_db)
+) -> dict:
+    """The user's choice for this session's runs, its cases included."""
+    from wizard_api.services import transcription
+
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    poc = _poc_dir(session.output_dir)
+    view = transcription.session_view(db, session, poc)
+    service = next((s for s in view["services"] if s["id"] == payload.service), None)
+    if service is None or service["reason"] is not None:
+        raise api_error(
+            409, "transcription_not_allowed", "this solution cannot use that transcription service"
+        )
+    session_service.update_session(
+        db, session, SessionUpdate(metadata={transcription.CHOICE_KEY: service["id"]})
+    )
+    return transcription.session_view(db, session, poc)
 
 
 @router.post("/{session_id}/poc/check", status_code=201)
