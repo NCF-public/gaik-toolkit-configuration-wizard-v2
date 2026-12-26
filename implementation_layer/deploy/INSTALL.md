@@ -482,6 +482,11 @@ END
 Repeat the first part when the addresses of the cluster's own API change, for example when a
 control plane node is replaced. Without its address no test run starts.
 
+With the Cilium network plugin, a rule with addresses does not cover the cluster's own nodes by
+default, so where the API runs on them this rule does not open it. Include `nodes` in
+Cilium's `policyCIDRMatchMode`, or allow its `kube-apiserver` entity with a Cilium policy
+([Cilium's documentation](https://docs.cilium.io/en/latest/network/kubernetes/policy/)).
+
 If the ingress controller runs on the nodes' own network, the label does not cover it. Allow
 the nodes' addresses with an `ipBlock` in the rules for `wizard-v2-signin` and
 `gaik-keycloak`, on their one port. Another application that signs in through the same
@@ -727,4 +732,4 @@ Then go through [the checklist](SECURITY-SETUP.md#checklist).
 | A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to. Or its own API has a public address on port 443, which the test runs may reach | [SANDBOX.md](openshift/SANDBOX.md). In the latter case, give the cluster's API a private address |
 | The chat answers that the agent is not available, and the API's log says `the agent's network rules are not in force` | As with the test run above: `networkpolicy-agent.yaml` is missing or not enforced | Apply it (step 4), or see the row above |
 | The API restarts once when it starts, and its log says that the database refused the connection | Some clusters, such as k3s, take a moment to let a new pod through the network policies | Nothing, if the next start works |
-| No test run starts | The API does not reach the cluster's own API | The port and the addresses in step 7 |
+| No test run starts | The API does not reach the cluster's own API | The port and the addresses in step 7, and with Cilium what the step says of it |
