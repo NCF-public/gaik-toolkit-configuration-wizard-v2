@@ -215,6 +215,20 @@ made again.** Before the first user:
 - Compare the stored copies with the values in use, then delete the file from step 2
   unless the installation reads it.
 
+To compare without showing either value, compare their checksums. The first command goes in
+the container: the API's for `WIZARD_DATA_KEYS`, the web app's for `WIZARD_PSEUDONYM_KEY`. The
+second one, in `bash` on your own computer, waits for you to paste the stored value and press
+Enter. **Paste only what follows the first `=`, one value at a time:** never a whole line or
+file, because `bash` runs a second line as a command, which shows it and keeps it in the
+history. Used so, it shows nothing of the value:
+
+```bash
+printf %s "$WIZARD_DATA_KEYS" | sha256sum
+( IFS= read -rs v; printf %s "$v" | openssl dgst -sha256 )
+```
+
+The two long codes must be the same. If they are not, copy the value again.
+
 ## 4. Encrypt the connections
 
 | Connection | What to do |
@@ -265,7 +279,9 @@ In the commands below, `<connection>` starts with `postgresql://`, without the
 4. Do the same for the database of a sign-in service you run yourself (Keycloak or
    Supabase) and, when it is used, the monitoring stack's.
 5. Back up the session files at the same time, encrypted. A database dump does not
-   have them.
+   have them. Leave the volume of refused files that wait for a review (`upload-review`) out:
+   they are kept for at most 14 days, and a backup would keep them longer. If the volume is
+   lost, the users upload those files again.
 6. Keep a copy somewhere else than on the installation's own storage, and delete
    old ones on a schedule. A deleted session stays in the backups until then.
 

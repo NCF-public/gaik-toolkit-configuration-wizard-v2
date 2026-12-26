@@ -6,10 +6,13 @@ Run in this folder: python -m unittest test_run_usecases
 import argparse
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import make_inputs
 import run_usecases
@@ -367,6 +370,22 @@ class Cases(unittest.TestCase):
         # fixed one the bytes differ between Windows and macOS or Linux.
         with zipfile.ZipFile(io.BytesIO(make_inputs.generated()["sales-rows.xlsx"])) as archive:
             self.assertEqual({info.create_system for info in archive.infolist()}, {0})
+
+    def test_piper_reads_the_finnish_letters_on_every_os(self):
+        # The recordings once spoke "ä" as two characters: Python on Windows
+        # decodes stdin with the local code page unless told otherwise.
+        with mock.patch.object(make_inputs.subprocess, "run") as run:
+            make_inputs.speak("Sää: pöly", Path("unused.mp3"))
+        (call,) = [call for call in run.call_args_list if "input" in call.kwargs]
+        echo = "import sys; print(ascii(sys.stdin.read()))"
+        heard = subprocess.run(
+            [sys.executable, "-c", echo],
+            input=call.kwargs["input"],
+            env=call.kwargs.get("env"),
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(heard.stdout.decode().strip(), ascii("Sää: pöly"))
 
 
 class QuickPace(unittest.TestCase):

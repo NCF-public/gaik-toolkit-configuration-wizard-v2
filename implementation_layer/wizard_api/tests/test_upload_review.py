@@ -6,8 +6,10 @@ a text with the marker word gets the severity a test asks for.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -898,6 +900,133 @@ def test_the_database_connection_is_free_while_the_check_waits(
     res = client.post(url, files={"file": ("n.txt", b"plain\n", "text/plain")}, headers=OWNER)
     assert res.status_code == 201, res.text
     assert in_use == [False]
+
+
+def _send(client, sid, case_id, route):
+    """One upload by ``route``: the four ways a file comes into a session."""
+    if route == "from-poc":
+        return _reuse(client, sid, case_id)
+    path = {
+        "poc": "poc/input",
+        "case": f"cases/{case_id}/inputs",
+        "chat": "attachments",
+    }[route]
+    return client.post(
+        f"/sessions/{sid}/{path}",
+        files={"file": ("n.txt", b"plain\n", "text/plain")},
+        headers=OWNER,
+    )
+
+
+@requires_postgres
+@pytest.mark.parametrize("route", ["poc", "case", "chat", "from-poc"])
+def test_the_database_connection_is_free_while_a_file_waits_for_its_own_checks(
+    client, db_session, service, monkeypatch, route
+):
+    from wizard_api.services import input_content, malware_scan
+
+    sid, case_id = _poc_input_and_case(client, db_session, service)
+    in_use = []
+
+    def spied(real):
+        async def spy(*args, **kwargs):
+            in_use.append(db_session.in_transaction())
+            return await real(*args, **kwargs)
+
+        return spy
+
+    for module, name in (
+        (input_content, "check_in_pool"),
+        (malware_scan, "check_upload"),
+        (input_content, "without_image_metadata_in_pool"),
+    ):
+        monkeypatch.setattr(module, name, spied(getattr(module, name)))
+    res = _send(client, sid, case_id, route)
+    assert res.status_code == 201, res.text
+    assert in_use == [False, False, False]
+
+
+@requires_postgres
+@pytest.mark.parametrize("route", ["poc", "case", "chat", "from-poc"])
+def test_a_session_removed_during_a_files_own_checks_takes_no_file(
+    client, db_session, service, monkeypatch, route
+):
+    from wizard_api.models import WizardSession
+    from wizard_api.services import malware_scan
+
+    sid, case_id = _poc_input_and_case(client, db_session, service)
+    sent = len(service.texts)
+
+    async def scan(data):
+        db_session.query(WizardSession).filter(WizardSession.id == uuid.UUID(sid)).delete()
+        db_session.commit()
+
+    monkeypatch.setattr(malware_scan, "check_upload", scan)
+    res = _send(client, sid, case_id, route)
+    assert res.status_code == 404, res.text
+    assert len(service.texts) == sent
+
+
+@requires_postgres
+@pytest.mark.parametrize("route", ["poc", "case", "chat", "from-poc"])
+def test_more_uploads_at_once_than_the_pool_has_connections(
+    client, db_session, service, monkeypatch, route
+):
+    """None of them may wait for a connection on the event loop, where the ones that
+    hold a connection could not go on to give it back."""
+    import httpx
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from wizard_api.config import get_database_url
+    from wizard_api.db import get_db
+    from wizard_api.main import app
+
+    sid, case_id = _poc_input_and_case(client, db_session, service)
+    engine = create_engine(get_database_url(), pool_size=2, max_overflow=0, pool_timeout=10)
+    make = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+    def own_session():
+        db = make()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, own_session)
+
+    async def all_at_once():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
+            if route == "from-poc":
+                url = f"/sessions/{sid}/cases/{case_id}/inputs/from-poc"
+                sends = [
+                    http.post(url, json={"filename": "notes.txt"}, headers=OWNER) for _ in range(8)
+                ]
+            else:
+                path = {
+                    "poc": "poc/input",
+                    "case": f"cases/{case_id}/inputs",
+                    "chat": "attachments",
+                }[route]
+                sends = [
+                    http.post(
+                        f"/sessions/{sid}/{path}",
+                        files={"file": (f"n{n}.txt", b"plain\n", "text/plain")},
+                        headers=OWNER,
+                    )
+                    for n in range(8)
+                ]
+            return await asyncio.gather(*sends)
+
+    started = time.monotonic()
+    try:
+        answers = asyncio.run(all_at_once())
+    finally:
+        engine.dispose()
+    # The same PoC file is in the case after the first: 409 for the others.
+    expected = {201, 409} if route == "from-poc" else {201}
+    assert {a.status_code for a in answers} == expected, [a.text for a in answers]
+    assert time.monotonic() - started < 8
 
 
 @requires_postgres
