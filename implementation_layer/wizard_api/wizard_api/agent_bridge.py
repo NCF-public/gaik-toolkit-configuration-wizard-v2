@@ -107,6 +107,7 @@ _TOKEN_LENGTH = 64
 #: How long a caller may take to give it, and how long a pod waits for its caller.
 _TOKEN_TIMEOUT_S = 10
 _CALLER_TIMEOUT_S = 120
+_PUBLIC_PORT = 443
 _SIGNALS = {"TERM": signal.SIGTERM, "INT": signal.SIGINT, "KILL": signal.SIGKILL}
 
 
@@ -206,6 +207,12 @@ def _check_request(request: object) -> tuple[str, list[str], str, dict[str, str]
     ):
         raise ValueError("env must map strings to strings")
     cli_env = {**os.environ, **passed_env(env, kind), "PWD": str(folder)}
+    if os.getenv(agent_pod.PROXY_ENV):
+        # The pod's own way out goes before a proxy the api itself uses.
+        ways_out = (*agent_pod.PROXY_NAMES, *agent_pod.NO_PROXY_NAMES)
+        cli_env.update({name: os.environ[name] for name in ways_out if name in os.environ})
+        cli_env.pop("ALL_PROXY", None)
+        cli_env.pop("all_proxy", None)
     return kind, argv, str(folder), without_emptied(cli_env) if kind == OPENCODE else cli_env
 
 
@@ -290,23 +297,37 @@ async def network_closed(timeout_s: float = agent_pod.NETWORK_TIMEOUT_S) -> bool
     As a test run does (``check-network`` in sandbox-job.yaml): the cluster's own API
     is open to a pod without rules and closed by networkpolicy-agent.yaml. Rules can
     take a moment to reach a new pod, and nobody would notice that they are missing.
+    With the proxy in use a public address has to be closed too: rules add up, so one
+    more policy could let the agent past the proxy.
     """
     host = os.getenv("KUBERNETES_SERVICE_HOST", "")
     if not host:
         return False  # not in a cluster, so no rules to wait for either
-    port = int(os.getenv("KUBERNETES_SERVICE_PORT", "443"))
+    targets = [(host, int(os.getenv("KUBERNETES_SERVICE_PORT", "443")))]
+    if public := os.getenv(agent_pod.CLOSED_ENV, "").strip():
+        targets.append((public, _PUBLIC_PORT))
     deadline = time.monotonic() + timeout_s
     closed = 0
     while closed < 2:
-        try:
-            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 1)
-            writer.close()
-            closed = 0
-        except (OSError, TimeoutError):
-            closed += 1
+        reached = await asyncio.gather(*(_reaches(*target) for target in targets))
+        closed = 0 if any(reached) else closed + 1
         if not closed and time.monotonic() > deadline:
+            if not reached[0]:
+                print(
+                    "a public address is open past the proxy (networkpolicy-agent-public.yaml?):",
+                    file=sys.stderr,
+                )
             return False
         await asyncio.sleep(0.2)
+    return True
+
+
+async def _reaches(host: str, port: int) -> bool:
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 1)
+    except (OSError, TimeoutError):
+        return False
+    writer.close()
     return True
 
 

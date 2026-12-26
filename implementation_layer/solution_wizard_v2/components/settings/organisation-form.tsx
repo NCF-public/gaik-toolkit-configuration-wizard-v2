@@ -16,7 +16,7 @@ import { keepTyped } from "@/lib/keep-typed";
 import { weekdayName } from "@/lib/reset-date";
 import { modelName } from "@/lib/model-name";
 import type { TierStrings } from "@/lib/tier-strings";
-import type { ApiSetting, ApiSettings } from "@/lib/wizard-api-client";
+import type { ApiSecurityState, ApiSetting, ApiSettings } from "@/lib/wizard-api-client";
 import { Group, Row } from "./parts";
 import { SaveState } from "./save-state";
 
@@ -282,8 +282,6 @@ export function OrganisationForm({
             ["", s.effortDefault],
             ...of("agent_effort").choices.filter(Boolean).map((e): [string, string] => [e, s.efforts[e] ?? e]),
           ])}
-          {flag("own_keys")}
-          {flag("web_search")}
         </Group>
 
         <Group title={s.org.groups.tiers}>
@@ -304,8 +302,11 @@ export function OrganisationForm({
         <Group title={s.org.groups.rates}>
           {["chat_turns_per_minute", "metered_calls_per_hour", "sessions_per_user", "live_agents_per_user"].map(number)}
         </Group>
-        <Group title={s.org.groups.security}>
+        <Group title={s.org.groups.security} testId="security-settings">
+          {flag("own_keys")}
+          {flag("web_search")}
           {number("session_input_mb")}
+          {data.security && <SecurityState state={data.security} s={s} />}
         </Group>
 
         <Group title={s.org.groups.provider}>
@@ -343,6 +344,34 @@ export function OrganisationForm({
           set={data.provider_key_for === provider} canStore={data.keys_can_be_stored} s={s} />
       )}
     </>
+  );
+}
+
+/** The protections the installation sets: shown, never changed here. */
+function SecurityState({ state, s }: { state: ApiSecurityState; s: TierStrings }) {
+  const t = s.org.protections;
+  const rows: Array<[string, string, string, boolean]> = [
+    ["agent", t.agent, t.agentIn[state.agent], state.agent === "pod"],
+    ["agent_network", t.network, t.networkTo[state.agent_network], state.agent_network === "listed"],
+    ["malware_scan", t.malware, state.malware_scan ? s.org.on : s.org.off, state.malware_scan],
+    ["data_encrypted", t.data, state.data_encrypted ? s.org.on : s.org.off, state.data_encrypted],
+  ];
+  return (
+    <div className="py-3">
+      <p className="text-sm text-text">{t.title}</p>
+      <p className="mt-0.5 text-xs leading-snug text-text-muted">{t.hint}</p>
+      <dl className="mt-2 divide-y divide-border">
+        {rows.map(([id, name, value, ok]) => (
+          <div key={id} data-testid={`protection-${id}`} data-ok={ok} className="flex flex-wrap items-start justify-between gap-x-6 gap-y-1 py-2 text-sm">
+            <dt className="text-text-secondary">{name}</dt>
+            <dd className={`flex items-start gap-2 sm:w-72 ${ok ? "text-text" : "text-warning-text"}`}>
+              <Icon name={ok ? "check" : "circleAlert"} size={16} className="mt-0.5 shrink-0" />
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }
 

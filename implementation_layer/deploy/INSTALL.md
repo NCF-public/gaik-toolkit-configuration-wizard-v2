@@ -29,6 +29,7 @@ browser ──HTTPS──> ingress ──> oauth2-proxy ──> web app ──> 
 |---|---|---|
 | Web app | built from `solution_wizard_v2/` | No |
 | API | built from `wizard_api/` | Session files, on a volume |
+| Egress proxy, the agents' only way out | built from `deploy/egress-proxy/` | No |
 | Agents, a pod for each live session | the API's image | No, they use their own session's files |
 | Test runs, one Kubernetes Job each | built from `deploy/poc-runner/` | No |
 | Malware scanner (ClamAV) | built from `deploy/scanner/` | No |
@@ -56,19 +57,19 @@ The optional monitoring stack has a guide of its own:
   ([why](ENCRYPTION.md#1-encrypt-the-storage)) and a network plugin that enforces network
   policies. Without the last one no test run starts: each run checks it first.
 - An address for the cluster's own API that is private, or on another port than 443. The
-  test runs and the agents may connect to public addresses on port 443, and each of them first
-  waits until it cannot reach that API. If the API answers on a public address on port 443, as in some
-  managed clusters, none of them starts. Turn on the cluster's private API address then.
+  test runs may connect to public addresses on port 443, and each run first waits until it
+  cannot reach that API. If the API answers on a public address on port 443, as in some
+  managed clusters, no test run starts. Turn on the cluster's private API address then.
 - About 2 processors and 6 GiB of memory that the parts reserve together, and room above
   that: each live agent reserves 0.15 processors and 384 MiB and may use 1 processor and
   1.5 GiB, and each test run 1 processor and 1 GiB. The agents run on the API's node, so
   that node needs the room for them (at most 20 at once, `WIZARD_MAX_LIVE_AGENTS`).
 - A container registry that the cluster can pull from.
-- On your own computer: `kubectl`, `docker`, `git`, `openssl`, `python3` and a `bash`
-  shell.
+- On your own computer: `kubectl`, `docker`, `git`, `openssl`, `gpg`, `python3` and a
+  `bash` shell.
 - From Azure: a Foundry resource with a Claude Sonnet deployment for the agent, and an
-  Azure OpenAI deployment for schema generation and the test runs. This guide covers these
-  only.
+  Azure OpenAI deployment for schema generation and the test runs. For models that run in your
+  own network, read [A model server of your own](#a-model-server-of-your-own) too.
 
 **Another sign-in service.** Keycloak is the default here, because it runs in your own
 installation and its set-up below requires a second factor of everyone. Supabase is the
@@ -143,7 +144,8 @@ docker build --platform linux/amd64 --build-arg NEXT_PUBLIC_APP_VERSION="$VERSIO
   -t "$REGISTRY/wizard-v2-web:$VERSION" ../solution_wizard_v2
 docker build --platform linux/amd64 -t "$REGISTRY/wizard-v2-poc-runner:$VERSION" poc-runner
 docker build --platform linux/amd64 -t "$REGISTRY/wizard-v2-scanner:$VERSION" scanner
-for i in api web poc-runner scanner; do docker push "$REGISTRY/wizard-v2-$i:$VERSION"; done
+docker build --platform linux/amd64 -t "$REGISTRY/wizard-v2-egress-proxy:$VERSION" egress-proxy
+for i in api web poc-runner scanner egress-proxy; do docker push "$REGISTRY/wizard-v2-$i:$VERSION"; done
 ```
 
 - Use `linux/arm64` for a cluster with ARM nodes.
@@ -229,11 +231,26 @@ password too. Then delete the folder.
 The network policies of the test runs and the agents come first, so that none is ever
 without them.
 
+The agents reach the internet only through a proxy, and the proxy only the hosts on a list.
+List the hosts that the agents need, one per line. With the settings of step 3 these are
+the two of the model provider:
+
 ```bash
-for m in networkpolicy-sandbox networkpolicy-agent rbac postgres pvc-sessions services deployment-scanner deployment-api; do
+cat > ~/egress-hosts <<END
+<ANTHROPIC_FOUNDRY_RESOURCE>.services.ai.azure.com
+<resource>.openai.azure.com
+END
+k create configmap wizard-v2-egress-hosts --from-file=hosts="$HOME/egress-hosts"
+```
+
+Write whole names. `.azure.com` would let through every customer of Azure.
+
+```bash
+for m in networkpolicy-sandbox networkpolicy-agent egress-proxy rbac postgres pvc-sessions services deployment-scanner deployment-api; do
   render $m.yaml | k apply -f -
 done
 as_user deployment/wizard-v2-scanner 1001
+as_user deployment/wizard-v2-egress-proxy 1001
 as_user deployment/wizard-v2-api 1001
 # Each session's agent gets a pod of its own, so the shared agent container goes.
 k patch deployment/wizard-v2-api \
@@ -241,11 +258,19 @@ k patch deployment/wizard-v2-api \
 k set env deployment/wizard-v2-api -c wizard-v2-api \
   WIZARD_REQUIRE_USER_HEADER=1 WIZARD_MALWARE_SCAN=required \
   WIZARD_AGENT_IMAGE=api WIZARD_AGENT_BRIDGE_SOCKET- \
+  WIZARD_AGENT_PROXY=http://wizard-v2-egress-proxy:3128 WIZARD_OWN_KEYS=0 \
   WIZARD_POC_RUNNER_SECRET=wizard-v2-poc-runner WIZARD_MAX_CHAT_TURNS_PER_MINUTE=10
 k rollout status deployment/wizard-v2-db --timeout=5m
 k rollout status deployment/wizard-v2-scanner --timeout=10m
+k rollout status deployment/wizard-v2-egress-proxy --timeout=5m
 k rollout status deployment/wizard-v2-api --timeout=10m
 ```
+
+`WIZARD_OWN_KEYS=0` turns off users' own model keys, because their providers are not on the
+list. To allow them, add the providers' hosts and `models.dev`, where the prices for the
+spending limits come from, to the list and leave the setting out. An
+administrator who changes the model provider in the settings needs its host on the list too.
+[How to change the list](SECURITY-SETUP.md#the-agents-way-out).
 
 The volumes use the cluster's default storage class. If that one is not encrypted, add
 `storageClassName` to the volume claims before you apply them.
@@ -308,12 +333,14 @@ sign-in proxy reads the same address from inside the cluster**, so it has to wor
 with a certificate the proxy trusts. Where it does not, see step 6.
 
 Set up the groups, the second factor and the sign-in events, and register the wizard. The
-script is written for OpenShift's `oc`; these commands of it work with `kubectl` too, so if
-you do not have `oc`, stand in for it:
+script is written for OpenShift's `oc`; these commands of it work with `kubectl` too. Let
+`kubectl` stand in for `oc`, also if you have `oc`: it may be signed in to another cluster.
 
 ```bash
 mkdir -p ~/oc-shim && printf '#!/bin/sh\nexec kubectl "$@"\n' > ~/oc-shim/oc && chmod +x ~/oc-shim/oc
-export PATH="$PATH:$HOME/oc-shim"
+export PATH="$HOME/oc-shim:$PATH"
+command -v oc                                   # has to end with oc-shim/oc
+kubectl config current-context && k get deployment gaik-keycloak   # this installation's cluster
 
 PROJECT=$NS keycloak/deploy.sh setup
 PROJECT=$NS keycloak/deploy.sh add-client wizard-v2 "https://$WEB_HOST"
@@ -334,12 +361,23 @@ the organisation's network. Set it as `KC_HOSTNAME_ADMIN` and publish `/admin/` 
 
 ## 6. Start the sign-in proxy and the web app
 
-**The sign-in proxy:**
+**The sign-in proxy** starts only if it reaches the sign-in address from inside the cluster.
+Check that first:
+
+```bash
+k exec deployment/wizard-v2-api -c wizard-v2-api -- python -c "
+import urllib.request
+print(urllib.request.urlopen('https://$KC_HOST/realms/gaik/.well-known/openid-configuration', timeout=10).status)"
+```
+
+If this does not print `200`, for example because the certificate is your own, leave out the
+first `rollout status` below and run the command after this block at once.
 
 ```bash
 OUT="https://$KC_HOST/realms/gaik/protocol/openid-connect/logout?client_id=wizard-v2\&amp;post_logout_redirect_uri=https%3A%2F%2F$WEB_HOST%2F"
 sed "s#SIGN_OUT_URL_PLACEHOLDER#$OUT#g" openshift/signin-templates/error.html \
-  | k create configmap wizard-v2-signin-templates --from-file=error.html=/dev/stdin
+  | k create configmap wizard-v2-signin-templates --from-file=error.html=/dev/stdin \
+      --dry-run=client -o yaml | k apply -f -
 render signin-proxy.yaml | sed \
   -e "s#--trusted-proxy-ip=.*#--trusted-proxy-ip=$INGRESS_CIDR#" \
   -e "s#--redirect-url=.*#--redirect-url=https://$WEB_HOST/oauth2/callback#" \
@@ -445,6 +483,11 @@ END
 
 Repeat the first part when the addresses of the cluster's own API change, for example when a
 control plane node is replaced. Without its address no test run starts.
+
+With the Cilium network plugin, a rule with addresses does not cover the cluster's own nodes by
+default, so where the API runs on them this rule does not open it. Include `nodes` in
+Cilium's `policyCIDRMatchMode`, or allow its `kube-apiserver` entity with a Cilium policy
+([Cilium's documentation](https://docs.cilium.io/en/latest/network/kubernetes/policy/)).
 
 If the ingress controller runs on the nodes' own network, the label does not cover it. Allow
 the nodes' addresses with an `ipBlock` in the rules for `wizard-v2-signin` and
@@ -565,18 +608,29 @@ PROJECT=$NS keycloak/deploy.sh backup
 1. Sign in as an ordinary user, start a session and write a message. An answer has to come,
    a piece at a time.
 2. While that session is open, look at its agent's pod. It has to see one session's folder,
-   and not reach the database:
+   and reach neither the database nor the internet past the proxy:
 
    ```bash
    A=$(k get pods -l app=wizard-v2-agent --field-selector=status.phase=Running -o name | head -1)
+   # The pod cannot look up names, so it is given addresses. 1.1.1.1 is any public one.
+   DB=$(k get service wizard-v2-db -o jsonpath='{.spec.clusterIP}')
    k exec "$A" -- sh -c 'find /data/sessions -mindepth 2 -maxdepth 2 -not -path "*/.claude-agent/*"'
    k exec "$A" -- python -c '
-   import socket
+   import socket, sys, urllib.request
+   for name, address, port in (("database", sys.argv[1], 5432), ("internet", "1.1.1.1", 443)):
+       try:
+           socket.create_connection((address, port), 4); print(name, "OPEN: the policies are not in force")
+       except OSError:
+           print(name, "closed")
    try:
-       socket.create_connection(("wizard-v2-db", 5432), 4); print("OPEN: the policies are not in force")
-   except OSError:
-       print("closed")'
+       urllib.request.urlopen("https://example.com", timeout=10); print("OPEN: the proxy lets every host through")
+   except OSError as e:
+       print("proxy:", e)' "$DB"
+   k logs deployment/wizard-v2-egress-proxy | tail -5
    ```
+
+   Expected: the session's folder, `closed` twice, and `proxy:` with `403 Forbidden`. The log
+   has the model provider's host with `TCP_TUNNEL` and `example.com` with `TCP_DENIED`.
 3. Take a session to a test run in the PoC tab. This checks the images, the rights, the
    network rules and the runner's key at once.
 4. Go through [the security checks](SECURITY-SETUP.md#9-check-the-result) and
@@ -597,6 +651,7 @@ k set env deployment/wizard-v2-api -c wizard-v2-api "WIZARD_POC_RUNNER_IMAGE=$RE
 k rollout status deployment/wizard-v2-api --timeout=10m
 k set image deployment/wizard-v2-web "*=$REGISTRY/wizard-v2-web:$VERSION"
 k set image deployment/wizard-v2-scanner "*=$REGISTRY/wizard-v2-scanner:$VERSION"
+k set image deployment/wizard-v2-egress-proxy "*=$REGISTRY/wizard-v2-egress-proxy:$VERSION"
 k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERSION"
 ```
 
@@ -608,6 +663,49 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.
 
+## A model server of your own
+
+The steps above use Azure. A server in your own network also works when it offers the
+Anthropic API to the agent and the OpenAI API to the test runs, but it takes more settings:
+
+1. **The network, after step 7.** The proxy and the rules let through public addresses only.
+   Allow the server's one address and port to the agents, the test runs and the API. Applied
+   before step 7, this policy would cut off everything else from the API.
+
+   ```bash
+   k apply -f - <<END
+   apiVersion: networking.k8s.io/v1
+   kind: NetworkPolicy
+   metadata:
+     name: wizard-v2-model-server
+   spec:
+     podSelector:
+       matchExpressions:
+         - {key: app, operator: In, values: [wizard-v2-agent, wizard-v2-poc-run, wizard-v2-api]}
+     policyTypes: [Egress]
+     egress:
+       - to: [{ipBlock: {cidr: <the server's address>/32}}]
+         ports: [{protocol: TCP, port: <its port>}]
+   END
+   ```
+
+   For a server that runs in the cluster, name its pods in place of the `ipBlock`.
+2. **The API and the agents.** Give the API the server's address and its model
+   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`) in place of the Foundry settings. Always set
+   `ANTHROPIC_AUTH_TOKEN` too: the agent does not call a server without a key. If the server
+   does not check it, any value will do. Then name the server's host in
+   `WIZARD_AGENT_NO_PROXY`, so that the agents go to it directly. The API looks its address
+   up when an agent starts.
+3. **The programs in the pods.** Schema generation and the test runs read their settings from
+   the Job manifests, which have the Azure names only. Put your copies of
+   [agent-job.yaml](openshift/agent-job.yaml) and
+   [sandbox-job.yaml](openshift/sandbox-job.yaml), with your server's settings added, in a
+   ConfigMap, mount it in the API and name the files in `WIZARD_AGENT_MANIFEST` and
+   `WIZARD_SANDBOX_MANIFEST`. Compare the copies with the originals at every update.
+4. **The use case.** Tell the wizard that the server is your own and what its host is called.
+   The blueprint has to list the host in `models.local_endpoints`. Otherwise a test run of a
+   use case that keeps its data in-house stops with `allows no external model API`.
+
 ## On OpenShift, after the scripts
 
 The scripts in [openshift/](openshift/README.md) and [keycloak/](keycloak/README.md) install
@@ -616,6 +714,8 @@ the same parts, but leave these to you. Set them before the first user:
 - On the API: `WIZARD_REQUIRE_USER_HEADER=1`, `WIZARD_MAX_CHAT_TURNS_PER_MINUTE` (step 4 has
   10), and `WIZARD_POC_RUNNER_SECRET`, the name of a Secret with a capped key for the test runs
   (step 3).
+- The agents' own pods and their way out: `WIZARD_AGENT_IMAGE=api` with the proxy
+  ([openshift/README.md](openshift/README.md#the-agents-way-out)).
 - On the web app: `WIZARD_PSEUDONYM_KEY` (step 3), and what step 2 says of the privacy notice.
 - The network policies: `./deploy.sh netpol`, and the policies for Keycloak and its database
   from step 7. The namespace label is there already.
@@ -637,4 +737,5 @@ Then go through [the checklist](SECURITY-SETUP.md#checklist).
 | An upload answers `scanner_unavailable` | The scanner is down or still starting | `k logs deployment/wizard-v2-scanner` |
 | A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to. Or its own API has a public address on port 443, which the test runs may reach | [SANDBOX.md](openshift/SANDBOX.md). In the latter case, give the cluster's API a private address |
 | The chat answers that the agent is not available, and the API's log says `the agent's network rules are not in force` | As with the test run above: `networkpolicy-agent.yaml` is missing or not enforced | Apply it (step 4), or see the row above |
-| No test run starts | The API does not reach the cluster's own API | The port and the addresses in step 7 |
+| The API restarts once when it starts, and its log says that the database refused the connection | Some clusters, such as k3s, take a moment to let a new pod through the network policies | Nothing, if the next start works |
+| No test run starts | The API does not reach the cluster's own API | The port and the addresses in step 7, and with Cilium what the step says of it |

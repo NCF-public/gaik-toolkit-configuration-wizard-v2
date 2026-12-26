@@ -1163,7 +1163,7 @@ export function ChatPanel({
         }
       }
       const refusalBody =
-        res.status === 429 || res.status === 402 || res.status === 422
+        [402, 422, 429, 503].includes(res.status)
           ? ((await res.json().catch(() => ({}))) as { error?: unknown; scope?: unknown })
           : {};
       const refusal = chatRefusalLabel(res.status, refusalBody.error, errorLabels, refusalBody.scope);
@@ -1293,6 +1293,7 @@ export function ChatPanel({
         }
         const told = {
           agent_busy: errorLabels?.agentBusy,
+          agent_unavailable: errorLabels?.unavailable,
           own_key_refused: errorLabels?.ownKeyRefused,
           own_key_unavailable: errorLabels?.ownKeyUnavailable,
           context_full: errorLabels?.contextFull,

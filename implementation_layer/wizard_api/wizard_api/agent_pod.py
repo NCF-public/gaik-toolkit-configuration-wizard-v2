@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -34,6 +35,17 @@ IMAGE_ENV = "WIZARD_AGENT_IMAGE"
 #: The value of it that stands for the image the api itself runs, so that an
 #: update of the api updates its agents too.
 API_IMAGE = "api"
+#: The proxy through which the agents' pods reach the model provider, for example
+#: ``http://wizard-v2-egress-proxy:3128`` (egress-proxy.yaml). It decides which hosts.
+PROXY_ENV = "WIZARD_AGENT_PROXY"
+#: Hosts the agents connect to without the proxy, separated by commas: a model server
+#: in the installation's own network. A network policy has to allow them too.
+NO_PROXY_ENV = "WIZARD_AGENT_NO_PROXY"
+#: What the CLIs and the agent's scripts read a proxy from.
+PROXY_NAMES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
+NO_PROXY_NAMES = ("NO_PROXY", "no_proxy")
+#: Set in a pod that has the proxy: a public address that its network rules have to close.
+CLOSED_ENV = "WIZARD_AGENT_CLOSED_ADDRESS"
 MANIFEST_ENV = "WIZARD_AGENT_MANIFEST"
 #: Set by the api for each agent (``agent_service``): the two folders of the
 #: sessions volume its pod mounts.
@@ -69,6 +81,91 @@ def manifest_path() -> Path:
     if installed.is_file():
         return installed
     return Path(__file__).resolve().parents[2] / "deploy" / "openshift" / "agent-job.yaml"
+
+
+def proxy() -> str | None:
+    """The agents' proxy, or None. A value that is not a proxy's address is an error:
+    ignored, it would leave the agents without the proxy and nobody would know."""
+    raw = os.getenv(PROXY_ENV, "").strip()
+    if not raw:
+        return None
+    if not re.fullmatch(r"http://[A-Za-z0-9.-]+:[0-9]{1,5}", raw):
+        raise AgentPodError(f"{PROXY_ENV} is not http://<host>:<port>")
+    return raw
+
+
+def _direct_hosts(instance: str) -> list[str]:
+    """The hosts an agent connects to without the proxy: the api, which OpenCode's
+    guard asks, and the installation's own model servers."""
+    own = [host.strip() for host in os.getenv(NO_PROXY_ENV, "").split(",") if host.strip()]
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host) for host in own):
+        raise AgentPodError(f"{NO_PROXY_ENV} is not a list of whole host names")
+    return [f"{instance}-api", *own]
+
+
+def _addresses(host: str, port: int = 443) -> list[str]:
+    found = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+    return list(dict.fromkeys(entry[4][0] for entry in found))
+
+
+def _public_address(direct: list[str]) -> str | None:
+    """A public address the agents' rules have to close: the model provider's own, else
+    Anthropic's. None where no public name can be looked up, as in a closed network.
+    The hosts in ``direct`` are open on purpose."""
+    resource = os.getenv("ANTHROPIC_FOUNDRY_RESOURCE", "").strip()
+    hosts = [
+        urllib.parse.urlsplit(os.getenv("ANTHROPIC_BASE_URL", "").strip()).hostname,
+        f"{resource}.services.ai.azure.com" if resource else None,
+        "api.anthropic.com",
+    ]
+    for host in hosts:
+        if not host or host in direct:
+            continue
+        with contextlib.suppress(OSError, UnicodeError):
+            for address in _addresses(host):
+                if ipaddress.ip_address(address).is_global:
+                    return address
+    return None
+
+
+def close_names(job: dict[str, Any]) -> None:
+    """Give a pod that has the proxy the few addresses it needs, and no name service.
+
+    Its network rules close the name service too, so the api looks the names up. All
+    other names are the proxy's to look up, and it does so only for the listed hosts.
+    """
+    address = proxy()
+    if not address:
+        return
+    instance = os.getenv("WIZARD_INSTANCE_NAME", "").strip() or "wizard-v2"
+    spec = job["spec"]["template"]["spec"]
+    direct = _direct_hosts(instance)
+    aliases = []
+    for host in [urllib.parse.urlsplit(address).hostname or "", *direct]:
+        with contextlib.suppress(ValueError):
+            ipaddress.ip_address(host)
+            continue  # an address already
+        try:
+            aliases.append({"ip": _addresses(host)[0], "hostnames": [host]})
+        except (OSError, UnicodeError) as exc:
+            raise AgentPodError(f"the address of {host} was not found") from exc
+    spec["hostAliases"] = aliases
+    # A name that is not among them fails at once instead of after a wait.
+    spec["dnsPolicy"] = "None"
+    spec["dnsConfig"] = {"nameservers": ["127.0.0.1"]}
+    if public := _public_address(direct):
+        container = next(c for c in spec["containers"] if c["name"] == CONTAINER)
+        container["env"].append({"name": CLOSED_ENV, "value": public})
+
+
+def _proxy_env(address: str, instance: str) -> list[dict[str, str]]:
+    api, *own = _direct_hosts(instance)
+    direct = ",".join([api, "localhost", "127.0.0.1", *own])
+    return [
+        {"name": PROXY_ENV, "value": address},
+        *({"name": name, "value": address} for name in PROXY_NAMES),
+        *({"name": name, "value": direct} for name in NO_PROXY_NAMES),
+    ]
 
 
 def _sub_path(folder: str, root: Path) -> str:
@@ -116,6 +213,8 @@ def render(
     container.setdefault("env", []).append(
         {"name": TOKEN_DIGEST_ENV, "value": hashlib.sha256(token.encode()).hexdigest()}
     )
+    if address := proxy():
+        container["env"].extend(_proxy_env(address, instance))
     # Both sides write the session's files: the pod runs as the user the api runs as.
     # The api itself never runs as root (its manifest), and neither may the agent.
     if os.getuid() != 0:
@@ -241,6 +340,7 @@ async def connect(
             job["spec"]["template"]["spec"]["imagePullSecrets"] = own["imagePullSecrets"]
     else:
         job = render(run_id, token, *folders)
+    await asyncio.to_thread(close_names, job)
     name = job["metadata"]["name"]
     try:
         await asyncio.to_thread(cluster.create_job, job)

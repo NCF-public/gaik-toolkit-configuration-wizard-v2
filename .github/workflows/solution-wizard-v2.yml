@@ -397,7 +397,7 @@ jobs:
           implementation_layer/deploy/openshift
       - name: Trivy config scan (Dockerfiles)
         run: |
-          for f in wizard_api/Dockerfile solution_wizard_v2/Dockerfile deploy/poc-runner/Dockerfile; do
+          for f in wizard_api/Dockerfile solution_wizard_v2/Dockerfile deploy/poc-runner/Dockerfile deploy/egress-proxy/Dockerfile; do
             out="$REPORTS/trivy-config-$(dirname "$f" | tr / -).json"
             trivy config --quiet --exit-code 0 --format json --output "$out" \
               "implementation_layer/$f"
@@ -415,6 +415,7 @@ jobs:
           --report "trivy:wizard_api Dockerfile=$REPORTS/trivy-config-wizard_api.json"
           --report "trivy:solution_wizard_v2 Dockerfile=$REPORTS/trivy-config-solution_wizard_v2.json"
           --report "trivy:poc-runner Dockerfile=$REPORTS/trivy-config-deploy-poc-runner.json"
+          --report "trivy:egress-proxy Dockerfile=$REPORTS/trivy-config-deploy-egress-proxy.json"
       - name: Keep the raw reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -423,7 +424,7 @@ jobs:
           path: security-reports/
           retention-days: 14
 
-  # The three images as deploy.sh builds them, scanned locally and never pushed.
+  # The images as deploy.sh and the installation guide build them, scanned locally and never pushed.
   security-images:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -444,6 +445,10 @@ jobs:
           - image: poc-runner
             context: implementation_layer/deploy/poc-runner
             dockerfile: implementation_layer/deploy/poc-runner/Dockerfile
+            args: ""
+          - image: egress-proxy
+            context: implementation_layer/deploy/egress-proxy
+            dockerfile: implementation_layer/deploy/egress-proxy/Dockerfile
             args: ""
     env:
       TRIVY_VERSION: "0.76.1"

@@ -57,6 +57,16 @@ export type TierStrings = {
   };
   org: {
     groups: Record<"gate" | "provider" | "models" | "tiers" | "caps" | "rates" | "security", string>;
+    protections: {
+      title: string;
+      hint: string;
+      agent: string;
+      agentIn: Record<"pod" | "container" | "api", string>;
+      network: string;
+      networkTo: Record<"listed" | "public" | "shared", string>;
+      malware: string;
+      data: string;
+    };
     intro: string;
     fields: Record<string, Field>;
     capResets: Record<"weekly" | "monthly" | "quarterly" | "never", string>;
@@ -236,6 +246,24 @@ const fi: TierStrings = {
       caps: "Organisaation katot",
       rates: "Käyttörajat",
       security: "Tietoturva",
+    },
+    protections: {
+      title: "Asennuksen suojaukset",
+      hint: "Nämä asetetaan asennuksessa, eikä niitä voi muuttaa täällä. Rivi kertoo asetuksen. Se ei todista, että alustan verkko noudattaa sitä.",
+      agent: "Agentin eristys",
+      agentIn: {
+        pod: "Jokaisella sessiolla on oma podi",
+        container: "Sessiot jakavat yhden kontin",
+        api: "Agentti toimii API:n kontissa",
+      },
+      network: "Agentin pääsy verkkoon",
+      networkTo: {
+        listed: "Vain sallitun listan osoitteisiin",
+        public: "Kaikkiin julkisiin osoitteisiin (portti 443)",
+        shared: "Samat yhteydet kuin API:lla",
+      },
+      malware: "Tiedostojen virustarkistus",
+      data: "Tietokannan sisällön salaus",
     },
     intro: "Tyhjä kenttä palauttaa asennuksen oletuksen.",
     fields: {
@@ -482,6 +510,24 @@ const en: TierStrings = {
       caps: "Organisation's caps",
       rates: "Usage limits",
       security: "Security",
+    },
+    protections: {
+      title: "Protections of the installation",
+      hint: "The installation sets these; they cannot be changed here. A row shows the setting. It does not prove that the platform's network enforces it.",
+      agent: "Agent isolation",
+      agentIn: {
+        pod: "Each session has a pod of its own",
+        container: "The sessions share one container",
+        api: "The agent runs in the API's container",
+      },
+      network: "Agent's network access",
+      networkTo: {
+        listed: "Only the hosts on the allowed list",
+        public: "Every public address (port 443)",
+        shared: "The same connections as the API",
+      },
+      malware: "Malware scan of files",
+      data: "Encryption of the database's contents",
     },
     intro: "An empty field goes back to the installation's default.",
     fields: {

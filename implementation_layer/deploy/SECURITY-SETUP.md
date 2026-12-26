@@ -21,7 +21,7 @@ Before the first user:
 - [ ] [Sign-in](#1-sign-in): a real sign-in service, no development accounts, named admins
 - [ ] [The API](#2-the-api): service token set, not reachable from outside
 - [ ] [Network](#3-network): only the web app and the sign-in service are public
-- [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): separate containers, limits, a key of their own
+- [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): a pod for each agent, the list of hosts it may reach, limits, a key of their own
 - [ ] [Uploaded files](#5-uploaded-files): malware scan on
 - [ ] [Costs and the model provider](#6-costs-and-the-model-provider): caps and agreements
 - [ ] [Personal data](#7-personal-data): retention, deletion, what users are told
@@ -102,7 +102,8 @@ only from the parts that need it:
 |---|---|---|
 | Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service. Unless `WIZARD_OWN_KEYS=0` is set, also the model providers whose keys users may save: it checks a key before saving it |
 | API | The web app, the test runs, the agents, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, the organisation's own Whisper servers when they are used, and the monitoring collector when one is used |
-| Agent in a pod of its own | The API | The model provider, unless `WIZARD_OWN_KEYS=0` is set also the providers of users' own keys, and the API's `/agent/` addresses |
+| Agent in a pod of its own | The API | The egress proxy, and the API's `/agent/` addresses |
+| Egress proxy | The agents | The hosts on its list: the model provider, and the providers of users' own keys if those are allowed |
 | Test runs | Nothing | The API (to fetch the package, and to send recordings for an own Whisper server), the model provider |
 | Database | The API, the session removal and backup jobs | Nothing |
 | Malware scanner | The API | Its signature updates |
@@ -118,8 +119,10 @@ only from the parts that need it:
   [networkpolicy-sandbox.yaml](openshift/networkpolicy-sandbox.yaml) are examples.
   Policies add up: one that already lets every pod in the project connect cancels
   these. Not every cluster enforces them, so test it.
-- A network policy cannot name a domain. If the agent and the test runs may reach
-  only the model provider, put an egress proxy or firewall in between.
+- A network policy cannot name a domain. For the agents the example has a proxy that
+  can ([the agent's way out](#the-agents-way-out)). The test runs do not use it: they
+  reach every public address on port 443. If they may reach only the model provider,
+  put an egress firewall in between.
 
 **An own Whisper server** for transcription is added in the interface, under Settings.
 Test runs never connect to it: they send the recording to the API, which passes it on.
@@ -154,6 +157,45 @@ code that the agent wrote. Treat both as untrusted.
 - No root, no added privileges, no platform credentials, and a memory limit. The API's
   image, which the agent uses too, names no user. OpenShift assigns one; elsewhere set
   a non-root user yourself (`runAsUser`, and `fsGroup` for the session files).
+
+<a id="the-agents-way-out"></a>**The agent's way out:**
+
+- An agent in a pod of its own connects to the internet only through a proxy
+  ([egress-proxy.yaml](openshift/egress-proxy.yaml)), and the proxy opens connections
+  only to the hosts on its list. Set `WIZARD_AGENT_PROXY` on the API to its address.
+- The pod has no name service either: the API gives it the addresses it needs. Before
+  the agent starts, the pod checks that a public address is closed to it, and ends if it
+  is not. If the API cannot look up any public name, this check is left out.
+- The list is the ConfigMap `<name>-egress-hosts`. List the model provider's hosts by
+  their whole names. A name that starts with a dot allows every subdomain, also those
+  of the provider's other customers.
+- The list decides which hosts the agents connect to, not what they do there: the proxy
+  does not see inside the encrypted connection. A cloud provider may serve several
+  customers behind one host or address, so do not rely on the list alone to keep the
+  agents to your own resource. If that matters, use a private endpoint for the model. It
+  is in your own network, so allow it as a model server of your own (below) and leave the
+  provider's public hosts off the list.
+- Users' own model keys work only if their providers are on the list. Otherwise turn
+  the keys off (`WIZARD_OWN_KEYS=0`). Web search with Claude Code needs nothing on the
+  list: the model provider makes the search.
+- When own keys are allowed, list `models.dev` too. OpenCode gets the models' prices
+  there. Without them the use of some models counts as free, and the spending limits do
+  not stop it.
+- The proxy's log shows each host the agents asked for. The agent tools also look for
+  other services of their own. They work without them, so a refused line is not in
+  itself a reason to list a host.
+- A model server in your own network is not for the proxy, which reaches public addresses
+  only. Name the server's host in `WIZARD_AGENT_NO_PROXY` on the API, and let the agents
+  connect to that one address and port
+  ([how](INSTALL.md#a-model-server-of-your-own)). If all models are your own, leave the
+  proxy's list without any public host.
+- To change the list, edit the ConfigMap and restart the proxy
+  (`kubectl rollout restart deployment/<name>-egress-proxy`). Running replies end.
+  Whoever may do this decides where the agents connect, so the list is not in the
+  wizard's own settings. An administrator sees there that the proxy is in use.
+- Without the proxy, [networkpolicy-agent-public.yaml](openshift/networkpolicy-agent-public.yaml)
+  opens every public address on port 443 to the agents. Without either, the agents
+  cannot reach the model provider.
 
 **The test runs:**
 
@@ -286,6 +328,7 @@ Run the checks from outside the installation, unless the table says otherwise.
 | Connect to the API, the database and the scanner from the internet and from another application on the platform | No connection |
 | Upload the [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) (not real malware) saved as `.txt` | Refused |
 | Upload a file without signing in | Refused, and nothing is stored |
+| In an agent's pod, open `https://example.com` through the proxy, and connect to it directly ([the commands](INSTALL.md)) | Refused by the proxy (403); no connection |
 | Stop the scanner and upload any file | Refused; start the scanner again |
 | `python -m wizard_api.session_admin purge`, in the API's container | A list, no error |
 | [The encryption checks](ENCRYPTION.md#6-check-the-result) | As described there |

@@ -216,6 +216,7 @@ seconds later than in the container.
 ```bash
 render() { sed -e "s/NAME_PLACEHOLDER/wizard-v2-s4/g" "$1"; }
 render networkpolicy-agent.yaml | oc apply -n "$PROJECT" -f -
+render networkpolicy-agent-public.yaml | oc apply -n "$PROJECT" -f -   # not with the proxy below
 render networkpolicy-app.yaml | oc apply -n "$PROJECT" -f -     # only where it is in use
 oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c wizard-v2-s4-api WIZARD_AGENT_IMAGE=api
 # Back to the container: conversations started since continue from the stored messages.
@@ -224,6 +225,20 @@ oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c wizard-v2-s4-api WIZARD_
 
 `WIZARD_AGENT_IMAGE` goes before `WIZARD_AGENT_BRIDGE_SOCKET`, so the `agent` container
 can stay for the trial. It is then unused; remove it once the pods stay in use.
+
+### The agents' way out
+
+`networkpolicy-agent.yaml` lets the agents' pods reach no public address. They get to the
+model provider in one of two ways. `deploy.sh manifests` and `all` stop when an instance with
+agent pods has neither:
+
+- **Through the proxy** (`egress-proxy.yaml`, image `../egress-proxy/`), which opens
+  connections only to the hosts in the ConfigMap `<name>-egress-hosts`. The api needs
+  `WIZARD_AGENT_PROXY=http://<name>-egress-proxy:3128`. This is what the
+  [installation guide](../INSTALL.md) does; `deploy.sh` does not install it.
+- **Directly**, to every public address on 443: `networkpolicy-agent-public.yaml`. Delete
+  it when the proxy is in use: policies add up, and an agent that has the proxy does not
+  start while a public address is open to it.
 
 ### The cluster token
 
