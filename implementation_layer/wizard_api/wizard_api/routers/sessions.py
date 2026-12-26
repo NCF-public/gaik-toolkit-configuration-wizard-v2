@@ -66,6 +66,7 @@ from wizard_api.services import (
     chat_attachments,
     gate_approval,
     org_settings,
+    personal_data,
     run_rating,
     session_service,
     usage_caps,
@@ -4053,6 +4054,8 @@ async def upload_poc_input(
         "path": f"sample_input/{name}",
         "uploaded": True,
         "metadata_removed": list(removed),
+        # Advice for the person who added the file, never a refusal.
+        "personal_data": await personal_data.report_in_pool(db, kind, data, name),
     }
 
 
@@ -4258,7 +4261,8 @@ async def upload_chat_attachment(
         raise HTTPException(status_code=409, detail="the session has no folder yet")
 
     try:
-        await asyncio.to_thread(chat_attachments.check_room, session.output_dir)
+        output_dir = session.output_dir
+        await asyncio.to_thread(chat_attachments.check_room, output_dir)
         data = await poc_service.read_upload(file, chat_attachments.MAX_BYTES)
         uploaded = data
         async with upload_refusals.connection_given_back(db, session):
@@ -4286,7 +4290,16 @@ async def upload_chat_attachment(
     except poc_service.InputRejectedError as exc:
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
-    return {"name": name, "bytes": len(data), "kind": kind, "metadata_removed": list(removed)}
+    # Advice before the message is sent, never a refusal.
+    said = await personal_data.report_in_pool(db, kind, data, name)
+    chat_attachments.remember_personal_data(output_dir, name, said)
+    return {
+        "name": name,
+        "bytes": len(data),
+        "kind": kind,
+        "metadata_removed": list(removed),
+        "personal_data": said,
+    }
 
 
 def _attachments(output_dir: str | None, names: list[str]) -> list[chat_attachments.Attached]:
@@ -4313,14 +4326,23 @@ def _sent_attachments(session: WizardSession) -> set[str]:
 
 
 @router.get("/{session_id}/attachments")
-def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+async def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
     """The attached files no message took yet: the next message's, after a reload."""
-    session = session_service.get_session(db, session_id)
-    if session is None:
-        raise HTTPException(status_code=404, detail="session not found")
-    if not session.output_dir:
-        return {"files": []}
-    return {"files": chat_attachments.drafts(session.output_dir, _sent_attachments(session))}
+    from wizard_api.services import upload_refusals
+
+    def drafts(db: Session) -> tuple[str, list[dict]]:
+        session = session_service.get_session(db, session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        if not session.output_dir:
+            return "", []
+        return session.output_dir, chat_attachments.drafts(
+            session.output_dir, _sent_attachments(session)
+        )
+
+    # Off the event loop, and the connection is given back before a file is read.
+    output_dir, files = await upload_refusals.in_database(db, drafts)
+    return {"files": await chat_attachments.with_personal_data(output_dir, files)}
 
 
 class AttachmentRemoval(BaseModel):

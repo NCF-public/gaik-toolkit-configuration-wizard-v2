@@ -93,6 +93,8 @@ TEXT_PIECE_CHARS = 10_000
 #: More text than this (``WIZARD_CONTENT_SAFETY_MAX_CHARS``) is not checked piece
 #: by piece: the file is refused. Numbers and punctuation are not counted.
 MAX_TEXT_CHARS = 1_000_000
+#: The most characters ``whole_text`` gives.
+MAX_WHOLE_CHARS = 5_000_000
 #: The image analysis takes at most 4 MB and 50 to 2,048 pixels a side.
 IMAGE_MAX_BYTES = 4 * 1024 * 1024
 IMAGE_MIN_SIDE = 50
@@ -321,7 +323,21 @@ def read_file(kind: str, data: bytes) -> list[bytes]:
     ``READ_SECONDS`` and ``READER_MEMORY_BYTES``, and ``_TooMuchTextError`` for
     more text than ``max_text_chars`` or an office file whose parts decompress
     to more than ``_MAX_READ_BYTES``."""
-    asked = json.dumps({"kind": kind, "limits": dataclasses.asdict(_limits())})
+    return _read(kind, data, _limits())
+
+
+def whole_text(kind: str, data: bytes) -> str:
+    """The document's text with its numbers, which ``read_file`` leaves out; of a longer
+    one the first ``MAX_WHOLE_CHARS``. Read as ``read_file`` does, with its errors."""
+    limits = dataclasses.replace(_limits(), text_chars=MAX_WHOLE_CHARS)
+    [text] = _read(kind, data, limits, whole=True)
+    return text.decode("utf-8")
+
+
+def _read(
+    kind: str, data: bytes, limits: content_reader.Limits, whole: bool = False
+) -> list[bytes]:
+    asked = json.dumps({"kind": kind, "limits": dataclasses.asdict(limits), "whole": whole})
     try:
         done = subprocess.run(  # noqa: S603 - our own file; the upload is on stdin only
             # -I: neither the environment nor the working folder adds code to it.

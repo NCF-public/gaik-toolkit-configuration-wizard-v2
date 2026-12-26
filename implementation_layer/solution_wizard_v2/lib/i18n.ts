@@ -777,6 +777,8 @@ export type Dict = {
   /** The run step, while a run the tab started waits for room in the sandbox. */
   pocAutoRunBusy: string;
   pocAutoRunHeld: string;
+  /** An added file seems to hold personal data, so the run waits for the user ({files}). */
+  pocAutoRunPersonalData: string;
   /** Under the result's title: the test material it is of ({files}). */
   pocResultFrom: string;
   /** Where the result's values come from, when the PoC traced them. */
@@ -1963,6 +1965,7 @@ const fi: Dict = {
   },
   pocResultInputsChanged: "Testiaineisto on muuttunut tämän ajon jälkeen.",
   pocAutoRunHeld: "Testiajo käynnistyy, kun wizard on päivittänyt paketin. Voit myös ajaa sen nyt.",
+  pocAutoRunPersonalData: "Testiajo odottaa sinua, koska tiedostossa näyttää olevan henkilötietoja: {files}. Poista tiedosto tai käynnistä ajo itse.",
   pocAutoRunBusy: "Sandbox on varattu. Testiajo käynnistyy itsestään, kun tilaa vapautuu.",
   pocResultFrom: "Aineisto: {files}",
   pocSources: {
@@ -3201,6 +3204,7 @@ const en: Dict = {
   },
   pocResultInputsChanged: "The test material has changed since this run.",
   pocAutoRunHeld: "The test run starts once the wizard has updated the package. You can also run it now.",
+  pocAutoRunPersonalData: "The test run waits for you, as a file seems to contain personal data: {files}. Remove the file or start the run yourself.",
   pocAutoRunBusy: "The sandbox is busy. The test run starts by itself once there is room.",
   pocResultFrom: "Material: {files}",
   pocSources: {

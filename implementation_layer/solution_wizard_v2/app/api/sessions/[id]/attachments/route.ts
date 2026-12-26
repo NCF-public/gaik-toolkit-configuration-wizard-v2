@@ -22,6 +22,7 @@ import {
   apiUploadAttachment,
 } from "@/lib/wizard-api-client";
 import { declaredLengthProblem, fileSizeProblem } from "@/lib/upload-limits";
+import { personalDataFound } from "@/lib/personal-data";
 import { refusalReference } from "@/lib/upload-review";
 import { isCrossSiteWrite } from "@/lib/same-origin";
 import { unreachableResponse } from "@/lib/safe-error";
@@ -94,13 +95,17 @@ export const POST = withLogging(
         return refuse(upstream.status >= 500 && upstream.status !== 503 ? 502 : upstream.status, body);
       }
       const body = (await upstream.json().catch(() => ({}))) as { name?: unknown; bytes?: unknown };
+      const found = personalDataFound(body);
       audit("chat.attachment.upload", {
         actor: owned.user.email,
         resource: { type: "session", id },
         outcome: "success",
         action: `${file.size} B`,
       });
-      return Response.json({ name: body.name, bytes: body.bytes }, { status: 201 });
+      return Response.json(
+        { name: body.name, bytes: body.bytes, ...(found ? { personal_data: { found } } : {}) },
+        { status: 201 },
+      );
     } catch (err) {
       logger.error({ traceId: getTraceId(), err, sessionId: id }, "chat.attachment.upload failed");
       return unreachableResponse();
