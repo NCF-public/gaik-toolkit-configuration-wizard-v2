@@ -21,18 +21,28 @@ Frames on the socket after the request: one byte for the kind, four bytes of
 length, the payload. From the client: ``i`` stdin bytes, ``e`` end of stdin,
 ``s`` a signal name. From the bridge: ``o`` stdout, ``r`` stderr, ``x`` the exit
 code, ``f`` why the CLI could not be started.
+
+With ``WIZARD_AGENT_IMAGE`` each agent has a pod of its own instead
+(``agent_pod``): the client starts the pod and connects over TCP, and gives a
+token before the request. The bridge then runs with ``--listen PORT``, serves
+that one connection and ends with it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import shutil
 import signal
 import struct
 import sys
+import time
 from pathlib import Path
+
+from wizard_api import agent_pod
 
 SOCKET_ENV = "WIZARD_AGENT_BRIDGE_SOCKET"
 CLI_ENV = "WIZARD_AGENT_CLI"
@@ -92,6 +102,11 @@ OPENCODE_NAMES = frozenset(
 
 _HEADER = struct.Struct("!cI")
 _MAX_REQUEST = 1 << 20
+#: The token an agent's own pod is called with: this many characters, sent first.
+_TOKEN_LENGTH = 64
+#: How long a caller may take to give it, and how long a pod waits for its caller.
+_TOKEN_TIMEOUT_S = 10
+_CALLER_TIMEOUT_S = 120
 _SIGNALS = {"TERM": signal.SIGTERM, "INT": signal.SIGINT, "KILL": signal.SIGKILL}
 
 
@@ -269,9 +284,81 @@ async def serve(socket_path: str) -> None:
         await server.serve_forever()
 
 
+async def network_closed(timeout_s: float = agent_pod.NETWORK_TIMEOUT_S) -> bool:
+    """Wait until the pod's network rules are in force; False when they never are.
+
+    As a test run does (``check-network`` in sandbox-job.yaml): the cluster's own API
+    is open to a pod without rules and closed by networkpolicy-agent.yaml. Rules can
+    take a moment to reach a new pod, and nobody would notice that they are missing.
+    """
+    host = os.getenv("KUBERNETES_SERVICE_HOST", "")
+    if not host:
+        return False  # not in a cluster, so no rules to wait for either
+    port = int(os.getenv("KUBERNETES_SERVICE_PORT", "443"))
+    deadline = time.monotonic() + timeout_s
+    closed = 0
+    while closed < 2:
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 1)
+            writer.close()
+            closed = 0
+        except (OSError, TimeoutError):
+            closed += 1
+        if not closed and time.monotonic() > deadline:
+            return False
+        await asyncio.sleep(0.2)
+    return True
+
+
+async def serve_one(port: int, host: str = "0.0.0.0") -> bool:  # noqa: S104 - the pod's own address
+    """Serve the one caller that knows the token, then return; False when none came.
+
+    A connection without the token is closed and counts for nothing, so it can
+    neither use the agent nor take the place of the api's.
+    """
+    digest = os.environ.pop(agent_pod.TOKEN_DIGEST_ENV, "")
+    if not digest:
+        raise SystemExit(f"{agent_pod.TOKEN_DIGEST_ENV} is not set")
+    taken = asyncio.Event()
+    ended = asyncio.Event()
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            token = await asyncio.wait_for(reader.readexactly(_TOKEN_LENGTH), _TOKEN_TIMEOUT_S)
+        except (asyncio.IncompleteReadError, ConnectionError, TimeoutError):
+            token = b""
+        known = hmac.compare_digest(hashlib.sha256(token).hexdigest(), digest)
+        if not known or taken.is_set():
+            writer.close()
+            return
+        taken.set()
+        agent_pod.keep_alive(writer)
+        try:
+            await _handle(reader, writer)
+        finally:
+            ended.set()
+
+    server = await asyncio.start_server(handle, host, port)
+    try:
+        await asyncio.wait_for(taken.wait(), _CALLER_TIMEOUT_S)
+    except TimeoutError:
+        return False
+    finally:
+        server.close()
+    await ended.wait()
+    return True
+
+
 def server_main(argv: list[str] | None = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
     socket_path = os.getenv(SOCKET_ENV, DEFAULT_SOCKET)
+    if args[:1] == ["--listen"] and len(args) > 1:
+        # Before anyone can connect, so before the agent and its commands run.
+        if not asyncio.run(network_closed()):
+            sys.exit("the agent's network rules are not in force: the agent was not started")
+        if not asyncio.run(serve_one(int(args[1]))):
+            sys.exit("agent bridge: nobody connected")
+        return
     if args[:1] == ["--socket"] and len(args) > 1:
         socket_path = args[1]
     asyncio.run(serve(socket_path))
@@ -281,8 +368,11 @@ def server_main(argv: list[str] | None = None) -> None:
 
 
 async def _client(argv: list[str]) -> int:
-    socket_path = os.getenv(SOCKET_ENV, DEFAULT_SOCKET)
-    reader, writer = await asyncio.open_unix_connection(socket_path)
+    if agent_pod.image():
+        reader, writer = await agent_pod.connect(dict(os.environ))
+    else:
+        socket_path = os.getenv(SOCKET_ENV, DEFAULT_SOCKET)
+        reader, writer = await asyncio.open_unix_connection(socket_path)
     kind = os.getenv(KIND_ENV, "").strip() or CLAUDE
     request = json.dumps(
         {"cli": kind, "argv": argv, "cwd": os.getcwd(), "env": passed_env(dict(os.environ), kind)}
@@ -342,8 +432,19 @@ async def _client(argv: list[str]) -> int:
 
 
 def client_main(argv: list[str] | None = None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if agent_pod.image() and args in (["-v"], ["--version"]):
+        # The SDK asks before each agent. The pod runs this image, so the CLI here
+        # has the answer, and no pod is started for it.
+        os.execv(cli_path(), ["claude", *args])
     try:
-        code = asyncio.run(_client(list(sys.argv[1:] if argv is None else argv)))
+        code = asyncio.run(_client(args))
+    except agent_pod.AgentPodError as exc:
+        sys.stderr.write(f"agent bridge: {exc}\n")
+        sys.stderr.flush()
+        # The SDK stops reading once this process has ended: let the reason through.
+        time.sleep(0.5)
+        code = 127
     except (FileNotFoundError, ConnectionRefusedError) as exc:
         sys.stderr.write(f"agent bridge: the agent container is not reachable ({exc})\n")
         code = 127

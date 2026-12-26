@@ -202,6 +202,31 @@ in-memory volume to start the CLI there, and relays its pipes
 run in the api. Without `WIZARD_AGENT_BRIDGE_SOCKET` the api starts the CLI
 itself, as before, which is how local development runs.
 
+### A pod per session instead
+
+With `WIZARD_AGENT_IMAGE` on the api, each session's agent gets a pod of its own from
+`agent-job.yaml` (`wizard_api/agent_pod.py`). It mounts the session's folder and the
+agent's state folder, and no other session's; its network rules are in
+`networkpolicy-agent.yaml`. `api` as the value stands for the image the api runs.
+The api starts it as a Job, which its Role allows already. The volume can stay
+ReadWriteOnce: the pods run on the api's node, so that node needs room for them (each
+asks for 150m and 384Mi, and may use 1 processor and 1.5Gi). An agent starts some
+seconds later than in the container.
+
+```bash
+render() { sed -e "s/NAME_PLACEHOLDER/wizard-v2-s4/g" "$1"; }
+render networkpolicy-agent.yaml | oc apply -n "$PROJECT" -f -
+render networkpolicy-app.yaml | oc apply -n "$PROJECT" -f -     # only where it is in use
+oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c wizard-v2-s4-api WIZARD_AGENT_IMAGE=api
+# Back to the container: conversations started since continue from the stored messages.
+oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c wizard-v2-s4-api WIZARD_AGENT_IMAGE-
+```
+
+`WIZARD_AGENT_IMAGE` goes before `WIZARD_AGENT_BRIDGE_SOCKET`, so the `agent` container
+can stay for the trial. It is then unused; remove it once the pods stay in use.
+
+### The cluster token
+
 The ServiceAccount token is no longer mounted into every container
 (`automountServiceAccountToken: false`); the api container gets it through the
 `cluster-token` volume at the path the Kubernetes client reads.

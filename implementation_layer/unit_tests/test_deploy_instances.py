@@ -802,7 +802,12 @@ def test_no_pod_accepts_the_other_stack() -> None:
     """Neither stack's pods and runs are callers of the other stack's pods."""
     for instance, other in ((STAGING, SECOND), (SECOND, STAGING)):
         policies = app_policies(instance)
-        for manifest in ("deployment-web.yaml", "deployment-api.yaml", "sandbox-job.yaml"):
+        for manifest in (
+            "deployment-web.yaml",
+            "deployment-api.yaml",
+            "sandbox-job.yaml",
+            "agent-job.yaml",
+        ):
             labels = pod_labels(manifest, other)
             for policy in policies.values():
                 for rule in policy["spec"]["ingress"]:
@@ -811,7 +816,7 @@ def test_no_pod_accepts_the_other_stack() -> None:
 
 @pytest.mark.parametrize("instance", [STAGING, SECOND])
 def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
-    """The agent shares the api's pod: no other stack, no Keycloak, no metadata address."""
+    """The agent may share the api's pod: no other stack, no Keycloak, no metadata address."""
     name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
     egress = app_policies(instance)[f"{name}-api"]["spec"]["egress"]
     assert "Egress" in app_policies(instance)[f"{name}-api"]["spec"]["policyTypes"]
@@ -826,9 +831,13 @@ def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
             if "ipBlock" in peer:
                 blocks.append((peer["ipBlock"], ports))
             elif "podSelector" in peer and "namespaceSelector" not in peer:
-                pods[peer["podSelector"]["matchLabels"]["app"]] = ports
+                labels = peer["podSelector"]["matchLabels"]
+                pods[labels["app"]] = ports
+                if labels["app"] == "wizard-v2-agent":
+                    # Agents of both stacks carry this label: only its own are let in.
+                    assert labels["wizard-v2/instance"] == name
 
-    assert pods == {f"{name}-db": {5432}, f"{name}-scanner": {3310}}
+    assert pods == {f"{name}-db": {5432}, f"{name}-scanner": {3310}, "wizard-v2-agent": {8200}}
     # The cluster API's endpoints, to start the sandbox runs.
     assert any_address == [{6443}]
     # Public addresses only, on 443.

@@ -125,6 +125,10 @@ def _remove_conversations(db: Session, session: WizardSession) -> None:
     state_dir = agent_service.agent_state_dir()
     if state_dir is None:
         return
+    # The folder an agent with a pod of its own keeps them in is this session's alone.
+    own = agent_service.own_state_dir(str(session.id))
+    if own is not None and own.is_dir():
+        shutil.rmtree(own)
     for conversation in conversation_ids(state_dir, session, _claimed_elsewhere(db, session)):
         for project in (state_dir / "projects").glob("*"):
             (project / f"{conversation}.jsonl").unlink(missing_ok=True)

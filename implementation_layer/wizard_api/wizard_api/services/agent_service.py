@@ -37,7 +37,7 @@ from collections.abc import AsyncGenerator, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from wizard_api import agent_bridge, config
+from wizard_api import agent_bridge, agent_pod, config
 from wizard_api.own_key import OwnAccount, as_account, key_digest
 from wizard_api.services import agent_tool_guard, chat_attachments, opencode_agent, run_context
 from wizard_api.services.org_settings import Provider
@@ -337,9 +337,7 @@ def agent_cli() -> str:
     """The bridge's client, which the SDK starts when the agent has its own container."""
     found = shutil.which("wizard-agent-cli")
     if not found:
-        raise RuntimeError(
-            "WIZARD_AGENT_BRIDGE_SOCKET is set but wizard-agent-cli is not installed"
-        )
+        raise RuntimeError("the agent runs outside the api but wizard-agent-cli is not installed")
     return found
 
 
@@ -358,6 +356,82 @@ def agent_state_dir() -> Path | None:
         return Path(explicit)
     root = os.getenv("WIZARD_SESSION_OUTPUT_ROOT", "").strip()
     return Path(root) / ".claude-agent" if root else None
+
+
+#: Under ``agent_state_dir``: a state folder per session, for agents that have a pod
+#: of their own and must not see another session's conversation.
+OWN_STATE = "sessions"
+
+
+def own_state_dir(session_id: str) -> Path | None:
+    """The state folder of one session's agent when it has a pod of its own."""
+    state_dir = agent_state_dir()
+    if state_dir is None:
+        return None
+    root = os.path.normpath(state_dir / OWN_STATE)
+    own = os.path.normpath(os.path.join(root, session_id))
+    if not own.startswith(root + os.sep):
+        raise ValueError("not a session's id")
+    return Path(own)
+
+
+def transcript_files(sdk_session_id: str, session_id: str | None = None) -> list[Path]:
+    """The conversation's files an agent of ``session_id`` started now could resume from.
+
+    An agent without a pod of its own reads only the shared folder: one that a
+    session's own folder holds would be resumed and then not found. With pods it is
+    the shared folder and that session's own, never another session's.
+    """
+    state_dir = agent_state_dir()
+    if state_dir is None:
+        return []
+    name = f"projects/*/{sdk_session_id}.jsonl"
+    found = list(state_dir.glob(name))
+    if config.agent_has_own_pod() and session_id:
+        own = own_state_dir(session_id)
+        found.extend(own.glob(name) if own else [])
+    return found
+
+
+def _log_bridge_line(line: str) -> None:
+    """Why the bridge could not start an agent, for the api's log. Not the CLI's own
+    lines, which may quote the conversation."""
+    if line.startswith("agent bridge: "):
+        logger.warning("%s", line.strip()[:300])
+
+
+class _BridgeWords:
+    """``_log_bridge_line`` that remembers whether the bridge itself said something:
+    then the agent's pod is what failed, and not the CLI in it."""
+
+    def __init__(self) -> None:
+        self.said = False
+
+    def __call__(self, line: str) -> None:
+        self.said = self.said or line.startswith("agent bridge: ")
+        _log_bridge_line(line)
+
+
+def _pod_folders(session_id: str, output_dir: Path, resume: str | None = None) -> dict[str, str]:
+    """The environment that names the folders of an agent with a pod of its own.
+
+    A conversation from before the agents had pods of their own is moved to the
+    session's folder, where the resumed agent finds it.
+    """
+    own = own_state_dir(session_id)
+    if own is None:
+        raise AgentNotConfiguredError("an agent's own pod needs WIZARD_SESSION_OUTPUT_ROOT")
+    own.mkdir(parents=True, exist_ok=True)
+    for path in transcript_files(resume, session_id) if resume else []:
+        target = own / "projects" / path.parent.name / path.name
+        if own not in path.parents and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path.replace(target)
+    return {
+        "CLAUDE_CONFIG_DIR": str(own),
+        agent_pod.SESSION_DIR_ENV: str(output_dir),
+        agent_pod.STATE_DIR_ENV: str(own),
+    }
 
 
 def agent_model() -> str:
@@ -1546,9 +1620,15 @@ def _build_options(
     if session_id and create_sdk_mcp_server is not None:
         tools.extend([REOPEN_GATE_TOOL, OFFER_LANGUAGE_TOOL, REVIEW_BPMN_TOOL])
         extra["mcp_servers"] = {"wizard": _wizard_tools(session_id)}
-    if config.agent_bridge_socket():
-        # The agent runs in its own container; the SDK starts the bridge's client.
+    env = _agent_env(own_key, provider)
+    if config.agent_has_own_pod():
+        if not session_id:
+            raise AgentNotConfiguredError("an agent's own pod needs its session")
+        env.update(_pod_folders(session_id, output_dir, resume))
+    if config.agent_outside_api():
+        # The agent runs in its own container or pod; the SDK starts the bridge's client.
         extra["cli_path"] = agent_cli()
+        extra["stderr"] = _log_bridge_line
     budget = _agent_budget(budget_usd)
     if budget is not None:
         # Counted by the CLI for this agent process from its start or resume.
@@ -1571,7 +1651,7 @@ def _build_options(
     return ClaudeAgentOptions(
         cwd=str(wizard_dir),
         add_dirs=[str(output_dir)],
-        env=_agent_env(own_key, provider),
+        env=env,
         model=model,
         allowed_tools=tools,
         disallowed_tools=disallowed,
@@ -1707,7 +1787,7 @@ note to the user.
 """
 
 
-def transcript_exists(sdk_session_id: str) -> bool | None:
+def transcript_exists(sdk_session_id: str, session_id: str | None = None) -> bool | None:
     """Whether the CLI still has the transcript to resume from.
 
     The CLI starts fine with ``--resume <id>`` and reports "No conversation
@@ -1715,13 +1795,12 @@ def transcript_exists(sdk_session_id: str) -> bool | None:
     good. The transcript is ``<state dir>/projects/<cwd slug>/<id>.jsonl``; when
     no state dir is configured there is nothing to check and None is returned.
     """
-    state_dir = agent_state_dir()
-    if state_dir is None:
+    if agent_state_dir() is None:
         return None
-    return any((state_dir / "projects").glob(f"*/{sdk_session_id}.jsonl"))
+    return bool(transcript_files(sdk_session_id, session_id))
 
 
-def transcript_cost(sdk_session_id: str) -> float:
+def transcript_cost(sdk_session_id: str, session_id: str | None = None) -> float:
     """The running cost in USD the CLI goes on from when it resumes this conversation.
 
     The CLI appends a ``cost-state`` record to the transcript when it exits, and a
@@ -1734,11 +1813,8 @@ def transcript_cost(sdk_session_id: str) -> float:
     The record is the CLI's own, not a documented format: a changed one is seen by
     ``tests/test_resumed_agent_cost.py``, which runs the CLI the SDK bundles.
     """
-    state_dir = agent_state_dir()
-    if state_dir is None:
-        return 0.0
     total = 0.0
-    for path in (state_dir / "projects").glob(f"*/{sdk_session_id}.jsonl"):
+    for path in transcript_files(sdk_session_id, session_id):
         try:
             with path.open(encoding="utf-8", errors="replace") as lines:
                 for line in lines:
@@ -2153,35 +2229,43 @@ async def _start_session(
     # on OpenCode: never the deployment's ANTHROPIC_MODEL, which may name a Foundry
     # deployment, and not another model than the dialog showed.
     model = own_key.model_id if own_key is not None else None
-    if resume_id and transcript_exists(resume_id) is False:
+    if resume_id and transcript_exists(resume_id, session_id) is False:
         logger.info("agent session %s has no transcript to resume for %s", resume_id, session_id)
         resume_id = None
         transcript = transcript or []  # still a restart: fall through to the notice
+    pod_words = _BridgeWords()
     if resume_id:
         # The CLI session from before the restart or the idle reap: with its
         # transcript on the sessions volume, the agent comes back with its own
         # context and nothing has to be re-explained (#174).
         try:
             # Read before the CLI starts: it writes the file from then on.
-            resumed_cost = await asyncio.to_thread(transcript_cost, resume_id)
-            client = ClaudeSDKClient(
-                options=_build_options(
-                    wizard_dir,
-                    out,
-                    resume=resume_id,
-                    session_id=session_id,
-                    guard=guard,
-                    budget_usd=budget_usd,
-                    own_key=key,
-                    model=model,
-                    choice=choice,
-                    thinking=thinking,
-                )
+            resumed_cost = await asyncio.to_thread(transcript_cost, resume_id, session_id)
+            options = _build_options(
+                wizard_dir,
+                out,
+                resume=resume_id,
+                session_id=session_id,
+                guard=guard,
+                budget_usd=budget_usd,
+                own_key=key,
+                model=model,
+                choice=choice,
+                thinking=thinking,
             )
+            if config.agent_has_own_pod():
+                options.stderr = pod_words
+            client = ClaudeSDKClient(options=options)
             await client.connect()
             resumed = "sdk"
             sdk_session_id = resume_id
-        except Exception:  # noqa: BLE001 - the fallback below says what happened
+        except Exception as exc:  # noqa: BLE001 - the fallback below says what happened
+            if pod_words.said:
+                # The pod did not start, which says nothing of the conversation: its id
+                # is kept, and the next message tries to resume it again.
+                if client is not None:
+                    await _disconnect_quietly(client)
+                raise AgentNotConfiguredError("the agent's pod could not be started") from exc
             logger.warning(
                 "could not resume agent session %s for %s; bootstrapping from the transcript",
                 resume_id,
@@ -2206,7 +2290,13 @@ async def _start_session(
             )
         )
         try:
-            await client.connect()
+            try:
+                await client.connect()
+            except Exception as exc:
+                if not config.agent_has_own_pod():
+                    raise
+                # No room on the node, a missing image: _log_bridge_line has the reason.
+                raise AgentNotConfiguredError("the agent's pod could not be started") from exc
             # Bootstrap turn: invoke the skill + pin output dir. Drained silently —
             # the prompt tells the agent not to greet, so it produces nothing
             # user-facing. After a lost context the stored transcript rides along.
@@ -2306,7 +2396,10 @@ async def _start_opencode_session(
         effort=effort,
         thinking=thinking,
     )
-    if config.agent_bridge_socket():
+    if config.agent_has_own_pod():
+        env[agent_pod.SESSION_DIR_ENV] = str(out)
+        env[agent_pod.STATE_DIR_ENV] = str(state_dir)
+    if config.agent_outside_api():
         # The bridge removes the emptied names once they have passed over the
         # agent container's own.
         env[agent_bridge.KIND_ENV] = agent_bridge.OPENCODE

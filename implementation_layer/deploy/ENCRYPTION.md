@@ -147,13 +147,17 @@ on a command line.
 | Gets the key | Does not get it |
 |---|---|
 | The API | The web app |
-| Any job of its own that runs `python -m wizard_api.session_admin`, such as the removal of old sessions: it reads the same rows | The agent, when it runs in a container of its own |
+| Any job of its own that runs `python -m wizard_api.session_admin`, such as the removal of old sessions: it reads the same rows | The agent, when it runs in a pod or container of its own |
 | | Sandbox runs |
 
-Run the agent in a container of its own when the installation holds real data.
-Without `WIZARD_AGENT_BRIDGE_SOCKET` the API starts it in its own container, where
-the API's secrets are not fully separated from it.
-[deployment-api.yaml](openshift/deployment-api.yaml) shows the two containers.
+Run the agent outside the API's container when the installation holds real data: in a
+pod per session, or in a container next to the API
+([the agent](SECURITY-SETUP.md#4-the-agent-and-the-test-runs)). With neither, the API
+starts it in its own container, where the API's secrets are not fully separated from it.
+
+Between the API and an agent in a pod of its own, messages, files' contents and, when a user
+uses one, the user's own model key travel on the cluster's network
+([section 4](#4-encrypt-the-connections)).
 
 Then start the API. The API image does the rest at each start, before it serves:
 it encrypts what is still plain and writes the state to its log:
@@ -219,6 +223,7 @@ made again.** Before the first user:
 | Proxy to the web app, web app to the API, proxy to Keycloak | Plain HTTP inside the installation. Keep it on a private network that only these parts can use; across machines, use an encrypted network or a service mesh |
 | API to its database | Same private network, or TLS as below |
 | Keycloak to its database | Same private network, or TLS as below |
+| API to an agent in a pod of its own: messages, files' contents and a user's own model key | Not encrypted by the software. The pod runs on the API's node, so the traffic normally stays on that machine. If others can use its network, encrypt the pod network, or turn users' own keys off (`WIZARD_OWN_KEYS=0`) |
 | API to the model provider | HTTPS, nothing to set |
 
 Where the database is on another machine or is a managed service, turn TLS on in

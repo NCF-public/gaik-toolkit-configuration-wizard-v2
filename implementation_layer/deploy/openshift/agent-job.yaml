@@ -1,0 +1,110 @@
+# One session's agent in a pod of its own (WIZARD_AGENT_IMAGE, wizard_api/agent_pod.py).
+#
+# The api renders this file and creates the Job when a session's agent starts.
+# The pod serves that one agent: it ends when the api closes the connection,
+# and the cluster then removes the Job. It mounts two folders of the sessions
+# volume, the session's own and its agent's conversation, and nothing of any
+# other session. The api adds those mounts, its own user id (the two write the
+# same files) and the digest of the token it connects with.
+#
+# The volume may be ReadWriteOnce: the pod runs on the api's node, which is what
+# such a volume allows. That node then needs room for every live agent
+# (WIZARD_MAX_LIVE_AGENTS times the resources below).
+#
+# Not applied by hand. Network access: networkpolicy-agent.yaml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: NAME_PLACEHOLDER-agent-RUN_ID_PLACEHOLDER
+  labels:
+    app: wizard-v2-agent
+    app.kubernetes.io/part-of: gaik-wizard-v2
+    wizard-v2/instance: NAME_PLACEHOLDER
+spec:
+  # An agent is ended by the api long before this; a day bounds a lost one.
+  activeDeadlineSeconds: 86400
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 60
+  template:
+    metadata:
+      labels:
+        app: wizard-v2-agent
+        wizard-v2/instance: NAME_PLACEHOLDER
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: NAME_PLACEHOLDER-api
+      containers:
+        - name: agent
+          image: IMAGE_PLACEHOLDER
+          # It first waits until the network rules are in force, and ends if they
+          # never are; its last words go to the api's log.
+          command: ["wizard-agent-bridge", "--listen", "8200"]
+          terminationMessagePolicy: FallbackToLogsOnError
+          ports:
+            - containerPort: 8200
+          env:
+            - name: WIZARD_SESSION_OUTPUT_ROOT
+              value: /data/sessions
+            - name: CLAUDE_CODE_USE_FOUNDRY
+              valueFrom:
+                secretKeyRef: {name: gaik-demo-api-keys, key: CLAUDE_CODE_USE_FOUNDRY, optional: true}
+            - name: ANTHROPIC_FOUNDRY_API_KEY
+              valueFrom:
+                secretKeyRef: {name: gaik-demo-api-keys, key: ANTHROPIC_FOUNDRY_API_KEY, optional: true}
+            - name: ANTHROPIC_FOUNDRY_RESOURCE
+              valueFrom:
+                secretKeyRef: {name: gaik-demo-api-keys, key: ANTHROPIC_FOUNDRY_RESOURCE, optional: true}
+            - name: ANTHROPIC_DEFAULT_SONNET_MODEL
+              valueFrom:
+                secretKeyRef: {name: gaik-demo-api-keys, key: ANTHROPIC_DEFAULT_SONNET_MODEL, optional: true}
+            # generate_schema.py, which the agent runs, calls Azure OpenAI.
+            - name: AZURE_API_KEY
+              valueFrom:
+                secretKeyRef: {name: gaik-demo-api-keys, key: AZURE_API_KEY, optional: true}
+            - name: AZURE_ENDPOINT
+              valueFrom:
+                secretKeyRef: {name: gaik-demo-api-keys, key: AZURE_ENDPOINT, optional: true}
+            - name: AZURE_API_VERSION
+              valueFrom:
+                secretKeyRef: {name: gaik-demo-api-keys, key: AZURE_API_VERSION, optional: true}
+            - name: AZURE_DEPLOYMENT
+              valueFrom:
+                secretKeyRef: {name: gaik-demo-api-keys, key: AZURE_DEPLOYMENT, optional: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            # It writes the session's folders and /tmp, nothing else.
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 150m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+          # The api adds the session's own folders.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: session-output
+          persistentVolumeClaim:
+            claimName: NAME_PLACEHOLDER-sessions

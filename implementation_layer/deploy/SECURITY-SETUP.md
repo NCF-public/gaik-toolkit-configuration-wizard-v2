@@ -101,15 +101,16 @@ only from the parts that need it:
 | Part | Accepts connections from | Connects to |
 |---|---|---|
 | Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service. Unless `WIZARD_OWN_KEYS=0` is set, also the model providers whose keys users may save: it checks a key before saving it |
-| API | The web app, the test runs, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, the organisation's own Whisper servers when they are used, and the monitoring collector when one is used |
-| Agent | Nothing | The model provider, unless `WIZARD_OWN_KEYS=0` is set also the providers of users' own keys, and the API's `/agent/` addresses |
+| API | The web app, the test runs, the agents, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, the organisation's own Whisper servers when they are used, and the monitoring collector when one is used |
+| Agent in a pod of its own | The API | The model provider, unless `WIZARD_OWN_KEYS=0` is set also the providers of users' own keys, and the API's `/agent/` addresses |
 | Test runs | Nothing | The API (to fetch the package, and to send recordings for an own Whisper server), the model provider |
 | Database | The API, the session removal and backup jobs | Nothing |
 | Malware scanner | The API | Its signature updates |
 
-- In the example deployment the agent is a container in the API's pod. Network rules
-  apply to a whole pod, so there the agent can open the same connections as the API.
-  What keeps them apart is that the agent has none of the API's secrets.
+- An agent in a pod of its own has network rules of its own. As a container in the
+  API's pod it can open the same connections as the API, because network rules apply
+  to a whole pod. What keeps them apart there is that the agent has none of the API's
+  secrets.
 - Block everything else, also between applications that share a project or a
   machine, and block the cloud's metadata address from the agent and the test runs.
 - On Kubernetes this is done with network policies.
@@ -129,8 +130,8 @@ So open the way from the API only, and none from the test runs:
   `WIZARD_TRANSCRIPTION_HOSTS` on the API. On plain `http` the recordings and the key
   travel unencrypted: use it only inside a network you trust.
 - When the API's outgoing connections are limited, allow that one address and port.
-  In the example policy the agent shares the API's pod, so it can open the same
-  connection; it does not have the server's key.
+  An agent that runs in the API's pod can open the same connection, though it does not
+  have the server's key; one in a pod of its own cannot.
   ([README](openshift/README.md#network-policies-of-the-stacks-own-pods-networkpolicy-appyaml))
 
 ## 4. The agent and the test runs
@@ -140,9 +141,16 @@ code that the agent wrote. Treat both as untrusted.
 
 **The agent:**
 
-- Run it in a container of its own (`WIZARD_AGENT_BRIDGE_SOCKET`; example in
-  [deployment-api.yaml](openshift/deployment-api.yaml)). It gets the model settings
-  and the session files, and none of the API's secrets.
+- Give each session's agent a pod of its own (`WIZARD_AGENT_IMAGE=api`; the pod is
+  [agent-job.yaml](openshift/agent-job.yaml), its network rules
+  [networkpolicy-agent.yaml](openshift/networkpolicy-agent.yaml)). It gets the model
+  settings and its own session's files, and neither the API's secrets nor another
+  session's files. The pod ends with the agent.
+- Without Kubernetes, or where the pods do not fit, run the agent in a container next
+  to the API (`WIZARD_AGENT_BRIDGE_SOCKET`; example in
+  [deployment-api.yaml](openshift/deployment-api.yaml)). That keeps the API's secrets
+  from it, but the container is shared by all sessions. Use the pods when the
+  installation has several users.
 - No root, no added privileges, no platform credentials, and a memory limit. The API's
   image, which the agent uses too, names no user. OpenShift assigns one; elsewhere set
   a non-root user yourself (`runAsUser`, and `fsGroup` for the session files).

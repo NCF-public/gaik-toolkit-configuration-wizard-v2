@@ -10,6 +10,8 @@ from uuid import UUID
 
 from dotenv import load_dotenv
 
+from wizard_api import agent_pod
+
 load_dotenv()
 
 # ---------------------------------------------------------------------------
@@ -247,6 +249,16 @@ def max_ratings_per_minute() -> int:
 def agent_bridge_socket() -> str | None:
     """The agent container's socket, when the agent runs there (agent_bridge.py)."""
     return os.getenv("WIZARD_AGENT_BRIDGE_SOCKET", "").strip() or None
+
+
+def agent_has_own_pod() -> bool:
+    """Whether each session's agent runs in a pod of its own (agent_pod.py)."""
+    return agent_pod.image() is not None
+
+
+def agent_outside_api() -> bool:
+    """Whether the agent runs outside this container, reached with wizard-agent-cli."""
+    return agent_has_own_pod() or agent_bridge_socket() is not None
 
 
 def agent_max_turns() -> int:
