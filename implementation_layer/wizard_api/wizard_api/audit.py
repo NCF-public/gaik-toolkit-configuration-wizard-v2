@@ -38,9 +38,9 @@ with the totals it brought (``usage.cost``), a usage limit that stopped a turn
 (``usage.cap_reached``, ``usage.budget_stop``), a request for someone else's
 session (``authz.denied``), a request without a valid service token
 (``auth.token_rejected``) and an operator's command
-(``operator.session_admin``). These are written for every session and for
-requests that have none, and they name the session only where its user was
-told, as below.
+(``operator.session_admin``, ``operator.upload_review``). These are written
+for every session and for requests that have none, and they name the session
+only where its user was told, as below.
 
 Which sessions: only one whose user answered a storing question that named
 these records (notice version 3 on, ``session_state.audit_records_were_named``),
@@ -88,6 +88,7 @@ USAGE_BUDGET_STOP = "usage.budget_stop"
 AUTHZ_DENIED = "authz.denied"
 TOKEN_REJECTED = "auth.token_rejected"
 OPERATOR_COMMAND = "operator.session_admin"
+OPERATOR_UPLOAD_REVIEW = "operator.upload_review"
 #: The maker sent a gate to the organisation's approvers.
 GATE_REQUEST = "gate.request"
 #: An approver opened the session that awaits their approval.
@@ -98,6 +99,7 @@ SETTINGS_CHANGE = "settings.change"
 USER_INVITE = "user.invite"
 USER_CHANGE = "user.change"
 USER_REMOVE = "user.remove"
+UPLOAD_REVIEW = "upload.review"
 
 
 @dataclass(frozen=True)
@@ -354,6 +356,8 @@ def refusals(
 
     Without the case: a refused request's case id is the caller's text, not
     yet known to name a case."""
+    # Read before the block: the session can be removed while it runs.
+    step = session.step
     try:
         yield
     except HTTPException as exc:
@@ -364,6 +368,6 @@ def refusals(
             caller,
             outcome=outcome,
             code=code,
-            **{"gaik.step": session.step, "gaik.input.source": source},
+            **{"gaik.step": step, "gaik.input.source": source},
         )
         raise

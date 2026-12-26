@@ -21,6 +21,8 @@ from wizard_api.models import (
     Base,
     BlueprintVersion,
     OrgSetting,
+    UploadAllowance,
+    UploadRefusal,
     UsageTotal,
     WizardSession,
     WizardUser,
@@ -78,6 +80,12 @@ def _no_admin_settings_from_another_test():
     org_settings.forget()
 
 
+@pytest.fixture(autouse=True)
+def _review_folder_of_this_test_only(monkeypatch, tmp_path):
+    """Appealed uploads are kept in a folder of the test's own (upload_refusals)."""
+    monkeypatch.setenv("WIZARD_UPLOAD_REVIEW_ROOT", str(tmp_path / "upload-review"))
+
+
 @pytest.fixture
 def db_engine():
     url = get_database_url()
@@ -105,6 +113,8 @@ def db_session(db_engine):
         session.query(UsageTotal).delete()
         session.query(WizardUser).delete()
         session.query(OrgSetting).delete()
+        session.query(UploadAllowance).delete()
+        session.query(UploadRefusal).delete()
         session.commit()
         session.close()
 

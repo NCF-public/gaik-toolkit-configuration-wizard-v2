@@ -246,7 +246,7 @@ k create configmap wizard-v2-egress-hosts --from-file=hosts="$HOME/egress-hosts"
 Write whole names. `.azure.com` would let through every customer of Azure.
 
 ```bash
-for m in networkpolicy-sandbox networkpolicy-agent egress-proxy rbac postgres pvc-sessions services deployment-scanner deployment-api; do
+for m in networkpolicy-sandbox networkpolicy-agent egress-proxy rbac postgres pvc-sessions pvc-upload-review services deployment-scanner deployment-api; do
   render $m.yaml | k apply -f -
 done
 as_user deployment/wizard-v2-scanner 1001
@@ -265,6 +265,22 @@ k rollout status deployment/wizard-v2-scanner --timeout=10m
 k rollout status deployment/wizard-v2-egress-proxy --timeout=5m
 k rollout status deployment/wizard-v2-api --timeout=10m
 ```
+
+Turn on the content check of uploaded files, too. It needs an Azure AI Content Safety
+resource, and the files are sent to it ([CONTENT-CHECK.md](openshift/CONTENT-CHECK.md)). Write
+its key to a file with an editor, without a line break at the end, and delete the file
+afterwards. The volume is for files that wait for an admin's review:
+
+```bash
+k create secret generic wizard-v2-content-safety --from-file=key=<the file>
+k set env deployment/wizard-v2-api -c wizard-v2-api \
+  --from=secret/wizard-v2-content-safety --prefix=WIZARD_CONTENT_SAFETY_ --keys=key
+k set env deployment/wizard-v2-api -c wizard-v2-api \
+  WIZARD_CONTENT_SAFETY_ENDPOINT=https://<name>.cognitiveservices.azure.com
+k rollout status deployment/wizard-v2-api --timeout=10m
+```
+
+Without it the wizard works, but the content of files is not checked.
 
 `WIZARD_OWN_KEYS=0` turns off users' own model keys, because their providers are not on the
 list. To allow them, add the providers' hosts and `models.dev`, where the prices for the
@@ -659,6 +675,12 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   the updated database, so going back means restoring the backup.
 - Compare the manifests of the two versions
   (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed.
+- If the API has no volume for files that wait for a review, add it
+  ([CONTENT-CHECK.md](openshift/CONTENT-CHECK.md#deploy)).
+- A Whisper server of your own is now added in the interface, under Settings, and its users
+  choose it in the PoC tab. One that is only named in `LOCAL_TRANSCRIBER_API_BASE` in your
+  copy of `sandbox-job.yaml` is no longer used, and a test run with a recording does not
+  start. [What the server needs](SECURITY-SETUP.md#3-network).
 - Use a new `VERSION` for every build. Under a label already in use, a node may go on running
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.
@@ -735,6 +757,7 @@ Then go through [the checklist](SECURITY-SETUP.md#checklist).
 | Sign-in goes round and round, or the wizard answers 401 | The web app does not accept the token | `WIZARD_OIDC_ISSUER` has to be exactly the `issuer` of step 5, and `WIZARD_OIDC_CLIENT_ID` the client of the proxy |
 | The chat answers with an error, and the API's log says `Not logged in` or names the model | The Foundry settings or the deployment's name | Correct the Secret `gaik-demo-api-keys` and restart the API |
 | An upload answers `scanner_unavailable` | The scanner is down or still starting | `k logs deployment/wizard-v2-scanner` |
+| An upload answers `content_check_unavailable` | The content check's service does not answer, or its key or address is wrong | `k logs deployment/wizard-v2-api -c wizard-v2-api` |
 | A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to. Or its own API has a public address on port 443, which the test runs may reach | [SANDBOX.md](openshift/SANDBOX.md). In the latter case, give the cluster's API a private address |
 | The chat answers that the agent is not available, and the API's log says `the agent's network rules are not in force` | As with the test run above: `networkpolicy-agent.yaml` is missing or not enforced | Apply it (step 4), or see the row above |
 | The API restarts once when it starts, and its log says that the database refused the connection | Some clusters, such as k3s, take a moment to let a new pod through the network policies | Nothing, if the next start works |

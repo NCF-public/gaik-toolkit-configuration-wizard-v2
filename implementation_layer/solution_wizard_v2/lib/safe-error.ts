@@ -61,7 +61,17 @@ export const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   "input_exists",
   "input_unsafe",
   "scanner_unavailable",
+  // the content check: a refusal, an outage, the user's limit for the hour
+  "content_refused",
+  "content_check_unavailable",
+  "upload_rate_limited",
   "input_clash",
+  // a request for a person to review a refused upload
+  "appeal_exists",
+  "appeal_rate_limited",
+  "appeal_file_differs",
+  "review_full",
+  "appeal_note_too_long",
   // a sample input the api cannot make for that input type (audio, video, image)
   "sample_not_supported",
   // cases and their process
@@ -102,6 +112,7 @@ const INTERNAL_CODES: Record<string, keyof ErrorStrings> = {
   internal_error: "errorGeneric",
   upstream_error: "errorGeneric",
   unavailable: "errorGeneric",
+  review_unavailable: "errorGeneric",
 };
 
 /**
@@ -128,6 +139,7 @@ const EXTRA_KEYS = [
 export const MESSAGE_MAX_CHARS = 300;
 const MAX_LIST_ITEMS = 20;
 const TRACE_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type ErrorStrings = Pick<Dict, "errorGeneric" | "errorUnreachable" | "errorSandboxUnavailable">;
 
@@ -183,6 +195,10 @@ export function safeErrorDetail(body: unknown, traceId: string, strings: ErrorSt
     };
     if (code === "input_rejected" && typeof detail.reason === "string") {
       safe.reason = oneLine(detail.reason, 32);
+    }
+    // The content check's refusal: the reference a review is asked by, a UUID only.
+    if (code === "content_refused" && typeof detail.reference === "string" && UUID_RE.test(detail.reference)) {
+      safe.reference = detail.reference;
     }
     for (const key of EXTRA_KEYS) {
       if (!(key in detail)) continue;

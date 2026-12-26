@@ -53,7 +53,7 @@ The admin cannot turn the storing of text on in the settings. It is decided when
 
 ## Alerts
 
-There are ready-made alert rules for an API that does not answer, failed replies and runs, limits that are close, storage that fills up and the malware scanner. Alerts show in Grafana. To get them by e-mail or chat, the installation adds a receiver in Alertmanager.
+There are ready-made alert rules for an API that does not answer, failed replies and runs, limits that are close, storage that fills up, the malware scanner and the content check: a refused file, a review that waits for an admin, and a check that is off. An alert never shows a file's name or content. Alerts show in Grafana. To get them by e-mail or chat, the installation adds a receiver in Alertmanager.
 
 ## The organisation's own tasks
 

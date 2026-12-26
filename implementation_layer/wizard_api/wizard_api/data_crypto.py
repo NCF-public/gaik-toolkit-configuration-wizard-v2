@@ -21,6 +21,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -139,6 +140,46 @@ def _open(token: str, keys: DataKeys | None, aad: bytes) -> bytes:
         raise DataKeyError(f"a stored value does not decrypt with key {key_id}") from exc
 
 
+#: Starts a file that ``seal_file`` encrypted.
+_FILE_MARK = b"gaik-enc:"
+
+
+def seal_file(data: bytes, aad: str) -> bytes:
+    """``data`` as it is written to disk: encrypted with the first key, or as it
+    is while no key is set (or ``WIZARD_DATA_WRITE_PLAIN``)."""
+    keys = data_keys()
+    if keys is None or plain_writes():
+        return data
+    nonce = os.urandom(_NONCE)
+    sealed = AESGCM(keys.keys[keys.current]).encrypt(nonce, data, aad.encode())
+    return _FILE_MARK + keys.current.encode() + b":" + nonce + sealed
+
+
+def file_is_current(path: Path) -> bool:
+    """Whether the file is as ``seal_file`` would write it now."""
+    keys = data_keys()
+    with path.open("rb") as stored:
+        head = stored.read(len(_FILE_MARK) + 256)
+    if keys is None or plain_writes():
+        return not head.startswith(_FILE_MARK)
+    return head.startswith(_FILE_MARK + keys.current.encode() + b":")
+
+
+def open_file(stored: bytes, aad: str) -> bytes:
+    """What ``seal_file`` was given; a file written without a key as it is."""
+    if not stored.startswith(_FILE_MARK):
+        return stored
+    key_id, _, raw = stored[len(_FILE_MARK) :].partition(b":")
+    name = key_id.decode("ascii", "replace")
+    keys = data_keys()
+    if keys is None or name not in keys.keys:
+        raise DataKeyError(f"a kept file is encrypted for a key that {KEYS_ENV} does not list")
+    try:
+        return AESGCM(keys.keys[name]).decrypt(raw[:_NONCE], raw[_NONCE:], aad.encode())
+    except Exception as exc:  # noqa: BLE001 - wrong key or a changed file
+        raise DataKeyError("a kept file does not decrypt with its key") from exc
+
+
 class EncryptedJSON(TypeDecorator):
     """A JSON value stored encrypted inside a JSONB column.
 
@@ -235,6 +276,7 @@ def _columns() -> list[tuple[Any, Any, Any]]:
     """(table, primary key column, encrypted column) for each encrypted column."""
     from wizard_api.models.blueprint_version import BlueprintVersion  # noqa: PLC0415
     from wizard_api.models.org_setting import OrgSetting  # noqa: PLC0415
+    from wizard_api.models.upload_refusal import UploadRefusal  # noqa: PLC0415
     from wizard_api.models.wizard_session import WizardSession  # noqa: PLC0415
     from wizard_api.models.wizard_user import WizardUser  # noqa: PLC0415
 
@@ -242,12 +284,14 @@ def _columns() -> list[tuple[Any, Any, Any]]:
     settings = OrgSetting.__table__
     sessions = WizardSession.__table__
     versions = BlueprintVersion.__table__
+    refusals = UploadRefusal.__table__
     return [
         (sessions, sessions.c.id, sessions.c.metadata),
         (versions, versions.c.id, versions.c.content),
         (versions, versions.c.id, versions.c.draft),
         (users, users.c.owner_id, users.c.email),
         (settings, settings.c.name, settings.c.secret),
+        (refusals, refusals.c.id, refusals.c.appeal_note),
     ]
 
 
@@ -432,10 +476,19 @@ def start(db: Any) -> int:
             return 1
     elif plain_writes():
         print(f"wrote {write_plain(db)} values plain ({PLAIN_ENV}=1)")
+        _reseal_files(db)
     else:
         print(f"re-encrypted {reencrypt(db)} values with key {keys.current}")
+        _reseal_files(db)
     print(startup_report(db))
     return 0
+
+
+def _reseal_files(db: Any) -> None:
+    """The files kept for a review (``upload_refusals``) follow the database's key."""
+    from wizard_api.services import upload_refusals  # noqa: PLC0415
+
+    print(f"wrote {upload_refusals.reseal(db)} files kept for review again")
 
 
 def main(argv: list[str]) -> int:

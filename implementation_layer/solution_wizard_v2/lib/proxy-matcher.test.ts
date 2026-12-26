@@ -9,6 +9,7 @@ describe("which requests the proxy sees", () => {
     expect(runs("/api/sessions/abc/poc/input")).toBe(false);
     expect(runs("/api/sessions/abc/attachments")).toBe(false);
     expect(runs("/api/sessions/abc/cases/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/inputs")).toBe(false);
+    expect(runs("/api/sessions/abc/upload-refusals/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/appeal")).toBe(false);
   });
 
   it("leaves public images to the server, but no API route", () => {

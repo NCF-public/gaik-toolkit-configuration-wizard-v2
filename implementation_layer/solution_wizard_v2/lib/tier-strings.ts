@@ -278,6 +278,10 @@ const fi: TierStrings = {
         label: "Verkkohaku Advanced-tasolla",
         hint: "Wizard voi hakea verkosta ajantasaista tietoa. Hakulause lähtee mallin tarjoajan hakupalveluun. Ei toimi Amazon Bedrockissa. Asennus sallii haun muuttujalla WIZARD_WEB_SEARCH=1; ilman sitä valinta on lukittu pois päältä.",
       },
+      content_check: {
+        label: "Ladattujen tiedostojen sisältötarkistus",
+        hint: "Hylkää kuvat ja asiakirjat, joissa on vihaa, seksuaalista sisältöä, väkivaltaa tai itsensä vahingoittamista. Tiedosto lähetetään tarkistuspalveluun. Pois päältä ladattujen tiedostojen sisältöä ei tarkisteta. Asennus nimeää palvelun muuttujalla WIZARD_CONTENT_SAFETY_ENDPOINT; ilman sitä valinta on lukittu pois päältä.",
+      },
       user_cap_usd: { label: "Normal ja Lite, käyttäjä" },
       session_cap_usd: { label: "Normal ja Lite, sessio" },
       advanced_user_cap_usd: { label: "Advanced, käyttäjä" },
@@ -541,6 +545,10 @@ const en: TierStrings = {
       web_search: {
         label: "Web search on the Advanced tier",
         hint: "The wizard can look up current facts on the web. The search query goes to the model provider's search service. Not on Amazon Bedrock. The installation allows search with WIZARD_WEB_SEARCH=1; without it, the choice stays off.",
+      },
+      content_check: {
+        label: "Content check of uploaded files",
+        hint: "Refuses images and documents with hate, sexual content, violence or self-harm. The file is sent to the checking service. While this is off, the content of uploads is not checked. The installation names the service with WIZARD_CONTENT_SAFETY_ENDPOINT; without it, the choice stays off.",
       },
       user_cap_usd: { label: "Normal and Lite, user" },
       session_cap_usd: { label: "Normal and Lite, session" },

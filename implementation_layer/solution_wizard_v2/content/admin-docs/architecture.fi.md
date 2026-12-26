@@ -28,6 +28,7 @@ flowchart TB
 | Tietokanta | Sessiot, keskustelut, suunnitelman versiot, käyttäjät ja asetukset. |
 | Sessioiden tiedostot | Kunkin session syötteet, paketti ja ajojen tulokset. |
 | Haittaohjelmatarkistus | Tarkistaa ladatut tiedostot ennen tallennusta. Valinnainen. |
+| Sisältötarkistus | Ulkoinen palvelu, joka tarkistaa ladatut kuvat ja asiakirjat haitallisen sisällön varalta ennen tallennusta. Valinnainen. |
 | AIOps-valvonta | Lokit, mittarit ja jäljet. Valinnainen: wizard toimii ilman sitä. |
 
 ## Session kulku
