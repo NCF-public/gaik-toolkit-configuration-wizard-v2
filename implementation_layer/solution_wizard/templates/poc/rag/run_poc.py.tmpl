@@ -13,8 +13,10 @@ question. The run then answers the lines piped to it, else the questions in the
 text files of sample_input/ (.txt or .md, one question per line).
 
 The index records whose documents it holds, and an answer uses only that owner's.
-Here the owner is the package itself (RAG_OWNER, "poc" unless set). Before several
-users share an index, give each of them a RAGWorkflow with their own id as `owner`.
+Here the owner is the package itself (RAG_OWNER, "poc" unless set), and the package fills
+the index: one filled earlier without an owner looks empty and has to be indexed again.
+Before several users share an index of their own documents, give each of them a RAGWorkflow
+with their own id as `owner`; documents meant for everyone need one common owner.
 """
 
 from __future__ import annotations
