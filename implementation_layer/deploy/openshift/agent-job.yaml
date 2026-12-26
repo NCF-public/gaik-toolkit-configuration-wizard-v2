@@ -49,7 +49,10 @@ spec:
       containers:
         - name: agent
           image: IMAGE_PLACEHOLDER
+          # It first waits until the network rules are in force, and ends if they
+          # never are; its last words go to the api's log.
           command: ["wizard-agent-bridge", "--listen", "8200"]
+          terminationMessagePolicy: FallbackToLogsOnError
           ports:
             - containerPort: 8200
           env:
