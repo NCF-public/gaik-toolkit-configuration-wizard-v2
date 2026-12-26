@@ -40,6 +40,7 @@ def _container(job):
 def test_the_pod_mounts_the_sessions_own_two_folders_and_nothing_else(pods):
     job = _render(pods)
     assert _container(job)["volumeMounts"] == [
+        {"name": "tmp", "mountPath": "/tmp"},
         {"name": "session-output", "mountPath": str(pods / "ada/s1"), "subPath": "ada/s1"},
         {
             "name": "session-output",
@@ -47,7 +48,10 @@ def test_the_pod_mounts_the_sessions_own_two_folders_and_nothing_else(pods):
             "subPath": ".claude-agent/sessions/s1",
         },
     ]
-    assert len(job["spec"]["template"]["spec"]["volumes"]) == 1
+    assert _container(job)["securityContext"]["readOnlyRootFilesystem"] is True
+    # Beside the scratch folder, the sessions' volume is the only one.
+    scratch, sessions = job["spec"]["template"]["spec"]["volumes"]
+    assert "emptyDir" in scratch and "persistentVolumeClaim" in sessions
 
 
 @pytest.mark.parametrize("folder", ["", "relative/s1", "/", "/etc/x", "{root}", "{root}/ada"])

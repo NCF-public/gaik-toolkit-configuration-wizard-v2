@@ -102,10 +102,10 @@ def render(
     container = next(c for c in spec["containers"] if c["name"] == CONTAINER)
 
     root = Path(os.getenv("WIZARD_SESSION_OUTPUT_ROOT", "").strip() or "/data/sessions")
-    container["volumeMounts"] = [
+    container.setdefault("volumeMounts", []).extend(
         {"name": VOLUME, "mountPath": folder, "subPath": _sub_path(folder, root)}
         for folder in (session_dir, state_dir)
-    ]
+    )
     container.setdefault("env", []).append(
         {"name": TOKEN_DIGEST_ENV, "value": hashlib.sha256(token.encode()).hexdigest()}
     )

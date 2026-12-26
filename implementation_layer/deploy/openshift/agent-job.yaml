@@ -83,6 +83,8 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
+            # It writes the session's folders and /tmp, nothing else.
+            readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
           resources:
@@ -92,7 +94,14 @@ spec:
             limits:
               cpu: "1"
               memory: 1536Mi
+          # The api adds the session's own folders.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
         - name: session-output
           persistentVolumeClaim:
             claimName: NAME_PLACEHOLDER-sessions
