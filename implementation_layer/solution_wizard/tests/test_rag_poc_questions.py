@@ -75,6 +75,8 @@ _STUBS = {
         "\n"
         "class RAGWorkflow:\n"
         "    def __init__(self, **settings):\n"
+        "        import os\n"
+        "        print('owner', settings.get('owner'), os.environ.get('GAIK_RAG_REQUIRE_OWNER'))\n"
         "        self.indexed = 0\n"
         "\n"
         "    def index_documents(self, documents):\n"
@@ -129,6 +131,13 @@ def _run(poc_dir: Path, *args: str, stdin: str = "") -> subprocess.CompletedProc
 
 def _results(poc_dir: Path) -> list[dict]:
     return json.loads((poc_dir / "output" / "session_results.json").read_text(encoding="utf-8"))
+
+
+def test_the_index_has_an_owner(poc, monkeypatch):
+    monkeypatch.delenv("RAG_OWNER", raising=False)
+    assert "owner poc 1" in _run(poc, "--query", "What?").stdout
+    monkeypatch.setenv("RAG_OWNER", "user-7")
+    assert "owner user-7 1" in _run(poc, "--query", "What?").stdout
 
 
 def test_a_question_attached_as_a_text_file_is_answered(poc):

@@ -224,6 +224,12 @@ the maker approves their own work. `second` asks for another person at every gat
 `poc` only at Gate 3, the test run. With `poc` the maker still approves the last one,
 Gate 4 (the handover), alone.
 
+A solution that answers from documents keeps them in an index. Before several people use the
+same one, give each user an owner id of their own (`owner` in gaik's RAG components) and set
+`GAIK_RAG_REQUIRE_OWNER=1` where the solution runs: gaik then refuses an index without an owner.
+Take the id from the sign-in, never from what the user sends. The packages made for `rag` use one
+owner for the whole package, which is enough for a test run.
+
 ## 5. Uploaded files
 
 The API always checks a file's type from its content and refuses documents with
