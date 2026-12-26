@@ -60,11 +60,11 @@ The optional monitoring stack has a guide of its own:
   1.5 GiB, and each test run 1 processor and 1 GiB. The agents run on the API's node, so
   that node needs the room for them (at most 20 at once, `WIZARD_MAX_LIVE_AGENTS`).
 - A container registry that the cluster can pull from.
-- On your own computer: `kubectl`, `docker`, `git`, `openssl`, `python3` and a `bash`
-  shell.
+- On your own computer: `kubectl`, `docker`, `git`, `openssl`, `gpg`, `python3` and a
+  `bash` shell.
 - From Azure: a Foundry resource with a Claude Sonnet deployment for the agent, and an
-  Azure OpenAI deployment for schema generation and the test runs. This guide covers these
-  only.
+  Azure OpenAI deployment for schema generation and the test runs. For models that run in your
+  own network, read [A model server of your own](#a-model-server-of-your-own) too.
 
 **Another sign-in service.** Keycloak is the default here, because it runs in your own
 installation and its set-up below requires a second factor of everyone. Supabase is the
@@ -311,12 +311,14 @@ sign-in proxy reads the same address from inside the cluster**, so it has to wor
 with a certificate the proxy trusts. Where it does not, see step 6.
 
 Set up the groups, the second factor and the sign-in events, and register the wizard. The
-script is written for OpenShift's `oc`; these commands of it work with `kubectl` too, so if
-you do not have `oc`, stand in for it:
+script is written for OpenShift's `oc`; these commands of it work with `kubectl` too. Let
+`kubectl` stand in for `oc`, also if you have `oc`: it may be signed in to another cluster.
 
 ```bash
 mkdir -p ~/oc-shim && printf '#!/bin/sh\nexec kubectl "$@"\n' > ~/oc-shim/oc && chmod +x ~/oc-shim/oc
-export PATH="$PATH:$HOME/oc-shim"
+export PATH="$HOME/oc-shim:$PATH"
+command -v oc                                   # has to end with oc-shim/oc
+kubectl config current-context && k get deployment gaik-keycloak   # this installation's cluster
 
 PROJECT=$NS keycloak/deploy.sh setup
 PROJECT=$NS keycloak/deploy.sh add-client wizard-v2 "https://$WEB_HOST"
@@ -336,6 +338,18 @@ Approvers who cannot use `kubectl` need an address of their own for the console,
 the organisation's network. Set it as `KC_HOSTNAME_ADMIN` and publish `/admin/` there.
 
 ## 6. Start the sign-in proxy and the web app
+
+The sign-in proxy starts only if it reaches the sign-in address from inside the cluster.
+Check that first:
+
+```bash
+k exec deployment/wizard-v2-api -c wizard-v2-api -- python -c "
+import urllib.request
+print(urllib.request.urlopen('https://$KC_HOST/realms/gaik/.well-known/openid-configuration', timeout=10).status)"
+```
+
+If this does not print `200`, for example because the certificate is your own, leave out the
+first `rollout status` below and run the command after this block at once.
 
 ```bash
 OUT="https://$KC_HOST/realms/gaik/protocol/openid-connect/logout?client_id=wizard-v2\&amp;post_logout_redirect_uri=https%3A%2F%2F$WEB_HOST%2F"
@@ -563,6 +577,47 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.
 
+## A model server of your own
+
+The steps above use Azure. A server in your own network also works when it offers the
+Anthropic API to the agent and the OpenAI API to the test runs, but it takes more settings:
+
+1. **The network, after step 7.** The proxy and the rules let through public addresses only.
+   Allow the server's one address and port to the agents, the test runs and the API. Applied
+   before step 7, this policy would cut off everything else from the API.
+
+   ```bash
+   k apply -f - <<END
+   apiVersion: networking.k8s.io/v1
+   kind: NetworkPolicy
+   metadata:
+     name: wizard-v2-model-server
+   spec:
+     podSelector:
+       matchExpressions:
+         - {key: app, operator: In, values: [wizard-v2-agent, wizard-v2-poc-run, wizard-v2-api]}
+     policyTypes: [Egress]
+     egress:
+       - to: [{ipBlock: {cidr: <the server's address>/32}}]
+         ports: [{protocol: TCP, port: <its port>}]
+   END
+   ```
+
+   For a server that runs in the cluster, name its pods in place of the `ipBlock`.
+2. **The API and the agents.** Give the API the server's address and its model
+   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, and a key if the server asks for one) in place of
+   the Foundry settings, and name the server's host in `WIZARD_AGENT_NO_PROXY`, so that the
+   agents go to it directly.
+3. **The programs in the pods.** Schema generation and the test runs read their settings from
+   the Job manifests, which have the Azure names only. Put your copies of
+   [agent-job.yaml](openshift/agent-job.yaml) and
+   [sandbox-job.yaml](openshift/sandbox-job.yaml), with your server's settings added, in a
+   ConfigMap, mount it in the API and name the files in `WIZARD_AGENT_MANIFEST` and
+   `WIZARD_SANDBOX_MANIFEST`. Compare the copies with the originals at every update.
+4. **The use case.** Tell the wizard that the server is your own and what its host is called.
+   The blueprint has to list the host in `models.local_endpoints`. Otherwise a test run of a
+   use case that keeps its data in-house stops with `allows no external model API`.
+
 ## When something is wrong
 
 | What you see | Reason | What to do |
@@ -574,4 +629,5 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 | The chat answers with an error, and the API's log says `Not logged in` or names the model | The Foundry settings or the deployment's name | Correct the Secret `gaik-demo-api-keys` and restart the API |
 | An upload answers `scanner_unavailable` | The scanner is down or still starting | `k logs deployment/wizard-v2-scanner` |
 | A test run ends with `the run's network policy is not in force` | The cluster does not enforce network policies, or is slow to | [SANDBOX.md](openshift/SANDBOX.md) |
+| The API restarts once when it starts, and its log says that the database refused the connection | Some clusters, such as k3s, take a moment to let a new pod through the network policies | Nothing, if the next start works |
 | No test run starts | The API does not reach the cluster's own API | The port in step 7 |
