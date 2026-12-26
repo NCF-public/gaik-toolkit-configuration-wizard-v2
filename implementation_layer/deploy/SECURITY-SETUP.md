@@ -224,6 +224,23 @@ the maker approves their own work. `second` asks for another person at every gat
 `poc` only at Gate 3, the test run. With `poc` the maker still approves the last one,
 Gate 4 (the handover), alone.
 
+A solution that answers from documents keeps them in an index, and gaik's `owner` setting says
+whose documents each search may use. Before several people use the same index:
+
+- **Documents of one user:** give each user an owner id of their own. Take it from the sign-in,
+  never from what the user sends. A `RAGWorkflow` that remembers the conversation needs an object
+  of its own for each user too.
+- **Documents for everyone**, such as common instructions: keep them in an index of their own with
+  one common owner. A search with a user's own id does not find them.
+- Set `GAIK_RAG_REQUIRE_OWNER=1` where the solution runs: gaik then refuses an index without an
+  owner. This works from gaik 0.17. In an older package the setting does nothing: raise gaik's
+  version in its `requirements.txt`, install again and test it.
+- An index filled without an owner looks empty when it is opened with one. Index it again.
+
+The owner is a filter inside gaik, not access control. Limit who can reach the database or the
+folder of the index separately. The packages the wizard makes use one owner for the whole package,
+which is enough for a test run.
+
 ## 5. Uploaded files
 
 The API always checks a file's type from its content and refuses documents with
