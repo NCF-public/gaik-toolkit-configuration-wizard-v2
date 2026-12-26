@@ -455,6 +455,37 @@ describe("user header on outgoing calls (#134)", () => {
     expect(headers[USER_HEADER]).toMatch(/^o_[0-9a-f]{32}$/);
   });
 
+  it("moves what the address held to the account before the first call, once", async () => {
+    const user = { email: "alice@example.com", account: "account-1" };
+    vi.doMock("@/lib/current-user", () => ({ getCurrentUser: vi.fn(async () => user) }));
+    const { apiListSessions } = await import("@/lib/wizard-api-client");
+    const { ownerId, ownerOf } = await import("@/lib/owner-id");
+    await Promise.all([apiListSessions("x"), apiListSessions("x")]);
+    await apiListSessions("x");
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit & { headers: Record<string, string> }][];
+    expect(calls.map(([url]) => url.replace("http://api.test", ""))).toEqual([
+      "/owners/claim-account",
+      ...Array(3).fill("/sessions?user_id=x"),
+    ]);
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ address_owner_id: ownerId(user.email) });
+    for (const [, init] of calls) expect(init.headers[USER_HEADER]).toBe(ownerOf(user));
+  });
+
+  it("goes on when the move fails, and tries it again with the next call", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.doMock("@/lib/current-user", () => ({
+      getCurrentUser: vi.fn(async () => ({ email: "alice@example.com", account: "account-1" })),
+    }));
+    fetchMock.mockImplementationOnce(async () => new Response("no", { status: 503 }));
+    const { apiListSessions } = await import("@/lib/wizard-api-client");
+    expect(await apiListSessions("x")).toEqual([]);
+    expect(await apiListSessions("x")).toEqual([]);
+    const claimed = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/owners/claim-account"));
+    expect(claimed).toHaveLength(2);
+    expect(JSON.stringify(said.mock.calls)).not.toContain("alice");
+    said.mockRestore();
+  });
+
   it("sends no user header where there is no signed-in user", async () => {
     vi.doMock("@/lib/current-user", () => ({
       getCurrentUser: vi.fn(async () => null),

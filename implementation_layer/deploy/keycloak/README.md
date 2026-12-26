@@ -220,7 +220,8 @@ the maintainers' Rahti deployment guide for the AIOps stack (Signing in).
    the issuer, `azp` = the client id, the expiry and the group
    (`solution_wizard_v2/lib/proxy-auth.ts` does this in about 150 lines, no
    dependencies). Take the user from the signed token, not from
-   `X-Forwarded-Email`.
+   `X-Forwarded-Email`. Tie a user's data to `sub`, the account's own id: an
+   address can later belong to someone else.
 
 ## Next steps
 

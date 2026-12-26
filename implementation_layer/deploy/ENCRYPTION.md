@@ -181,8 +181,8 @@ the first user avoids this.
 
 ### The web app's key
 
-The web app makes each user's owner id from their address with
-`WIZARD_PSEUDONYM_KEY`, and seals with it the provider key a user keeps in their
+The web app makes each user's owner id with `WIZARD_PSEUDONYM_KEY`, from the id their
+account has in the sign-in service (from the address with the development login), and seals with it the provider key a user keeps in their
 browser. Make it with `openssl rand -base64 32` and set it on the web app before the
 first user.
 

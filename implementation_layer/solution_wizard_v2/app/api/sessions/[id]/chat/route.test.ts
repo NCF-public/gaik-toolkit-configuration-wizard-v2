@@ -334,7 +334,7 @@ describe("POST /sessions/[id]/chat — the user's own model account", () => {
     await post("hei");
 
     // Opened for the session's owner, as requireOwnedSession found them.
-    expect(readOwnKey).toHaveBeenCalledWith("dev@gaik.local");
+    expect(readOwnKey).toHaveBeenCalledWith({ email: "dev@gaik.local" });
     expect(openAgentChatStream).toHaveBeenCalledWith(
       "s1",
       "hei",

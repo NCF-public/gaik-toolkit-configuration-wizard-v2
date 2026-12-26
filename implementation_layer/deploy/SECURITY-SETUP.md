@@ -49,6 +49,9 @@ With either one:
 - Name at least two admins, and only those who need it. An admin manages users,
   models and limits.
 - Agree who approves accounts and who closes them when a person leaves.
+- Sessions belong to the account, not to its e-mail address. A new account with the same
+  address does not get them. When an account has to be made again for the same person,
+  [move their sessions](../wizard_api/README.md#when-an-account-is-made-again).
 
 With Keycloak:
 

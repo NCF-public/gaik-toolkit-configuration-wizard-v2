@@ -68,7 +68,7 @@ beforeEach(() => {
 describe("the signed-in shell", () => {
   it("lists the signed-in user's sessions beside the page", async () => {
     const { sidebar, main, page } = await shell();
-    expect(state.listSessions).toHaveBeenCalledWith("alice@example.test");
+    expect(state.listSessions).toHaveBeenCalledWith({ email: "alice@example.test" });
     expect(sidebar).toMatchObject({ email: "alice@example.test", rows: [], loadFailed: false });
     expect(main).toBeDefined();
     expect(page).toBe("the open page");

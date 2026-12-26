@@ -168,7 +168,7 @@ def with_history(session: WizardSession, entry: dict[str, Any]) -> list[dict[str
 
 def view(db: Session, session: WizardSession) -> dict[str, Any]:
     """What the session's page shows of its approvals, with the names of who decided."""
-    from wizard_api.services import user_tiers
+    from wizard_api.services import owner_accounts, user_tiers
 
     org_settings.refresh(db)
     metadata = session.session_metadata or {}
@@ -177,7 +177,9 @@ def view(db: Session, session: WizardSession) -> dict[str, Any]:
     if not needed and not history:
         return {"mode": config.gate_approval()}
     names = {
-        owner: row.email if (row := user_tiers.user_row(db, owner)) is not None else None
+        owner: row.email
+        if (row := user_tiers.user_row(db, owner_accounts.current_id(db, owner))) is not None
+        else None
         for owner in {e.get("by") for e in history} | {session.user_id}
         if owner
     }

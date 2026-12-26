@@ -16,7 +16,7 @@ export default async function CasesPage({ params }: { params: Promise<{ id: stri
   const { id } = await params;
   const user = await getCurrentUser();
   const { locale, t } = await getI18n();
-  const session = user ? await getSessionForUser(id, user.email) : undefined;
+  const session = user ? await getSessionForUser(id, user) : undefined;
   if (!session) notFound();
   const s = CASE_STRINGS[locale];
   const [contentCheck, uploadReviews] = await Promise.all([getContentCheckEnabled(), getUploadReviews(id)]);
