@@ -23,7 +23,7 @@ Before the first user:
 - [ ] [Network](#3-network): only the web app and the sign-in service are public
 - [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): a pod for each agent, the list of hosts it may reach, limits, a key of their own
 - [ ] [Uploaded files](#5-uploaded-files): malware scan and content check on
-- [ ] [Costs and the model provider](#6-costs-and-the-model-provider): caps and agreements
+- [ ] [Costs and the model provider](#6-costs-and-the-model-provider): caps, agreements, the provider's filters
 - [ ] [Personal data](#7-personal-data): retention, deletion, what users are told
 - [ ] [Checks](#9-check-the-result) passed
 
@@ -278,6 +278,52 @@ content, violence or self-harm before they are stored
   transcription service. Everything a user writes and the agent
   reads goes to it.
 
+### The provider's own filters
+
+A model provider can check what is sent to a model and what it answers. These filters are
+settings of the provider, not of the wizard, so check them for each model that the
+installation uses, and again when a model or its deployment changes.
+
+**Models that Azure sells (Azure OpenAI)**, which the test runs and the schema generation use.
+Azure gives a new deployment its default guardrail, `Microsoft.DefaultV2`. It blocks hate,
+sexual content, violence and self-harm from medium severity up, in the question and in the
+answer, and user messages that try to get round the model's rules (*User prompt attack*).
+
+1. List the deployments and their guardrails:
+
+   ```bash
+   az cognitiveservices account deployment list -g <resource group> -n <resource> -o table \
+     --query "[].{deployment:name, model:properties.model.name, guardrail:properties.raiPolicyName}"
+   ```
+
+2. Every deployment should have `Microsoft.DefaultV2` or a stricter guardrail of your own. In
+   your own one, keep the four categories at medium or stricter and *User prompt attack* on,
+   with the action that blocks, not the one that only annotates.
+3. *Document attack*, which looks for instructions hidden in documents, is off by default. It
+   reads only text that a request puts between `<documents>` tags, which the toolkit does not
+   do, so it adds nothing to the wizard's test runs. A person checks their result.
+4. Audio transcription models are not covered by the guardrails.
+
+**Claude in Microsoft Foundry**, which the agent uses. Foundry has no content filter of its own
+for Claude, so there is nothing to turn on there. Claude has Anthropic's safeguards. What
+protects the agent in this installation is [the content check of uploads](#5-uploaded-files) and
+[the limits on what the agent can do](#4-the-agent-and-the-test-runs). What users write in the
+chat does not go through the content check.
+
+**Another provider or a model server of your own.** Find out from the provider which filters
+there are and which are on. A model that you run yourself has none unless you add one.
+
+- A filter can miss content and stop ordinary content. Microsoft develops the ones for prompts
+  mainly in English, so try them with harmless examples in the languages your users write.
+- A stopped request ends the reply or the test run with an error. The monitoring has an alert
+  for repeated ones, `WizardProviderBlocks`. Do not loosen a filter for one case before you
+  know what it stopped.
+- Write down each model's filters, the date you checked them and who did it.
+
+Microsoft's instructions: [the default guardrails](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/default-safety-policies),
+[your own guardrail](https://learn.microsoft.com/en-us/azure/foundry/guardrails/how-to-create-guardrails) and
+[Claude in Foundry](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models).
+
 ## 7. Personal data
 
 - Decide how long sessions are kept (`WIZARD_SESSION_RETENTION_DAYS`, 90 unless set)
@@ -422,6 +468,7 @@ Run the checks from outside the installation, unless the table says otherwise.
 | In an agent's pod, open `https://example.com` through the proxy, and connect to it directly ([the commands](INSTALL.md)) | Refused by the proxy (403); no connection |
 | With the content check on, upload a text the check refuses ([Evaluation](openshift/CONTENT-CHECK.md#evaluation-before-a-rollout)), and ask for a review | Refused; the file waits in the settings under Refused files |
 | Stop the scanner and upload any file | Refused; start the scanner again |
+| List the Azure deployments' guardrails ([the command](#the-providers-own-filters)) | `Microsoft.DefaultV2` or your own stricter one on each |
 | `python -m wizard_api.session_admin purge`, in the API's container | A list, no error |
 | [The encryption checks](ENCRYPTION.md#6-check-the-result) | As described there |
 
