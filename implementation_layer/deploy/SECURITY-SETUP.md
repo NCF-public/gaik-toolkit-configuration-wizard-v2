@@ -224,6 +224,15 @@ the maker approves their own work. `second` asks for another person at every gat
 `poc` only at Gate 3, the test run. With `poc` the maker still approves the last one,
 Gate 4 (the handover), alone.
 
+A language model reads the text of the files it is given, and wording in a file can affect
+its result. The solutions pass file text to the model as data, which lowers this risk but
+does not remove it:
+
+- A person checks a result against its sources before it is used: answers from documents,
+  collected facts, reports and the assessments a model makes of them.
+- Before a solution goes to production, assess this again with its real files, its model
+  and what its result decides. Record who accepts the risk that is left.
+
 ## 5. Uploaded files
 
 The API always checks a file's type from its content and refuses documents with

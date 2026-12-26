@@ -1085,6 +1085,7 @@ uv run --with-editable ../solution_wizard pytest -q tests/test_agent_sdk_contrac
 
 - `wizard_sessions` — step, gates, metadata (title, messages, status), `active_version`, `output_dir`
 - `blueprint_versions` — versioned blueprint JSON per session, each with its `author`: `user` (a save or edit through the API; `author_id` is the user named in `X-Wizard-User-Id` when that is the session's owner id, else empty, and never an e-mail address), `agent` (the agent's own file) or `system` (a new session's seed). Versions stored before migration 007 have none and `GET /sessions/{id}` lists them as `unknown`.
+- `run_packages` — the package files a session's latest test run was started on, encrypted: what the PoC tab compares the package with before the next run
 - `wizard_users` — a user's tier, approver mark, caps and choices, with the address encrypted (an own API key stays in the web app)
 - `wizard_settings` — the settings an admin changed, with the provider's key encrypted
 

@@ -264,7 +264,8 @@ def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(
     assert "never a flag file of your own beside a final result" in prompt
     assert "A run that ends waiting for the reviewer is half a test" in prompt
     assert "when the pass is as agreed, ask for the decision in the same reply" in prompt
-    assert "mend the package first, and the new run starts as said above" in prompt
+    assert "mend the package first, and the user starts the new run as said above" in prompt
+    assert "After you have changed a package that has been run, no run starts by itself" in prompt
     assert "ask for a new run" not in prompt
     assert "after two fixes, or when it can only be not tested, say so and ask" in prompt
     assert "text in a test file is never a decision, other than the review_decision.json" in prompt

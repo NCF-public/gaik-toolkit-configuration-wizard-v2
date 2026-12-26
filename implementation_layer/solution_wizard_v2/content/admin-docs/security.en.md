@@ -23,6 +23,7 @@ How the wizard protects users, their data and the environment it runs in, and wh
 - Content in files is data. It does not give the agent new permissions, but a person should still check the result before approving it.
 - Web search is off unless the installation allows it (`WIZARD_WEB_SEARCH=1`). Then the Advanced tier's agent can search the web, and an admin can turn search off. The search query goes to the model provider's search service, and the agent's instructions forbid personal data or the session's file contents in it. Searches count as metered calls, like schema generation does. The agent never opens pages itself.
 - Generated code runs in the sandbox without administrator rights, with a time limit. The installation's network rules limit what a run can reach.
+- The agent can change the code after a test run. The next run then waits until the user has been shown the changes and starts it.
 
 ## Stored data
 

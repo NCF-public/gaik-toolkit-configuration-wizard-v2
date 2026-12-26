@@ -685,6 +685,15 @@ export async function apiGetPocFile(id: string, path: string): Promise<Response>
   });
 }
 
+/** What differs in the package from the one the latest test run was started on. */
+export async function apiGetPocChanges(id: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/poc/changes`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
 /**
  * One file the deployable package carries beside poc/ (`docs/user_guide.md`,
  * `AI-GENERATED.json`), read only, for the PoC tab's viewer. `path` is the

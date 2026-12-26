@@ -759,6 +759,23 @@ export type Dict = {
   pocAutoRunNeedsOwnInput: string;
   /** Some expected input modalities are still missing ({missing}). */
   pocAutoRunMissingSlots: string;
+  /** What changed in the package since the latest run, shown before the next one. */
+  pocChanges: {
+    /** The run step, while the next run waits for the user. */
+    waits: string;
+    /** After it, the test material the package still needs ({missing}). */
+    missing: string;
+    /** The changes could not be read. */
+    unread: string;
+    /** "{n}" files changed. */
+    title: string;
+    titleOne: string;
+    status: { added: string; removed: string; changed: string };
+    /** A file whose lines cannot be shown. */
+    notShown: string;
+    /** The file's changes go on past what is shown. */
+    cut: string;
+  };
   /** Plain-language progress stages shown near the PoC result during a run (#252). */
   pocProgress: {
     queued: string;
@@ -1949,6 +1966,16 @@ const fi: Dict = {
   pocAutoRunNeedsInput: "Lisää testitiedosto, niin ensimmäinen testiajo käynnistyy automaattisesti.",
   pocAutoRunNeedsOwnInput: "Valmis esimerkkitiedosto: {files}. Ajo ei käynnisty sillä itsestään — lisää oma testitiedosto automaattista ajoa varten tai paina Aja testi.",
   pocAutoRunMissingSlots: "Lisää vielä: {missing}. Testiajo käynnistyy sen jälkeen automaattisesti.",
+  pocChanges: {
+    waits: "Paketti on muuttunut edellisen testiajon jälkeen. Katso muutokset ja käynnistä ajo itse.",
+    missing: "Lisää vielä: {missing}.",
+    unread: "Paketin muutoksia ei voitu lukea. Tarkista paketti ja käynnistä ajo itse.",
+    title: "{n} tiedostoa muuttui edellisen testiajon jälkeen",
+    titleOne: "1 tiedosto muuttui edellisen testiajon jälkeen",
+    status: { added: "Uusi", removed: "Poistettu", changed: "Muuttunut" },
+    notShown: "Tämän tiedoston rivejä ei voi näyttää. Avaa tiedosto paketista.",
+    cut: "Muutoksia on enemmän kuin tässä näkyy. Avaa tiedosto paketista.",
+  },
   pocProgress: {
     queued: "Odottaa testiajopaikkaa…",
     starting: "Käynnistetään testiajoa…",
@@ -1962,7 +1989,7 @@ const fi: Dict = {
     logSummary: "Tekninen loki",
   },
   pocResultInputsChanged: "Testiaineisto on muuttunut tämän ajon jälkeen.",
-  pocAutoRunHeld: "Testiajo käynnistyy, kun wizard on päivittänyt paketin. Voit myös ajaa sen nyt.",
+  pocAutoRunHeld: "Wizard ei ole vielä päivittänyt pakettia. Voit myös ajaa testin nyt.",
   pocAutoRunBusy: "Sandbox on varattu. Testiajo käynnistyy itsestään, kun tilaa vapautuu.",
   pocResultFrom: "Aineisto: {files}",
   pocSources: {
@@ -3187,6 +3214,16 @@ const en: Dict = {
   pocAutoRunNeedsInput: "Add a test file, and the first test run starts automatically.",
   pocAutoRunNeedsOwnInput: "Ready sample file: {files}. The run does not start automatically on it — add your own test file to run automatically, or press Run the test.",
   pocAutoRunMissingSlots: "Still needed: {missing}. The test run starts automatically once added.",
+  pocChanges: {
+    waits: "The package has changed since the last test run. Look at the changes and start the run yourself.",
+    missing: "Still needed: {missing}.",
+    unread: "The changes to the package could not be read. Check the package and start the run yourself.",
+    title: "{n} files changed since the last test run",
+    titleOne: "1 file changed since the last test run",
+    status: { added: "New", removed: "Removed", changed: "Changed" },
+    notShown: "The lines of this file cannot be shown. Open the file in the package.",
+    cut: "There are more changes than are shown here. Open the file in the package.",
+  },
   pocProgress: {
     queued: "Waiting for a test slot…",
     starting: "Starting the test run…",
@@ -3200,7 +3237,7 @@ const en: Dict = {
     logSummary: "Technical log",
   },
   pocResultInputsChanged: "The test material has changed since this run.",
-  pocAutoRunHeld: "The test run starts once the wizard has updated the package. You can also run it now.",
+  pocAutoRunHeld: "The wizard has not updated the package yet. You can also run the test now.",
   pocAutoRunBusy: "The sandbox is busy. The test run starts by itself once there is room.",
   pocResultFrom: "Material: {files}",
   pocSources: {

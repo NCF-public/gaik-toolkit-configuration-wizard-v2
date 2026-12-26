@@ -49,6 +49,14 @@ describe("the test run that starts by itself", () => {
     expect(autoRunDecision({ ...READY, version: "v2", ranVersion: "v1", hasEarlierRun: true })).toBe("run");
   });
 
+  it("waits for the user when the package has changed since the run, or that is not known", () => {
+    const changed = { ...READY, version: "v2", ranVersion: "v1", hasEarlierRun: true };
+    expect(autoRunDecision({ ...changed, changesHeld: true })).toBe("wait");
+    expect(autoRunDecision({ ...changed, changesHeld: false })).toBe("run");
+    // A reopened gate takes the earlier run with it, not what the package is compared with.
+    expect(autoRunDecision({ ...READY, changesHeld: true })).toBe("wait");
+  });
+
   it("takes a run from before the page was loaded as its package's", () => {
     expect(autoRunDecision({ ...READY, hasEarlierRun: true })).toBe("adopt");
     // Also without test material in view: the run that happened needed none from here.

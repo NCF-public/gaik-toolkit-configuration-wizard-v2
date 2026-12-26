@@ -797,6 +797,27 @@ def list_poc_files(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     }
 
 
+@router.get("/{session_id}/poc/changes")
+def list_poc_changes(session_id: uuid.UUID, db: Session = Depends(get_db)) -> Response:
+    """What differs in the package from the one the latest test run was started on.
+
+    ``compared`` is False before the first run. The PoC tab shows the files
+    before the next run and does not start that run by itself.
+    """
+    from wizard_api.services import poc_service, run_changes
+
+    session, poc = _session_poc_dir(db, session_id)
+    before = run_changes.of_latest_run(db, session.id)
+    db.commit()  # the connection goes back before the files are read and compared
+    # Before the files are read: a change meanwhile reads as one after this answer.
+    version = poc_service.package_version(poc)
+    files = [] if before is None else run_changes.changes(before, run_changes.files_of(poc))
+    return JSONResponse(
+        {"compared": before is not None, "version": version, "files": files},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def _max_file_chars() -> int:
     from wizard_api.services import poc_service
 
@@ -3362,7 +3383,7 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     and starting a ten-minute Job to prove that helps nobody. Gate 3 is where
     the run belongs, so the gate below it has to be approved first.
     """
-    from wizard_api.services import poc_service, sandbox_runner
+    from wizard_api.services import poc_service, run_changes, sandbox_runner
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3399,6 +3420,7 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
     package = _approved_package_digest(poc)
+    files = run_changes.files_of(poc)
     try:
         runner = sandbox_runner.SandboxRunner()
         run_id = runner.create_run(
@@ -3416,7 +3438,9 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
 
     # The agent hears about this run with the next chat message (run_context, #96).
     # The digest says which package the run tested, for Gate 3 (_check_gate_readiness);
-    # the inputs, which material, for the PoC tab.
+    # the inputs, which material, for the PoC tab. The files are what the next
+    # package is compared with (list_poc_changes); update_session commits them.
+    run_changes.remember(db, session.id, files)
     session_service.update_session(
         db,
         session,
