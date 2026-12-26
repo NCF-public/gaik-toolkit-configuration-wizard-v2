@@ -465,18 +465,16 @@ async def upload_case_input(
             data = await poc_service.read_upload(file)
             # What the file is, from its bytes, before anything is written: only
             # the types the session's input contract asks for.
-            kind = await input_content.check_in_pool(
-                file.filename or "",
-                data,
-                input_content.allowed_kinds(_draft(session.output_dir)),
-            )
-            # Then the malware check; a file it reports, or one it could not
-            # check, is never written.
-            await malware_scan.check_upload(data)
-            # An image is stored without the text its file carries besides the
-            # pixels, so neither the agent nor the PoC's model reads that text.
+            allowed = input_content.allowed_kinds(_draft(session.output_dir))
             uploaded = data
-            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+            async with upload_refusals.connection_given_back(db, session):
+                kind = await input_content.check_in_pool(file.filename or "", data, allowed)
+                # Then the malware check; a file it reports, or one it could not
+                # check, is never written.
+                await malware_scan.check_upload(data)
+                # An image is stored without the text its file carries besides the
+                # pixels, so neither the agent nor the PoC's model reads that text.
+                data, removed = await input_content.without_image_metadata_in_pool(kind, data)
             # Then what the file shows or says (content_safety): refused or not
             # checked, nothing is written; a refusal is recorded for a review.
             await upload_refusals.check(db, session, kind, uploaded, data, case_id=case_id)
@@ -584,12 +582,13 @@ async def reuse_poc_input(
                 raise input_content.UnsupportedInputError(
                     "the session's input contract has no file types for this step"
                 )
-            kind = await input_content.check_in_pool(safe_name, data, allowed)
-            await malware_scan.check_upload(data)
-            # Also a test file stored before images were cleaned, or one the wizard
-            # made: the case gets the picture without its file's text.
             stored = data
-            data, _ = await input_content.without_image_metadata_in_pool(kind, data)
+            async with upload_refusals.connection_given_back(db, session):
+                kind = await input_content.check_in_pool(safe_name, data, allowed)
+                await malware_scan.check_upload(data)
+                # Also a test file stored before images were cleaned, or one the wizard
+                # made: the case gets the picture without its file's text.
+                data, _ = await input_content.without_image_metadata_in_pool(kind, data)
             # A file the person added to the PoC passed the content check (or a
             # reviewer allowed it) then; while it is that same file it is not
             # checked again. Any other file, a sample the wizard made among them, is
