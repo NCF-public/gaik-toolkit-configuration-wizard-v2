@@ -45,6 +45,8 @@ spec:
       restartPolicy: Never
       # The PoC must not be able to talk to the Kubernetes API.
       automountServiceAccountToken: false
+      # Nor be told the addresses of the namespace's other services.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
