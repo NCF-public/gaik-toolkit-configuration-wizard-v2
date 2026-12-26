@@ -5,13 +5,15 @@
 # another stack's pods, a sandbox run of another stack, anything deployed
 # beside them. With them, each pod accepts only the callers it has:
 #
-#   api      <- this stack's web app, sandbox runs and session removal job, on 8100
+#   api      <- this stack's web app, sandbox runs, agents in pods of their own
+#               and session removal job, on 8100
 #   database <- this stack's api, session removal and backup jobs, on 5432
 #   web      <- the OpenShift router and this stack's sign-in proxy, on 3000
 #   sign-in  <- the OpenShift router, on 4180
 #   scanner  <- this stack's api, on 3310
 #
-# The api's pod also runs the agent, which has shell tools. Its outgoing
+# The api's pod also runs the agent, which has shell tools, unless agents have
+# pods of their own (networkpolicy-agent.yaml). Its outgoing
 # connections are limited to what the api needs: DNS, this stack's database
 # and scanner, the cluster API (it starts the sandbox runs) and TCP 443 to
 # public addresses (model providers, the telemetry collector's public
@@ -55,6 +57,10 @@ items:
                 matchLabels:
                   app: wizard-v2-poc-run
                   wizard-v2/instance: NAME_PLACEHOLDER
+            - podSelector:
+                matchLabels:
+                  app: wizard-v2-agent
+                  wizard-v2/instance: NAME_PLACEHOLDER
             # The nightly session removal reads the database itself and deletes
             # each due session through the api (cronjob-session-retention.yaml).
             - podSelector:
@@ -84,6 +90,14 @@ items:
                   app: NAME_PLACEHOLDER-db
           ports:
             - {protocol: TCP, port: 5432}
+        # An agent in a pod of its own (agent-job.yaml).
+        - to:
+            - podSelector:
+                matchLabels:
+                  app: wizard-v2-agent
+                  wizard-v2/instance: NAME_PLACEHOLDER
+          ports:
+            - {protocol: TCP, port: 8200}
         - to:
             - podSelector:
                 matchLabels:

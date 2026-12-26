@@ -147,13 +147,16 @@ on a command line.
 | Gets the key | Does not get it |
 |---|---|
 | The API | The web app |
-| Any job of its own that runs `python -m wizard_api.session_admin`, such as the removal of old sessions: it reads the same rows | The agent, when it runs in a container of its own |
+| Any job of its own that runs `python -m wizard_api.session_admin`, such as the removal of old sessions: it reads the same rows | The agent, when it runs in a pod or container of its own |
 | | Sandbox runs |
 
-Run the agent in a container of its own when the installation holds real data.
-Without `WIZARD_AGENT_BRIDGE_SOCKET` the API starts it in its own container, where
-the API's secrets are not fully separated from it.
-[deployment-api.yaml](openshift/deployment-api.yaml) shows the two containers.
+Run the agent outside the API's container when the installation holds real data: in a
+pod per session, or in a container next to the API
+([the agent](SECURITY-SETUP.md#4-the-agent-and-the-test-runs)). With neither, the API
+starts it in its own container, where the API's secrets are not fully separated from it.
+
+Between the API and an agent in a pod of its own, messages and files' contents travel on
+the cluster's network, like those to the database (section 4).
 
 Then start the API. The API image does the rest at each start, before it serves:
 it encrypts what is still plain and writes the state to its log:

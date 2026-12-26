@@ -70,6 +70,8 @@ COPY wizard_api/tests ./tests
 # located by path arithmetic from the module — that assumption is what broke in
 # #180, and the layout here is not the checkout's.
 COPY deploy/openshift/sandbox-job.yaml /manifests/sandbox-job.yaml
+# And the Job of an agent with a pod of its own (agent_pod.py).
+COPY deploy/openshift/agent-job.yaml /manifests/agent-job.yaml
 
 COPY solution_wizard /solution_wizard
 RUN pip install --no-cache-dir -e /solution_wizard
@@ -150,7 +152,9 @@ RUN pip install --no-cache-dir -e ".[dev]"
 # test_agent_bridge reads the API deployment manifest at <root>/deploy/openshift,
 # which from /app/tests is /deploy/openshift. Only the test image carries it: the
 # production image has no use for the manifest.
-COPY deploy/openshift/deployment-api.yaml /deploy/openshift/deployment-api.yaml
+COPY deploy/openshift/deployment-api.yaml deploy/openshift/agent-job.yaml \
+    deploy/openshift/networkpolicy-agent.yaml deploy/openshift/networkpolicy-app.yaml \
+    /deploy/openshift/
 
 CMD ["sh", "-c", "alembic upgrade head && python -m wizard_api.data_crypto start && uvicorn wizard_api.main:app --host 0.0.0.0 --port 8100"]
 

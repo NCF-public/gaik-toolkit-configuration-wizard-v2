@@ -139,10 +139,13 @@ def config_home() -> str:
 
 def callback_url() -> str:
     """Where the agent reaches this API for its guard and tools. The agent
-    container shares the pod's network, so it is this server on localhost."""
-    return (os.getenv("WIZARD_AGENT_CALLBACK_URL", "").strip() or "http://127.0.0.1:8100").rstrip(
-        "/"
-    )
+    container shares the pod's network, so it is this server on localhost; an agent
+    in a pod of its own uses this stack's Service."""
+    default = "http://127.0.0.1:8100"
+    if config.agent_has_own_pod():
+        instance = os.getenv("WIZARD_INSTANCE_NAME", "").strip() or "wizard-v2"
+        default = f"http://{instance}-api:8100"
+    return (os.getenv("WIZARD_AGENT_CALLBACK_URL", "").strip() or default).rstrip("/")
 
 
 #: Each provider's AI SDK package and address, as OpenCode 1.19.6's catalog and
@@ -503,11 +506,11 @@ def opencode_env(
 def agent_argv(wizard_dir: Path) -> list[str]:
     """The command that starts the agent: OpenCode itself, or the bridge's client."""
     args = ["acp", "--cwd", str(wizard_dir)]
-    if config.agent_bridge_socket():
+    if config.agent_outside_api():
         found = shutil.which("wizard-agent-cli")
         if not found:
             raise RuntimeError(
-                "WIZARD_AGENT_BRIDGE_SOCKET is set but wizard-agent-cli is not installed"
+                "the agent runs outside the api but wizard-agent-cli is not installed"
             )
         return [found, *args]
     binary = opencode_cli()
