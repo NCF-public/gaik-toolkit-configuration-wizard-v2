@@ -235,8 +235,8 @@ content, violence or self-harm before they are stored
   processing with its provider.
 - An admin can turn the check off in the settings. To prevent that, add `content_check`
   to `WIZARD_LOCKED_SETTINGS`.
-- Recordings and videos are not checked, and neither is what a scanned document shows
-  inside a PDF or an office file. Say in the terms of use what may be uploaded.
+- Recordings and videos are not checked, and the check can miss content. Say in the terms
+  of use what may be uploaded.
 - Name the admins who review refused files, and agree on what they do if a file may be
   [illegal](openshift/CONTENT-CHECK.md#suspected-illegal-content).
 
