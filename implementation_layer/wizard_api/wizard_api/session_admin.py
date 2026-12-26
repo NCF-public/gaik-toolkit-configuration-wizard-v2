@@ -23,14 +23,16 @@ made with another key would hide the sessions from their owner. The web app
 also moves a user's sessions on their first request, so this is for the ones
 whose owners have not been back.
 
-With Keycloak or Supabase the sessions belong to the account, under an owner id of its own
-(``services/owner_accounts``); ``list`` and ``export`` find it from the address
-too. ``release-account`` puts an account's sessions, limits and rights back
+With Keycloak or Supabase the sessions belong to the account, under an owner id
+of its own (``services/owner_accounts``); ``list`` and ``export`` find it from
+the address too. An address can have been two people's: ``list`` then shows the
+sessions owner by owner, and ``export`` writes nothing until one owner id is
+named. ``release-account`` puts an account's sessions, limits and rights back
 under its address, and the next account that signs in with the address gets
 them. It is for a person whose account was made again, and with ``--all`` for a
 change of sign-in service, or for going back to a version that knows addresses
-only; ``--all`` leaves out an address that several accounts have used. Never use it for an address
-that has been given to someone else.
+only; ``--all`` leaves out an address that several accounts have used. Never
+use it for an address that has been given to someone else.
 
 ``import`` makes a new session from a zip that ``export`` wrote, at the step
 and gates the exported one had, for trying a later phase without walking the
@@ -139,22 +141,49 @@ def owners_for(db, user: str) -> list[str]:
     return [*owner_accounts.accounts_of(db, address_owner), address_owner, user]
 
 
-def _sessions_of(db, user: str) -> list[WizardSession]:
-    found: list[WizardSession] = []
-    for owner in owners_for(db, user):
-        found.extend(session_service.list_sessions(db, owner))
+def _sessions_by_owner(db, user: str) -> list[tuple[str, list[WizardSession]]]:
+    """Each owner found for ``user`` with its sessions: every account, and what still
+    waits under the address when there is any. More than one can be more than one person."""
+    owners = owners_for(db, user)
+    if not owner_id.is_address(user):
+        return [(user, session_service.list_sessions(db, user))]
+    key = owner_id.owner_key()
+    address_owner = owner_id.owner_id(user, key) if key else user
+    found = [
+        (owner, session_service.list_sessions(db, owner))
+        for owner in owners
+        if owner not in (address_owner, user)
+    ]
+    waiting = [
+        session
+        for owner in dict.fromkeys([address_owner, user])
+        for session in session_service.list_sessions(db, owner)
+    ]
+    if waiting or not found:
+        found.append((address_owner, waiting))
     return found
+
+
+def _owner_line(db, owner: str, count: int) -> str:
+    since = owner_accounts.known_since(db, owner)
+    what = f"account since {since.date().isoformat()}" if since else "waiting under the address"
+    return f"{owner}  {what}  {count} session(s)"
 
 
 def list_sessions(user_id: str) -> None:
     with SessionLocal() as db:
-        sessions = _sessions_of(db, user_id)
-        for session in sessions:
-            kept = " protected" if session_removal.is_protected(session) else ""
-            updated = session.updated_at.date().isoformat()
-            title = session.session_metadata.get("title", "")
-            print(f"{session.id}  {updated}{kept}  {title}")
-        print(f"{len(sessions)} session(s)")
+        found = _sessions_by_owner(db, user_id)
+        for owner, sessions in found:
+            if len(found) > 1:
+                print(_owner_line(db, owner, len(sessions)))
+            for session in sessions:
+                kept = " protected" if session_removal.is_protected(session) else ""
+                updated = session.updated_at.date().isoformat()
+                title = session.session_metadata.get("title", "")
+                print(f"{session.id}  {updated}{kept}  {title}")
+        if len(found) > 1:
+            print("several owners: they can be different people")
+        print(f"{sum(len(sessions) for _, sessions in found)} session(s)")
 
 
 def _send_delete(session_id: str, owner: str, reason: str) -> str | None:
@@ -227,9 +256,17 @@ def protect(session_id: str, on: bool) -> None:
 
 def export(user_id: str, out: str) -> None:
     """One zip per session of the user, for a request to see their data."""
-    os.makedirs(out, exist_ok=True)
     with SessionLocal() as db:
-        sessions = _sessions_of(db, user_id)
+        found = _sessions_by_owner(db, user_id)
+        if len(found) > 1:
+            for owner, sessions in found:
+                print(_owner_line(db, owner, len(sessions)))
+            sys.exit(
+                "nothing exported: that address has several owners, who can be different "
+                "people. Name one by its owner id"
+            )
+        sessions = found[0][1]
+        os.makedirs(out, exist_ok=True)
         for session in sessions:
             with open(os.path.join(out, f"session-{session.id}.zip"), "wb") as target:
                 session_export.write_archive(session, target)

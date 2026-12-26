@@ -14,7 +14,9 @@ everyone when the sign-in service changes.
 
 from __future__ import annotations
 
-from sqlalchemy import delete, func, or_, select, update
+from datetime import datetime
+
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -26,22 +28,44 @@ def _lock(db: Session, address_owner: str) -> None:
     db.execute(select(func.pg_advisory_xact_lock(func.hashtext(address_owner))))
 
 
-def _move(db: Session, old: str, new: str) -> int:
-    """Everything of ``old`` to ``new``, in the caller's transaction; how many sessions.
+def _move_user(db: Session, old: str, new: str) -> None:
+    """``old``'s row in the user list to ``new``, whose own values stay.
 
-    ``old``'s row in the user list replaces ``new``'s: it holds what an admin
-    gave, and ``new``'s was made by a page opened a moment earlier.
+    A page opened a moment earlier can have made either one an empty row, so
+    only what a row really holds counts.
     """
+    rows = {
+        row.owner_id: row
+        for row in db.scalars(
+            select(WizardUser)
+            .where(WizardUser.owner_id.in_([old, new]))
+            .order_by(WizardUser.owner_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+    source, target = rows.get(old), rows.get(new)
+    if source is None:
+        return
+    if target is None:
+        source.owner_id = new
+    else:
+        for field in ("email", "tier", "cap_usd", "own_cap_usd"):
+            if getattr(target, field) is None:
+                setattr(target, field, getattr(source, field))
+        target.approver = target.approver or source.approver
+        target.preferences = {**(source.preferences or {}), **(target.preferences or {})}
+        seen = [at for at in (source.first_seen_at, target.first_seen_at) if at is not None]
+        target.first_seen_at = min(seen, default=None)
+        db.delete(source)
+    db.flush()
+
+
+def _move(db: Session, old: str, new: str) -> int:
+    """Everything of ``old`` to ``new``, in the caller's transaction; how many sessions."""
     from wizard_api.services import session_service
 
-    if db.scalar(select(WizardUser.owner_id).where(WizardUser.owner_id == old).with_for_update()):
-        db.execute(delete(WizardUser).where(WizardUser.owner_id == new))
-        db.execute(
-            update(WizardUser)
-            .where(WizardUser.owner_id == old)
-            .values(owner_id=new)
-            .execution_options(synchronize_session=False)
-        )
+    _move_user(db, old, new)
     db.execute(
         update(BlueprintVersion)
         .where(BlueprintVersion.author_id == old)
@@ -101,6 +125,15 @@ def accounts_of(db: Session, address_owner: str) -> list[str]:
                 OwnerAccount.address_owner_id == address_owner, OwnerAccount.released_at.is_(None)
             )
             .order_by(OwnerAccount.created_at, OwnerAccount.owner_id)
+        )
+    )
+
+
+def known_since(db: Session, account: str) -> datetime | None:
+    """When the account first signed in; None for an id that is not a current account's."""
+    return db.scalar(
+        select(OwnerAccount.created_at).where(
+            OwnerAccount.owner_id == account, OwnerAccount.released_at.is_(None)
         )
     )
 

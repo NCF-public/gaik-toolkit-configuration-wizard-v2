@@ -1126,6 +1126,10 @@ the address, which needs the web app's key in the command's environment
 (`WIZARD_PSEUDONYM_KEY=… python -m …`). `owner-id <e-mail>` prints the id, and
 `move-owners [--apply]` moves the sessions still saved under an address.
 
+An address can have belonged to two people. Where it leads to more than one owner id,
+`list` shows the sessions owner by owner, and `export` writes nothing: find out which owner
+id is the person's, from the dates and the titles, and give that id instead of the address.
+
 Deleting a session does not remove what was stored of it for monitoring (its traces in MLflow, where the user
 allowed storing). When a user asks for that too, note the session's id before deleting: the removal goes by it
 (`gaik-aiops/deploy/k8s/stack/README.md`, "Removing one session's traces"), and once the
