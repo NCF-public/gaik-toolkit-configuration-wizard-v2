@@ -19,6 +19,7 @@ export type AuditEvent =
   | "session.rename"
   | "session.export"
   | "session.recording"
+  | "session.transcription"
   | "blueprint.update"
   | "blueprint.ops"
   | "blueprint.version.restore"

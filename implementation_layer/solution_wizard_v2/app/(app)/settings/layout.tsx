@@ -3,6 +3,7 @@ import { SettingsNav } from "@/components/settings/settings-nav";
 import { getI18n } from "@/lib/i18n";
 import { getProfile } from "@/lib/profile";
 import { TIER_STRINGS } from "@/lib/tier-strings";
+import { TRANSCRIPTION_STRINGS } from "@/lib/transcription-strings";
 
 export default async function SettingsLayout({ children }: { children: React.ReactNode }) {
   const profile = await getProfile();
@@ -20,6 +21,7 @@ export default async function SettingsLayout({ children }: { children: React.Rea
               tabs={[
                 { href: "/settings", label: s.tabs.mine },
                 { href: "/settings/organisation", label: s.tabs.organisation },
+                { href: "/settings/transcription", label: TRANSCRIPTION_STRINGS[locale].tab },
                 { href: "/settings/users", label: s.tabs.users },
                 { href: "/settings/usage", label: s.tabs.usage },
                 { href: "/settings/documentation", label: s.tabs.documentation },

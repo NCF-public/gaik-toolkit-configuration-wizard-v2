@@ -787,7 +787,7 @@ def finish_run(
                 reason = (
                     message or "the run finished but wrote no result matching the output fields"
                     if phase == "succeeded"
-                    else run_failure_message(phase, log, message)
+                    else run_failure_message(phase, log, message, case.get("run_id"))
                 )
             case.update(status="failed", run_message=reason)
             _event(case, "ai", "failed", reason)
@@ -1527,16 +1527,25 @@ def nothing_processed_message(given: int, log: str) -> str:
     return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
 
 
-def run_failure_message(phase: str, log: str | None, message: str | None) -> str:
+def run_failure_message(
+    phase: str, log: str | None, message: str | None, run_id: str | None = None
+) -> str:
     """What to tell about a run that did not succeed.
 
     A stopped run says so in the runner's words (its ten-minute limit); a
     failed one says what its log says, before the Job's own words ("reached
     the specified backoff limit"), which name no cause. Only the end of the
     log is read, and the reason carries no path of the sandbox's own.
+
+    When the last recording of run ``run_id`` was not transcribed, the relay's
+    words come first: the run's log has only an HTTP status and this api's address.
     """
+    from wizard_api.services import transcription_relay
+
     if phase == "timeout" and message:
         return message
+    if run_id and (told := transcription_relay.notes(run_id).get("reason")):
+        return told
     reason = failure_reason(failure_log_tail(log or ""))
     if reason:
         return without_internal_paths(reason)

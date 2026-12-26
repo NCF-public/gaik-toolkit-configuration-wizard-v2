@@ -15,6 +15,7 @@ from wizard_api.routers.cases import router as cases_router
 from wizard_api.routers.me import router as me_router
 from wizard_api.routers.owners import router as owners_router
 from wizard_api.routers.sessions import router as sessions_router
+from wizard_api.routers.transcription import router as transcription_router
 from wizard_api.security import ServiceTokenMiddleware
 from wizard_api.services import agent_service, opencode_agent
 from wizard_api.services.blueprint_service import InvalidBlueprintContentError
@@ -101,6 +102,7 @@ app.include_router(me_router)
 app.include_router(admin_router)
 app.include_router(approvals_router)
 app.include_router(agent_callbacks_router)
+app.include_router(transcription_router)
 
 if os.getenv("WIZARD_TEST_HOOKS") == "1":
     from wizard_api.routers.test_hooks import router as test_hooks_router

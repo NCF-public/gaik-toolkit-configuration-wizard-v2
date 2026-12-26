@@ -40,10 +40,10 @@ describe("privacy notice", () => {
   it("says where an own key's calls go, with what, and what stays with the service", () => {
     expect(text("en")).toContain("outside the service's data processing agreement");
     expect(text("en")).toContain("the session's earlier messages");
-    expect(text("en")).toContain("Schema generation and the PoC's test runs still use");
+    expect(text("en")).toContain("Schema generation and the PoC's test runs, apart from recordings, still use");
     expect(text("fi")).toContain("palvelun tietojenkäsittelysopimuksen ulkopuolella");
     expect(text("fi")).toContain("session aiemmat viestit");
-    expect(text("fi")).toContain("Skeeman luonti ja PoC:n testiajot käyttävät edelleen");
+    expect(text("fi")).toContain("Skeeman luonti ja PoC:n testiajot käyttävät äänitteitä lukuun ottamatta edelleen");
   });
 
   it("says where a web search's query goes, and that it holds no personal data", () => {
@@ -94,6 +94,37 @@ describe("privacy notice", () => {
       expect(fi).toContain(part);
     }
     expect(section("fi", "Kuinka kauan tietoja säilytetään")).toContain("Jos haluat tekstin, tiivistelmät tai tiedostojen sisällön poistettaviksi");
+  });
+
+  it("says where a recording goes, who chooses that, and that its text can go further", () => {
+    for (const part of [
+      "Recordings you give to a test run or a case",
+      "other people's personal data",
+      "sent to a transcription service",
+      "You choose the service in the PoC tab",
+      "the organisation's default is used",
+      "The choice covers the recording only",
+      "how long it keeps the audio",
+      "test runs, apart from recordings, stay with",
+      "the assistant reads the run's log and results, which can include the recording's text",
+      "on your own API key to the provider you chose",
+    ]) {
+      expect(text("en")).toContain(part);
+    }
+    for (const part of [
+      "Äänitteet, jotka annat testiajolle tai tapaukselle",
+      "muiden ihmisten henkilötietoja",
+      "lähetetään litterointipalveluun",
+      "Valitset palvelun PoC-välilehdellä",
+      "käytetään organisaation oletusta",
+      "Valinta koskee vain äänitettä",
+      "kuinka kauan se säilyttää ääntä",
+      "pysyvät äänitteitä lukuun ottamatta",
+      "avustaja lukee ajon lokin ja tulokset, joissa voi olla äänitteen teksti",
+      "omalla API-avaimellasi valitsemallesi palveluntarjoajalle",
+    ]) {
+      expect(text("fi")).toContain(part);
+    }
   });
 
   it("has the same sections in both languages", () => {

@@ -403,6 +403,53 @@ test.describe("PoC tab", () => {
     expect(fake.runs).toBe(0);
   });
 
+  test("a transcription service is used only once it is confirmed", async ({ page }) => {
+    const fake = await fakePoc(page, { inputs: false });
+    await page.route(`${API}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "call.wav", bytes: 128, uploaded: true }] } }),
+    );
+    const service = (id: string, name: string | null, processed: string) => ({
+      id, name, processed, languages: [], reason: null,
+    });
+    const view = {
+      transcribes: true,
+      services: [
+        service("a1", "Own Whisper", "own"),
+        service("cloud", null, "external"),
+        service("b2", "Second Whisper", "own"),
+      ],
+      chosen: null as string | null,
+      language: "fi",
+      text_may_leave: false,
+    };
+    const stored: string[] = [];
+    await page.route(`${API}/transcription`, (route) => {
+      if (route.request().method() === "PUT") {
+        view.chosen = route.request().postDataJSON().service;
+        stored.push(view.chosen as string);
+      }
+      return route.fulfill({ json: view });
+    });
+    await openCheckedPoc(page);
+
+    // The arrow keys pass the cloud model: its warning is shown, and nothing is sent.
+    const choice = page.getByTestId("transcription-choice");
+    await choice.getByRole("radio", { name: /Own Whisper/ }).focus();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("ArrowDown");
+    await expect(choice.getByText(/Äänite lähetetään ulkoiseen palveluun/)).toBeVisible();
+    await expect(page.getByTestId("poc-run-sandbox")).toBeDisabled();
+    await page.keyboard.press("ArrowDown");
+    await expect(choice.getByRole("radio", { name: /Second Whisper/ })).toBeChecked();
+    await page.waitForTimeout(1_000);
+    expect(stored).toEqual([]);
+    expect(fake.runs).toBe(0);
+
+    await choice.getByRole("button", { name: "Käytä tätä palvelua" }).click();
+    await expect.poll(() => fake.runs, { timeout: 20_000 }).toBe(1);
+    expect(stored).toEqual(["b2"]);
+  });
+
   test("the first run waits for both required inputs and starts when the document example is added", async ({ page }) => {
     const fake = await fakePoc(page, { inputs: false });
     const audio = { name: "meeting.mp3", bytes: 128, uploaded: true };

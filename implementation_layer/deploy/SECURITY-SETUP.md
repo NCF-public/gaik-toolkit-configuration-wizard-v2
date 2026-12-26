@@ -101,10 +101,10 @@ only from the parts that need it:
 | Part | Accepts connections from | Connects to |
 |---|---|---|
 | Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service. Unless `WIZARD_OWN_KEYS=0` is set, also the model providers whose keys users may save: it checks a key before saving it |
-| API | The web app, the test runs, the agents, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, and the monitoring collector when one is used |
+| API | The web app, the test runs, the agents, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, the organisation's own Whisper servers when they are used, and the monitoring collector when one is used |
 | Agent in a pod of its own | The API | The egress proxy, and the API's `/agent/` addresses |
 | Egress proxy | The agents | The hosts on its list: the model provider, and the providers of users' own keys if those are allowed |
-| Test runs | Nothing | The API (to fetch the package), the model provider |
+| Test runs | Nothing | The API (to fetch the package, and to send recordings for an own Whisper server), the model provider |
 | Database | The API, the session removal and backup jobs | Nothing |
 | Malware scanner | The API | Its signature updates |
 
@@ -123,6 +123,19 @@ only from the parts that need it:
   can ([the agent's way out](#the-agents-way-out)). The test runs do not use it: they
   reach every public address on port 443. If they may reach only the model provider,
   put an egress firewall in between.
+
+**An own Whisper server** for transcription is added in the interface, under Settings.
+Test runs never connect to it: they send the recording to the API, which passes it on.
+So open the way from the API only, and none from the test runs:
+
+- Serve it over `https`, and accept only calls that carry its key.
+- For a server on an internal network, or on plain `http`, list its host in
+  `WIZARD_TRANSCRIPTION_HOSTS` on the API. On plain `http` the recordings and the key
+  travel unencrypted: use it only inside a network you trust.
+- When the API's outgoing connections are limited, allow that one address and port.
+  An agent that runs in the API's pod can open the same connection, though it does not
+  have the server's key; one in a pod of its own cannot.
+  ([README](openshift/README.md#network-policies-of-the-stacks-own-pods-networkpolicy-appyaml))
 
 ## 4. The agent and the test runs
 
@@ -227,7 +240,8 @@ macros or scripts. The malware scan is a separate service:
   user's own agreement, not yours.
 - Decide which models users may use (`WIZARD_ALLOWED_MODELS`). `WIZARD_LOCKED_SETTINGS` stops changes in the interface.
 - Agree on data processing with the provider: the region, how long it keeps what is
-  sent, and that it is not used for training. Everything a user writes and the agent
+  sent, and that it is not used for training. Agree on the same for each external
+  transcription service. Everything a user writes and the agent
   reads goes to it.
 
 ## 7. Personal data

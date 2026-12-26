@@ -307,6 +307,30 @@ collector's public address). Other stacks, Keycloak and the cloud metadata
 address are not reachable from it. As with the sandbox runs, any public host on
 443 stays reachable; limiting that needs an egress proxy.
 
+The organisation's own Whisper server (Settings, "Transcription") is reached from the
+api only. One at an internal address, or on another port than 443, needs a policy of
+its own beside these, for that address and port. Name its host in
+`WIZARD_TRANSCRIPTION_HOSTS` too when the address is internal or the server uses
+plain `http`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: wizard-v2-api-transcription
+spec:
+  podSelector:
+    matchLabels:
+      app: wizard-v2-api          # wizard-v2-<INSTANCE>-api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.20/32    # the server's address
+      ports:
+        - {protocol: TCP, port: 8443}
+```
+
 Probes, `oc exec` and `oc port-forward` go through the node and keep working.
 
 Policies add up, and a project's own policies count too. A project-wide policy
@@ -612,7 +636,7 @@ replaced, nothing answers, and the Rahti router shows its own error page.
 | `WIZARD_MAX_SESSION_INPUT_MB` | deployment | input of one session's open cases and its PoC test files together; default `1024`. Size it to the sessions PVC, which every session shares |
 | `WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`, `WIZARD_MAX_SESSIONS_PER_USER`, `WIZARD_COST_WARN_RATIO`, `WIZARD_CAP_RESET`, `WIZARD_CAP_RESET_WEEKDAY`, `WIZARD_CAP_RESET_DAY` | deployment (`oc set env`) | usage caps, on by default (5.4 / 10.8 / 2000 USD, 3 sessions, 0.8); `0` turns a cap off. See the API README, "Usage caps" |
 | `WIZARD_ADVANCED_SESSION_MAX_COST_USD`, `WIZARD_ADVANCED_USER_MAX_COST_USD` | deployment (`oc set env`) | the Advanced tier's caps, 21.6 / 54 USD unless set |
-| `WIZARD_GATE_APPROVAL`, `WIZARD_ALLOWED_MODELS`, `WIZARD_NORMAL_MODELS`, `WIZARD_EFFORT_MODELS`, `WIZARD_OWN_KEYS`, `WIZARD_WEB_SEARCH`, `WIZARD_DEFAULT_TIER`, `WIZARD_LOCKED_SETTINGS` | deployment (`oc set env`) | defaults and bounds of what an admin changes in the interface. See the API README, "Usage tiers and settings" |
+| `WIZARD_GATE_APPROVAL`, `WIZARD_ALLOWED_MODELS`, `WIZARD_NORMAL_MODELS`, `WIZARD_EFFORT_MODELS`, `WIZARD_OWN_KEYS`, `WIZARD_WEB_SEARCH`, `WIZARD_DEFAULT_TIER`, `WIZARD_LOCKED_SETTINGS`, `WIZARD_TRANSCRIPTION_HOSTS` | deployment (`oc set env`) | defaults and bounds of what an admin changes in the interface. See the API README, "Usage tiers and settings" |
 | `WIZARD_USD_EUR_RATE` | deployment (`oc set env`) | euros per US dollar for the cost on traces (`gaik.cost.eur`), a fixed rate changed by hand; unset leaves traces in USD. See the API README, "Telemetry for the WP5 stack" |
 | `WIZARD_AIOPS_RECORD_TEXT` | deployment (`oc set env`) | `1` also sends the text of chat messages and replies on a turn's spans, for sessions whose user allowed storing under the question that names the text; unset, no text is sent. See the API README, "Message and reply text on a turn's spans" |
 | `WIZARD_AIOPS_RECORD_THINKING` | deployment (`oc set env`) | `1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also sends summaries of the model's reasoning, for sessions whose user allowed storing under the question that names them; needs a web app and a collector of the same version. See the API README, "The model's reasoning" |
