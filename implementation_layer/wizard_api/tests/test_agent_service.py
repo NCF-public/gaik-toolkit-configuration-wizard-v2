@@ -7,11 +7,12 @@ proven demo router.
 """
 
 import asyncio
+import base64
 import json
 
 import pytest
 from helpers import requires_postgres
-from wizard_api.services import agent_service
+from wizard_api.services import agent_service, chat_attachments
 from wizard_api.services.agent_tool_guard import ToolGuard
 
 
@@ -503,6 +504,23 @@ def test_build_options_pass_the_session_to_resume(tmp_path):
     options = agent_service._build_options(tmp_path, tmp_path, resume="sdk-123", guard=guard)
     assert options.resume == "sdk-123"
     assert agent_service._build_options(tmp_path, tmp_path, guard=guard).resume is None
+
+
+def test_a_file_of_the_largest_size_a_message_may_attach_fits_in_one_agent_message(tmp_path):
+    """The SDK ends the reply when a message of the CLI is longer than this.
+
+    The message is as CLI 2.x writes it when the agent reads a PDF: the file is in
+    the tool result and in ``tool_use_result``.
+    """
+    pytest.importorskip("claude_agent_sdk")
+    options = agent_service._build_options(tmp_path, tmp_path, guard=ToolGuard(tmp_path, tmp_path))
+    data = base64.b64encode(bytes(chat_attachments.MAX_BYTES)).decode()
+    message = {
+        "type": "user",
+        "message": {"content": [{"type": "document", "source": {"data": data}}]},
+        "tool_use_result": {"type": "pdf", "file": {"base64": data}},
+    }
+    assert len(json.dumps(message)) < options.max_buffer_size
 
 
 def test_the_stream_remembers_the_cli_session_id():

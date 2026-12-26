@@ -1577,6 +1577,13 @@ def _asks_for_thinking(model: str, fallback: str | None) -> bool:
     )
 
 
+#: The longest message the SDK takes from the agent's CLI. A PDF or an image the
+#: agent reads comes in one message, a PDF twice, in base64 (four bytes for three).
+#: At the SDK's own limit of 1 MiB a PDF of about 0.4 MiB ends the reply in an
+#: error; this takes the largest file a message may attach, with 10 MiB to spare.
+MAX_AGENT_MESSAGE_BYTES = chat_attachments.MAX_BYTES * 8 // 3 + 10 * 1024 * 1024
+
+
 def _build_options(
     wizard_dir: Path,
     output_dir: Path,
@@ -1667,6 +1674,7 @@ def _build_options(
         verbatim_prompts=True,
         include_partial_messages=True,
         max_turns=config.agent_max_turns(),
+        max_buffer_size=MAX_AGENT_MESSAGE_BYTES,
         resume=resume,
     )
 
