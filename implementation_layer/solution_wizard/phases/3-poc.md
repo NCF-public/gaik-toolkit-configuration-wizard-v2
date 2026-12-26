@@ -404,6 +404,9 @@ The page is the same fixed code in every package that has one:
 6. A report's reviewer edits need no code of yours: `poc_output.run(main)` lists them in
    `output/report_changes.md` from the `review_log.json` that `ReportWriter` and
    `Report.save()` write, so keep the workspace or the saved report under `output/`.
+   `MultiSourceReportGenerator` also has its report reviewed and corrected but writes no
+   log, so there is no list: when the package uses it, tell the user that the reviewer's
+   changes cannot be shown and that the report must be checked against its sources.
 7. The views read these outputs: synthesis `output/report.md` and `output/sources.json` (a
    list of `{"title", "document", "page"}`) beside any `.pdf` or `.docx`; access
    `query_result.json` or `session_results.json` items with `query`, `answer` and

@@ -587,18 +587,21 @@ def test_without_credentials_only_an_unenhanced_local_whisper_run_goes_on(tmp_pa
 
 def _reviewed_report(folder: Path) -> None:
     """A report as gaik saves it, with one applied and one unresolved reviewer edit."""
-    from gaik.software_components.draft_reviewer.models import Edit
-    from gaik.software_components.report_synthesizer import Report, ReportSection
-    from gaik.software_components.report_synthesizer.models import ReviewEntry
+    edits = pytest.importorskip("gaik.software_components.draft_reviewer.models")
+    models = pytest.importorskip("gaik.software_components.report_synthesizer.models")
 
-    Report(
+    models.Report(
         title="Roof",
-        sections=[ReportSection(id="roof", title="Roof", text="Laid in 2012.")],
+        sections=[models.ReportSection(id="roof", title="Roof", text="Laid in 2012.")],
         review_log=[
-            ReviewEntry(
+            models.ReviewEntry(
                 section_id="roof",
-                applied=[Edit(search="Laid in 2009.", replace="Laid in 2012.", reason="Memo")],
-                unresolved=[Edit(search="# Leak\n```", replace="", reason="Not in the sources")],
+                applied=[
+                    edits.Edit(search="Laid in 2009.", replace="Laid in 2012.", reason="Memo")
+                ],
+                unresolved=[
+                    edits.Edit(search="# Leak\n```", replace="", reason="Not in the sources")
+                ],
             )
         ],
     ).save(folder, docx=False)
@@ -628,6 +631,7 @@ def test_the_proofreading_of_the_whole_report_is_listed_too(poc_output, tmp_path
     folder.mkdir(parents=True)
     edit = {"search": "colour", "replace": "color", "reason": "style"}
     (folder / "proofread_log.json").write_text(json.dumps({"applied": [edit], "unresolved": []}))
+    (folder / "report.md").write_text("# T\n\nThe color is red.\n")
     text = poc_output.show_report_changes(tmp_path).read_text(encoding="utf-8")
     assert "Section: the whole report" in text and "    color" in text
 
@@ -638,3 +642,93 @@ def test_a_run_without_a_reviewed_report_lists_nothing(poc_output, tmp_path):
     assert not (tmp_path / "report_changes.md").exists()
     (tmp_path / "review_log.json").write_text("not JSON")
     assert poc_output.show_report_changes(tmp_path) is None
+
+
+def _saved_report(folder: Path, section: str, applied: list, unresolved: list = ()) -> None:
+    """The files gaik saves for a report with one section, written by hand."""
+    (folder / "sections").mkdir(parents=True)
+    (folder / "sections" / "01_roof.md").write_text(f"## Roof\n\n{section}\n")
+    (folder / "report.md").write_text(f"# Report\n\n## Roof\n\n{section}\n")
+    entry = {"section_id": "roof", "applied": list(applied), "unresolved": list(unresolved)}
+    (folder / "review_log.json").write_text(json.dumps([entry]))
+
+
+def _edit(search: str, replace: str) -> dict:
+    return {"search": search, "replace": replace, "reason": "Memo"}
+
+
+def test_a_change_is_shown_with_the_text_around_it(poc_output, tmp_path):
+    _saved_report(
+        tmp_path / "workspace" / "report",
+        "The roof was renewed in 2012. It leaks at the chimney.",
+        [
+            _edit("laid in 2009", "laid in 2012"),
+            _edit("was laid in 2012", "was renewed in 2012"),
+            _edit(" It is blue.", ""),
+        ],
+    )
+    text = poc_output.show_report_changes(tmp_path).read_text(encoding="utf-8")
+    first, second, removed = text.split("### ")[1:]
+    # Changed again later: shown as it was then, and said.
+    assert "    The roof was laid in 2012. It leaks at the chimney." in first
+    assert "A later change touched the same place" in first
+    assert "    The roof was renewed in 2012. It leaks at the chimney." in second
+    assert "later change" not in second
+    assert "The passage was removed" in removed and "(nothing)" in removed
+    assert "Around it" not in removed
+    assert "make every other copy of the report (Word, PDF) again" in text
+
+
+def test_a_run_that_stops_for_a_decision_lists_the_changes(poc_output, tmp_path, monkeypatch):
+    monkeypatch.setattr(poc_output, "OUTPUT_DIR", tmp_path)
+    changes = tmp_path / "report_changes.md"
+
+    def stops(code):
+        def main():
+            assert not changes.exists()  # an earlier run's list is gone before the work starts
+            sys.exit(code)
+
+        return main
+
+    _saved_report(tmp_path / "report", "Laid in 2012.", [_edit("2009", "2012")])
+    changes.write_text("from an earlier run")
+    with pytest.raises(SystemExit):
+        poc_output.run(stops(0))
+    assert "Changes made: 1." in changes.read_text(encoding="utf-8")
+    with pytest.raises(SystemExit):
+        poc_output.run(stops(1))
+    assert not changes.exists()
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        [{"item": "a.pdf", "decision": "approve", "applied": True}],
+        [{"section_id": "a", "applied": ["2012 -> 2013"], "unresolved": []}],
+        [{"section_id": "a", "applied": [{"field": "year", "new": "2013"}], "unresolved": []}],
+        {"applied": [_edit("a", "b")], "unresolved": []},
+        ["a", 1, None],
+        "text",
+    ],
+)
+def test_a_log_of_the_packages_own_is_not_the_reviewing_models(
+    poc_output, tmp_path, monkeypatch, capsys, log
+):
+    monkeypatch.setattr(poc_output, "OUTPUT_DIR", tmp_path)
+    (tmp_path / "review_log.json").write_text(json.dumps(log))
+    poc_output.run(lambda: None)
+    assert not (tmp_path / "report_changes.md").exists()
+    assert "REPORT CHANGES" not in capsys.readouterr().out
+
+
+def test_a_list_that_cannot_be_made_does_not_fail_the_run(
+    poc_output, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(poc_output, "OUTPUT_DIR", tmp_path)
+
+    def broken(_output_dir):
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(poc_output, "_logs", broken)
+    poc_output.run(lambda: None)
+    assert "WARNING: the reviewing model's changes could not be listed" in capsys.readouterr().out

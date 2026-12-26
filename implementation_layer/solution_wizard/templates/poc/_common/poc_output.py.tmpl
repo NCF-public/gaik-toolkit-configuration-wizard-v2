@@ -77,82 +77,205 @@ def error_detail(exc: BaseException) -> str:
 
 OUTPUT_DIR = Path(__file__).parent / "output"
 REPORT_CHANGES = "report_changes.md"
-# gaik's own files: one entry for each section, and one for the whole report's proofreading.
-_REVIEW_LOGS = ("review_log.json", "proofread_log.json")
+# How much of the report is shown on each side of a change.
+AROUND_CHARS = 120
 
 
-def _review_entries(output_dir: Path) -> list[tuple[str, list[dict], list[dict]]]:
-    """(section, applied edits, edits not applied) of every review log under the folder."""
+def _edits(value: Any) -> list[dict] | None:
+    """The edits of a log entry, or None when they are not in gaik's shape."""
+    if not isinstance(value, list):
+        return None
+    for edit in value:
+        if not isinstance(edit, dict):
+            return None
+        if not all(isinstance(edit.get(key), str) for key in ("search", "replace", "reason")):
+            return None
+    return value
+
+
+def _log_entries(path: Path) -> list[tuple[str, list[dict], list[dict]]]:
+    """(section id, applied edits, edits not applied) of one of gaik's review logs.
+
+    review_log.json is a list with an entry for each section, proofread_log.json one entry
+    for the whole report. A file or an entry of another shape is not gaik's and is left out.
+    """
+    log = json.loads(path.read_text(encoding="utf-8-sig"))
+    if path.name == "proofread_log.json":
+        entries = [{**log, "section_id": ""}] if isinstance(log, dict) else []
+    else:
+        entries = log if isinstance(log, list) else []
     found = []
-    for name in _REVIEW_LOGS:
-        for path in sorted(output_dir.rglob(name)):
-            try:
-                log = json.loads(path.read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError) as exc:
-                print(f"WARNING: {path.name} could not be read: {short_error(exc)}")
-                continue
-            for entry in log if isinstance(log, list) else [log]:
-                if isinstance(entry, dict) and ("applied" in entry or "unresolved" in entry):
-                    section = str(entry.get("section_id") or "the whole report")
-                    applied, left = entry.get("applied") or [], entry.get("unresolved") or []
-                    found.append((section, applied, left))
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("section_id"), str):
+            continue
+        applied, left = _edits(entry.get("applied")), _edits(entry.get("unresolved"))
+        if applied is not None and left is not None:
+            found.append((entry["section_id"], applied, left))
     return found
 
 
-def _quoted(text: Any) -> str:
+def _logs(output_dir: Path) -> list[tuple[Path, list[tuple[str, list[dict], list[dict]]]]]:
+    """Every folder with a report's review logs: the sections' entries, then the whole report's."""
+    folders: dict[Path, list] = {}
+    for name in ("review_log.json", "proofread_log.json"):
+        for path in sorted(output_dir.rglob(name)):
+            try:
+                entries = _log_entries(path)
+            except (OSError, ValueError) as exc:
+                print(f"WARNING: {path.name} could not be read: {short_error(exc)}")
+                continue
+            if entries:
+                folders.setdefault(path.parent, []).extend(entries)
+    return sorted(folders.items())
+
+
+def _report_text(folder: Path, section: str) -> str:
+    """The report's (or its section's) text as it is now; empty when it is not there."""
+    if section:
+        paths = [p for p in folder.glob("sections/*.md") if p.stem.split("_", 1)[-1] == section]
+    else:
+        paths = [folder / "report.md"]
+    if len(paths) != 1 or not paths[0].is_file():
+        return ""
+    return paths[0].read_text(encoding="utf-8-sig")
+
+
+def _around(text: str, passage: str) -> str:
+    """``passage`` with the text on both sides of it; empty unless it is there exactly once."""
+    if not passage or text.count(passage) != 1:
+        return ""
+    start = text.index(passage)
+    end = start + len(passage)
+    before, after = text[max(0, start - AROUND_CHARS) : start], text[end : end + AROUND_CHARS]
+    return (
+        ("... " if start > AROUND_CHARS else "")
+        + before
+        + passage
+        + after
+        + (" ..." if end + AROUND_CHARS < len(text) else "")
+    )
+
+
+def _undone(text: str, edit: dict) -> str:
+    """``text`` before ``edit``, when the place of the edit is certain."""
+    if edit["replace"] and text.count(edit["replace"]) == 1:
+        return text.replace(edit["replace"], edit["search"], 1)
+    return text
+
+
+def _places(folder: Path, section: str, applied: list[dict], later: list[dict]) -> list[tuple]:
+    """For each applied edit: the text around it, and a note on its place where one is needed.
+
+    The logs keep the edits in the order they were made. The report's present text is taken
+    back edit by edit, so a passage that was changed again is still found as it was.
+    """
+    now = _report_text(folder, section)
+    if not now:
+        return [("", "")] * len(applied)
+    text = now
+    for edit in reversed(later):
+        text = _undone(text, edit)
+    places = []
+    for edit in reversed(applied):
+        note = ""
+        if not edit["replace"].strip():
+            note = (
+                "The passage was removed, and the log does not say where it stood. Find the "
+                "place by its meaning in the section before you put it back."
+            )
+        elif edit["replace"] not in now:
+            note = (
+                "A later change touched the same place, so the report no longer has the text "
+                "under After. Look at the later change too before you take this one back."
+            )
+        places.append((_around(now, edit["replace"]) or _around(text, edit["replace"]), note))
+        text = _undone(text, edit)
+    return places[::-1]
+
+
+def _quoted(text: str) -> str:
     """The text as a Markdown code block that no text in it can end."""
-    text = str(text or "").strip("\n") or "(nothing)"
+    text = text.strip("\n") or "(nothing)"
     return "\n".join(f"    {line}" for line in text.splitlines())
+
+
+def _shown(number: int, section: str, edit: dict, around: str = "", note: str = "") -> list[str]:
+    lines = ["", f"### {number}. Section: {section or 'the whole report'}", ""]
+    lines += ["Before:", "", _quoted(edit["search"]), ""]
+    lines += ["After:", "", _quoted(edit["replace"]), ""]
+    if around:
+        lines += ["Around it in the report:", "", _quoted(around), ""]
+    if note:
+        lines += [note, ""]
+    return lines + ["Reason given:", "", _quoted(edit["reason"])]
 
 
 def show_report_changes(output_dir: Path | None = None) -> Path | None:
     """List what the model that reviewed a report changed in it, for a person to check.
 
-    Returns the file, or None when the run wrote no review log (no report was reviewed).
+    Returns the file, or None when the run wrote no review log. No log does not mean that
+    nothing was changed: MultiSourceReportGenerator reviews its reports and writes none.
     """
     output_dir = output_dir or OUTPUT_DIR
     target = output_dir / REPORT_CHANGES
-    entries = _review_entries(output_dir)
-    if not entries:
-        target.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    made: list[tuple] = []
+    left: list[tuple] = []
+    logs = _logs(output_dir)
+    if not logs:
         return None
-    applied = sum(len(done) for _, done, _ in entries)
-    left = sum(len(not_done) for _, _, not_done in entries)
+    for folder, entries in logs:
+        proofread = [edit for section, applied, _ in entries if not section for edit in applied]
+        for section, applied, unmade in entries:
+            places = _places(folder, section, applied, proofread if section else [])
+            made += [(section, edit, *place) for edit, place in zip(applied, places)]
+            left += [(section, edit) for edit in unmade]
     lines = [
         "# Changes made by the model that reviewed the report",
         "",
         "Nobody has approved these changes. Read each one before the report is used. To take "
-        "one back, put the text under Before in the report in place of the text under After.",
+        "one back, put the text under Before in the report in place of the text under After. "
+        "Then make every other copy of the report (Word, PDF) again: a copy does not change "
+        "with the text.",
         "",
-        f"Changes made: {applied}. Changes proposed but not made: {left}.",
+        f"Changes made: {len(made)}. Changes proposed but not made: {len(left)}.",
     ]
-    groups = (
-        ("Proposed but not made", [(s, e) for s, _, edits in entries for e in edits]),
-        ("Made", [(s, e) for s, edits, _ in entries for e in edits]),
-    )
-    for title, edits in groups:
-        if not edits:
-            continue
-        lines += ["", f"## {title}"]
-        for number, (section, edit) in enumerate(edits, start=1):
-            lines += ["", f"### {number}. Section: {section}", ""]
-            lines += ["Before:", "", _quoted(edit.get("search")), ""]
-            lines += ["After:", "", _quoted(edit.get("replace")), ""]
-            lines += ["Reason given:", "", _quoted(edit.get("reason"))]
+    for title, changes in (("Proposed but not made", left), ("Made", made)):
+        if changes:
+            lines += ["", f"## {title}"]
+        for number, change in enumerate(changes, start=1):
+            lines += _shown(number, *change)
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(
-        f"REPORT CHANGES: a model changed {applied} passage(s) and left {left} proposal(s) "
-        f"unmade. Read output/{REPORT_CHANGES} before the report is used."
+        f"REPORT CHANGES: a model changed {len(made)} passage(s) and left {len(left)} "
+        f"proposal(s) unmade. Read output/{REPORT_CHANGES} before the report is used."
     )
     return target
+
+
+def _list_report_changes() -> None:
+    """The list, when it can be made: the run has done its work and never fails for it."""
+    try:
+        show_report_changes()
+    except Exception as exc:
+        print(f"WARNING: the reviewing model's changes could not be listed: {short_error(exc)}")
 
 
 def run(main: Callable[[], None]) -> None:
     """Run ``main``; an error ends the run with one short line unless --debug is given."""
     try:
+        # A list from an earlier run is not this one's, also when this one fails.
+        (OUTPUT_DIR / REPORT_CHANGES).unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"WARNING: an earlier {REPORT_CHANGES} could not be removed: {short_error(exc)}")
+    try:
         main()
-        show_report_changes()
-    except (SystemExit, KeyboardInterrupt):
+    except SystemExit as exc:
+        # A run that stops for a person's decision ends with 0, and the person needs the list.
+        if exc.code in (None, 0):
+            _list_report_changes()
+        raise
+    except KeyboardInterrupt:
         raise
     except Exception as exc:
         if DEBUG or "--debug" in sys.argv[1:]:
@@ -160,3 +283,4 @@ def run(main: Callable[[], None]) -> None:
         print(f"ERROR: {short_error(exc)}", file=sys.stderr)
         print("Run again with --debug for the full traceback.", file=sys.stderr)
         sys.exit(1)
+    _list_report_changes()
