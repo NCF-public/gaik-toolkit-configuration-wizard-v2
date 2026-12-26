@@ -16,11 +16,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import os
 import re
 import secrets
 import socket
+import ssl
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +55,10 @@ CONTAINER = "agent"
 #: How long the pod may take to run and listen. Under the SDK's own limit for the
 #: CLI's first answer (60 s), so the reason reaches the api's log.
 START_TIMEOUT_S = 50
-_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
+#: How long the pod waits for its network rules before it gives up. Under the limit
+#: above, so that its own words are what the log gets.
+NETWORK_TIMEOUT_S = 35
+_CREDENTIALS = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
 
 class AgentPodError(RuntimeError):
@@ -156,97 +163,140 @@ def _namespace() -> str:
     explicit = os.getenv("WIZARD_SANDBOX_NAMESPACE", "").strip()
     if explicit:
         return explicit
-    if _NAMESPACE_FILE.is_file():
-        return _NAMESPACE_FILE.read_text(encoding="utf-8").strip()
+    if (_CREDENTIALS / "namespace").is_file():
+        return (_CREDENTIALS / "namespace").read_text(encoding="utf-8").strip()
     raise AgentPodError("no namespace: the api does not run in a cluster")
 
 
-def _clients() -> tuple[Any, Any]:
-    try:
-        from kubernetes import client, config
-    except ImportError as exc:
-        raise AgentPodError("the kubernetes client is not installed") from exc
-    try:
-        config.load_incluster_config()
-    except config.ConfigException as exc:
-        raise AgentPodError("the api has no cluster credentials") from exc
-    return client.BatchV1Api(), client.CoreV1Api()
+class Cluster:
+    """The few calls an agent's pod takes, to the cluster's own API.
+
+    Not the kubernetes package: ``wizard-agent-cli`` runs for as long as its agent,
+    once for each, and that package alone takes some 150 MB of the api's memory.
+    """
+
+    def __init__(self, namespace: str) -> None:
+        host = os.getenv("KUBERNETES_SERVICE_HOST", "")
+        port = os.getenv("KUBERNETES_SERVICE_PORT", "443")
+        if not host or not (_CREDENTIALS / "token").is_file():
+            raise AgentPodError("the api has no cluster credentials")
+        address = f"[{host}]" if ":" in host else host
+        self.base = f"https://{address}:{port}"
+        self.namespace = namespace
+        context = ssl.create_default_context(cafile=str(_CREDENTIALS / "ca.crt"))
+        # Straight there, whatever proxy the api uses for the model provider.
+        self._open = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
+        ).open
+
+    def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        request = urllib.request.Request(  # noqa: S310 - https, to the cluster's own API
+            self.base + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={
+                # Read each time: the platform replaces it while the api runs.
+                "Authorization": f"Bearer {(_CREDENTIALS / 'token').read_text().strip()}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        with self._open(request, timeout=20) as answer:
+            return json.loads(answer.read())
+
+    def create_job(self, job: dict[str, Any]) -> None:
+        self._call("POST", f"/apis/batch/v1/namespaces/{self.namespace}/jobs", job)
+
+    def delete_job(self, name: str) -> None:
+        self._call(
+            "DELETE",
+            f"/apis/batch/v1/namespaces/{self.namespace}/jobs/{name}",
+            {"propagationPolicy": "Background"},
+        )
+
+    def job_pod(self, name: str) -> dict[str, Any] | None:
+        query = urllib.parse.urlencode({"labelSelector": f"job-name={name}"})
+        pods = self._call("GET", f"/api/v1/namespaces/{self.namespace}/pods?{query}")
+        return next(iter(pods.get("items") or []), None)
+
+    def own_pod(self) -> dict[str, Any]:
+        """The pod this api runs in: its name is the container's host name."""
+        name = urllib.parse.quote(socket.gethostname(), safe="")
+        return self._call("GET", f"/api/v1/namespaces/{self.namespace}/pods/{name}")
 
 
-def _own_pod(core: Any, namespace: str) -> Any:
-    """The pod this api runs in: its name is the container's host name."""
-    try:
-        return core.read_namespaced_pod(
-            name=socket.gethostname(), namespace=namespace, _request_timeout=10
-        ).spec
-    except Exception as exc:  # noqa: BLE001 - the cluster's answer stays out of the chat
-        raise AgentPodError(f"the api's own pod could not be read ({type(exc).__name__})") from exc
+def _why(exc: Exception) -> str:
+    """What the cluster's API answered, without its text, which stays out of the chat."""
+    code = getattr(exc, "code", None)
+    return f"{type(exc).__name__} {code}" if code else type(exc).__name__
 
 
-def _own_image(spec: Any) -> str | None:
+def _own_image(spec: dict[str, Any]) -> str | None:
     instance = os.getenv("WIZARD_INSTANCE_NAME", "").strip() or "wizard-v2"
-    return next((c.image for c in spec.containers if c.name == f"{instance}-api"), None)
+    return next((c["image"] for c in spec["containers"] if c["name"] == f"{instance}-api"), None)
 
 
-def _waiting_for(pod: Any) -> str:
+def _waiting_for(pod: dict[str, Any]) -> str:
     """Why a pod does not run yet, in the cluster's own word (``ImagePullBackOff``)."""
-    status = getattr(pod, "status", None)
-    for container in getattr(status, "container_statuses", None) or []:
-        waiting = getattr(getattr(container, "state", None), "waiting", None)
-        if getattr(waiting, "reason", None):
-            return waiting.reason
-    for condition in getattr(status, "conditions", None) or []:
-        if getattr(condition, "status", None) == "False" and getattr(condition, "reason", None):
-            return condition.reason
-    return getattr(status, "phase", None) or "no pod yet"
+    status = pod.get("status") or {}
+    for container in status.get("containerStatuses") or []:
+        reason = ((container.get("state") or {}).get("waiting") or {}).get("reason")
+        if reason:
+            return reason
+    for condition in status.get("conditions") or []:
+        if condition.get("status") == "False" and condition.get("reason"):
+            return condition["reason"]
+    return status.get("phase") or "no pod yet"
+
+
+def _last_words(pod: dict[str, Any]) -> str:
+    """What the bridge said when it ended before anyone called it, on one line."""
+    for container in (pod.get("status") or {}).get("containerStatuses") or []:
+        message = ((container.get("state") or {}).get("terminated") or {}).get("message")
+        if message:
+            return " ".join(message.split())[-200:]
+    return "the agent's pod ended before it was used"
 
 
 async def connect(
-    env: dict[str, str], clients: tuple[Any, Any] | None = None
+    env: dict[str, str], cluster: Any = None
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """Start the agent's pod and return a connection to its bridge, token given."""
     token = secrets.token_hex(32)
     run_id = f"{int(time.time())}-{secrets.token_hex(4)}"
-    namespace = _namespace()
-    batch, core = clients or await asyncio.to_thread(_clients)
+    cluster = cluster or Cluster(_namespace())
     folders = env.get(SESSION_DIR_ENV, ""), env.get(STATE_DIR_ENV, "")
     if image() == API_IMAGE:
-        own = await asyncio.to_thread(_own_pod, core, namespace)
+        try:
+            own = (await asyncio.to_thread(cluster.own_pod))["spec"]
+        except Exception as exc:  # noqa: BLE001 - see _why
+            raise AgentPodError(f"the api's own pod could not be read ({_why(exc)})") from exc
         job = render(run_id, token, *folders, own_image=_own_image(own))
-        if own.image_pull_secrets:
-            job["spec"]["template"]["spec"]["imagePullSecrets"] = [
-                {"name": s.name} for s in own.image_pull_secrets
-            ]
+        if own.get("imagePullSecrets"):
+            job["spec"]["template"]["spec"]["imagePullSecrets"] = own["imagePullSecrets"]
     else:
         job = render(run_id, token, *folders)
     name = job["metadata"]["name"]
     try:
-        await asyncio.to_thread(
-            batch.create_namespaced_job, namespace=namespace, body=job, _request_timeout=20
-        )
-    except Exception as exc:  # noqa: BLE001 - the cluster's answer stays out of the chat
-        raise AgentPodError(f"the cluster refused the agent's pod ({type(exc).__name__})") from exc
+        await asyncio.to_thread(cluster.create_job, job)
+    except Exception as exc:  # noqa: BLE001 - see _why
+        raise AgentPodError(f"the cluster refused the agent's pod ({_why(exc)})") from exc
 
     deadline = time.monotonic() + START_TIMEOUT_S
     why = "no pod yet"
     try:
         while time.monotonic() < deadline:
-            pods = await asyncio.to_thread(
-                core.list_namespaced_pod,
-                namespace=namespace,
-                label_selector=f"job-name={name}",
-                _request_timeout=10,
-            )
-            pod = pods.items[0] if pods.items else None
+            pod = await asyncio.to_thread(cluster.job_pod, name)
             if pod is not None:
-                phase = getattr(pod.status, "phase", None)
+                status = pod.get("status") or {}
+                phase = status.get("phase")
                 if phase in ("Failed", "Succeeded"):
-                    raise AgentPodError("the agent's pod ended before it was used")
-                if phase == "Running" and pod.status.pod_ip:
+                    raise AgentPodError(_last_words(pod))
+                if phase == "Running" and status.get("podIP"):
                     why = "it does not accept connections"
                     with contextlib.suppress(OSError, TimeoutError):
                         reader, writer = await asyncio.wait_for(
-                            asyncio.open_connection(pod.status.pod_ip, PORT), timeout=3
+                            asyncio.open_connection(status["podIP"], PORT), timeout=3
                         )
                         keep_alive(writer)
                         writer.write(token.encode())
@@ -256,14 +306,11 @@ async def connect(
                     why = _waiting_for(pod)
             await asyncio.sleep(0.3)
         raise AgentPodError(f"the agent's pod did not start in {START_TIMEOUT_S} s: {why}")
-    except BaseException:
+    except BaseException as exc:
         with contextlib.suppress(Exception):
-            batch.delete_namespaced_job(
-                name=name,
-                namespace=namespace,
-                propagation_policy="Background",
-                _request_timeout=10,
-            )
+            cluster.delete_job(name)
+        if isinstance(exc, OSError):
+            raise AgentPodError(f"the agent's pod could not be followed ({_why(exc)})") from exc
         raise
 
 

@@ -39,6 +39,7 @@ import shutil
 import signal
 import struct
 import sys
+import time
 from pathlib import Path
 
 from wizard_api import agent_pod
@@ -289,6 +290,32 @@ async def serve(socket_path: str) -> None:
         await server.serve_forever()
 
 
+async def network_closed(timeout_s: float = agent_pod.NETWORK_TIMEOUT_S) -> bool:
+    """Wait until the pod's network rules are in force; False when they never are.
+
+    As a test run does (``check-network`` in sandbox-job.yaml): the cluster's own API
+    is open to a pod without rules and closed by networkpolicy-agent.yaml. Rules can
+    take a moment to reach a new pod, and nobody would notice that they are missing.
+    """
+    host = os.getenv("KUBERNETES_SERVICE_HOST", "")
+    if not host:
+        return False  # not in a cluster, so no rules to wait for either
+    port = int(os.getenv("KUBERNETES_SERVICE_PORT", "443"))
+    deadline = time.monotonic() + timeout_s
+    closed = 0
+    while closed < 2:
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 1)
+            writer.close()
+            closed = 0
+        except (OSError, TimeoutError):
+            closed += 1
+        if not closed and time.monotonic() > deadline:
+            return False
+        await asyncio.sleep(0.2)
+    return True
+
+
 async def serve_one(port: int, host: str = "0.0.0.0") -> bool:  # noqa: S104 - the pod's own address
     """Serve the one caller that knows the token, then return; False when none came.
 
@@ -332,6 +359,9 @@ def server_main(argv: list[str] | None = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
     socket_path = os.getenv(SOCKET_ENV, DEFAULT_SOCKET)
     if args[:1] == ["--listen"] and len(args) > 1:
+        # Before anyone can connect, so before the agent and its commands run.
+        if not asyncio.run(network_closed()):
+            sys.exit("the agent's network rules are not in force: the agent was not started")
         if not asyncio.run(serve_one(int(args[1]))):
             sys.exit("agent bridge: nobody connected")
         return
@@ -417,6 +447,9 @@ def client_main(argv: list[str] | None = None) -> None:
         code = asyncio.run(_client(args))
     except agent_pod.AgentPodError as exc:
         sys.stderr.write(f"agent bridge: {exc}\n")
+        sys.stderr.flush()
+        # The SDK stops reading once this process has ended: let the reason through.
+        time.sleep(0.5)
         code = 127
     except (FileNotFoundError, ConnectionRefusedError) as exc:
         sys.stderr.write(f"agent bridge: the agent container is not reachable ({exc})\n")
