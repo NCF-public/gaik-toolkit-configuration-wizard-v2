@@ -265,11 +265,69 @@ macros or scripts. The malware scan is a separate service:
 - **Rights.** Go through the admins, the approvers and who can administer the
   platform every few months, and when someone leaves.
 - **Secrets.** Change the service token, database passwords and provider keys once a
-  year and when someone who has seen them leaves. The web app's owner key is an
-  exception: it [never changes](ENCRYPTION.md#the-web-apps-key).
+  year and when someone who has seen them leaves. How, and which keys are not changed
+  this way: [below](#changing-keys-and-passwords).
 - **Incidents.** Write down who is called, how the service is closed
   (`WIZARD_MAINTENANCE=on` on the web app) and who informs users and authorities.
   Report a weakness in the software as [SECURITY.md](../../SECURITY.md) says.
+
+### Changing keys and passwords
+
+Give every installation its own keys and passwords, test and production too. Then a
+leaked key affects one installation, and changing it does not stop the others.
+
+The steps are **not** for [these keys](#keys-with-steps-of-their-own): the web app's owner
+key, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` when it is used as the owner key, the data key
+and the backups' private key. Changing them this way can hide users' sessions or make old
+data and backups impossible to open.
+
+1. **Make the new value** without showing it on the screen or leaving it in the command
+   history. If the service allows two keys at once, as model providers do, leave the old
+   one valid for now.
+2. **Change it where it is checked and everywhere it is used**, the scheduled jobs too:
+   - A database password: in the database, and in its Secret, which holds it twice.
+     `database-password` is read by the backup job, `database-url` by the API and by the job
+     that removes old sessions. Changing the Secret alone does not change the password in a
+     database that is already in use. Keycloak's database has its own password, which
+     Keycloak and its backup job read.
+   - The service token: the API, the web app, the job that removes old sessions and the
+     test runs read the same one.
+   - The sign-in service's client secret: in that service and at the sign-in proxy.
+   - A model provider's key: everywhere the installation reads it, the agents' and the test
+     runs' containers too.
+3. **Restart the parts that use it.** They read their secrets when they start; a job reads
+   them at its next run. Do it at a quiet time: running replies end, and a test run in
+   progress can fail. A new cookie secret at the sign-in proxy signs everyone out.
+4. **Check** that signing in, a reply from the wizard and a test run work. Then run each
+   scheduled job once and see that it succeeds, the backup and the removal of old sessions
+   ([how](INSTALL.md#10-schedule-the-removal-of-old-sessions-and-the-backups)). A job that still has the old value fails only at night, and nobody
+   notices it from the page.
+5. **Revoke the old value**, and check that it no longer works.
+6. **Update the stored copy**, and write down who changed it and when, not the value.
+
+If a key may have leaked:
+
+1. Copy the logs of the parts that use it to a safe place. A restart can remove them.
+2. Revoke the key at once and accept the interruption, then go through the steps above.
+3. End what was opened with the old value, since a new one does not do it: restart the
+   database or close its connections after a new database password, and sign out the open
+   sessions after a new password for a sign-in service's administrator.
+4. Find out from the provider's and the installation's logs whether the key was used. An
+   empty log does not prove that it was not. Have the database log its connections
+   (`log_connections`), so that there is something to read.
+
+#### Keys with steps of their own
+
+| Key | How long the same one is needed | If it leaks |
+|---|---|---|
+| The web app's owner key, `WIZARD_PSEUDONYM_KEY` | [Always](ENCRYPTION.md#the-web-apps-key): with another one, users' sessions disappear from their lists | Keep it, and limit who can read it. Ask the users who keep a provider key of their own in the browser to change that key at the provider |
+| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | Always, where `WIZARD_PSEUDONYM_KEY` is not set, because it is then the owner key. The example Secret makes only this one | First set `WIZARD_PSEUDONYM_KEY` to its present value. After that this one can be changed with the steps above, and the row above applies to the old value |
+| The data key, `WIZARD_DATA_KEYS` | Until everything is encrypted with the new one, and after that as long as a backup made under it is kept | [Its own steps](ENCRYPTION.md#changing-the-data-key), at once |
+| The backups' private key and its passphrase | As long as a backup made for it is kept | Make a new pair and give the installation the new public key. Encrypt the old backups again for it or delete them, and only then destroy the old private key |
+
+The platform's own secret storage is enough when few people can read it and the values are
+changed as above. A key vault helps when there are many installations, or when every read
+has to be recorded. The parts read their values at the start in both cases.
 
 ## 9. Check the result
 
