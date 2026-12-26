@@ -1223,6 +1223,7 @@ export type Dict = {
   chatErrors: {
     tooLong: string;
     capacity: string;
+    unavailable: string;
     agentBusy: string;
     rateLimited: string;
     turnLimit: string;
@@ -2440,6 +2441,7 @@ const fi: Dict = {
   chatErrors: {
     tooLong: "Viesti on liian pitkä. Lyhennä viestiä tai lataa aineisto PoC-välilehdellä.",
     capacity: "Wizard palvelee juuri nyt muita sessioita. Yritä hetken kuluttua uudelleen.",
+    unavailable: "Wizard ei ole juuri nyt käytettävissä. Jos tämä jatkuu, ota yhteyttä ylläpitoon.",
     agentBusy:
       "Sinulla on jo niin monta wizard-sessiota työn alla kuin sallitaan. Odota, että jokin niistä vastaa, ja yritä sitten uudelleen.",
     rateLimited: "Lähetät viestejä nopeammin kuin wizard sallii. Odota hetki ja lähetä uudelleen.",
@@ -3676,6 +3678,7 @@ const en: Dict = {
   chatErrors: {
     tooLong: "The message is too long. Shorten it or upload the material on the PoC tab.",
     capacity: "The wizard is busy with other sessions right now. Please try again in a minute.",
+    unavailable: "The wizard is not available right now. If this continues, contact your administrator.",
     agentBusy:
       "You already have as many wizard sessions working as allowed. Wait for one of them to reply, then try again.",
     rateLimited: "You are sending messages faster than the wizard allows. Wait a moment and resend.",

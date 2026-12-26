@@ -375,7 +375,8 @@ first `rollout status` below and run the command after this block at once.
 ```bash
 OUT="https://$KC_HOST/realms/gaik/protocol/openid-connect/logout?client_id=wizard-v2\&amp;post_logout_redirect_uri=https%3A%2F%2F$WEB_HOST%2F"
 sed "s#SIGN_OUT_URL_PLACEHOLDER#$OUT#g" openshift/signin-templates/error.html \
-  | k create configmap wizard-v2-signin-templates --from-file=error.html=/dev/stdin
+  | k create configmap wizard-v2-signin-templates --from-file=error.html=/dev/stdin \
+      --dry-run=client -o yaml | k apply -f -
 render signin-proxy.yaml | sed \
   -e "s#--trusted-proxy-ip=.*#--trusted-proxy-ip=$INGRESS_CIDR#" \
   -e "s#--redirect-url=.*#--redirect-url=https://$WEB_HOST/oauth2/callback#" \
