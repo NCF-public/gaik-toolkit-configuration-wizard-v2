@@ -382,7 +382,7 @@ def test_the_composer_holds_the_files_no_message_took(tmp_path) -> None:
     assert chat_attachments.sent(messages) == {"a.txt"}
     assert chat_attachments.sent(messages, ["b.txt"]) == {"a.txt", "b.txt"}
     assert chat_attachments.drafts(str(tmp_path), {"a.txt"}) == [
-        {"name": "b.txt", "kind": "txt", "bytes": 1, "personal_data": _CLEAN}
+        {"name": "b.txt", "kind": "txt", "bytes": 1}
     ]
     assert chat_attachments.drafts(str(tmp_path / "none"), set()) == []
 

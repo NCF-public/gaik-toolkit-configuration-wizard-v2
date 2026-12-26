@@ -34,3 +34,38 @@ export function personalDataWarning(name: string, found: PersonalDataFound, s: P
   // Functions, so that a "$&" in the file's name is written as it is.
   return `${name}: ${s.warning.replace("{found}", () => parts.join(", "))}`;
 }
+
+/** What was found in the files of the PoC tab, by name; `seen` once the user started a run with it. */
+export type WarnedInputs = Record<string, { found: PersonalDataFound; seen: boolean }>;
+
+/** After an upload: a file with a finding is new to the user, a clean one of the same name is not warned of. */
+export function warnedAfterUpload(warned: WarnedInputs, name: string, found: PersonalDataFound | null): WarnedInputs {
+  const rest = Object.fromEntries(Object.entries(warned).filter(([n]) => n !== name));
+  return found ? { ...rest, [name]: { found, seen: false } } : rest;
+}
+
+/** The files the automatic run waits for: warned of, still there, and no run started by the user since. */
+export function unseenWarned(warned: WarnedInputs, files: readonly { name: string }[]): string[] {
+  return files.map((f) => f.name).filter((n) => Object.hasOwn(warned, n) && !warned[n].seen);
+}
+
+/** The user started a run: every file there then was their choice. */
+export function warnedSeen(warned: WarnedInputs): WarnedInputs {
+  return Object.fromEntries(Object.entries(warned).map(([n, w]) => [n, { ...w, seen: true }]));
+}
+
+/** What the browser tab kept over a reload; anything that is not it reads as nothing. */
+export function storedWarned(stored: string | null): WarnedInputs {
+  try {
+    const parsed: unknown = JSON.parse(stored ?? "{}");
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).flatMap(([name, value]) => {
+        const found = personalDataFound({ personal_data: value });
+        return found ? [[name, { found, seen: (value as { seen?: unknown }).seen === true }]] : [];
+      }),
+    );
+  } catch {
+    return {};
+  }
+}

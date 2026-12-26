@@ -265,6 +265,8 @@ codes, bank account and payment card numbers, phone numbers and email addresses.
   remove it. In the chat the warning comes before the message is sent.
 - **Names, street addresses, health data and what images, scanned pages and recordings
   contain are not detected.** Say in the terms of use what personal data may be uploaded.
+- In the PoC tab the first test run waits until the user has removed such a file or starts the
+  run. The browser tab remembers this over a reload; another tab does not.
 - It is on unless `WIZARD_PERSONAL_DATA_CHECK=0`. An admin can turn it off in the
   settings; add `personal_data_check` to `WIZARD_LOCKED_SETTINGS` to prevent that.
 

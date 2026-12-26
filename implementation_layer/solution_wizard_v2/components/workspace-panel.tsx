@@ -134,7 +134,15 @@ import { ENV_EXAMPLE_NAME, pocFileFrom, pocPathOf, type PocFileSaved } from "@/l
 import { BlueprintModeBar } from "@/components/blueprint-mode-bar";
 import { Icon, type IconName } from "@/components/icons";
 import { UploadAppeals, UploadCheckNote } from "@/components/upload-appeal";
-import { personalDataFound, personalDataWarning } from "@/lib/personal-data";
+import {
+  personalDataFound,
+  personalDataWarning,
+  storedWarned,
+  unseenWarned,
+  type WarnedInputs,
+  warnedAfterUpload,
+  warnedSeen,
+} from "@/lib/personal-data";
 import {
   type RefusedUpload,
   type UploadReviewStrings,
@@ -1130,7 +1138,8 @@ export function WorkspacePanel({
   // What the API removed from an image's file as it stored it (EXIF, XMP, ...).
   const [inputNotice, setInputNotice] = useState<string | null>(null);
   // What was found in the added files that looks like personal data, by file name.
-  const [inputPersonalData, setInputPersonalData] = useState<Record<string, string>>({});
+  // Null until what the browser tab kept has been read, after the file list.
+  const [warnedInputs, setWarnedInputs] = useState<WarnedInputs | null>(null);
   const [runRecorded, setRunRecorded] = useState(hasSuccessfulRun);
   // Whether the wizard is replying (the chat says so): it may still be
   // writing the package, and a run started on a half-written one says nothing.
@@ -1739,13 +1748,26 @@ export function WorkspacePanel({
 
   /** Start a sandbox run and follow it (#94). Nothing here simulates: a run
    * that did not happen cannot report that it did. */
+  const warnedKey = `poc-personal-data:${sessionId}`;
+  function readWarned(): WarnedInputs {
+    try {
+      return storedWarned(window.sessionStorage.getItem(warnedKey));
+    } catch {
+      return {};
+    }
+  }
+
   async function runInSandbox(byItself = false) {
     // Any run answers a press that still waited for the tab: not one more after it.
     setRunAsked(false);
     if (runInFlightRef.current) return;
     runInFlightRef.current = true;
     ranVersionRef.current = pocVersion;
-    if (!byItself) autoRunRetries.current = 0;
+    if (!byItself) {
+      autoRunRetries.current = 0;
+      // The user's own press, with the warnings on the page.
+      setWarnedInputs((prev) => prev && warnedSeen(prev));
+    }
     if (autoRunTimer.current !== null) window.clearTimeout(autoRunTimer.current);
     autoRunTimer.current = null;
     setAutoRunWaiting(false);
@@ -2017,7 +2039,6 @@ export function WorkspacePanel({
     const errors: string[] = [];
     // What the API removed from each image's file as it stored it (EXIF, XMP, ...).
     const notices: string[] = [];
-    const personal: Record<string, string> = {};
     try {
       for (const file of list) {
         try {
@@ -2051,10 +2072,8 @@ export function WorkspacePanel({
             { name: body.name as string, bytes: body.bytes as number, uploaded: true },
           ]);
           const found = personalDataFound(body);
-          // Empty for a clean file, which may replace one of the same name.
-          personal[body.name as string] = found
-            ? personalDataWarning(body.name as string, found, uploadReview.personalData)
-            : "";
+          // Also for a clean file, which may replace one of the same name.
+          setWarnedInputs((prev) => warnedAfterUpload(prev ?? readWarned(), body.name as string, found));
           const removed = Array.isArray(body.metadata_removed)
             ? body.metadata_removed.filter((part: unknown): part is string => typeof part === "string")
             : [];
@@ -2067,7 +2086,6 @@ export function WorkspacePanel({
         }
       }
       if (errors.length > 0) setInputError(errors.join(" "));
-      setInputPersonalData((prev) => ({ ...prev, ...personal }));
       if (notices.length > 0) setInputNotice(notices.join(" "));
       // The list could not be read before: without it the required inputs are unknown.
       if (!pocInputsRead) setInputsReload((n) => n + 1);
@@ -2153,6 +2171,19 @@ export function WorkspacePanel({
     }
   }, [held, sessionId]);
   const autoRunHeld = heldVersion !== null && heldVersion === pocVersion;
+  // A file that seems to hold personal data goes to the model only when the
+  // user starts the run. Kept for the browser tab, so a reload does not start it.
+  if (pocInputsRead && warnedInputs === null) setWarnedInputs(readWarned());
+  useEffect(() => {
+    if (warnedInputs === null) return;
+    try {
+      window.sessionStorage.setItem(warnedKey, JSON.stringify(warnedInputs));
+    } catch {
+      // Private mode: the wait lasts until a reload.
+    }
+  }, [warnedInputs, warnedKey]);
+  const heldForPersonalData = warnedInputs ? unseenWarned(warnedInputs, pocInputs) : [];
+  const personalDataHeld = warnedInputs === null || heldForPersonalData.length > 0;
   // The run starts by itself only on the user's own files, and only once every
   // input the package marks required is there. A slot without the mark is one
   // the package can read, not one it must have (lib/poc-input-readiness).
@@ -2194,6 +2225,7 @@ export function WorkspacePanel({
     ranVersion: ranVersionRef.current,
     hasEarlierRun,
     heldVersion,
+    personalDataHeld,
   });
   // The run from before the page was loaded is taken as this package's, and
   // so is its result. Decided as the adoption is, not after it.
@@ -2224,7 +2256,7 @@ export function WorkspacePanel({
       return;
     }
     // A newer package gets a run of its own (the effect above).
-    if (packageState === "ready" && ranVersionRef.current === pocVersion) void runInSandbox(true);
+    if (packageState === "ready" && ranVersionRef.current === pocVersion && !personalDataHeld) void runInSandbox(true);
     else setAutoRunWaiting(false);
     // Runs once per wait; what it reads is the tab's state when the wait ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2235,7 +2267,7 @@ export function WorkspacePanel({
     gate2Approved && pocVersion !== null && (packageState === "checking" || packageState === "ready");
   const firstRunAhead = !hasEarlierRun && autoRunAhead;
   const autoRunComing =
-    !transcriptionWaits && firstRunAhead && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
+    !transcriptionWaits && firstRunAhead && !personalDataHeld && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
   const autoRunNeedsInput = firstRunAhead && (ownInputs.length === 0 || !inputReadiness.allRequiredPresent);
   // The test material is there for the first run once it is the user's own
   // and covers the required inputs, as the automatic run counts it: with only
@@ -2928,10 +2960,16 @@ export function WorkspacePanel({
         </div>
       )}
       {/* While the file is there: once it is removed, the warning goes too. */}
-      {pocInputs.some((f) => inputPersonalData[f.name]) && (
+      {warnedInputs && pocInputs.some((f) => Object.hasOwn(warnedInputs, f.name)) && (
         <div className="space-y-1 border-t border-border px-4 py-2 text-xs text-warning-text" role="status" data-testid="poc-input-personal-data">
           {pocInputs.flatMap((f) =>
-            inputPersonalData[f.name] ? [<p key={f.name} className="m-0">{inputPersonalData[f.name]}</p>] : [],
+            Object.hasOwn(warnedInputs, f.name)
+              ? [
+                  <p key={f.name} className="m-0">
+                    {personalDataWarning(f.name, warnedInputs[f.name].found, uploadReview.personalData)}
+                  </p>,
+                ]
+              : [],
           )}
         </div>
       )}
@@ -2973,6 +3011,10 @@ export function WorkspacePanel({
               <span data-testid="poc-auto-run">{t.pocAutoRunBusy}</span>
             ) : autoRunHeld ? (
               <span data-testid="poc-auto-run">{t.pocAutoRunHeld}</span>
+            ) : firstRunAhead && heldForPersonalData.length > 0 ? (
+              <span data-testid="poc-auto-run">
+                {t.pocAutoRunPersonalData.replace("{files}", () => heldForPersonalData.join(", "))}
+              </span>
             ) : emphasis.runQueued && emphasis.ownNames.length > 0 ? (
               <span data-testid="poc-auto-run">
                 {t.pocAutoRunQueued.replace("{files}", emphasis.ownNames.join(", "))}
@@ -3035,6 +3077,11 @@ export function WorkspacePanel({
                 : RUN_PHASE_LABEL[runPhase]
               : RUN_PHASE_LABEL[runPhase]}
           </span>
+          {autoRunAhead && !ranThisPackage && !runActive && heldForPersonalData.length > 0 && (
+            <span data-testid="poc-auto-run" className="mt-0.5 block">
+              {t.pocAutoRunPersonalData.replace("{files}", () => heldForPersonalData.join(", "))}
+            </span>
+          )}
           {nextRunNeedsInput && (
             <span data-testid="poc-auto-run" className="mt-0.5 block">
               {t.pocAutoRunMissingSlots.replace(

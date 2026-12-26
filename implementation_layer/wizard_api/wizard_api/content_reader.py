@@ -244,6 +244,9 @@ class Text:
         if self.waiting >= self.TAKE_EVERY:
             self._take()
 
+    #: Whether every element of an office file but a run of text ends a word.
+    apart = False
+
     def space(self) -> None:
         """A word ends here; nothing is added after whitespace already."""
         if self.parts and not self.parts[-1][-1:].isspace():
@@ -280,6 +283,9 @@ class Text:
 
 class WholeText(Text):
     """The text as written, numbers too; ``TooMuchTextError`` once it is full."""
+
+    # The numbers that place a picture are elements of their own, not one number.
+    apart = True
 
     def add(self, text: str) -> None:
         room = self.limit - self.size
@@ -453,9 +459,12 @@ def _xml_text(source, out: Text, attributes: _Attributes) -> None:
             stack.pop()
             # The text is complete once the element has closed; its children were
             # read (and removed) already, so only the element's own text is left.
+            alone = out.apart and bool(node.text) and _local(node.tag) != "t"
+            if alone:
+                out.space()
             if node.text:
                 out.add(node.text)
-            if _BREAKS.search(node.tag):
+            if alone or _BREAKS.search(node.tag):
                 out.space()
             if any(_local(name) in _SHOWN or _local(name) == "val" for name in node.attrib):
                 shown.append(ElementTree.Element(node.tag, dict(node.attrib)))

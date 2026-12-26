@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { personalDataFound, personalDataWarning } from "./personal-data";
+import {
+  personalDataFound,
+  personalDataWarning,
+  storedWarned,
+  unseenWarned,
+  warnedAfterUpload,
+  warnedSeen,
+} from "./personal-data";
 import { parseDrafts } from "./chat-attachments";
 import { UPLOAD_REVIEW_STRINGS } from "./upload-review";
 
@@ -27,5 +34,25 @@ describe("personal data in an uploaded file", () => {
     expect(personalDataWarning("a.csv", found, UPLOAD_REVIEW_STRINGS.en.personalData)).toContain(
       "personal identity codes (1), email addresses (2)",
     );
+  });
+});
+
+describe("the files the automatic test run waits for", () => {
+  const found = { email: 2 };
+
+  it("holds a file with a finding until it is taken off or the user starts a run", () => {
+    const warned = warnedAfterUpload({}, "a.csv", found);
+    expect(unseenWarned(warned, [{ name: "a.csv" }, { name: "b.csv" }])).toEqual(["a.csv"]);
+    expect(unseenWarned(warned, [{ name: "b.csv" }])).toEqual([]);
+    expect(unseenWarned(warnedSeen(warned), [{ name: "a.csv" }])).toEqual([]);
+    // Added again after the run: new to the user. A clean one of the same name is not.
+    expect(unseenWarned(warnedAfterUpload(warnedSeen(warned), "a.csv", found), [{ name: "a.csv" }])).toEqual(["a.csv"]);
+    expect(warnedAfterUpload(warned, "a.csv", null)).toEqual({});
+  });
+
+  it("is the same after a reload, and nothing when the stored value is something else", () => {
+    const warned = warnedSeen(warnedAfterUpload({}, "a.csv", found));
+    expect(storedWarned(JSON.stringify(warned))).toEqual(warned);
+    for (const stored of [null, "", "x", "[]", "null", '{"a.csv":1}']) expect(storedWarned(stored)).toEqual({});
   });
 });
