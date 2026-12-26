@@ -691,7 +691,8 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
     first ([how](../wizard_api/README.md#deleting-a-session)).
   - With Keycloak, check that the access token has the claim `sub`. The client scope `basic`
     puts it there, and it is on by default. Without it nobody can sign in, and the web app's
-    log says so.
+    log says so. To check, open the wizard's client in Keycloak's admin console, then
+    *Client scopes*, *Evaluate*, choose a user and look for `sub` in *Generated access token*.
 
   Update the API before the web app, as above. A user who keeps a provider key of their own
   in the browser enters it once more.

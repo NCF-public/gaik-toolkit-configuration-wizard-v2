@@ -1148,6 +1148,22 @@ Without `--apply` it only lists what it would do. Where several accounts have us
 the address, it lists them and changes nothing: name the earlier one by its owner
 id. **Never release an account whose address now belongs to someone else.**
 
+The command runs in the API's container, and the key is the web app's. On Kubernetes
+this passes the key from one to the other without showing it or leaving it in the
+command history:
+
+```bash
+kubectl exec -n <namespace> deployment/<name>-web -- printenv WIZARD_PSEUDONYM_KEY |
+  kubectl exec -i -n <namespace> deployment/<name>-api -c <name>-api -- sh -c \
+  'read -r KEY && WIZARD_PSEUDONYM_KEY="$KEY" python -m wizard_api.session_admin release-account <e-mail>'
+```
+
+Add `--apply` inside the quotes once the list is right. Where the web app has only
+`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, read that one instead.
+
+Until the sessions have moved, the admin's list of users can show the address on two
+rows, one for each account. After the move there is one.
+
 `release-account --all --apply` does it for every account, before a change of
 sign-in service or before going back to a version that knows addresses only. Stop
 the web app first, or accounts still signed in take their sessions back. It leaves
