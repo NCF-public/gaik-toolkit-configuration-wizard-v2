@@ -101,6 +101,16 @@ oc set volume deployment/wizard-v2-s4-api -c wizard-v2-s4-api --add \
   --mount-path=/data/upload-review
 ```
 
+`kubectl` has no `set volume`. With the names and functions of
+[INSTALL.md](../INSTALL.md):
+
+```bash
+render pvc-upload-review.yaml | k apply -f -
+k patch deployment/wizard-v2-api -p '{"spec":{"template":{"spec":{
+  "containers":[{"name":"wizard-v2-api","volumeMounts":[{"name":"upload-review","mountPath":"/data/upload-review"}]}],
+  "volumes":[{"name":"upload-review","persistentVolumeClaim":{"claimName":"wizard-v2-upload-review"}}]}}}}'
+```
+
 ## Choosing the levels
 
 The levels decide what the deployment refuses, so they are the deployment

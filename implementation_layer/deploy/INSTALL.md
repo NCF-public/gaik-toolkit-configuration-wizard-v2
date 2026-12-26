@@ -675,6 +675,12 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   the updated database, so going back means restoring the backup.
 - Compare the manifests of the two versions
   (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed.
+- If the API has no volume for files that wait for a review, add it
+  ([CONTENT-CHECK.md](openshift/CONTENT-CHECK.md#deploy)).
+- A Whisper server of your own is now added in the interface, under Settings, and its users
+  choose it in the PoC tab. One that is only named in `LOCAL_TRANSCRIBER_API_BASE` in your
+  copy of `sandbox-job.yaml` is no longer used, and a test run with a recording does not
+  start. [What the server needs](SECURITY-SETUP.md#3-network).
 - Use a new `VERSION` for every build. Under a label already in use, a node may go on running
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.
