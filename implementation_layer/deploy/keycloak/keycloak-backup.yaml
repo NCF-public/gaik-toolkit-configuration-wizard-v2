@@ -79,6 +79,13 @@ items:
                       # The plain dump exists only in memory (/work).
                       plain=/work/keycloak.dump
                       f="/backup/keycloak-$(date +%Y%m%d-%H%M%S).dump.gpg"
+                      # On some clusters a new pod's network rules take a few seconds to
+                      # apply. Goes on after a minute either way: the next command then
+                      # says what is wrong.
+                      for _ in {1..30}; do
+                        pg_isready -q -h gaik-keycloak-db -t 2 && break
+                        sleep 2
+                      done
                       pg_dump -h gaik-keycloak-db -d keycloak -Fc -f "$plain"
                       pg_restore --list "$plain" > /dev/null
                       gpg --batch --no-tty --quiet --trust-model always \

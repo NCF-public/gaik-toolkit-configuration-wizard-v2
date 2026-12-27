@@ -1,6 +1,6 @@
 # Upload malware check
 
-Every file a person uploads (a case input, a PoC sample input) goes through three
+Every file a person uploads (a case input, a PoC sample input) goes through four
 checks in the api before it is stored. A file that fails any of them is never
 written to the sessions volume.
 
@@ -18,6 +18,10 @@ written to the sessions volume.
    named instead (see "Use another scanner"). Known malware is refused, and so are files with
    macros, encrypted files ClamAV cannot open (a PDF with a user password, an
    encrypted archive), and files over its scan limits.
+
+4. **What the file shows or says**, by a content classifier
+   (`services/content_safety.py`, see [CONTENT-CHECK.md](CONTENT-CHECK.md)),
+   when one is set up.
 
 Refusals answer `422 input_unsafe` with our own words. The signature name goes
 to the api log, not to the person.

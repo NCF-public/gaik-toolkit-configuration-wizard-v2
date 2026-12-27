@@ -156,6 +156,8 @@ services:
       OTLP_WIZARD_API_TOKEN: ${OTLP_WIZARD_API_TOKEN:-wizard-api-local-only}
       # The token the toolkit's own way in (port 4322) asks for; a local-only value here.
       OTLP_TOOLKIT_TOKEN: ${OTLP_TOOLKIT_TOKEN:-toolkit-local-only}
+      # Opens the way in without a token (ports 4317 and 4318) to the ports published below.
+      OTLP_NO_TOKEN_HOST: 0.0.0.0
       MLFLOW_TRACES_EXPERIMENT_ID: ${MLFLOW_TRACES_EXPERIMENT_ID:-0}
     volumes:
       - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro

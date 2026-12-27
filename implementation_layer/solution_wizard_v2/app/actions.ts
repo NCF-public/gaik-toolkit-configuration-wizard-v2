@@ -32,7 +32,7 @@ export async function removeSession(
   const id = String(formData.get("sessionId") ?? "");
   const typed = String(formData.get("confirmation") ?? "").trim();
   // Only a session on this user's own list, confirmed by its name.
-  const session = (await listSessions(user.email)).find((s) => s.id === id);
+  const session = (await listSessions(user)).find((s) => s.id === id);
   if (!session || typed !== session.title.trim()) return { error: "mismatch" };
 
   const result = await deleteSession(id);
@@ -90,7 +90,7 @@ export async function startSessionFromMessage(
   const traceId = await getIncomingTraceId();
   let id: string;
   try {
-    id = (await createSession(user.email, title, { chatLed: true, ...(choice ? { choice } : {}) })).id;
+    id = (await createSession(user, title, { chatLed: true, ...(choice ? { choice } : {}) })).id;
   } catch (err) {
     if (err instanceof WizardApiError && err.code === "session_limit") {
       // The account has started as many sessions as it may: a refusal, not a failure.

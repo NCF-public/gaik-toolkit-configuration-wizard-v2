@@ -1224,6 +1224,73 @@
     "viewMode": "list"
    },
    "id": 28
+  },
+  {
+   "type": "timeseries",
+   "title": "Uploads by content check result per 15 min",
+   "description": "Refused: the check graded the file at or above its level. Not checkable: too large or not readable. Unavailable: the service gave no verdict (an outage, not a content matter). Sent for review: appeals of a refusal. Refusals and appeals are listed with python -m wizard_api.upload_review list.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 68,
+    "w": 24,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_content_checked_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", result=~\"allowed|allowed_by_review\"}[15m]))",
+     "legendFormat": "allowed"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_content_checked_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", result=~\"refused\"}[15m]))",
+     "legendFormat": "refused"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_content_checked_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", result=~\"too_large|uncheckable\"}[15m]))",
+     "legendFormat": "not checkable"
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_content_checked_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", result=~\"unavailable\"}[15m]))",
+     "legendFormat": "unavailable"
+    },
+    {
+     "refId": "E",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_appeals_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", outcome=\"received\"}[15m]))",
+     "legendFormat": "sent for review"
+    }
+   ],
+   "id": 30
   }
  ]
 }

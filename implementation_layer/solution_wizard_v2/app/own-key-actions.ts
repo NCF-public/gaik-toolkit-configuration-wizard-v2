@@ -96,7 +96,7 @@ export async function saveOwnKey(_previous: OwnKeyState, formData: FormData): Pr
   });
   if (verdict !== "ok") return { error: verdict };
 
-  (await cookies()).set(OWN_KEY_COOKIE, sealOwnKey(account, user.email), {
+  (await cookies()).set(OWN_KEY_COOKIE, sealOwnKey(account, user), {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",

@@ -62,7 +62,7 @@ describe("saveOwnKey", () => {
     const [name, value, options] = state.set.mock.calls[0];
     expect(name).toBe(OWN_KEY_COOKIE);
     expect(value).not.toContain(KEY);
-    expect(openOwnKey(value, "alice@example.test")).toEqual(ANTHROPIC);
+    expect(openOwnKey(value, { email: "alice@example.test" })).toEqual(ANTHROPIC);
     expect(options).toMatchObject({ httpOnly: true, sameSite: "lax", path: "/", maxAge: OWN_KEY_MAX_AGE_S });
     expect(state.revalidatePath).toHaveBeenCalledWith("/", "layout");
   });
@@ -143,12 +143,12 @@ describe("saveOwnKey, another provider", () => {
     ).toEqual({ error: null, saved: true });
     const account = { provider: "openai", key: OPENAI, harness: "opencode", model: "gpt-6.1-terra" };
     expect(state.check).toHaveBeenCalledWith(account);
-    expect(openOwnKey(state.set.mock.calls[0][1], "alice@example.test")).toEqual(account);
+    expect(openOwnKey(state.set.mock.calls[0][1], { email: "alice@example.test" })).toEqual(account);
   });
 
   it("keeps an Anthropic key on OpenCode when the user chooses it", async () => {
     await saveOwnKey({ error: null }, form(KEY, { provider: "anthropic", harness: "opencode" }));
-    expect(openOwnKey(state.set.mock.calls[0][1], "alice@example.test")?.harness).toBe("opencode");
+    expect(openOwnKey(state.set.mock.calls[0][1], { email: "alice@example.test" })?.harness).toBe("opencode");
   });
 
   it.each([
@@ -169,7 +169,7 @@ describe("saveOwnKey, another provider", () => {
       { error: null },
       form("a".repeat(32), { provider: "azure", model: "my-deployment", resource: "HH-AI" }),
     );
-    expect(openOwnKey(state.set.mock.calls[0][1], "alice@example.test")).toMatchObject({
+    expect(openOwnKey(state.set.mock.calls[0][1], { email: "alice@example.test" })).toMatchObject({
       provider: "azure",
       model: "my-deployment",
       resource: "hh-ai",

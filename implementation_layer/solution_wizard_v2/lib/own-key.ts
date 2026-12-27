@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { pseudonymKey } from "@/lib/actor-id";
-import { ownerId } from "@/lib/owner-id";
+import { ownerOf, type Owner } from "@/lib/owner-id";
 import {
   accountProblem,
   isProviderId,
@@ -57,11 +57,11 @@ function sealingKey(): Buffer {
   return Buffer.from(hkdfSync("sha256", material, Buffer.alloc(0), INFO, 32));
 }
 
-/** The cookie value that keeps `account` for `email`'s account. */
-export function sealOwnKey(account: OwnAccount, email: string): string {
+/** The cookie value that keeps `account` for `user`. */
+export function sealOwnKey(account: OwnAccount, user: Owner): string {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", sealingKey(), iv);
-  cipher.setAAD(Buffer.from(ownerId(email), "utf8"));
+  cipher.setAAD(Buffer.from(ownerOf(user), "utf8"));
   const plain = JSON.stringify({
     p: account.provider,
     k: account.key,
@@ -73,11 +73,11 @@ export function sealOwnKey(account: OwnAccount, email: string): string {
   return `${VERSION}.${Buffer.concat([iv, body, cipher.getAuthTag()]).toString("base64url")}`;
 }
 
-function unseal(sealed: string, prefix: string, email: string): string {
+function unseal(sealed: string, prefix: string, user: Owner): string {
   const raw = Buffer.from(sealed.slice(prefix.length + 1), "base64url");
   if (raw.length <= IV_BYTES + TAG_BYTES) throw new Error("short");
   const decipher = createDecipheriv("aes-256-gcm", sealingKey(), raw.subarray(0, IV_BYTES));
-  decipher.setAAD(Buffer.from(ownerId(email), "utf8"));
+  decipher.setAAD(Buffer.from(ownerOf(user), "utf8"));
   decipher.setAuthTag(raw.subarray(raw.length - TAG_BYTES));
   return Buffer.concat([
     decipher.update(raw.subarray(IV_BYTES, raw.length - TAG_BYTES)),
@@ -103,13 +103,13 @@ function asAccount(value: unknown): OwnAccount | null {
 
 /** The account in a cookie value, or null when it is absent, altered, sealed for
  *  another account or under another secret. A v1 cookie holds an Anthropic key. */
-export function openOwnKey(sealed: string | undefined, email: string): OwnAccount | null {
+export function openOwnKey(sealed: string | undefined, user: Owner): OwnAccount | null {
   try {
     if (sealed?.startsWith(`${VERSION}.`)) {
-      return asAccount(JSON.parse(unseal(sealed, VERSION, email)));
+      return asAccount(JSON.parse(unseal(sealed, VERSION, user)));
     }
     if (sealed?.startsWith(`${V1}.`)) {
-      const key = unseal(sealed, V1, email);
+      const key = unseal(sealed, V1, user);
       return OWN_KEY_FORMAT.test(key) ? { provider: "anthropic", key, harness: "claude-code" } : null;
     }
   } catch {
@@ -119,10 +119,10 @@ export function openOwnKey(sealed: string | undefined, email: string): OwnAccoun
 }
 
 /** The signed-in user's own account from this request's cookie, or null. */
-export async function readOwnKey(email: string): Promise<OwnAccount | null> {
+export async function readOwnKey(user: Owner): Promise<OwnAccount | null> {
   // Lazy import: the sealing above is also used where no request exists (tests).
   const { cookies } = await import("next/headers");
-  return openOwnKey((await cookies()).get(OWN_KEY_COOKIE)?.value, email);
+  return openOwnKey((await cookies()).get(OWN_KEY_COOKIE)?.value, user);
 }
 
 /** What the page gets of a user's own account: never the key, only its end. */

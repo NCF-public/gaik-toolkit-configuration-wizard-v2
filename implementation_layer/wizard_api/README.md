@@ -25,7 +25,7 @@ chat to the API's agent instead of a mock reply.
 The chat needs a model. Copy `.env.example` to `.env` and fill in the three Azure
 Foundry variables (`CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_API_KEY`,
 `ANTHROPIC_FOUNDRY_RESOURCE`, the resource's name, not a URL). The Foundry resource
-needs a deployment named `claude-sonnet-5-5`, or set `ANTHROPIC_MODEL` to the
+needs a deployment named `claude-sonnet-5-6`, or set `ANTHROPIC_MODEL` to the
 deployment's name. Compose passes these four names, and no other line of the file,
 to `wizard-api`; `docker compose up -d wizard-api` picks up a change.
 `WIZARD_AGENT_CHAT=false` in the same file brings back the UI's mock reply.
@@ -80,8 +80,41 @@ NEXT_PUBLIC_DEV_AUTH=true
 | `POST` | `/sessions/{id}/versions` | New blueprint version |
 | `GET` | `/sessions/{id}/poc/file?path=` | One file of the package as UTF-8 text (up to 256 KB), with the digest a save names |
 | `PUT` | `/sessions/{id}/poc/file?path=` | Save `{content, base_digest}` over that file |
+| `POST` | `/sessions/{id}/runs/{run_id}/rating` | Thumbs `up` or `down` on a test run's result, with an optional `comment` (below) |
+| `DELETE` | `/sessions/{id}/runs/{run_id}/rating` | Takes the user's rating of a test run back |
+| `GET` | `/sessions/{id}/ratings` | The session's run ratings, oldest first |
 
 Steps are **1–13** (matches V2 UI phase stepper). Gate keys: `gate_1` … `gate_4`.
+
+### Rating a test run (M4)
+
+`POST /sessions/{id}/runs/{run_id}/rating` takes `{"rating": "up" | "down", "comment": str | null}`
+and answers `201` with `{run_id, rating, comment, blueprint_version, rated_at}`;
+`GET /sessions/{id}/ratings` lists those. The comment is at most 1000 characters
+(`422` above) and is kept, answered and sent with its phone numbers, e-mail addresses
+and identity codes removed (`services/contact_details.py`); a blank one is `null`. A
+new rating of a run replaces the old one, and a session keeps at most 100.
+`blueprint_version` is the session's active version when the rating is given: a run
+does not record the version it ran.
+
+- `409 rating_not_asked` for a session whose `aiops_recording` is not `stored`: its
+  user is never asked.
+- `404` for a run the session has no saved result of.
+- `429 rating_rate_limited`, with `Retry-After`, over `WIZARD_MAX_RATINGS_PER_MINUTE`
+  (default `10`, `0` turns it off) ratings by one owner in a sliding minute, counted
+  per API process.
+
+`DELETE /sessions/{id}/runs/{run_id}/rating` takes a rating back and answers `204`, also
+for a run that had none; it is refused with the same `409` and `429`, and a rating taken
+back counts in the same limit. Its `wizard.rating` span says `removed` and carries no
+comment, so the AIOps scoring drops the rating.
+
+Ratings are kept in the session's metadata (`ratings`, encrypted at rest with the
+rest of it; a `PATCH` cannot set them). Each rating is one `wizard.rating` span with
+`gaik.rating.value`, `gaik.rating.run_id` (a digest of the run id), the session and
+`gaik.config.blueprint_version`; `gaik.rating.comment` only where the session's text
+may be recorded (`WIZARD_AIOPS_RECORD_TEXT` and a notice that names the text). The
+comment is never in a log line, an audit record or an error message.
 
 ### One package file (the PoC tab's editor)
 
@@ -197,8 +230,8 @@ oc set env deploy/wizard-v2-web WIZARD_API_TOKEN=<secret> -n gaik
 **This is inert until that env var exists.** Shipping the code alone changes
 nothing — an unset token means the API stays open exactly as before.
 
-What this does *not* do: `user_id` is still self-asserted, so a caller holding
-the token can act as any user. Real per-user authentication is #134.
+The token says that the web app is calling, not for whom: that is checked from the
+user's own token, below.
 
 ### The wizard agent never sees the API's secrets
 
@@ -233,6 +266,12 @@ remembering anything.
 The user is named by an owner id, `o_` + 32 hex characters, not by the e-mail
 address: the web app computes it (`solution_wizard_v2/lib/owner-id.ts`), so the
 session rows, the session folders and the sandbox Jobs never hold the address.
+With Keycloak or Supabase it is made of the account's own id, so a new account
+with an earlier user's address does not get that user's sessions. On an
+account's first request the web app moves to it what is saved under the owner id
+of its address (`POST /owners/claim-account`): the sessions from before accounts
+owned them, with their spend, and the limits and rights an admin gave the
+address. The first account gets them, a later one with the same address nothing.
 Sessions made before owner ids are saved under the address; on a user's first
 request the web app moves theirs with `POST /owners/claim`, and
 `session_admin move-owners` moves the rest. The id is keyed with the web app's
@@ -240,9 +279,36 @@ request the web app moves theirs with `POST /owners/claim`, and
 that key gives every user a new owner id and hides their sessions from them. A
 session made before owner ids keeps its folder path until it is removed.
 
+### The user's own token
+
+With `WIZARD_AUTH_MODE=proxy` the api does not take the header's word for the user
+(`wizard_api/user_token.py`). Every call but `/health`, `/agent/` and `/transcription/`
+also carries the access token the sign-in proxy forwarded to the web app, as
+`X-Wizard-User-Token`. The api checks its signature against the issuer's keys, its
+issuer, client, expiry, confirmed address and group, works out the owner id from its
+account and compares it with `X-Wizard-User-Id`. `X-Wizard-User-Admin` needs an
+admin's token. Anything else is a `401`, and an `auth.token_rejected` audit record
+with the reason. The address in `POST /me` and in the two claims has to be the
+token's (`403`). A reply that streams past the token's expiry goes on: the token is
+checked when the call starts.
+
+| Variable | Meaning |
+|---|---|
+| `WIZARD_AUTH_MODE` | `proxy` turns the check on. Anything else leaves it off: the dev login has no token, and Supabase's is not checked here |
+| `WIZARD_OIDC_ISSUER`, `WIZARD_OIDC_CLIENT_ID` | As on the web app. The api does not start without them |
+| `WIZARD_PSEUDONYM_KEY` (else `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`) | The web app's, required. Taken out of the environment at start, so no agent sees it |
+| `WIZARD_OIDC_JWKS_URL`, `WIZARD_OIDC_GROUP`, `WIZARD_OIDC_ADMIN`, `WIZARD_OIDC_ADMIN_CLAIM` | As on the web app, with the same defaults |
+
+Two callers have no signed-in user: a test run's package fetch and `session_admin
+delete` and `purge`. They send a ticket, `X-Wizard-Call-Ticket`, that the api's
+runner or the command wrote to the database (`services/call_tickets.py`). It is good
+for one method and path, one owner and 30 or 5 minutes, together with the service
+token. A script that calls the api with the service token and a user's name, such as
+the use case runner, works only where the check is off.
+
 `output_dir` is no longer accepted on `POST /sessions`; the server derives it.
 `PATCH /sessions/{id}` refuses the metadata keys the server records itself
-(`messages`, `refinements`, `last_successful_run`) with `422
+(`messages`, `refinements`, `ratings`, `last_successful_run`) with `422
 server_owned_metadata`, so a successful run cannot be forged into existence.
 
 ## Case limits
@@ -410,8 +476,8 @@ not the provider's bill, which keeps its own cap as the hard limit.
 - The values are read when a message or a session comes in, so a changed variable
   applies once the process has it (a restart, on Kubernetes and Azure).
 
-**Own Anthropic API key.** A user on the Advanced tier, while the admin allows
-own keys, can run the agent on their own Anthropic account: the web app's account
+**Own Anthropic API key.** A user on the Advanced or Normal tier, while the admin
+allows own keys, can run the agent on their own Anthropic account: the web app's account
 menu takes the key, checks it with Anthropic (`GET /v1/models`) and keeps it
 sealed in an HttpOnly cookie of that browser (`solution_wizard_v2/lib/own-key.ts`),
 and its chat route sends it with each message in `X-Wizard-Anthropic-Key`
@@ -567,7 +633,7 @@ table `wizard_users`). A user the admin has given none has `WIZARD_DEFAULT_TIER`
 | Tier | Model | Reasoning level | Own key | Caps |
 |---|---|---|---|---|
 | `advanced` | any allowed model | yes, where the model has one | yes | `WIZARD_ADVANCED_*_MAX_COST_USD` |
-| `normal` (default) | the admin's shorter list | no | no | `WIZARD_USER_MAX_COST_USD`, `WIZARD_SESSION_MAX_COST_USD` |
+| `normal` (default) | the admin's shorter list | no | yes | `WIZARD_USER_MAX_COST_USD`, `WIZARD_SESSION_MAX_COST_USD` |
 | `lite` | the default model | no | no | as `normal` |
 
 - **Admin** is a mark of the sign-in, not of this database: the web app sends
@@ -589,18 +655,20 @@ Routes: `POST /me` (who the user is and what the tier gives), `PUT
 changes in the interface lies over the environment variables. A variable is the
 default, and for a limit and own keys also the upper bound: an admin can lower it
 or switch it off, never raise it. Whether message text goes to the monitoring stack
-(`WIZARD_AIOPS_RECORD_TEXT`) is no admin setting at all: whoever installs the
+(`WIZARD_AIOPS_RECORD_TEXT`, `WIZARD_AIOPS_RECORD_THINKING`) is no admin setting at all: whoever installs the
 wizard sets it once. The process that stored a change
 uses it at once, another within ten seconds.
 
 | Variable | Default | Setting |
 |---|---|---|
-| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users, `provider` locks its key and resource too, and `cap_reset` its days |
+| `WIZARD_LOCKED_SETTINGS` | unset | names an admin cannot change, separated by commas (`gate_approval,provider`), or `all`; `user_caps` is the caps of single users, `provider` locks its key and resource too, and `cap_reset` its days; `transcription` locks the transcription services |
+| `WIZARD_TRANSCRIPTION_HOSTS` | unset | hosts an own Whisper server may have on plain http or at an internal address, separated by commas (below) |
 | `WIZARD_DEFAULT_TIER` | `normal` | not in the interface |
 | `WIZARD_ALLOWED_MODELS` | the agent's own model | the models an admin may allow, separated by commas; unset, an admin may name any |
 | `WIZARD_NORMAL_MODELS` | the agent's own model | the Normal tier's list |
 | `WIZARD_EFFORT_MODELS` | the allowed ones but Haiku | models whose reasoning level an Advanced user may choose |
 | `WIZARD_OWN_KEYS` | on | `0`: no own keys on any tier |
+| `WIZARD_WEB_SEARCH` | off | `1`: the Advanced tier's agent may search the web (Claude Code's WebSearch, run by the model provider; not on Bedrock, nor on OpenCode); an admin can turn it off. WebFetch never runs. A search is a metered call, and its query must hold no personal data (`agent_service.WEB_SEARCH_RULES`) |
 | `WIZARD_GATE_APPROVAL` | `self` | who approves a gate (below); an unknown value is `second` |
 
 An admin can also choose the model provider: the environment's account, Anthropic's
@@ -609,6 +677,40 @@ shown. A chosen provider without a usable key answers messages with 503, never o
 the environment's account. A key is used only with the provider, and the Foundry
 resource, it was saved for. It is the agent's provider only: PoC test runs and
 `generate_schema.py` call the one in the environment.
+
+**Transcription services** (`services/transcription.py`, `/admin/transcription`). An
+admin adds the organisation's own Whisper servers and says whether the deployment's
+cloud model may be used too. The user picks one in the PoC tab (`GET` and `PUT
+/sessions/{id}/transcription`), for the session's test runs and cases. With nothing
+set, runs use the model in the package's `config.yaml`, as before.
+
+- The server speaks the API of gaik's `whisper_local`: `POST {address}/transcribe`
+  with the recording as `file` and the key in the header `key`; it answers JSON.
+- Its key is stored encrypted (`WIZARD_DATA_KEYS`) and is never shown, logged or
+  given to a run. A new address needs its key again.
+- A run sends the recording to this api (`POST /transcription/transcribe`) with a
+  ticket that opens one server, for that run, for 20 minutes. The api passes the
+  recording on and does not keep it. A run may send 50, two at a time, and four
+  are transcribed at once in all. The run's log starts with the service's name and
+  says why a transcription failed.
+- A chosen or default service that is gone, or that the solution may not use, is
+  never replaced by an external one: a run with a recording does not start (`409
+  transcription_not_chosen`, `transcription_not_set_up` or `transcription_package`).
+  One under way fails when its server is removed, moved or marked otherwise.
+- A blueprint or a package that allows no external model refuses the cloud model and
+  the servers the admin has marked external.
+- An own server needs a package whose code passes `local_transcriber_options()` to
+  every `Transcriber` (or in the `transcriber_ctor` of `AudioToStructuredData`) and
+  names no hosted model. `ParallelTranscriber`, `SourceNormalizer`, `ReportWriter` and
+  `MultiSourceReportGenerator` cannot use one.
+- Every file of `sample_input/` that goes into the run counts, those in its folders
+  too, and in a case the package's own documents.
+- A run's code is the agent's: the api chooses where the recordings it is sent go,
+  and cannot stop the code from sending one elsewhere itself. The network policy of
+  the runs limits that.
+- An address must be `https` and public. `WIZARD_TRANSCRIPTION_HOSTS` lists the
+  hosts that may use plain `http` or an internal address; link-local addresses are
+  never allowed, and redirects are not followed.
 
 **Who approves a gate** (`services/gate_approval.py`). With `second` (every gate)
 or `poc` (Gate 3) the maker's own approval is refused (`403
@@ -633,9 +735,16 @@ a session; the session's own history has the requests and approvals in any case.
 
 ## Telemetry for the WP5 stack
 
-With `OTEL_EXPORTER_OTLP_ENDPOINT` set (for example `http://<collector>:4318`), the API
+With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the API
 sends three things to that OpenTelemetry Collector and nowhere else; without it,
-nothing is sent:
+nothing is sent. For the local compose stack the address is `http://127.0.0.1:4318`. On a
+cluster that port is closed: use the public address of the wizard API's own way in, with its
+token in `OTEL_EXPORTER_OTLP_HEADERS` (`gaik-aiops/deploy/k8s/stack/README.md`, "The wizard
+API's own way in"). The address inside the cluster, `http://otel-collector.<project>.svc:4321`,
+needs two things more: the label `gaik-aiops/producer=true` on the API's namespace, and, where
+the API's network policy is installed (`deploy/openshift/networkpolicy-app.yaml`), an egress
+rule to TCP 4321 in the collector's namespace (`kubernetes.io/metadata.name: <project>`). That
+policy lets the API out to public addresses on 443 only. The API sends:
 
 - **Spans**: one per request (FastAPI's own, named by route template), plus
   `wizard.turn`, `wizard.gate` and `wizard.sandbox.*` (`wizard_api/telemetry.py`).
@@ -664,7 +773,11 @@ nothing is sent:
   in USD. The usage caps stay in USD either way.
   A request that passes the session ownership check also names the agent's model
   (`gaik.agent.model`) and reasoning level (`gaik.agent.reasoning`: `WIZARD_AGENT_EFFORT`,
-  or `default`), and every span has the build's `APP_VERSION` as the resource attribute
+  or `default`), as the session chose them. A chat message names those its agent runs
+  on instead: on the user's own account that account's model (`<provider>/<model>` on
+  OpenCode) and, on OpenCode, the level it runs at; the model that answered each query,
+  a fallback model included, is the chat span's `gen_ai.response.model`. Every span
+  has the build's `APP_VERSION` as the resource attribute
   `service.version`. The stack makes all three MLflow trace tags, so sessions can be
   compared by wizard version, model and reasoning level.
   Spans leave the pod **only for a session whose user allowed storing** (see "The
@@ -758,13 +871,18 @@ A chat turn's spans carry what the user wrote and what the wizard answered only 
 all of these hold:
 
 - the session's answer is `stored`;
-- the answer was given to a notice that names the text: `aiops_notice_version` is 2
-  or 3. Version 1 is the first wording of the question, which said the text of messages
+- the answer was given to a notice that names the text: `aiops_notice_version` is 2,
+  3, 5, 6 or 7. Version 1 is the first wording of the question, which said the text of messages
   and replies is not stored; a session that answered it never has its text sent.
   Version 3 says of the text what version 2 says, and adds that audit records are kept
   with either answer. Version 4 says the text is not stored, and the same of the audit
-  records: the session detail's `aiops_notice_offered` is 3 where
-  `WIZARD_AIOPS_RECORD_TEXT=1` and 4 elsewhere, and the web app asks with that one. What
+  records. Version 5 says what version 3 says, and that summaries of the model's
+  reasoning are stored too ("The model's reasoning" below). Versions 6 and 7 say what 3
+  and 5 say, and that the content of the session's files is stored too ("A session's
+  files" below). The session detail's `aiops_notice_offered` is 3 where
+  `WIZARD_AIOPS_RECORD_TEXT=1`; beside it, 5 where `WIZARD_AIOPS_RECORD_THINKING=1` is
+  set, 6 where `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is and 7 where both are; and 4
+  elsewhere. The web app asks with that one. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
@@ -796,6 +914,44 @@ server adds to the stored reply after the turn is not in it. Each is cut at 20 0
 spans: not a tool's input or output or the reason given for reopening a gate, and the
 `chat <model>` spans stay numbers only. A session's files have spans of their own:
 
+### The model's reasoning
+
+`WIZARD_AIOPS_RECORD_THINKING=1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also records what
+the model thought before it answered: a readable summary, as no provider of the Claude,
+GPT or Gemini models returns the reasoning itself. Each summary is a `wizard.thinking`
+span under its `wizard.turn`, at the time it was written, with the text as
+`mlflow.spanOutputs`. The turn has their number (`gaik.turn.thinking.count`).
+
+A session's summaries are recorded only when all the conditions for message text above
+hold and its user answered notice version 5 or 7, which name them. They are never in the
+chat, the transcript, a log line or an error message (`services/agent_thinking.py`).
+A model can repeat a file's content in its reasoning, so keys and passwords, phone
+numbers, email addresses and personal identity codes are removed as from a file's text.
+That is a filter for their usual forms, not a guarantee: one written another way stays,
+and so do names and other personal data.
+A summary is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
+sends at most 300 summaries and about 200 000 characters (`gaik.turn.thinking.dropped`).
+A reply the provider declined records none.
+
+An agent asks its model for summaries only for a session whose are recorded, since
+Claude Code also writes them to its conversation file on the sessions volume; what the
+model generates and costs stays the same. Which models give them:
+
+- Claude of generation 5 and later, on Claude Code and on OpenCode. An older Claude and
+  a deployment with a name of its own are not asked on Claude Code, and none is where
+  `MAX_THINKING_TOKENS` is set: asking would change how the model thinks.
+- On OpenCode, Gemini, which OpenCode asks by itself. OpenAI models are not asked by
+  this switch, since OpenAI refuses the request when the key's organisation is not
+  verified for summaries.
+- Never any other provider's (DeepSeek, Groq, Mistral, Azure, a Gemma model): what
+  OpenCode passes on from them can be the reasoning itself, which no notice
+  names, so it is not read.
+
+A turn without a summary is not an error: a model decides when to think, and a provider
+may leave a summary out. The web app has to know versions 5 and 7: an older one asks with
+version 1, under which no text is stored. The collector has to know the span: an older
+one removes its text.
+
 ### A session's files
 
 For a session whose answer is `stored`, each of these sends one `wizard.file` span a
@@ -805,22 +961,26 @@ when it changed. The span has the file's kind, size, SHA-256 hash and whether it
 text. The name of a test, output or package file goes only where its text may; without
 that only its extension does.
 
-The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set and
-all the conditions for message text above hold, except the last one: these spans are
-sent for the session, whoever made the request. Keys and passwords, phone numbers, email addresses and
-personal identity codes are removed, and a file is cut at 32 000 characters. A PDF, an
-image or a recording never sends its content. The wording of the question names
-messages and not files, so the switch is off unless whoever installs the wizard sets it.
+The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set beside
+`WIZARD_AIOPS_RECORD_TEXT=1` and the session's user allowed storing under notice version
+6 or 7, which name the files. These spans are sent for the session, whoever made the
+request. Keys and passwords, phone numbers, email addresses and personal identity codes
+are removed, and a file is cut at 32 000 characters. That is a filter for their usual
+forms, not a guarantee, and names stay; the privacy notice says so. A PDF, an image or a
+recording never sends its content, but what the PoC read from one can be in its answer.
 
-The web app shows the wording that names the text wherever it is deployed, also where
-the switch is off: a user is then told more is stored than is. Switching it on later
-starts recording text from the next turn on, also for a session already in progress
-whose user answered that wording while the switch was off. That is what they agreed
-to; switch an environment on with that in mind.
+The switch is off unless whoever installs the wizard sets it. The web app has to know
+versions 6 and 7: an older one asks with version 1, under which no text is stored. The
+collector has to have its rule for `gaik.file.content` and `gaik.file.name`, which keeps
+them only on these spans and only from the wizard API's own way in.
+
+The web app asks with the wording that names what the deployment stores at that time. A
+switch turned on later adds nothing to a session that answered a wording without it: a
+yes to the text of messages is not one to the reasoning or to files.
 
 The WP5 collector deletes these two attributes from every other producer, and from any
-other span, and lets them through from `wizard-v2-api` on the chat turn and the chat
-request. It does not take the service name as proof of who sends: the text passes only
+other span, and lets them through from `wizard-v2-api` on the chat turn, the chat
+request and the `wizard.thinking` spans. It does not take the service name as proof of who sends: the text passes only
 when the API sends to the collector's way in for the wizard API alone, with that way
 in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
 port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
@@ -883,6 +1043,7 @@ Two kinds of record:
 | `usage.cap_reached` | a message refused at a cap | code: `session`, `user` or `deployment` |
 | `usage.budget_stop` | the agent stopped at its budget | `gaik.usage.limit`: `agent` or `usage_cap`; no session |
 | `operator.session_admin` | each `session_admin` command | `gaik.operator.command`, `gaik.operator.apply`, `gaik.audit.reason` (delete reason, protect on/off); no session |
+| `operator.upload_review` | each `upload_review` command | `gaik.operator.command`, `gaik.operator.apply`, `gaik.review.id`; no session, file or name |
 
 The pod's log gets one `INFO` line per record (`audit.<event>`) where its log level lets
 INFO through. `session_admin` prints and sends its own records from the pod with the
@@ -964,6 +1125,7 @@ uv run --with-editable ../solution_wizard pytest -q tests/test_agent_sdk_contrac
 
 - `wizard_sessions` — step, gates, metadata (title, messages, status), `active_version`, `output_dir`
 - `blueprint_versions` — versioned blueprint JSON per session, each with its `author`: `user` (a save or edit through the API; `author_id` is the user named in `X-Wizard-User-Id` when that is the session's owner id, else empty, and never an e-mail address), `agent` (the agent's own file) or `system` (a new session's seed). Versions stored before migration 007 have none and `GET /sessions/{id}` lists them as `unknown`.
+- `run_packages` — the package files a session's latest test run was started on, encrypted: what the PoC tab compares the package with before the next run
 - `wizard_users` — a user's tier, approver mark, caps and choices, with the address encrypted (an own API key stays in the web app)
 - `wizard_settings` — the settings an admin changed, with the provider's key encrypted
 
@@ -999,12 +1161,58 @@ the address, which needs the web app's key in the command's environment
 (`WIZARD_PSEUDONYM_KEY=… python -m …`). `owner-id <e-mail>` prints the id, and
 `move-owners [--apply]` moves the sessions still saved under an address.
 
+An address can have belonged to two people. Where it leads to more than one owner id,
+`list` shows the sessions owner by owner, and `export` writes nothing: find out which owner
+id is the person's, from the dates and the titles, and give that id instead of the address.
+
 Deleting a session does not remove what was stored of it for monitoring (its traces in MLflow, where the user
 allowed storing). When a user asks for that too, note the session's id before deleting: the removal goes by it
 (`gaik-aiops/deploy/k8s/stack/README.md`, "Removing one session's traces"), and once the
 session is gone the account no longer leads to the id.
 
 `--reason` is one of `data-subject-request`, `owner-left` or `other`, and it goes to the log with the session id. Deleting removes the database row and blueprint versions, the session folder, the session's sandbox Jobs and the agent's conversation files. It does not reach backups or logs already written. A session in mid-turn or a protected session is refused.
+
+### When an account is made again
+
+A new account has none of the earlier one's sessions, also when it is the same
+person's. `release-account` puts the earlier account's sessions, limits and rights
+back under its address, and the next account that signs in with the address gets
+them, at the latest ten minutes after its last request:
+
+```bash
+WIZARD_PSEUDONYM_KEY=… python -m wizard_api.session_admin release-account <e-mail> [--apply]
+```
+
+Without `--apply` it only lists what it would do. Where several accounts have used
+the address, it lists them and changes nothing: name the earlier one by its owner
+id. **Never release an account whose address now belongs to someone else.**
+
+The command runs in the API's container, and the key is the web app's. On Kubernetes
+this passes the key from one to the other without showing it or leaving it in the
+command history:
+
+```bash
+kubectl exec -n <namespace> deployment/<name>-web -- printenv WIZARD_PSEUDONYM_KEY |
+  kubectl exec -i -n <namespace> deployment/<name>-api -c <name>-api -- sh -c \
+  'read -r KEY && WIZARD_PSEUDONYM_KEY="$KEY" python -m wizard_api.session_admin release-account <e-mail>'
+```
+
+Add `--apply` inside the quotes once the list is right. Where the web app has only
+`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, read that one instead.
+
+Until the sessions have moved, the admin's list of users can show the address on two
+rows, one for each account. After the move there is one.
+
+`release-account --all --apply` does it for every account, before a change of
+sign-in service or before going back to a version that knows addresses only. Stop
+the web app first, or accounts still signed in take their sessions back. It leaves
+out an address that several accounts have used, and says so.
+It works without the web app's key, so nothing has to be read from the stopped web app:
+
+```bash
+kubectl exec -n <namespace> deployment/<name>-api -c <name>-api -- \
+  python -m wizard_api.session_admin release-account --all --apply
+```
 
 ### Sessions past the retention period
 
@@ -1016,7 +1224,7 @@ python -m wizard_api.session_admin purge --apply          # deletes them through
 python -m wizard_api.session_admin purge --older-than 30  # another period, for this run only
 ```
 
-Each session goes through the same API delete as `delete`, so a session in mid-turn is refused, reported and tried again by the next purge; the command then exits 1. The output names only the session id and its last change. Nothing runs it on a schedule yet: users are to be told a week before their session goes, and that notice is not built, so run it with `--apply` only by hand until it is.
+Each session goes through the same API delete as `delete`, so a session in mid-turn is refused, reported and tried again by the next purge; the command then exits 1. The output names only the session id and its last change. Schedule it daily; `deploy/openshift/cronjob-session-retention.yaml` is an example. The wizard does not send users a notice before a session goes, so tell them the retention period beforehand.
 
 ### Old test runs
 

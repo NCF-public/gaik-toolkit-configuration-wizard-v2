@@ -14,7 +14,10 @@ import {
   apiUploadPocInput,
   apiGetSession,
   apiGetSessionBpmn,
+  apiListRatings,
+  apiRemoveRating,
   apiListSessions,
+  apiRateRun,
   apiPatchBlueprint,
   apiPatchSession,
   apiPostMessages,
@@ -109,6 +112,34 @@ describe("wizardFetch-backed API helpers", () => {
     expect(url).toBe("http://api.test/sessions/s1/recording");
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body)).toEqual({ aiops_recording: "stored", notice_version: 2 });
+  });
+
+  it("apiRateRun POSTs the thumb and the comment to the run's rating, as the user", async () => {
+    vi.stubEnv("WIZARD_API_TOKEN", "svc-token");
+    await apiRateRun("s 1", "run/1", { rating: "down", comment: "Väärä summa" });
+    const [url, init] = fetchMock.mock.calls[0];
+    // Both ids are escaped: neither reaches another api path.
+    expect(url).toBe("http://api.test/sessions/s%201/runs/run%2F1/rating");
+    expect(init.method).toBe("POST");
+    expect(init.headers["Content-Type"]).toBe("application/json");
+    expect(init.headers["X-Wizard-Service-Token"]).toBe("svc-token");
+    expect(JSON.parse(init.body)).toEqual({ rating: "down", comment: "Väärä summa" });
+  });
+
+  it("apiRemoveRating DELETEs the run's rating with no body, both ids escaped", async () => {
+    await apiRemoveRating("s 1", "run/1");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://api.test/sessions/s%201/runs/run%2F1/rating");
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBeUndefined();
+  });
+
+  it("apiListRatings GETs the session's ratings, with no body", async () => {
+    await apiListRatings("s1");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://api.test/sessions/s1/ratings");
+    expect(init.method).toBe("GET");
+    expect(init.body).toBeUndefined();
   });
 
   it("apiListSessions GETs /sessions?user_id=... and unwraps the sessions array", async () => {
@@ -422,6 +453,61 @@ describe("user header on outgoing calls (#134)", () => {
     const { ownerId } = await import("@/lib/owner-id");
     expect(headers[USER_HEADER]).toBe(ownerId("alice@example.com"));
     expect(headers[USER_HEADER]).toMatch(/^o_[0-9a-f]{32}$/);
+  });
+
+  it("moves what the address held to the account before the first call, once", async () => {
+    const user = { email: "alice@example.com", account: "account-1" };
+    vi.doMock("@/lib/current-user", () => ({ getCurrentUser: vi.fn(async () => user) }));
+    const { apiListSessions } = await import("@/lib/wizard-api-client");
+    const { ownerId, ownerOf } = await import("@/lib/owner-id");
+    await Promise.all([apiListSessions("x"), apiListSessions("x")]);
+    await apiListSessions("x");
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit & { headers: Record<string, string> }][];
+    expect(calls.map(([url]) => url.replace("http://api.test", ""))).toEqual([
+      "/owners/claim-account",
+      ...Array(3).fill("/sessions?user_id=x"),
+    ]);
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ address_owner_id: ownerId(user.email) });
+    for (const [, init] of calls) expect(init.headers[USER_HEADER]).toBe(ownerOf(user));
+  });
+
+  it("passes on the user's own token with the proxy sign-in, and only then", async () => {
+    vi.doMock("@/lib/current-user", () => ({
+      getCurrentUser: vi.fn(async () => ({ email: "alice@example.com", account: "account-1" })),
+    }));
+    vi.doMock("next/headers", () => ({
+      headers: vi.fn(async () => new Headers({ "x-forwarded-access-token": "her.own.token" })),
+    }));
+    const tokens = () =>
+      (fetchMock.mock.calls as unknown as [string, { headers: Record<string, string> }][]).map(
+        ([, init]) => init.headers["X-Wizard-User-Token"],
+      );
+    const { apiListSessions } = await import("@/lib/wizard-api-client");
+    await apiListSessions("x");
+    expect(tokens()).toEqual([undefined, undefined]);
+    vi.stubEnv("WIZARD_AUTH_MODE", "proxy");
+    vi.resetModules();
+    fetchMock.mockClear();
+    await (await import("@/lib/wizard-api-client")).apiListSessions("x");
+    // The move of what the address held, and the call itself.
+    expect(tokens()).toEqual(["her.own.token", "her.own.token"]);
+    vi.unstubAllEnvs();
+    vi.doUnmock("next/headers");
+  });
+
+  it("goes on when the move fails, and tries it again with the next call", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.doMock("@/lib/current-user", () => ({
+      getCurrentUser: vi.fn(async () => ({ email: "alice@example.com", account: "account-1" })),
+    }));
+    fetchMock.mockImplementationOnce(async () => new Response("no", { status: 503 }));
+    const { apiListSessions } = await import("@/lib/wizard-api-client");
+    expect(await apiListSessions("x")).toEqual([]);
+    expect(await apiListSessions("x")).toEqual([]);
+    const claimed = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/owners/claim-account"));
+    expect(claimed).toHaveLength(2);
+    expect(JSON.stringify(said.mock.calls)).not.toContain("alice");
+    said.mockRestore();
   });
 
   it("sends no user header where there is no signed-in user", async () => {

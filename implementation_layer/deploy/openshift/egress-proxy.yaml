@@ -1,0 +1,139 @@
+# The way out of the agents' own pods (agent-job.yaml): a proxy that lets them
+# connect only to the hosts listed in the ConfigMap NAME_PLACEHOLDER-egress-hosts,
+# one name per line under the key `hosts`. Image: deploy/egress-proxy/.
+#
+# A NetworkPolicy knows addresses, not names. So networkpolicy-agent.yaml lets an
+# agent reach this proxy and no public address, and the proxy checks the name.
+# The api tells the agents about it when WIZARD_AGENT_PROXY is set.
+#
+# Without the ConfigMap the pod does not start, and no agent gets out. After a
+# change in the list: `rollout restart deployment/NAME_PLACEHOLDER-egress-proxy`,
+# which ends the replies that are running.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: NAME_PLACEHOLDER-egress-proxy
+  labels:
+    app: NAME_PLACEHOLDER-egress-proxy
+    app.kubernetes.io/part-of: gaik-wizard-v2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: NAME_PLACEHOLDER-egress-proxy
+  template:
+    metadata:
+      labels:
+        app: NAME_PLACEHOLDER-egress-proxy
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: squid
+          image: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-egress-proxy:latest
+          ports:
+            - containerPort: 3128
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 400m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: hosts
+              mountPath: /etc/squid/hosts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            tcpSocket:
+              port: 3128
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 3128
+            periodSeconds: 30
+            failureThreshold: 4
+      volumes:
+        - name: hosts
+          configMap:
+            name: NAME_PLACEHOLDER-egress-hosts
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: NAME_PLACEHOLDER-egress-proxy
+  labels:
+    app: NAME_PLACEHOLDER-egress-proxy
+spec:
+  selector:
+    app: NAME_PLACEHOLDER-egress-proxy
+  ports:
+    - port: 3128
+      targetPort: 3128
+      protocol: TCP
+---
+# In: this stack's agents. Out: DNS and TCP 443 to public addresses, so a listed
+# name that points inside the cluster or at the metadata address leads nowhere.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: NAME_PLACEHOLDER-egress-proxy
+  labels:
+    app: NAME_PLACEHOLDER-egress-proxy
+    app.kubernetes.io/part-of: gaik-wizard-v2
+spec:
+  podSelector:
+    matchLabels:
+      app: NAME_PLACEHOLDER-egress-proxy
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: wizard-v2-agent
+              wizard-v2/instance: NAME_PLACEHOLDER
+      ports:
+        - {protocol: TCP, port: 3128}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+        - {protocol: UDP, port: 5353}
+        - {protocol: TCP, port: 5353}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 127.0.0.0/8
+      ports:
+        - {protocol: TCP, port: 443}

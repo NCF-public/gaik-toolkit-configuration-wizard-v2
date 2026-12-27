@@ -51,6 +51,9 @@ import { formatSize } from "@/lib/poc-run-output";
 import { FileIcon } from "./file-icon";
 import { GroundingNote, ResultFields } from "./result-value";
 import { Icon, type IconName } from "./icons";
+import { UploadAppeals, UploadCheckNote } from "./upload-appeal";
+import { personalDataFound, personalDataWarning } from "@/lib/personal-data";
+import { type RefusedUpload, type UploadReviewStrings, refusalReference } from "@/lib/upload-review";
 
 type Props = {
   sessionId: string;
@@ -58,6 +61,9 @@ type Props = {
   dateLocale: string;
   /** The localized "sandbox is busy" text (lib/i18n pocRunBusy), shown for a 429. */
   busyMessage: string;
+  /** Whether the api checks uploads for harmful content (its /health), and the words for it. */
+  contentCheck?: boolean;
+  uploadReview: UploadReviewStrings;
 };
 
 /** `number` is the api's: a case keeps it when an earlier one is removed. */
@@ -146,7 +152,14 @@ function shortWhen(iso: string, locale: string): string {
     : at.toLocaleDateString(locale, { day: "numeric", month: "numeric" });
 }
 
-export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }: Props) {
+export function CaseWorkflow({
+  sessionId,
+  strings: s,
+  dateLocale,
+  busyMessage,
+  contentCheck = false,
+  uploadReview,
+}: Props) {
   const base = `/api/sessions/${sessionId}/cases`;
   const back = `/sessions/${sessionId}?tab=poc`;
   const router = useRouter();
@@ -306,6 +319,9 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
   // creating a duplicate blank case (#253).
   const pendingFirstCaseId = useRef<string | null>(null);
   const [carryNote, setCarryNote] = useState<{ caseId: string; taskId: string; note: string } | null>(null);
+  // Kept here, since a first file's new case replaces the box that sent it.
+  const [personalData, setPersonalData] = useState<Record<string, string>>({});
+  const notePersonalData = (key: string, warning: string) => setPersonalData((prev) => ({ ...prev, [key]: warning }));
   const [carryProblem, setCarryProblem] = useState<{ caseId: string; problem: string } | null>(null);
 
   async function createFirstCaseForInput(
@@ -710,6 +726,11 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
             act={act}
             problemOf={detailOf}
             changeInChat={changeInChat}
+            sessionId={sessionId}
+            contentCheck={contentCheck}
+            uploadReview={uploadReview}
+            personalData={personalData}
+            notePersonalData={notePersonalData}
             initialNote={carryNote?.caseId === current.id ? carryNote : undefined}
             initialUploadProblem={carryProblem?.caseId === current.id ? carryProblem.problem : undefined}
             reload={async () => {
@@ -749,6 +770,11 @@ export function CaseWorkflow({ sessionId, strings: s, dateLocale, busyMessage }:
             act={act}
             problemOf={detailOf}
             changeInChat={changeInChat}
+            sessionId={sessionId}
+            contentCheck={contentCheck}
+            uploadReview={uploadReview}
+            personalData={personalData}
+            notePersonalData={notePersonalData}
             onFirstInput={createFirstCaseForInput}
             reload={async () => {
               await loadCases();
@@ -793,6 +819,14 @@ type ViewProps = {
   initialNote?: { taskId: string; note: string };
   initialUploadProblem?: string;
   reload: () => Promise<void>;
+  sessionId: string;
+  /** Whether uploads pass the api's content check; a refusal can then be sent for review. */
+  contentCheck: boolean;
+  uploadReview: UploadReviewStrings;
+  /** What was found in the added files that looks like personal data, by the case's
+   *  address and the file's name. Kept above this box, which the first file's new case replaces. */
+  personalData: Record<string, string>;
+  notePersonalData: (key: string, warning: string) => void;
 };
 
 /**
@@ -963,6 +997,8 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
   const first = p.shaped.inputTasks[0];
   // A file belongs to the step that uploaded it; untagged files to the first step.
   const mine = c.inputs.filter((f) => (f.task ?? first?.id) === p.task.id);
+  // Said while the file is there: once it is removed, the warning goes too.
+  const personalWarnings = mine.flatMap((f) => p.personalData[`${base}/${f.name}`] || []);
   const last = isLastInput(p.shaped, p.task);
   const earlier = p.shaped.inputTasks.filter((n) => n !== p.task && (c.steps_done ?? []).includes(n.id));
   const returnedHere = c.status === "returned" && (c.return_to ?? first?.id) === p.task.id;
@@ -995,6 +1031,13 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
   // A refused file is said here, under the buttons that added it: the page's
   // own error line is above the list, out of sight of the person at this box.
   const [uploadProblem, setUploadProblem] = useState<string | null>(p.initialUploadProblem ?? null);
+  // Files the content check refused, each with the reference a review is asked by.
+  const [refused, setRefused] = useState<RefusedUpload[]>([]);
+
+  async function noteRefusal(res: Response, name: string, file?: File) {
+    const reference = refusalReference(await res.clone().json().catch(() => null));
+    if (reference) setRefused((prev) => [...prev.filter((r) => r.reference !== reference), { reference, name, file }]);
+  }
 
   async function uploadToCase(targetBase: string, files: File[]): Promise<{ okCount: number; problem: string | null }> {
     let okCount = 0;
@@ -1006,7 +1049,18 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
       const res = await fetch(`${targetBase}/inputs`, { method: "POST", body: form });
       if (res.ok) {
         okCount += 1;
+        const body: unknown = await res.json().catch(() => null);
+        const found = personalDataFound(body);
+        const name = (body as { name?: unknown } | null)?.name;
+        // Empty for a clean file, which may take a removed file's name.
+        if (typeof name === "string") {
+          p.notePersonalData(
+            `${targetBase}/${name}`,
+            found ? personalDataWarning(name, found, p.uploadReview.personalData) : "",
+          );
+        }
       } else {
+        await noteRefusal(res, f.name, f);
         const line = `${f.name}: ${await p.problemOf(res)}`;
         problem = problem ? `${problem}\n${line}` : line;
       }
@@ -1083,6 +1137,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
         body: JSON.stringify({ filename, task: p.task.id }),
       });
       if (res.ok) return { okCount: 1, problem: null };
+      await noteRefusal(res, filename);
       return { okCount: 0, problem: `${filename}: ${await p.problemOf(res)}` };
     };
     try {
@@ -1383,9 +1438,16 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
             {uploadProblem}
           </p>
         )}
+        {personalWarnings.length > 0 && (
+          <div className="mt-2 space-y-1 text-sm text-warning-text [overflow-wrap:anywhere]" role="status" data-testid="case-personal-data">
+            {personalWarnings.map((w) => <p key={w} className="m-0">{w}</p>)}
+          </div>
+        )}
+        <UploadAppeals sessionId={p.sessionId} refused={refused} s={p.uploadReview} />
         <p className="mt-2 text-xs text-text-muted" data-testid="case-upload-reminder">
           {acceptedTypes && <span data-testid="case-accepted-types">{s.acceptedTypes}: {acceptedTypes}. </span>}
           {s.uploadReminder}
+          {p.contentCheck && <UploadCheckNote s={p.uploadReview} className="block" />}
           {/* Which files a task takes is the solution's, so another type is a
               change to ask the wizard for: its chat opens with the words begun. */}
           {acceptedTypes && (

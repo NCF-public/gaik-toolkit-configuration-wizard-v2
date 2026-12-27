@@ -53,6 +53,7 @@ def agents(monkeypatch):
         budget_usd=None,
         own_key=None,
         choice=None,
+        thinking=False,
     ):
         sessions[session_id] = _agent(user_id)
         return sessions[session_id]

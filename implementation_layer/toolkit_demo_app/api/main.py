@@ -25,6 +25,9 @@ logging.getLogger("gaik.software_components.tabular_agent").setLevel(logging.WAR
 # Load .env.local from toolkit_demo_app folder - must be before other imports
 env_path = Path(__file__).parent.parent / ".env.local"
 load_dotenv(env_path, override=True)
+# LiteLLM (the Gemini models' connector) would fetch its price list from GitHub when
+# first imported; its bundled copy is enough, and the pod makes no outbound call.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from fastapi import FastAPI, Request  # noqa: E402, I001
 from fastapi.exception_handlers import http_exception_handler  # noqa: E402
@@ -38,6 +41,7 @@ try:
     from routers import model_settings
     from utils.ai_marking import AIMarkMiddleware
     from utils.audit import AuditMiddleware
+    from utils.caller import NamedUserMiddleware
     from utils.errors import is_provider_busy, public_error
     from utils.model_settings import ModelSettingsMiddleware
     from utils.ops import OpsMiddleware
@@ -46,6 +50,7 @@ except ImportError:
     from api.routers import model_settings
     from api.utils.ai_marking import AIMarkMiddleware
     from api.utils.audit import AuditMiddleware
+    from api.utils.caller import NamedUserMiddleware
     from api.utils.errors import is_provider_busy, public_error
     from api.utils.model_settings import ModelSettingsMiddleware
     from api.utils.ops import OpsMiddleware
@@ -162,6 +167,9 @@ app = FastAPI(
 # Each route's body limit and file count, held while the body arrives
 # (utils/upload_limits.py). Innermost, so the request trace still sees a refusal.
 app.add_middleware(UploadLimitMiddleware)
+# A state-changing request from outside the pod names its user (utils/caller.py).
+# Outside the upload limit, so a refused request's body is never read.
+app.add_middleware(NamedUserMiddleware)
 # CORS for Next.js frontend (allowing all origins for cluster-internal usage)
 app.add_middleware(
     CORSMiddleware,

@@ -193,7 +193,7 @@ def test_the_api_uses_this_instances_database_token_and_storage(
         for v in api["volumes"]
         if "persistentVolumeClaim" in v
     }
-    assert claims == {f"{name}-sessions"}
+    assert claims == {f"{name}-sessions", f"{name}-upload-review"}
     # The agent container (T9) runs this instance's image too, not another stack's.
     assert {c["image"] for c in api["containers"]} == {api["containers"][0]["image"]}
 
@@ -529,6 +529,10 @@ def test_the_retention_job_removes_old_sessions_through_its_own_api(instance) ->
     assert env["WIZARD_API_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == f"{name}-token"
     assert pod["automountServiceAccountToken"] is False
     assert container["resources"]["limits"]
+    # It waits for the two services it calls, its own instance's.
+    wait = pod["initContainers"][0]
+    assert f'("{name}-db", 5432), ("{name}-api", 8100)' in wait["command"][-1]
+    assert wait["image"] == container["image"] and wait["resources"]["limits"]
 
 
 # --- The data key has one writer ------------------------------------------------
@@ -798,7 +802,12 @@ def test_no_pod_accepts_the_other_stack() -> None:
     """Neither stack's pods and runs are callers of the other stack's pods."""
     for instance, other in ((STAGING, SECOND), (SECOND, STAGING)):
         policies = app_policies(instance)
-        for manifest in ("deployment-web.yaml", "deployment-api.yaml", "sandbox-job.yaml"):
+        for manifest in (
+            "deployment-web.yaml",
+            "deployment-api.yaml",
+            "sandbox-job.yaml",
+            "agent-job.yaml",
+        ):
             labels = pod_labels(manifest, other)
             for policy in policies.values():
                 for rule in policy["spec"]["ingress"]:
@@ -807,7 +816,7 @@ def test_no_pod_accepts_the_other_stack() -> None:
 
 @pytest.mark.parametrize("instance", [STAGING, SECOND])
 def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
-    """The agent shares the api's pod: no other stack, no Keycloak, no metadata address."""
+    """The agent may share the api's pod: no other stack and no metadata address."""
     name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
     egress = app_policies(instance)[f"{name}-api"]["spec"]["egress"]
     assert "Egress" in app_policies(instance)[f"{name}-api"]["spec"]["policyTypes"]
@@ -822,9 +831,17 @@ def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
             if "ipBlock" in peer:
                 blocks.append((peer["ipBlock"], ports))
             elif "podSelector" in peer and "namespaceSelector" not in peer:
-                pods[peer["podSelector"]["matchLabels"]["app"]] = ports
+                labels = peer["podSelector"]["matchLabels"]
+                pods[labels["app"]] = ports
+                if labels["app"] == "wizard-v2-agent":
+                    # Agents of both stacks carry this label: only its own are let in.
+                    assert labels["wizard-v2/instance"] == name
 
-    assert pods == {f"{name}-db": {5432}, f"{name}-scanner": {3310}}
+    assert pods == {
+        f"{name}-db": {5432},
+        f"{name}-scanner": {3310},
+        "wizard-v2-agent": {8200},
+    }
     # The cluster API's endpoints, to start the sandbox runs.
     assert any_address == [{6443}]
     # Public addresses only, on 443.
@@ -916,6 +933,158 @@ def test_a_denied_connection_still_open_keeps_the_policies_and_says_so(tmp_path:
     assert "may not enforce" in result.stdout
 
 
+# --- The api's check of users' own tokens ---------------------------------------
+
+
+FAKE_OC_TOKENS = """#!/bin/bash
+echo "$*" >> "$FAKE_OC_LOG"
+case "$1" in
+    whoami) echo tester ;;
+    exec)
+        if [[ "$*" == *" node "* ]]; then printf '%b' "$FAKE_WEB_ENV"; exit 0; fi
+        exit "$FAKE_EXEC" ;;
+    apply) echo "applied $(cat | grep -m1 '  name:')" >> "$FAKE_OC_LOG" ;;
+    get)
+        [[ "$*" == *networkpolicy/*-api* ]] && exit "$FAKE_NETPOL"
+        [[ "$*" == *networkpolicy/*-user-tokens* ]] && exit 1
+        [[ "$*" == *signin* ]] && exit "$FAKE_SIGNIN"
+        [[ "$*" == *"$FAKE_KEY"* ]] && echo "$FAKE_KEY $FAKE_SECRET"
+        exit 0 ;;
+esac
+"""
+
+
+WEB_ENV = (
+    "WIZARD_AUTH_MODE=proxy\\n"
+    "WIZARD_OIDC_ISSUER=https://keycloak.example/realms/gaik\\n"
+    "WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs\\n"
+    "WIZARD_OIDC_CLIENT_ID=wizard-v2-s4\\n"
+    "WIZARD_OIDC_GROUP=wizard-user\\n"
+)
+
+
+def user_tokens(tmp_path: Path, command: str = "user-tokens", **env: str):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "oc").write_text(FAKE_OC_TOKENS)
+    (bin_dir / "oc").chmod(0o755)
+    log = tmp_path / "oc.log"
+    defaults = {
+        "FAKE_EXEC": "0",
+        "FAKE_SIGNIN": "0",
+        "FAKE_KEY": "WIZARD_PSEUDONYM_KEY",
+        "FAKE_SECRET": "wizard-v2-s4-web",
+        "FAKE_WEB_ENV": WEB_ENV,
+        "FAKE_NETPOL": "1",
+    }
+    result = subprocess.run(
+        ["bash", str(DEPLOY), command],
+        capture_output=True,
+        text=True,
+        env={
+            "PROJECT": PROJECT,
+            "INSTANCE": SECOND,
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "FAKE_OC_LOG": str(log),
+            **defaults,
+            **env,
+        },
+    )
+    return result, [line for line in log.read_text().splitlines() if line.startswith("set env")]
+
+
+@pytest.mark.parametrize("key", ["WIZARD_PSEUDONYM_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"])
+def test_the_api_gets_the_sign_ins_settings_and_the_web_apps_key(tmp_path: Path, key) -> None:
+    result, calls = user_tokens(tmp_path, FAKE_KEY=key)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    with_key, with_settings = calls
+    assert f"--from=secret/wizard-v2-s4-web --keys={key}" in with_key
+    assert (
+        "deployment/wizard-v2-s4-api" in with_key and "deployment/wizard-v2-s4-api" in with_settings
+    )
+    for setting in (
+        "WIZARD_AUTH_MODE=proxy",
+        "WIZARD_OIDC_ISSUER=https://",
+        "WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/",
+        "WIZARD_OIDC_CLIENT_ID=wizard-v2-s4",
+        "WIZARD_OIDC_GROUP=wizard-user",
+    ):
+        assert setting in with_settings
+    # The web app's own settings stay there.
+    assert "HOPS" not in with_settings and "DEV_USERS" not in with_settings
+    # One the web app does not have, left on the api from before, goes.
+    assert "WIZARD_OIDC_ADMIN- WIZARD_OIDC_ADMIN_CLAIM-" in with_settings
+
+
+def test_the_api_gets_the_web_apps_own_group_and_admin_settings(tmp_path: Path) -> None:
+    own = WEB_ENV.replace("GROUP=wizard-user", "GROUP=staff") + (
+        "WIZARD_OIDC_ADMIN=boss\\nWIZARD_OIDC_ADMIN_CLAIM=realm_access.roles\\n"
+        "WIZARD_OIDC_LOGOUT_URL=/out\\n"
+    )
+    result, calls = user_tokens(tmp_path, FAKE_WEB_ENV=own)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WIZARD_OIDC_GROUP=staff " in calls[1]
+    assert calls[1].endswith("WIZARD_OIDC_ADMIN=boss WIZARD_OIDC_ADMIN_CLAIM=realm_access.roles")
+
+
+@pytest.mark.parametrize("limited", [True, False], ids=["with policies", "without policies"])
+def test_the_way_to_keycloak_opens_only_beside_the_stacks_policies(tmp_path: Path, limited) -> None:
+    """Alone, the rule would leave the api no other outgoing connection."""
+    result, _ = user_tokens(tmp_path, FAKE_NETPOL="0" if limited else "1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    applied = "name: wizard-v2-s4-user-tokens" in (tmp_path / "oc.log").read_text()
+    assert applied is limited
+
+
+def test_the_way_to_keycloak_closes_again_when_the_check_is_not_turned_on(tmp_path: Path) -> None:
+    result, calls = user_tokens(tmp_path, FAKE_NETPOL="0", FAKE_EXEC="1")
+
+    assert result.returncode != 0 and calls == []
+    log = (tmp_path / "oc.log").read_text()
+    assert "delete networkpolicy/wizard-v2-s4-user-tokens" in log
+
+
+def test_the_policies_of_a_stack_without_the_check_do_not_reach_keycloak() -> None:
+    policies = app_policies(SECOND)
+    assert "gaik-keycloak" not in str(policies["wizard-v2-s4-api"]["spec"]["egress"])
+    rule = yaml.safe_load(render("networkpolicy-user-tokens.yaml", SECOND))
+    api = pod_labels("deployment-api.yaml", SECOND)
+    assert rule["spec"]["podSelector"]["matchLabels"].items() <= api.items()
+    (egress,) = rule["spec"]["egress"]
+    assert egress["to"] == [{"podSelector": {"matchLabels": {"app": "gaik-keycloak"}}}]
+    assert [p["port"] for p in egress["ports"]] == [8080]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"FAKE_SIGNIN": "1"},
+        {"FAKE_EXEC": "1"},
+        {"FAKE_SECRET": ""},
+        {"FAKE_WEB_ENV": "WIZARD_AUTH_MODE=supabase\\n"},
+    ],
+    ids=["no Keycloak sign-in", "Keycloak not reached", "no Secret", "another sign-in"],
+)
+def test_nothing_changes_when_the_check_could_let_nobody_in(tmp_path: Path, env) -> None:
+    result, calls = user_tokens(tmp_path, **env)
+
+    assert result.returncode != 0
+    assert calls == []
+
+
+def test_the_check_goes_with_the_sign_in(tmp_path: Path) -> None:
+    _, calls = user_tokens(tmp_path, "signin-off")
+
+    assert "deployment/wizard-v2-s4-api" in calls[0] and "WIZARD_AUTH_MODE-" in calls[0]
+    assert "WIZARD_OIDC_ADMIN- WIZARD_OIDC_ADMIN_CLAIM-" in calls[0]
+    log = (tmp_path / "oc.log").read_text()
+    assert "delete networkpolicy/wizard-v2-s4-user-tokens" in log
+    assert "deployment/wizard-v2-s4-web" in calls[1]
+
+
 # --- Database backups ---------------------------------------------------------
 
 
@@ -969,6 +1138,21 @@ def test_the_backup_job_has_no_cluster_token_and_runs_unprivileged() -> None:
     assert container["securityContext"]["allowPrivilegeEscalation"] is False
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     assert container["resources"]["limits"]["memory"]
+
+
+def test_the_backup_runs_on_the_databases_own_image() -> None:
+    """A dump by an older pg_dump than the server may not restore (pg_attver, 17.12)."""
+    _, _, pod = _backup_job(SECOND)
+    database = next(
+        i
+        for i in yaml.safe_load(render("postgres.yaml", SECOND))["items"]
+        if i["kind"] == "Deployment"
+    )
+
+    image = database["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert pod["containers"][0]["image"] == image
+    # The tag moves; a copy a node has kept may be older than the server.
+    assert pod["containers"][0]["imagePullPolicy"] == "Always"
 
 
 def test_a_routine_deploy_does_not_install_the_backup() -> None:

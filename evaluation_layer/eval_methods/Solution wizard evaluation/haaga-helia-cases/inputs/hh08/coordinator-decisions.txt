@@ -1,0 +1,8 @@
+Sales coordinator's selections and decisions for the test
+
+- Customer: Vireo Software Oy (C-402).
+- Correction to the summary: add that the customer wants eco-labelled cleaning products.
+- Decision: Proceed to quotation.
+  Reason: the requested cleaning services are in our catalogue and the start date is now confirmed.
+  We do not offer security guards.
+- After that I confirm the result.

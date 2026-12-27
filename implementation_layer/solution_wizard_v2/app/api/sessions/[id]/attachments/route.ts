@@ -1,7 +1,7 @@
 // The files for the next chat message (wizard_api `chat_attachments`): POST
 // adds one, GET lists those no message took yet (the field's chips after a
 // reload), DELETE takes one off before it is sent. wizard_api owns the rules
-// (the name, the type from its bytes, the malware check, an image's metadata,
+// (the name, the type from its bytes, the malware and content checks, an image's metadata,
 // the session's limit); this route checks the size before the body is read and
 // words a refusal in the page's language. A file's name travels in a body,
 // never in a path, which is logged. Without wizard_api (local development) a
@@ -22,6 +22,8 @@ import {
   apiUploadAttachment,
 } from "@/lib/wizard-api-client";
 import { declaredLengthProblem, fileSizeProblem } from "@/lib/upload-limits";
+import { personalDataFound } from "@/lib/personal-data";
+import { refusalReference } from "@/lib/upload-review";
 import { isCrossSiteWrite } from "@/lib/same-origin";
 import { unreachableResponse } from "@/lib/safe-error";
 import {
@@ -47,11 +49,18 @@ export const POST = withLogging(
     setContextUserId(owned.user.email);
     const { locale, t } = await getI18n();
     const s = CASE_STRINGS[locale];
-    const refuse = (status: number, body: unknown) =>
-      Response.json(
-        { error: "attachment_refused", message: attachmentRefusalText(status, body, s, t.chatAttach) },
+    const refuse = (status: number, body: unknown) => {
+      // A content check refusal's reference: the user can ask for a review by it.
+      const reference = refusalReference(body);
+      return Response.json(
+        {
+          error: "attachment_refused",
+          message: attachmentRefusalText(status, body, s, t.chatAttach),
+          ...(reference ? { reference } : {}),
+        },
         { status },
       );
+    };
 
     // Settled before the body is read, since formData() buffers it whole (#297).
     const declared = declaredLengthProblem(req.headers.get("content-length"), MAX_ATTACHMENT_BYTES);
@@ -86,13 +95,17 @@ export const POST = withLogging(
         return refuse(upstream.status >= 500 && upstream.status !== 503 ? 502 : upstream.status, body);
       }
       const body = (await upstream.json().catch(() => ({}))) as { name?: unknown; bytes?: unknown };
+      const found = personalDataFound(body);
       audit("chat.attachment.upload", {
         actor: owned.user.email,
         resource: { type: "session", id },
         outcome: "success",
         action: `${file.size} B`,
       });
-      return Response.json({ name: body.name, bytes: body.bytes }, { status: 201 });
+      return Response.json(
+        { name: body.name, bytes: body.bytes, ...(found ? { personal_data: { found } } : {}) },
+        { status: 201 },
+      );
     } catch (err) {
       logger.error({ traceId: getTraceId(), err, sessionId: id }, "chat.attachment.upload failed");
       return unreachableResponse();

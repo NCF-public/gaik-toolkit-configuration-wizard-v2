@@ -157,5 +157,261 @@ def test_every_score_given_is_a_listed_one():
         _turn(1, **{"gaik.turn.cost.usd": 2.0, "gaik.turn.cost.eur": 1.8}),
         _run(2, "succeeded"),
         _gate(3, "gate_4", "pending", "approved"),
+        _review(4, 5, 1),
     )
     assert set(got) == set(facts.SCORES)
+
+
+def _rating(at: int, value: str, run: str = "run-1", ok: bool = True, **more) -> Span:
+    attributes = {"gaik.rating.value": value, "gaik.rating.run_id": run, **more}
+    return Span(facts.RATING, at, at + 1, ok, attributes)
+
+
+def test_a_rated_runs_rating_comes_with_its_comment():
+    rated = facts.ratings([_rating(5, "down", **{"gaik.rating.comment": "  Wrong total  "})])
+    assert rated == {"run-1": facts.Rating("down", "Wrong total")}
+
+
+def test_a_run_rated_again_keeps_its_latest_rating_and_each_run_has_its_own():
+    rated = facts.ratings(
+        [
+            _rating(9, "up", **{"gaik.rating.comment": "Fine now"}),
+            _rating(5, "down", **{"gaik.rating.comment": "Wrong total"}),
+            _rating(7, "down", run="run-2"),
+        ]
+    )
+    assert rated == {"run-1": facts.Rating("up", "Fine now"), "run-2": facts.Rating("down")}
+
+
+def test_a_rating_taken_back_leaves_its_run_unrated_until_it_is_rated_again():
+    taken_back = [
+        _rating(5, "down", **{"gaik.rating.comment": "Wrong total"}),
+        _rating(7, "removed"),
+    ]
+    assert facts.ratings(taken_back) == {}
+    assert facts.ratings([*taken_back, _rating(9, "up")]) == {"run-1": facts.Rating("up")}
+    # A removal names its run alone: another run keeps its rating.
+    assert facts.ratings([_rating(5, "up", run="run-2"), _rating(7, "removed")]) == {
+        "run-2": facts.Rating("up")
+    }
+
+
+def test_what_is_no_rating_is_left_out():
+    assert (
+        facts.ratings(
+            [
+                _rating(5, "up", ok=False),  # the API failed it
+                _rating(5, "sideways"),
+                _rating(5, "up", run=""),
+                Span(
+                    facts.TURN,
+                    5,
+                    6,
+                    True,
+                    {"gaik.rating.value": "up", "gaik.rating.run_id": "run-1"},
+                ),
+            ]
+        )
+        == {}
+    )
+
+
+def test_a_ratings_comment_is_read_from_its_own_attribute_alone():
+    rated = facts.ratings(
+        [
+            _rating(
+                5,
+                "down",
+                **{
+                    "gaik.rating.comment": "   ",
+                    "mlflow.spanInputs": "what the user wrote in the chat",
+                    "gaik.file.content": "a file's text",
+                },
+            )
+        ]
+    )
+    assert rated == {"run-1": facts.Rating("down", None)}
+
+
+def _versioned(span: Span, version) -> Span:
+    return Span(
+        span.name,
+        span.start_ns,
+        span.end_ns,
+        span.ok,
+        {**span.attributes, facts.BLUEPRINT_VERSION: version},
+    )
+
+
+def _result(at: int, phase: str, run: str) -> Span:
+    span = _run(at, phase)
+    return Span(
+        span.name,
+        span.start_ns,
+        span.end_ns,
+        span.ok,
+        {**span.attributes, "gaik.sandbox.run_id": run},
+    )
+
+
+def test_each_blueprint_version_has_its_test_runs_cost_duration_and_ratings():
+    found = facts.by_version(
+        [
+            ("1", [_turn(0, **{"gaik.turn.cost.eur": 0.5}), _result(2 * MIN, "failed", "run-a")]),
+            ("2", [_turn(10 * MIN, **{"gaik.turn.cost.eur": 0.25, "gaik.turn.cost.usd": 0.3})]),
+            ("2", [_result(15 * MIN, "succeeded", "run-b"), _result(16 * MIN, "timeout", "run-c")]),
+            # A rating names the version of the run it is about, whatever the trace's version.
+            (
+                "2",
+                [
+                    _versioned(
+                        _rating(20 * MIN, "down", run="run-a", **{"gaik.rating.comment": "No"}), 1
+                    ),
+                    _rating(21 * MIN, "up", run="run-b"),
+                ],
+            ),
+        ]
+    )
+    assert set(found) == {"1", "2"}
+    assert found["1"].metrics == {
+        facts.TEST_RUNS_PASSED: 0.0,
+        facts.TEST_RUNS_TOTAL: 1.0,
+        facts.VERSION_COST_EUR: 0.5,
+        facts.VERSION_DURATION: 20.0,
+        facts.THUMBS_UP: 0.0,
+        facts.THUMBS_DOWN: 1.0,
+        facts.CASES_APPROVED: 0.0,
+        facts.CASES_APPROVED_UNCHANGED: 0.0,
+        facts.FIELDS_REVIEWED: 0.0,
+        facts.FIELDS_CHANGED: 0.0,
+    }
+    assert found["1"].ratings == {"run-a": facts.Rating("down", "No")}
+    assert found["2"].metrics == {
+        facts.TEST_RUNS_PASSED: 1.0,
+        facts.TEST_RUNS_TOTAL: 2.0,
+        facts.VERSION_COST_EUR: 0.25,
+        facts.VERSION_COST_USD: 0.3,
+        facts.VERSION_DURATION: 11.0,
+        facts.THUMBS_UP: 1.0,
+        facts.THUMBS_DOWN: 0.0,
+        facts.CASES_APPROVED: 0.0,
+        facts.CASES_APPROVED_UNCHANGED: 0.0,
+        facts.FIELDS_REVIEWED: 0.0,
+        facts.FIELDS_CHANGED: 0.0,
+    }
+    assert found["2"].ratings == {"run-b": facts.Rating("up")}
+
+
+def test_a_test_run_whose_result_was_recorded_twice_counts_once_by_its_latest_result():
+    found = facts.by_version(
+        [
+            (
+                "3",
+                [
+                    _result(1, "failed", "run-a"),
+                    _result(5, "succeeded", "run-a"),
+                    _run(6, "running"),
+                ],
+            )
+        ]
+    )
+    assert found["3"].metrics[facts.TEST_RUNS_TOTAL] == 1.0
+    assert found["3"].metrics[facts.TEST_RUNS_PASSED] == 1.0
+
+
+def test_spans_of_no_blueprint_version_are_in_no_versions_numbers():
+    assert facts.by_version([(None, [_turn(0, **{"gaik.turn.cost.eur": 1.0})])]) == {}
+    found = facts.by_version([("not-a-version", [_versioned(_turn(0), 4.0)])])
+    assert list(found) == ["4"]
+
+
+def test_a_blueprint_version_is_a_whole_number_however_it_came():
+    assert [facts.blueprint_version(v) for v in (3, 3.0, "3", " 3 ")] == ["3"] * 4
+    assert [facts.blueprint_version(v) for v in (None, True, "v3", "3.5", -1, "")] == [None] * 6
+
+
+def test_a_rating_given_after_the_plan_moved_on_counts_on_the_version_its_run_ran_on():
+    found = facts.by_version(
+        [
+            ("1", [_result(1 * MIN, "succeeded", "run-a")]),
+            # Rated once the plan was at version 2: the rating names 2, its run ran on 1.
+            ("2", [_versioned(_rating(5 * MIN, "down", run="run-a"), 2), _turn(6 * MIN)]),
+        ]
+    )
+    assert found["1"].metrics[facts.THUMBS_DOWN] == 1.0
+    assert found["1"].ratings == {"run-a": facts.Rating("down")}
+    assert found["2"].metrics[facts.THUMBS_DOWN] == 0.0
+    assert found["2"].ratings == {}
+
+
+def test_a_rating_of_a_run_whose_result_is_not_among_the_spans_counts_on_its_own_version():
+    found = facts.by_version([("2", [_versioned(_rating(5 * MIN, "up", run="run-gone"), 2)])])
+    assert found["2"].ratings == {"run-gone": facts.Rating("up")}
+
+
+def _review(
+    at: int, total, changed, case: str = "case-a", action: str = "approve", ok=True
+) -> Span:
+    attributes = {"gaik.review.action": action, "gaik.case.id": case}
+    if total is not None:
+        attributes["gaik.review.fields_total"] = total
+    if changed is not None:
+        attributes["gaik.review.fields_changed"] = changed
+    return Span(facts.REVIEW, at, at + 1, ok, attributes)
+
+
+def test_no_approved_case_gives_no_poc_scores():
+    found = _scores(_review(1, None, None, action="reject"))
+    assert facts.POC_FIELDS_RIGHT not in found
+    assert facts.POC_APPROVED_UNCHANGED not in found
+
+
+def test_the_poc_scores_count_the_fields_the_reviewers_left_as_they_were():
+    found = _scores(
+        _review(1, 4, 4, "case-a"),
+        _review(2, 6, 0, "case-b"),
+        _review(3, 10, 1, "case-c"),
+    )
+    assert found[facts.POC_FIELDS_RIGHT] == round(1 - 5 / 20, 4)
+    assert found[facts.POC_APPROVED_UNCHANGED] == round(1 / 3, 4)
+
+
+def test_a_case_approved_twice_counts_once_by_its_latest_review():
+    found = _scores(_review(1, 4, 4, "case-a"), _review(9, 4, 0, "case-a"))
+    assert found[facts.POC_FIELDS_RIGHT] == 1.0
+    assert found[facts.POC_APPROVED_UNCHANGED] == 1.0
+
+
+def test_a_failed_or_nonsense_review_span_says_nothing():
+    found = _scores(
+        _review(1, 4, 4, "case-a", ok=False),
+        _review(2, 4, 5, "case-b"),
+        _review(3, "x", 1, "case-c"),
+        _review(4, 2.5, 1, "case-d"),
+    )
+    assert facts.POC_FIELDS_RIGHT not in found
+
+
+def test_an_approval_of_no_fields_counts_as_unchanged_but_gives_no_field_share():
+    found = _scores(_review(1, 0, 0))
+    assert found[facts.POC_APPROVED_UNCHANGED] == 1.0
+    assert facts.POC_FIELDS_RIGHT not in found
+
+
+def test_a_versions_numbers_count_its_approved_cases_and_fields():
+    found = facts.by_version(
+        [
+            (
+                "2",
+                [
+                    _versioned(_review(1, 5, 2, "case-a"), 2),
+                    _versioned(_review(2, 5, 0, "case-b"), 2),
+                ],
+            )
+        ]
+    )
+    metrics = found["2"].metrics
+    assert metrics[facts.CASES_APPROVED] == 2.0
+    assert metrics[facts.CASES_APPROVED_UNCHANGED] == 1.0
+    assert metrics[facts.FIELDS_REVIEWED] == 10.0
+    assert metrics[facts.FIELDS_CHANGED] == 2.0

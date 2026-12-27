@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { actorId } from "@/lib/actor-id";
-import { OWNER_ID_PATTERN, ownerId } from "@/lib/owner-id";
+import { OWNER_ID_PATTERN, ownerId, ownerOf } from "@/lib/owner-id";
 
 const EMAIL = "Alice.Example@Example.test";
 // The same vector is in wizard_api/tests/test_owner_ids.py: the admin commands
@@ -35,5 +35,26 @@ describe("ownerId", () => {
   it("changes with the key", () => {
     vi.stubEnv("WIZARD_PSEUDONYM_KEY", "key-two");
     expect(ownerId(EMAIL)).not.toBe(VECTOR);
+  });
+});
+
+describe("ownerOf", () => {
+  const user = { email: EMAIL, account: "0f8e-account" };
+
+  it("goes by the account, whatever the address", () => {
+    expect(ownerOf(user)).toMatch(OWNER_ID_PATTERN);
+    expect(ownerOf({ ...user, email: "new@example.test" })).toBe(ownerOf(user));
+    expect(ownerOf({ ...user, account: "another" })).not.toBe(ownerOf(user));
+    expect(ownerOf(user)).not.toBe(ownerId(EMAIL));
+  });
+
+  it("is the id wizard_api makes of the account (tests/test_user_token.py)", () => {
+    vi.stubEnv("WIZARD_PSEUDONYM_KEY", "vector-key");
+    expect(ownerOf(user)).toBe("o_e20d39aa287b62b4de4fe0bdee573f19");
+  });
+
+  it("goes by the address where the sign-in names no account, and never mixes the two", () => {
+    expect(ownerOf({ email: EMAIL })).toBe(VECTOR);
+    expect(ownerOf({ email: "x@example.test", account: EMAIL.toLowerCase() })).not.toBe(VECTOR);
   });
 });

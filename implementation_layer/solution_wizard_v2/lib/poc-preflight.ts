@@ -1,6 +1,6 @@
 /**
  * The preflight of a generated package (#252): a sandbox Job that imports what
- * run_poc.py imports, builds each stage's model config and loads the approved
+ * run_poc.py imports, builds the model config of each stage it uses and loads the approved
  * schema, with no model call and no input. wizard_api runs it; this file decides
  * when the tab asks for one and how its log reads.
  */

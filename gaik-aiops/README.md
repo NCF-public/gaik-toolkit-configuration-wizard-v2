@@ -63,4 +63,15 @@ Sending traces from your own code: see `wp5-a1/quickstart-producers.md`.
 
 How each wizard session went, as scores in MLflow: see `wp5-a1/session_scores/README.md`.
 
+Ratings of the wizard's test runs (thumbs up or down, with a comment) are in MLflow too: as the
+user's feedback `User rating` on each session's first trace, and, with each blueprint version's
+checks, cost and duration, in one run per blueprint version of a session (**Evaluation runs**,
+filter ``tags.`gaik.config.blueprint_version` = '2'``). Where and how: the same README, "Ratings"
+and "A blueprint version's run".
+
+Roll out the collector (`deploy/compose/otel-collector.yaml`) before the wizard API sends ratings.
+An older collector has no rule for `gaik.rating.comment`: it would store the comment from any way
+in, on any span and in log records, without checking it again for phone numbers and e-mail
+addresses.
+
 Local Kubernetes for NetworkPolicy, Job and RBAC work: see `deploy/k8s/README.md`.

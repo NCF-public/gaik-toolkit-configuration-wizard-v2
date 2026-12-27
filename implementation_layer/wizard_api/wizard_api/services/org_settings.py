@@ -27,8 +27,9 @@ from sqlalchemy import cast, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
-from wizard_api import config, data_crypto
+from wizard_api import agent_pod, config, data_crypto
 from wizard_api.models import OrgSetting
+from wizard_api.services import content_safety, malware_scan, personal_data
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,20 @@ SETTINGS: dict[str, Setting] = {
             choices=("", *config.AGENT_EFFORTS),
         ),
         _setting("own_keys", "WIZARD_OWN_KEYS", config.own_keys_allowed, "flag", bounded=True),
+        _setting(
+            "web_search", "WIZARD_WEB_SEARCH", config.web_search_allowed, "flag", bounded=True
+        ),
+        # On where the installation names the check's service; an admin can turn it off.
+        _setting(
+            "content_check", "WIZARD_CONTENT_SAFETY", content_safety.enabled, "flag", bounded=True
+        ),
+        _setting(
+            "personal_data_check",
+            "WIZARD_PERSONAL_DATA_CHECK",
+            personal_data.enabled,
+            "flag",
+            bounded=True,
+        ),
         _setting(
             "deployment_cap_usd",
             "WIZARD_DEPLOYMENT_MAX_COST_USD",
@@ -544,6 +559,27 @@ def provider_key_for(db: Session) -> str | None:
     ).scalar_one_or_none()
 
 
+def security_state() -> dict[str, Any]:
+    """The protections the installation has set, for the admin to see and not to change.
+
+    What is configured: whether the platform enforces its network rules is seen
+    only from outside (deploy/SECURITY-SETUP.md, "Check the result").
+    """
+    if config.agent_has_own_pod():
+        agent = "pod"
+        network = "listed" if os.getenv(agent_pod.PROXY_ENV, "").strip() else "public"
+    else:
+        # In the api's pod, so with the api's network rules.
+        agent = "container" if config.agent_outside_api() else "api"
+        network = "shared"
+    return {
+        "agent": agent,
+        "agent_network": network,
+        "malware_scan": malware_scan.enabled(),
+        "data_encrypted": data_crypto.data_keys() is not None and not data_crypto.plain_writes(),
+    }
+
+
 def view(db: Session) -> dict[str, Any]:
     """Every setting for the admin's page: its value, default, bound and whether it is locked."""
     refresh(db, force=True)
@@ -567,4 +603,5 @@ def view(db: Session) -> dict[str, Any]:
         "settings": settings,
         "provider_key_for": provider_key_for(db),
         "keys_can_be_stored": data_crypto.secrets_can_be_stored(),
+        "security": security_state(),
     }

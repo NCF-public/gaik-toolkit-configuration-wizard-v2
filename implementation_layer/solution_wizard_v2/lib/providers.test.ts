@@ -41,7 +41,7 @@ describe("the providers", () => {
   it("names an Azure OpenAI model by its deployment, which is typed", () => {
     expect(PROVIDERS.azure.models).toEqual([]);
     expect(modelLabel("azure", "my-gpt")).toBe("my-gpt");
-    expect(modelLabel("anthropic", "claude-opus-5-5")).toBe("Claude Opus 5.5");
+    expect(modelLabel("anthropic", "claude-opus-5-6")).toBe("Claude Opus 5.6");
   });
 
   it("send a key that holds no quote or backslash, which OpenCode's configuration could not hold", () => {
@@ -49,6 +49,12 @@ describe("the providers", () => {
       expect(PROVIDERS[id].keyFormat.test(`${"a".repeat(40)}"`)).toBe(false);
       expect(PROVIDERS[id].keyFormat.test(`${"a".repeat(40)}\\`)).toBe(false);
     }
+  });
+
+  it("takes both kinds of Google key: AI Studio's and a Google Cloud key with a dot", () => {
+    expect(PROVIDERS.google.keyFormat.test("AIza" + "b".repeat(35))).toBe(true);
+    expect(PROVIDERS.google.keyFormat.test("AQ." + "Ab8RN6" + "c".repeat(44))).toBe(true);
+    expect(PROVIDERS.google.keyFormat.test("AQ." + "c".repeat(40) + " ")).toBe(false);
   });
 });
 

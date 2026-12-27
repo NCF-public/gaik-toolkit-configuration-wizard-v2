@@ -50,8 +50,8 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     defaultModel: "claude-haiku-5-5",
     models: [
       { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
-      { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+      { id: "claude-opus-5-6", label: "Claude Opus 5.6" },
+      { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6" },
       { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", recommended: true },
     ],
     keysUrl: "https://platform.claude.com/settings/keys",
@@ -73,7 +73,8 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
   google: {
     id: "google",
     label: "Google",
-    keyFormat: /^[A-Za-z0-9_-]{30,250}$/,
+    // A Google Cloud key bound to a service account has a dot ("AQ.…"); an AI Studio key starts "AIza".
+    keyFormat: /^[A-Za-z0-9_.-]{30,250}$/,
     placeholder: "AIza…",
     defaultModel: "gemini-4-hydrogen",
     models: [
@@ -98,10 +99,10 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     label: "OpenRouter",
     keyFormat: /^sk-or-[A-Za-z0-9_-]{20,250}$/,
     placeholder: "sk-or-…",
-    defaultModel: "anthropic/claude-sonnet-5.5",
+    defaultModel: "anthropic/claude-sonnet-5.6",
     models: [
-      { id: "anthropic/claude-opus-5.5", label: "Claude Opus 5.5" },
-      { id: "anthropic/claude-sonnet-5.5", label: "Claude Sonnet 5.5" },
+      { id: "anthropic/claude-opus-5.6", label: "Claude Opus 5.6" },
+      { id: "anthropic/claude-sonnet-5.6", label: "Claude Sonnet 5.6" },
       { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol" },
       { id: "google/gemini-4-neon", label: "Gemini 4 Neon" },
       { id: "x-ai/grok-4.7", label: "Grok 4.7" },

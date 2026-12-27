@@ -1,0 +1,9 @@
+Account manager's selections and review decisions for the test
+
+- Customer: Fennia Retail Oy (C-201). Month: November 2026.
+- Backup problem (T-1107): I checked with the technician. The backup job was restarted on
+  12 November, but the first successful full backup ran on 15 November. Correct the report:
+  backups were fully working again on 15 November 2026.
+- Network availability: we have no availability measurement for November. Keep this as a stated
+  limitation in the report; do not estimate a figure.
+- After these two points are handled, I approve the report.
