@@ -12,7 +12,9 @@ the wizard's assets, so a PreToolUse hook decides every tool call before it runs
   none of which the wizard writes;
 * Bash runs only the wizard's scripts, one plain command at a time: no shell
   operators, redirection or variables, so nothing else can be chained on;
-* every other tool (web fetch and search, subagents, notebooks) is refused.
+* web search runs only for a session whose owner may search (the Advanced tier,
+  with ``WIZARD_WEB_SEARCH`` on and the admin's ``web_search`` setting not off);
+* every other tool (web fetch, subagents, notebooks) is refused.
 
 A refusal tells the agent what is allowed, so it can carry on within the rules.
 The PoC itself runs in the sandbox Job, not here.
@@ -23,8 +25,8 @@ that calls a model itself, web search and fetch, and the tools of an MCP server
 other than the wizard's own. Each one the rules let run is counted for the chat
 message (``WIZARD_MAX_METERED_CALLS_PER_TURN``) and for the user in a sliding
 hour (``WIZARD_MAX_METERED_CALLS_PER_USER_PER_HOUR``); over either it is refused
-too. The web tools and outside MCP servers are refused by the rules today and
-are metered by name, so they fall under the limits the moment they are allowed.
+too. Web fetch and outside MCP servers are refused by the rules today and are
+metered by name, so they fall under the limits the moment they are allowed.
 
 Every decision is one log line and one count of ``wizard.agent.tool_calls``:
 the tool's name, its kind and the reason, never its input.
@@ -62,6 +64,12 @@ _WIZARD_TOOLS = {
     "mcp__wizard__offer_language",
     "mcp__wizard__review_bpmn",
 }
+
+#: The session folder of what the user attached to the chat (chat_attachments),
+#: with the text read from each document: the agent reads it and never writes
+#: there, or a file of its own would sit in the composer as if the user had
+#: attached it.
+ATTACHMENTS_DIR = "attachments"
 
 _PATH, _VALUE, _URL, _FLAG = "path", "value", "url", "flag"
 _RENDER = {"--blueprint": _PATH, "--output-dir": _PATH, "--skip-validation": _FLAG}
@@ -144,7 +152,10 @@ _SHELL_SYNTAX = re.compile(r"[;&|`$<>(){}\\\n\r*?\[\]~!#]")
 #: Scripts in ``_SCRIPTS`` that call a model themselves: generate_schema.py runs
 #: gaik's SchemaGenerator. No other listed script does.
 _MODEL_SCRIPTS = frozenset({"generate_schema.py"})
-_WEB_TOOLS = frozenset({"WebSearch", "WebFetch"})
+#: Claude Code's search: run by the model provider, which sends the query to its
+#: search service. WebFetch, which opens a page from this pod, is never allowed.
+WEB_SEARCH_TOOL = "WebSearch"
+_WEB_TOOLS = frozenset({WEB_SEARCH_TOOL, "WebFetch"})
 _MCP_PREFIX = "mcp__"
 _WIZARD_MCP_PREFIX = "mcp__wizard__"
 #: The kinds of call counted against the metered-call limits.
@@ -400,20 +411,36 @@ class ToolGuard:
 
     ``user_id`` is the session owner, whose metered calls are counted together
     across their sessions; ``start_turn`` begins the count of a new chat message.
+    ``web_search`` lets WebSearch run (user_tiers.web_search_allowed), metered as
+    every web call is; it has no default that lets it.
     """
 
-    def __init__(self, wizard_dir: Path, output_dir: Path, *, user_id: str | None = None) -> None:
+    def __init__(
+        self,
+        wizard_dir: Path,
+        output_dir: Path,
+        *,
+        user_id: str | None = None,
+        web_search: bool = False,
+    ) -> None:
         self.cwd = Path(os.path.realpath(wizard_dir))
         self.output = Path(os.path.realpath(output_dir))
         self.readable = [self.output, self.cwd]
         self.writable = [self.output]
+        self.read_only = [self.output / ATTACHMENTS_DIR]
         self.user_id = user_id
+        self.web_search = web_search
         #: Metered calls let run since the chat message began.
         self.turn_calls = 0
 
     def start_turn(self) -> None:
         """A new chat message: its metered calls are counted from zero."""
         self.turn_calls = 0
+
+    def _writable(self, path: str) -> bool:
+        return _inside(path, self.writable, self.cwd) and not _inside(
+            path, self.read_only, self.cwd
+        )
 
     async def hook(self, input_data: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
         tool = ""
@@ -476,8 +503,11 @@ class ToolGuard:
             return None
         if tool in _WRITE_TOOLS:
             path = tool_input.get(_WRITE_TOOLS[tool]) or ""
-            if not path or not _inside(path, self.writable, self.cwd):
-                return f"Files can be written only in the session directory {self.output}."
+            if not path or not self._writable(path):
+                return (
+                    f"Files can be written only in the session directory {self.output}, "
+                    f"and not in its {ATTACHMENTS_DIR}/ folder: those are the user's files."
+                )
             reserved = self._reserved(path, is_folder=False)
             return _reserved_reason(reserved) if reserved else None
         if tool in _READ_TOOLS:
@@ -498,6 +528,8 @@ class ToolGuard:
             return None
         if tool == "Bash":
             return self._check_bash(str(tool_input.get("command") or ""))
+        if tool == WEB_SEARCH_TOOL and self.web_search:
+            return None
         return f"The {tool} tool is not available in the wizard."
 
     def _check_bash(self, command: str) -> str | None:
@@ -533,8 +565,11 @@ class ToolGuard:
             return f"{given} {Path(script).name} takes {', '.join(options)}. " + allowed
         for option, value in given.items():
             kind = options[option]
-            if kind == _PATH and not _inside(value, self.writable, self.cwd):
-                return f"{option} must be in the session directory {self.output}. " + allowed
+            if kind == _PATH and not self._writable(value):
+                return (
+                    f"{option} must be in the session directory {self.output}, "
+                    f"outside its {ATTACHMENTS_DIR}/ folder. " + allowed
+                )
             if kind == _PATH and (
                 reserved := self._reserved(value, is_folder=option in _FOLDER_OPTIONS)
             ):
@@ -602,7 +637,7 @@ class ToolGuard:
             # Without --output-dir the scaffolder writes where the blueprint says.
             package = blueprint.get("package")
             output_dir = package.get("output_dir") if isinstance(package, dict) else None
-            if output_dir and not _inside(str(output_dir), self.writable, self.cwd):
+            if output_dir and not self._writable(str(output_dir)):
                 return (
                     f"The blueprint's package.output_dir is outside the session; pass "
                     f"--output-dir {self.output} or fix package.output_dir."

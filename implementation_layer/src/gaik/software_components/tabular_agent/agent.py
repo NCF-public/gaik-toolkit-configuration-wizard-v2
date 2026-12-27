@@ -16,12 +16,10 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from openai import APIError, APITimeoutError, RateLimitError
 
 try:
     import duckdb
@@ -30,10 +28,13 @@ except ImportError as exc:
         "TabularAgent requires 'duckdb'. Install extras with 'pip install gaik[tabular-agent]'"
     ) from exc
 
+from gaik.observability.tracing import llm_span, provider_of, record_request, record_response
 from gaik.software_components.llm.base import ProviderClient
+from gaik.software_components.llm.blocked import checked_openai
 from gaik.software_components.llm.config import get_llm_config
 from gaik.software_components.llm.factory import build_compat_client
 from gaik.software_components.llm.parameters import normalize_chat_kwargs
+from gaik.software_components.llm.retries import with_retries
 from gaik.software_components.source_material import (
     SourceMaterial,
     source_material_messages,
@@ -105,18 +106,6 @@ _LANGUAGE_NAMES: dict[str, str] = {
     "no": "Norwegian",
     "da": "Danish",
 }
-
-
-def _with_retries(call: Any, *, tries: int = 4) -> Any:
-    """Retry an LLM call on transient API errors with exponential backoff."""
-    for attempt in range(tries):
-        try:
-            return call()
-        except (RateLimitError, APITimeoutError, APIError):
-            if attempt == tries - 1:
-                raise
-            time.sleep(2**attempt)
-    raise RuntimeError("_with_retries: loop terminated without return or raise")
 
 
 def _format_rows_for_prompt(rows: list[dict]) -> str:
@@ -303,22 +292,32 @@ class TabularAgent:
     def _parse_structured(self, messages: list[dict], schema: type) -> Any:
         """Run one structured-output LLM call, whichever client type is in use."""
         client = self._get_llm_client()
-        if isinstance(client, ProviderClient):
-            return _with_retries(
-                lambda: client.chat_parsed(
-                    messages=messages, response_format=schema, model=self._model
+        with llm_span("TabularAgent", provider=provider_of(client), model=self._model) as call:
+            if isinstance(client, ProviderClient):
+                parsed = with_retries(
+                    lambda: client.chat_parsed(
+                        messages=messages, response_format=schema, model=self._model
+                    )
                 )
-            )
-        response = _with_retries(
-            lambda: client.beta.chat.completions.parse(
-                model=self._model,
-                messages=messages,
-                response_format=schema,
-                **self._openai_kwargs(),
-                timeout=30,
-            )
-        )
-        return response.choices[0].message.parsed if response else None
+            else:
+
+                def parse() -> Any:
+                    settings = self._openai_kwargs()
+                    record_request(settings)
+                    response = checked_openai(client).beta.chat.completions.parse(
+                        model=self._model,
+                        messages=messages,
+                        response_format=schema,
+                        **settings,
+                        timeout=30,
+                    )
+                    record_response(response)
+                    return response
+
+                response = with_retries(parse)
+                parsed = response.choices[0].message.parsed if response else None
+            call.record_text(messages, parsed)
+        return parsed
 
     # ------------------------------------------------------------------
     # Loading hooks
@@ -543,19 +542,30 @@ class TabularAgent:
         )
         messages = source_material_messages(system_prompt, user_prompt)
 
+        with llm_span("TabularAgent", provider=provider_of(client), model=self._model) as call:
+            answer = self._answer_text(client, messages)
+            call.record_text(messages, answer)
+        return answer
+
+    def _answer_text(self, client: Any, messages: list[dict]) -> str:
         if isinstance(client, ProviderClient):
-            response = _with_retries(
+            response = with_retries(
                 lambda: client.chat(
                     messages=messages, model=self._model, **self._temperature_kwargs()
                 )
             )
             return (response.text or "").strip() if response else ""
 
-        response = _with_retries(
-            lambda: client.chat.completions.create(
-                model=self._model, messages=messages, **self._openai_kwargs()
+        def create() -> Any:
+            settings = self._openai_kwargs()
+            record_request(settings)
+            response = checked_openai(client).chat.completions.create(
+                model=self._model, messages=messages, **settings
             )
-        )
+            record_response(response)
+            return response
+
+        response = with_retries(create)
         if not response or not response.choices:
             return ""
         return (response.choices[0].message.content or "").strip()

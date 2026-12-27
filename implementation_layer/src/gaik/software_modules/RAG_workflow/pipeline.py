@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from gaik.observability import module_span
 from gaik.software_components.config import get_openai_config
 from gaik.software_components.input_limits import InputLimits
 from gaik.software_components.RAG._chunk_ids import check_document_id
@@ -47,6 +48,14 @@ class IndexResult:
 @dataclass
 class RAGWorkflowResult:
     """The answer and the retrieved chunks.
+
+    ``answer`` is a string, or an iterator of text chunks when the answer is
+    streamed. Iterate it, or call ``next``, ``send``, ``throw`` or ``close``
+    on it, as on a generator. While gaik's tracing is on (see
+    ``gaik.observability.tracing``) a streamed answer is a relay object that
+    passes each of these on to the answer generator's stream, not a generator
+    itself: ``inspect.isgenerator(answer)`` can be false, so test for an
+    ``Iterator`` (``collections.abc``) instead.
 
     With ``citations=True``, ``citations`` lists the retrieved chunks the answer cites
     and ``dropped_citations`` the ``[name, page X]`` citations it wrote that match
@@ -109,7 +118,9 @@ class RAGWorkflow:
             owner: A user or session id. Documents this workflow indexes are recorded
                 for it, and its questions retrieve only its own documents, also from a
                 collection that other owners share. Without it, every workflow on the
-                same collection and folder reads every document in it.
+                same collection and folder reads every document in it; while the
+                environment variable ``GAIK_RAG_REQUIRE_OWNER`` is ``1``, a workflow
+                without an owner raises ``ValueError``.
             embedding_model: Optional embedding model override.
             retriever_top_k: Number of chunks to retrieve.
             retriever_threshold: Optional score threshold.
@@ -180,6 +191,7 @@ class RAGWorkflow:
             last_n=last_n,
         )
 
+    @module_span("RAGWorkflow", "index_documents")
     def index_documents(
         self,
         file_paths: Iterable[str | Path],
@@ -296,17 +308,25 @@ class RAGWorkflow:
         include_scores: bool = False,
         stream: bool | None = None,
     ) -> RAGWorkflowResult:
-        """Retrieve relevant chunks and generate an answer."""
-        documents = self.retriever.search(
-            query,
-            top_k=top_k,
-            score_threshold=score_threshold,
-            filters=filters,
-            include_scores=include_scores,
-        )
-        cited = self.answer_generator.generate_with_citations(query, documents, stream=stream)
+        """Retrieve relevant chunks and generate an answer.
+
+        With ``stream`` on, ``answer`` is an iterator of text chunks, read
+        after this method returns; while tracing is on it can be a relay
+        object rather than a generator (see ``RAGWorkflowResult``).
+        """
+        with module_span("RAGWorkflow", "ask") as run:
+            documents = self.retriever.search(
+                query,
+                top_k=top_k,
+                score_threshold=score_threshold,
+                filters=filters,
+                include_scores=include_scores,
+            )
+            cited = self.answer_generator.generate_with_citations(query, documents, stream=stream)
+            # A streamed answer is read after this method returns: its call is still the run's.
+            answer = run.stream(cited.answer)
         return RAGWorkflowResult(
-            answer=cited.answer,
+            answer=answer,
             documents=documents,
             citations=cited.citations,
             dropped_citations=cited.dropped_citations,

@@ -1,10 +1,11 @@
 # GAIK Solution Wizard V2 — Rahti 2 deployment (staging)
 
-OpenShift/Rahti 2 manifests + deploy script for the V2 stack:
+OpenShift/Rahti 2 manifests + deploy script for the V2 stack. On another Kubernetes
+cluster, install with [INSTALL.md](../INSTALL.md), which uses the same manifests.
 
 - **wizard-v2-web** — `solution_wizard_v2` (Next.js), public HTTPS route.
 - **wizard-v2-api** — `wizard_api` (FastAPI) + live V1 agent, ClusterIP only.
-- **wizard-v2-db** — Postgres (`pgvector/pgvector:pg17`) with a PVC.
+- **wizard-v2-db** — Postgres (`pgvector/pgvector:pg17-trixie`) with a PVC.
 - PVCs for the DB and for generated session output.
 
 Modelled on `implementation_layer/toolkit_demo_app/openshift/` (same registry,
@@ -62,6 +63,71 @@ cp secrets.yaml.example secrets.yaml     # secrets.yaml is gitignored
 > editor: user-written code (`.py`, `requirements.txt`) and `config.yaml` run
 > only with a separate runner key, so with the shared Secret those files stay
 > read-only.
+>
+> **Test runs in the monitoring stack.** A test run can send gaik's spans (which
+> module and component ran, the model, tokens, cost and duration; gaik sends no
+> text, and it is the stack's way in, not the relay, that drops anything else a
+> run's code sends) to the AIOps stack's toolkit way in, where they show in MLflow's `gaik-toolkit`
+> experiment under the sender name `wizard-poc-run`, with a digest of the run id and the
+> blueprint version. It does so only for a session whose user allowed storing its
+> data, and never for the preflight. To turn it on, copy the toolkit's token into a
+> Secret of this project and set two variables on the api Deployment:
+>
+> ```bash
+> oc create secret generic aiops-otlp-toolkit --from-literal=token=<the toolkit's token>
+> oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_ENDPOINT=https://otlp-toolkit-gaik-aiops.2.rahtiapp.fi
+> # Only if the Secret has another name:
+> oc set env deployment/wizard-v2-api WIZARD_POC_OTLP_SECRET=<secret name>
+> ```
+>
+> Unset, runs send nothing. The address is an `https://` host on port 443, the
+> only port the sandbox's network policy lets a run's pod out on. Monitoring
+> never stops a run: with the address or the Secret's name mistyped, or the
+> address on another port, the run starts and sends nothing, and the api's log
+> says which (`starts unmonitored`).
+>
+> The run's code never holds the token. A monitored run's pod gets a second
+> container, `span-relay`, which holds the token, listens on the pod's loopback
+> address and passes the run's spans on; the run container gets only that
+> address. The relay sets the run id, the blueprint version, the environment and
+> the sender's name on every span itself, over whatever the run's code put
+> there, and passes on at most 300 requests, 16 MiB or 2,000 spans of one run;
+> from the first request that does not fit, nothing more of the run is passed
+> on. Bytes are counted as they are passed on, with the relay's labels in them.
+> One request is read up to 256 KiB and 16 resources (gaik sends a few KiB and
+> one), and a sender has fifteen seconds for its headers and fifteen for its
+> body. A request that is larger, cannot be read, holds no spans or is
+> compressed is dropped, and so is any field of a request that the relay does
+> not know. The count is the run's: the relay keeps it in a small volume of its
+> own, so a relay that the pod starts again goes on from it (`started again` in
+> its log) and says once more what the relays before it said, and a count it
+> cannot keep passes nothing on.
+>
+> With the Secret missing, or the stack refusing or out of reach, the relay drops
+> the spans and the user's run shows nothing of it. It says so in its own log
+> (`oc logs <pod> -c span-relay`), which can be read only while the pod is there:
+> an ordinary run's Job is removed as soon as its result is saved. So the api
+> copies the relay's lines into its own log, where they stay
+> (`oc logs deployment/wizard-v2-api | grep "span relay"`), wherever it reads a
+> finished run or removes its Job: at the end of the run's stream, when a case's
+> run is settled, when the run is read for the agent, and when a run or a
+> session's runs are deleted. Each read gives up after five seconds, and a run
+> whose relay could not be read is tried again at the next of these. A run that
+> none of them touch (its tab was closed and the session was left alone until
+> the Job was reaped, an hour after it ended) leaves no line.
+>
+> The relay is an init container that restarts (a sidecar), which needs
+> Kubernetes 1.29 or later with sidecar containers on. The api reads the
+> cluster's version and asks the cluster, with a dry run that makes nothing,
+> whether it keeps the relay's restart setting; on a cluster that does not, or
+> that gives no answer (it is asked again after five minutes), it leaves the
+> relay out and the run starts unmonitored, with a line in the api's log. It asks for 50m CPU and 48Mi
+> (limits 250m and 96Mi) beside each monitored run, which counts against the
+> project's quota and fits its limit range (at least 50m of CPU, a limit of at
+> most eight times the request). The
+> toolkit's way in keeps only gaik's own names and values of a fixed shape from
+> any sender. The run's environment name comes from the api's own
+> `OTEL_RESOURCE_ATTRIBUTES`. The runner needs gaik 0.14 or later with `gaik[otel]`.
 
 ## Deploy
 
@@ -136,6 +202,46 @@ in-memory volume to start the CLI there, and relays its pipes
 run in the api. Without `WIZARD_AGENT_BRIDGE_SOCKET` the api starts the CLI
 itself, as before, which is how local development runs.
 
+### A pod per session instead
+
+With `WIZARD_AGENT_IMAGE` on the api, each session's agent gets a pod of its own from
+`agent-job.yaml` (`wizard_api/agent_pod.py`). It mounts the session's folder and the
+agent's state folder, and no other session's; its network rules are in
+`networkpolicy-agent.yaml`. `api` as the value stands for the image the api runs.
+The api starts it as a Job, which its Role allows already. The volume can stay
+ReadWriteOnce: the pods run on the api's node, so that node needs room for them (each
+asks for 150m and 384Mi, and may use 1 processor and 1.5Gi). An agent starts some
+seconds later than in the container.
+
+```bash
+render() { sed -e "s/NAME_PLACEHOLDER/wizard-v2-s4/g" "$1"; }
+render networkpolicy-agent.yaml | oc apply -n "$PROJECT" -f -
+render networkpolicy-agent-public.yaml | oc apply -n "$PROJECT" -f -   # not with the proxy below
+render networkpolicy-app.yaml | oc apply -n "$PROJECT" -f -     # only where it is in use
+oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c wizard-v2-s4-api WIZARD_AGENT_IMAGE=api
+# Back to the container: conversations started since continue from the stored messages.
+oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c wizard-v2-s4-api WIZARD_AGENT_IMAGE-
+```
+
+`WIZARD_AGENT_IMAGE` goes before `WIZARD_AGENT_BRIDGE_SOCKET`, so the `agent` container
+can stay for the trial. It is then unused; remove it once the pods stay in use.
+
+### The agents' way out
+
+`networkpolicy-agent.yaml` lets the agents' pods reach no public address. They get to the
+model provider in one of two ways. `deploy.sh manifests` and `all` stop when an instance with
+agent pods has neither:
+
+- **Through the proxy** (`egress-proxy.yaml`, image `../egress-proxy/`), which opens
+  connections only to the hosts in the ConfigMap `<name>-egress-hosts`. The api needs
+  `WIZARD_AGENT_PROXY=http://<name>-egress-proxy:3128`. This is what the
+  [installation guide](../INSTALL.md) does; `deploy.sh` does not install it.
+- **Directly**, to every public address on 443: `networkpolicy-agent-public.yaml`. Delete
+  it when the proxy is in use: policies add up, and an agent that has the proxy does not
+  start while a public address is open to it.
+
+### The cluster token
+
 The ServiceAccount token is no longer mounted into every container
 (`automountServiceAccountToken: false`); the api container gets it through the
 `cluster-token` volume at the path the Kubernetes client reads.
@@ -178,6 +284,86 @@ not need a rollout; the instance label does nothing without the policy.
 
 ```bash
 oc -n "$PROJECT" delete networkpolicy "$NAME-poc-run"   # e.g. wizard-v2-poc-run
+```
+
+## Network policies of the stack's own pods (networkpolicy-app.yaml)
+
+Without a policy, any pod in the shared project can connect to the api, the
+database, the web app, the sign-in proxy and the scanner: the other stack's
+pods, its sandbox runs, anything deployed beside them. These policies let each
+pod accept only its own stack's callers:
+
+| Pod | Accepts | Port |
+|---|---|---|
+| api | the web app, the sandbox runs, the session removal job | 8100 |
+| database | the api, the session removal and backup jobs | 5432 |
+| web | the OpenShift router, the sign-in proxy | 3000 |
+| sign-in proxy | the OpenShift router | 4180 |
+| scanner | the api | 3310 |
+
+The agent runs in the api's pod with shell tools, so the api's outgoing
+connections are limited too: DNS, its own database and scanner, the cluster
+API (it starts the sandbox runs; allowed on 6443, the port of the API's
+endpoints) and TCP 443 to public addresses (model providers, the telemetry
+collector's public address). Other stacks, Keycloak and the cloud metadata
+address are not reachable from it. Only where the api checks users' own tokens
+(`user-tokens`) does `networkpolicy-user-tokens.yaml` open Keycloak's port 8080 to it. An
+agent in the api's pod can open the same connection, so give the agents pods of their own
+there. As with the sandbox runs, any public host on
+443 stays reachable; limiting that needs an egress proxy.
+
+The organisation's own Whisper server (Settings, "Transcription") is reached from the
+api only. One at an internal address, or on another port than 443, needs a policy of
+its own beside these, for that address and port. Name its host in
+`WIZARD_TRANSCRIPTION_HOSTS` too when the address is internal or the server uses
+plain `http`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: wizard-v2-api-transcription
+spec:
+  podSelector:
+    matchLabels:
+      app: wizard-v2-api          # wizard-v2-<INSTANCE>-api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.20/32    # the server's address
+      ports:
+        - {protocol: TCP, port: 8443}
+```
+
+Probes, `oc exec` and `oc port-forward` go through the node and keep working.
+
+Policies add up, and a project's own policies count too. A project-wide policy
+that admits every pod of the project (`podSelector: {}` in its `from`, as
+Rahti's default `deny-other-namespaces-access` does) keeps the ingress rules
+above from closing anything inside the project: they take effect only when
+that policy is narrowed, which is the project owner's decision. The api's
+egress rules take effect either way, since such defaults have none.
+`oc get networkpolicy` shows them.
+
+`manifests` and `all` leave the policies out: one that misses a caller cuts the
+stack off. Install them on s4 first:
+
+```bash
+PROJECT=gaik INSTANCE=s4 ./deploy.sh netpol       # check, apply, check again
+PROJECT=gaik INSTANCE=s4 ./deploy.sh netpol-off   # remove them
+```
+
+`netpol` checks the connections from inside the api and web pods and the
+public address before applying, applies the policies, and checks again. When an
+allowed connection fails afterwards it removes the policies and stops. A
+connection that should be closed but is still open is reported, and the
+policies stay. After it, run a sandbox test run and a sign-in.
+
+Check them against a local cluster first:
+
+```bash
+KUBE_CONTEXT=colima-k8s ./scripts/test-app-network.sh
 ```
 
 ## Two instances in one project
@@ -237,11 +423,19 @@ the web app's `WIZARD_AUTH_MODE=proxy` and `WIZARD_OIDC_*`; `signin-off` undoes
 it. The web app does not take the proxy's word for who the user is: it checks the
 forwarded access token itself (`lib/proxy-auth.ts`).
 
+`./deploy.sh user-tokens` has the api check the same token on every call
+(`wizard_api/user_token.py`), so that the service token alone acts for nobody. Update
+both images first. The api gets the `WIZARD_OIDC_*` settings the running web app has, so
+run the command again after changing one there, such as the admin group. Where the stack has
+its network policies, the command also opens the api's way to Keycloak's public keys
+(`networkpolicy-user-tokens.yaml`). `user-tokens-off` takes the check and that rule away,
+and `signin-off` does so too: after a later `signin`, run `user-tokens` again.
+
 ## Sign-in through the GAIK demo's Supabase
 
 A stack whose users make their accounts in the GAIK demo signs them in through
 the demo's Supabase project instead (`solution_wizard_v2/README.md`,
-"Supabase-kirjautuminen"). The mode is chosen at run time, so the stack's usual
+"Supabase sign-in"). The mode is chosen at run time, so the stack's usual
 web image serves it. To move a stack from the Keycloak sign-in to it:
 
 1. Put the project's URL and **public** key in a Secret of the stack's own (the
@@ -270,9 +464,178 @@ web image serves it. To move a stack from the Keycloak sign-in to it:
    `WIZARD_SUPABASE_PENDING_HOURS` is set), and the sign-in page links to the demo's
    sign-up.
 
-Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-` and
-`./deploy.sh signin`. The sessions are kept either way; they belong to the
+Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-`,
+`./deploy.sh signin`, and `./deploy.sh user-tokens` if the api checked the users' tokens
+before. The sessions are kept either way; they belong to the
 e-mail address.
+
+## Encryption at rest
+
+What an installation has to encrypt on any platform, and where the keys belong:
+[ENCRYPTION.md](../ENCRYPTION.md). The other security settings:
+[SECURITY-SETUP.md](../SECURITY-SETUP.md). This section has the commands for OpenShift.
+
+The api stores the conversations and blueprints encrypted in the database
+(`wizard_api/data_crypto.py`), with keys from the Secret `<name>-data-key`
+(`WIZARD_DATA_KEYS`: the api container, and the retention job, which reads the same rows). Before it serves it runs
+`python -m wizard_api.data_crypto start`, which brings every stored value onto
+the current key and logs which key is in use.
+
+```bash
+PROJECT=gaik INSTANCE=s4 ./deploy.sh data-key new|rotate|retire|status
+```
+
+`new`, `rotate` and `retire` also point an installed retention job
+(`<name>-session-retention`) at the Secret: the job reads the same rows in a pod
+of its own, and one installed before the key has no reference to it.
+
+`data-key` is the only thing that writes the Secret: it is not in
+`secrets.yaml.example`, and `./deploy.sh secrets` refuses a `secrets.yaml` that
+names it. The Secret is the only copy of the keys in the cluster, and without
+them nothing stored can be read. After every `new` and `rotate`, store a copy of
+`WIZARD_DATA_KEYS` outside the cluster, in the password store the team keeps its
+other deployment secrets in, and check that copy before `retire`.
+
+### When the Secret is gone
+
+Without the Secret the api refuses to start once encrypted rows are stored: it
+never reads them as empty. Put the keys back from the copy, without printing
+them or putting them on a command line, then point the api and the retention job
+at the Secret again and check:
+
+```bash
+d="$(mktemp -d)"; chmod 700 "$d"
+( umask 077; IFS= read -rs v; printf '%s' "$v" > "$d/WIZARD_DATA_KEYS" )   # paste the copy, then Enter
+oc create secret generic <name>-data-key -n <project> --from-file="$d/WIZARD_DATA_KEYS"
+rm -rf "$d"
+oc set env deployment/<name>-api -n <project> --containers=<name>-api --from=secret/<name>-data-key
+oc set env cronjob/<name>-session-retention -n <project> --from=secret/<name>-data-key   # where the job is installed
+oc rollout restart deployment/<name>-api -n <project>
+oc rollout status deployment/<name>-api -n <project>
+PROJECT=<project> INSTANCE=<instance> ./deploy.sh data-key status   # "0 values not on it"
+```
+
+The value is the whole `WIZARD_DATA_KEYS` as stored, every `<id>:<key>` entry
+in order. `oc create` fails if the Secret is there after all, and unlike
+`oc apply` it keeps no second copy of the keys in the Secret's annotations.
+Both manifests already name the Secret, so `oc set env` usually changes
+nothing and the restart is what starts the api on the restored Secret; wait for
+the rollout before the status check, which runs in the api's pod.
+
+A database restored into another project or cluster (see "Database backups")
+needs the same keys there, set the same way before its api starts. Never run
+`data-key new` against a database that already holds encrypted rows: a new key
+reads none of them, and the api refuses to start.
+
+The keys belong to the GAIK team; how to change them, and how to go back to an
+api from before this, is in the operations guide the team was given.
+
+## Database backups
+
+Every night at 02:20 (Helsinki) the CronJob `<name>-db-backup` (`db-backup.yaml`)
+dumps the wizard's database (`pg_dump -Fc`) into memory, checks it with
+`pg_restore --list`, encrypts it for an OpenPGP public key and only then writes
+it to the volume `<name>-db-backup` as `wizard-<date>.dump.gpg`. Before each run,
+dumps 14 days old or older are deleted, except the 3 newest. The public key is
+in the Secret `<name>-backup-key`; the private key is never in the project, so a
+copy of the volume or a read of the project's Secrets reads no dump. Without the
+Secret the job fails rather than write a plain dump.
+
+```bash
+PROJECT=gaik INSTANCE=s4 ./deploy.sh backup-key backup-public.asc   # set or replace the public key
+PROJECT=gaik INSTANCE=s4 ./deploy.sh backup                         # install the CronJob and take a backup now
+PROJECT=gaik INSTANCE=s4 ./deploy.sh backups                        # the latest run, the key used and the dumps kept
+```
+
+`manifests` and `all` leave the backup out; it is installed per instance with
+`backup`, s4 first. The key belongs to the GAIK team: making the key pair and
+keeping the private key are in the operations guide the team was given.
+`backup-key` refuses a file with a private key in it and a key that cannot
+encrypt, and prints the fingerprint it sets.
+
+What a backup does not cover:
+
+- The sessions volume (uploads, PoC packages, the agent's transcripts). It is
+  ReadWriteOnce and mounted by the api, so it needs another method.
+- The loss of the whole project: the volume is in the same project as the
+  database.
+- A session removed by its user or by the 90-day retention stays in the dumps
+  until they are deleted, at most 14 days later (longer while fewer than 4 dumps
+  are kept). A failed night keeps the dumps until the next run that succeeds in
+  pruning: check `backups` after a failure.
+- Where conversations are stored encrypted (`WIZARD_DATA_KEYS`), a restored dump
+  is readable only with the data keys of its day: keep them with the private key.
+
+### Restore drill
+
+Restore into a throwaway database in a pod of its own, never into the live one.
+The dump is decrypted on the computer that holds the private key and goes to the
+pod through a pipe, so the plain dump is written nowhere. Start the pod when no
+`<name>-db-backup-*` pod is running (a backup Job holds the volume while it runs):
+
+```bash
+N=wizard-v2-s4
+oc run $N-restore-drill -n gaik --restart=Never --image=docker.io/pgvector/pgvector:pg17-trixie \
+  --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"'$N'-db-backup","readOnly":true}}],
+    "containers":[{"name":"drill","image":"docker.io/pgvector/pgvector:pg17-trixie",
+    "env":[{"name":"POSTGRES_HOST_AUTH_METHOD","value":"trust"},{"name":"PGDATA","value":"/tmp/pgdata"}],
+    "volumeMounts":[{"name":"b","mountPath":"/backup","readOnly":true}]}]}}'
+oc wait -n gaik pod/$N-restore-drill --for=condition=Ready
+oc exec -n gaik $N-restore-drill -- ls -l /backup
+set -o pipefail
+oc exec -n gaik $N-restore-drill -- cat /backup/wizard-<date>.dump.gpg \
+  | gpg --decrypt \
+  | oc exec -i -n gaik $N-restore-drill -- pg_restore -U postgres -d postgres --no-owner --exit-on-error
+oc exec -n gaik $N-restore-drill -- psql -U postgres -Atc \
+  'select count(*) from wizard_sessions; select count(*) from blueprint_versions'
+oc delete -n gaik pod/$N-restore-drill
+```
+
+Compare the counts with the live database's. The pod has no Service, so only
+`oc exec` reaches it, and its data goes with it.
+
+## Maintenance break
+
+The web app can close the service for a break and show a maintenance page
+(`solution_wizard_v2/lib/maintenance.ts`). It is switched with `oc set env` on
+the **web** deployment only. Never `oc apply` the manifests for it: the live
+deployment carries settings they lack. Each `oc set env` rolls out a new web
+pod, about half a minute.
+
+| Var | Value |
+|-----|-------|
+| `WIZARD_MAINTENANCE` | `planned`: nothing is refused, every page shows a banner about the coming break. `on`: every page answers with the maintenance page (Finnish first, English below) and every API call with `503`, `Retry-After` and `x-wizard-maintenance: on`; an open page shows a notice with a reload button on its next API refusal, keeping unsent text in place. Unset or anything else: off |
+| `WIZARD_MAINTENANCE_START` | optional, ISO 8601 (`2026-12-04T16:00:00Z`): when a planned break begins, for the banner |
+| `WIZARD_MAINTENANCE_UNTIL` | optional, ISO 8601: when the break is expected to end, for the page, the banner and `Retry-After` (5 minutes without it) |
+| `WIZARD_MAINTENANCE_MESSAGE` | optional: one line of your own on the page and the banner, plain text, at most 500 characters |
+| `WIZARD_MAINTENANCE_ALLOW` | optional: signed-in addresses that still get in while the mode is `on`, comma-separated, to check the service before it opens |
+
+The sign-in pages and `/privacy` stay open while the mode is on, so an address on
+the list can sign in. The web pod's probes are TCP checks and do not see the
+mode. Behind the Keycloak sign-in (`signin-proxy.yaml`) a visitor who is signed
+out meets the Keycloak sign-in before the maintenance page.
+
+A running agent turn goes on in the api pod and is saved; the mode refuses only
+new requests, and the browser's stream ends when the web pod is replaced.
+So, for a break that restarts the api or the database:
+
+```bash
+WEB_DEPLOYMENT=wizard-v2-web   # wizard-v2-<instance>-web for a second stack
+# 1. Some hours before: the banner.
+oc set env "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" WIZARD_MAINTENANCE=planned \
+  WIZARD_MAINTENANCE_START=2026-12-04T16:00:00Z WIZARD_MAINTENANCE_UNTIL=2026-12-04T18:00:00Z
+# 2. At the start: close, with yourself on the list.
+oc set env "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" WIZARD_MAINTENANCE=on \
+  WIZARD_MAINTENANCE_ALLOW='<your sign-in address>'
+# 3. Give the turns already running a few minutes to end (the api log), then
+#    do the work, and check the service signed in as the address on the list.
+# 4. Open again.
+oc set env "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" WIZARD_MAINTENANCE- \
+  WIZARD_MAINTENANCE_START- WIZARD_MAINTENANCE_UNTIL- WIZARD_MAINTENANCE_MESSAGE- WIZARD_MAINTENANCE_ALLOW-
+```
+
+What the mode cannot cover: while the web pod itself is down or being
+replaced, nothing answers, and the Rahti router shows its own error page.
 
 ## Environment variables
 
@@ -285,14 +648,20 @@ e-mail address.
 | `WIZARD_SESSION_OUTPUT_ROOT` | deployment | `/data/sessions` (PVC) |
 | `WIZARD_MAX_CASES_PER_SESSION` | deployment | cases one session may open; default `100` |
 | `WIZARD_MAX_SESSION_INPUT_MB` | deployment | input of one session's open cases and its PoC test files together; default `1024`. Size it to the sessions PVC, which every session shares |
-| `WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`, `WIZARD_MAX_SESSIONS_PER_USER`, `WIZARD_COST_WARN_RATIO` | deployment (`oc set env`) | usage caps, on by default (5.4 / 10.8 / 2000 USD, 3 sessions, 0.8); `0` turns a cap off. See the API README, "Usage caps" |
+| `WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`, `WIZARD_MAX_SESSIONS_PER_USER`, `WIZARD_COST_WARN_RATIO`, `WIZARD_CAP_RESET`, `WIZARD_CAP_RESET_WEEKDAY`, `WIZARD_CAP_RESET_DAY` | deployment (`oc set env`) | usage caps, on by default (5.4 / 10.8 / 2000 USD, 3 sessions, 0.8); `0` turns a cap off. See the API README, "Usage caps" |
+| `WIZARD_ADVANCED_SESSION_MAX_COST_USD`, `WIZARD_ADVANCED_USER_MAX_COST_USD` | deployment (`oc set env`) | the Advanced tier's caps, 21.6 / 54 USD unless set |
+| `WIZARD_GATE_APPROVAL`, `WIZARD_ALLOWED_MODELS`, `WIZARD_NORMAL_MODELS`, `WIZARD_EFFORT_MODELS`, `WIZARD_OWN_KEYS`, `WIZARD_WEB_SEARCH`, `WIZARD_DEFAULT_TIER`, `WIZARD_LOCKED_SETTINGS`, `WIZARD_TRANSCRIPTION_HOSTS` | deployment (`oc set env`) | defaults and bounds of what an admin changes in the interface. See the API README, "Usage tiers and settings" |
 | `WIZARD_USD_EUR_RATE` | deployment (`oc set env`) | euros per US dollar for the cost on traces (`gaik.cost.eur`), a fixed rate changed by hand; unset leaves traces in USD. See the API README, "Telemetry for the WP5 stack" |
 | `WIZARD_AIOPS_RECORD_TEXT` | deployment (`oc set env`) | `1` also sends the text of chat messages and replies on a turn's spans, for sessions whose user allowed storing under the question that names the text; unset, no text is sent. See the API README, "Message and reply text on a turn's spans" |
+| `WIZARD_AIOPS_RECORD_THINKING` | deployment (`oc set env`) | `1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also sends summaries of the model's reasoning, for sessions whose user allowed storing under the question that names them; needs a web app and a collector of the same version. See the API README, "The model's reasoning" |
+| `WIZARD_AIOPS_RECORD_FILE_CONTENT` | deployment (`oc set env`) | `1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also sends the content of a session's text files, the PoC's answers and a reviewer's decisions, for sessions whose user allowed storing under the question that names the files; needs a web app and a collector of the same version. See the API README, "A session's files" |
 | `WIZARD_API_TOKEN` | secret `wizard-v2-token` | service token, same value on web (#135) |
+| `WIZARD_DATA_KEYS` | secret `wizard-v2-data-key` | keys for encryption at rest ("Encryption at rest") |
+| `WIZARD_DATA_WRITE_PLAIN` | deployment (unset) | see the operations guide |
 | `CLAUDE_CODE_USE_FOUNDRY` | secret `gaik-demo-api-keys` | `1` in prod |
 | `ANTHROPIC_FOUNDRY_API_KEY` | secret `gaik-demo-api-keys` | Azure Foundry key |
 | `ANTHROPIC_FOUNDRY_RESOURCE` | secret `gaik-demo-api-keys` | `haagahelia-poc-gaik` |
-| `ANTHROPIC_DEFAULT_SONNET_MODEL` | secret `gaik-demo-api-keys` | e.g. `claude-sonnet-4-6` |
+| `ANTHROPIC_DEFAULT_SONNET_MODEL` | secret `gaik-demo-api-keys` | e.g. `claude-sonnet-5-6` |
 | `AZURE_API_KEY` | secret `gaik-demo-api-keys` | Azure OpenAI key for the agent's own tool calls (Phase 4 `generate_schema.py` → GAIK SchemaGenerator) |
 | `AZURE_ENDPOINT` | secret `gaik-demo-api-keys` | `https://<resource>.openai.azure.com/` |
 | `AZURE_API_VERSION` | secret `gaik-demo-api-keys` | optional, gaik default otherwise |
@@ -311,7 +680,7 @@ chosen at run time: `WIZARD_AUTH_MODE=supabase`, `WIZARD_SUPABASE_URL` and
 `WIZARD_SUPABASE_KEY` (the public key only), and who gets in: a confirmed address
 listed in `WIZARD_ALLOWED_EMAILS`, or, with `WIZARD_SUPABASE_ACCESS=access_requests`,
 one whose row in the demo's `access_requests` is approved
-(solution_wizard_v2/README.md, "Supabase-kirjautuminen"). Without either nobody
+(solution_wizard_v2/README.md, "Supabase sign-in"). Without either nobody
 gets in, since anyone can create an account in the project with its public key.
 `WIZARD_SUPABASE_PENDING_HOURS=<hours>` (at most 720) also lets in a row still
 `pending`, that long after sign-up: for an event, set it with `oc set env` and unset
@@ -321,6 +690,8 @@ above): the usage caps count the chat, not the runs. Several accounts are bounde
 `WIZARD_DEPLOYMENT_MAX_COST_USD` only, and reaching it stops the chat for everyone.
 The older build-time pair `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 is still read when the run-time one is unset.
+The maintenance mode is `WIZARD_MAINTENANCE` and its four companions (runtime,
+`oc set env`, see "Maintenance break").
 `GAIK_DEMO_URL` (runtime, optional) is where the sign-in page and the account
 menu link back to the GAIK demos; it defaults to `https://gaik-demo.2.rahtiapp.fi`,
 and an empty value hides the link.

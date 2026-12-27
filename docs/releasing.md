@@ -6,6 +6,11 @@ Every tag and PyPI release is gated by the same local/CI command:
 uv run python scripts/release_check.py --live --version X.Y.Z
 ```
 
+The publish workflow runs this command on the tag, with Azure, and uploads nothing unless it
+passes. Locally, run it when CI is red or not yet green for the release commit. When CI is green,
+what is left to check before the tag is the live part CI does not cover: run
+`scripts/release_smoke.py` for every other provider or model family the release changes.
+
 Commit the intended release first, including `gaik_validated_version.txt` set to
 the planned version. The report is bound to that commit. Development install
 versions may differ before tagging; the wizard pin and built wheel must match
@@ -67,6 +72,7 @@ Configure a small representative matrix with environment variables:
 | `RELEASE_ANTHROPIC_MODEL` | Exact Anthropic model ID |
 | `RELEASE_<PROVIDER>_EMBEDDING_MODEL` | Optional explicit embedding model/deployment |
 | `RELEASE_<PROVIDER>_TRANSCRIPTION_MODEL` | Exact transcription model/deployment; required for Azure and OpenAI, accepted from `AZURE_TRANSCRIPTION_MODEL`/`OPENAI_TRANSCRIPTION_MODEL`; CI defaults Azure to `gpt-4o-transcribe` |
+| `RELEASE_<PROVIDER>_TTS_MODEL` | Optional text-to-speech model/deployment for Azure and OpenAI; Azure also needs `TTS_ENDPOINT`, the speech URL of that deployment. The reply must be an MP3 file (ffprobe) that decodes to at least a second of sound, not silence (ffmpeg). Without it the result says `"tts": "not configured"`; CI sets none |
 | `RELEASE_<PROVIDER>_BACKENDS` | `native` (default), `litellm`, or `native,litellm` |
 
 Standard provider credential variables are used by `get_llm_config()`. Local model

@@ -622,7 +622,7 @@ def test_a_started_run_is_remembered_for_the_agent(client, db_session, monkeypat
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             return "run-42"
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
@@ -631,6 +631,40 @@ def test_a_started_run_is_remembered_for_the_agent(client, db_session, monkeypat
 
     assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
     assert client.get(f"/sessions/{created['id']}").json()["metadata"]["latest_run"] == "run-42"
+
+
+@requires_postgres
+@pytest.mark.parametrize(("answer", "monitored"), [("stored", True), ("not_stored", False)])
+def test_a_run_sends_its_spans_only_for_a_session_whose_data_may_be_stored(
+    client, db_session, monkeypatch, answer, monitored
+) -> None:
+    """The run's gaik spans go to the monitoring stack on the user's yes alone."""
+    from wizard_api.services import sandbox_runner
+
+    asked = {}
+
+    class _Starts:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def create_run(self, session_id, user_id=None, **monitoring):
+            asked.update(monitoring)
+            return "run-44"
+
+    monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
+    created = client.post(
+        "/sessions", json={"user_id": "poc-user", "title": "Run", "aiops_recording": answer}
+    ).json()
+    write_gate_artifacts(created["output_dir"], "gate_2")
+    client.patch(f"/sessions/{created['id']}", json={"gate_statuses": {"gate_2": "approved"}})
+    _write_poc(_session_output_dir(db_session, created["id"]))
+
+    assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
+    assert asked == {
+        "monitored": monitored,
+        "blueprint_version": "1",
+        "transcription_server": None,
+    }
 
 
 @requires_postgres
@@ -645,7 +679,7 @@ def test_a_started_run_keeps_the_names_of_the_inputs_it_ran_on(
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             return "run-43"
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
@@ -758,7 +792,7 @@ def test_a_run_the_sandbox_has_no_room_for_is_told_to_try_again(
         def __init__(self, *args, **kwargs):
             pass
 
-        def create_run(self, session_id, user_id=None):
+        def create_run(self, session_id, user_id=None, **_monitoring):
             raise sandbox_runner.RunLimitError("the sandbox is busy")
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Full)
@@ -1325,6 +1359,9 @@ class _RunnerOfOneSession:
     def stream_logs(self, run_id):
         yield "done"
 
+    def read_log(self, run_id):
+        return "done"
+
 
 @requires_postgres
 def test_a_run_started_by_another_session_cannot_become_this_sessions_successful_run(
@@ -1433,6 +1470,7 @@ def test_a_run_that_wrote_nothing_has_no_output_and_another_sessions_run_is_not_
         "run_id": "run-1",
         "warnings": [],
         "record": None,
+        "record_files": [],
         "validation": None,
         "transcript": "",
         "document": "",
@@ -1825,6 +1863,34 @@ def test_a_run_that_settled_while_its_log_stream_broke_is_reported_by_its_phase(
     assert f'"phase": "{phase}"' in res.text
     recorded = client.get(f"/sessions/{sid}").json()["metadata"].get("last_successful_run")
     assert recorded == ("run-1" if phase == "succeeded" else None)
+
+
+@requires_postgres
+@pytest.mark.parametrize("phase", ["failed", "running"])
+def test_a_run_the_sandbox_did_not_start_is_told_as_one(client, monkeypatch, caplog, phase):
+    """Not as a failure of the package; the step that failed is in the api's log.
+
+    "running": the pod has failed and the Job's status has not caught up.
+    """
+    from wizard_api.services import sandbox_runner
+
+    def never(self, run_id):
+        raise sandbox_runner.RunNotStartedError("run run-1 did not start: check-network failed")
+        yield
+
+    sid = client.post("/sessions", json={"user_id": "a@example.com", "title": "a"}).json()["id"]
+    attrs = {"owner": sid, "phase": phase, "stream_logs": never}
+    monkeypatch.setattr(
+        sandbox_runner, "SandboxRunner", type("R", (_RunnerWhoseStreamBreaks,), attrs)
+    )
+
+    text = client.get(f"/sessions/{sid}/runs/run-1/stream").text
+
+    frames = [json.loads(f[6:]) for f in text.split("\n\n") if f.startswith("data: ")]
+    told = frames[-1]["reason" if phase == "failed" else "message"]
+    assert told == sandbox_runner.RUN_NOT_STARTED
+    assert "check-network" not in text
+    assert "check-network failed" in caplog.text
 
 
 @requires_postgres

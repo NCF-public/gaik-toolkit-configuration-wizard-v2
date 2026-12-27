@@ -1,0 +1,8 @@
+Service coordinator's selections and decisions for the test
+
+- Customer: Polar Bakery Oy (C-302).
+- Equipment identifier: the nameplate in the photo is right. I called the technician: the equipment
+  is KM-2270; KM-2207 was a typing mistake.
+- Correction to the summary: add the site contact, production supervisor Ville Koivu.
+- Priority: urgent (the bakery cannot use the mixer).
+- After that I confirm the request.

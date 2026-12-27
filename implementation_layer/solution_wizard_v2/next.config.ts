@@ -54,6 +54,8 @@ const nextConfig: NextConfig = {
     // bare [id] the Turbopack build (Next.js 16) matched no route and left the
     // linter out of the standalone output without a word.
     "/api/sessions/\\[id\\]/bpmn/sync": BPMN_LINT_TRACE,
+    // Read from disk when an admin opens the page (lib/admin-docs.ts).
+    "/settings/documentation": ["./content/admin-docs/*.md"],
   },
   async headers() {
     return [

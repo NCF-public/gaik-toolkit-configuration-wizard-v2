@@ -88,6 +88,8 @@ services:
       WIZARD_SESSION_MAX_COST_USD: "0"
       WIZARD_USER_MAX_COST_USD: "0"
       WIZARD_DEPLOYMENT_MAX_COST_USD: "0"
+      # user-tiers-stack.spec.ts chooses among them; no model is called.
+      WIZARD_ALLOWED_MODELS: "claude-opus-5-5,claude-haiku-5-5"
     restart: unless-stopped
     command: sh -c "alembic upgrade head && uvicorn wizard_api.main:app --host 0.0.0.0 --port 8100"
     depends_on:
@@ -116,6 +118,8 @@ services:
       NEXT_PUBLIC_DEV_AUTH: "true"
       # Local-only accounts; a deployed instance sets its own from a secret.
       WIZARD_DEV_USERS: "dev@gaik.local:gaik,dev2@gaik.local:gaik2"
+      # The admin of user-tiers-stack.spec.ts; dev2 is a user.
+      WIZARD_ADMIN_EMAILS: dev@gaik.local
       NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ci-encryption-key-32-characters!!
     command: sh -c "npm run dev -- -H 0.0.0.0 -p 3000"
     depends_on:

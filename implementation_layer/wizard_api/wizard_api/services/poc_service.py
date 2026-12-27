@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import csv
 import hashlib
 import importlib.util
+import io
 import json
 import logging
 import os
@@ -687,6 +689,19 @@ def model_timeout_seconds() -> int:
     return value if value > 0 else _DEFAULT_MODEL_TIMEOUT_SECONDS
 
 
+def package_config(poc_dir: str) -> dict | None:
+    """The package's config.yaml, or None when it has no readable one."""
+    path = os.path.join(poc_dir, CONFIG_NAME)
+    if not regular_file(path, poc_dir) or os.path.getsize(path) > _MAX_CONFIG_BYTES:
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            config = yaml.safe_load(fh)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    return config if isinstance(config, dict) else None
+
+
 def config_with_model_timeout(poc_dir: str) -> str | None:
     """The package's config.yaml with a model call limit on its structured stages.
 
@@ -736,7 +751,7 @@ def _names_a_transcriber(source: str) -> bool:
     return False
 
 
-def _package_transcribes(poc_dir: str) -> bool:
+def package_transcribes(poc_dir: str) -> bool:
     """Whether the package's code reads the transcription stage or builds a transcriber."""
     for relative in regular_files(poc_dir):
         parts = Path(relative).parts
@@ -776,7 +791,7 @@ def _transcription_problems(poc_dir: str) -> list[str]:
         return []
     stages = config.get("stages") if isinstance(config.get("stages"), dict) else {}
     stage = stages.get("transcription")
-    if not isinstance(stage, dict) or not _package_transcribes(poc_dir):
+    if not isinstance(stage, dict) or not package_transcribes(poc_dir):
         return []
 
     def text(value: Any) -> str:
@@ -800,15 +815,20 @@ def _transcription_problems(poc_dir: str) -> list[str]:
     ]
 
 
-def _imports(tree: ast.AST) -> list[tuple[str, int]]:
+def _imports(
+    tree: ast.AST,
+    caught_by: tuple[str, ...] = ("ImportError", "ModuleNotFoundError", "Exception", "bare"),
+) -> list[tuple[str, int]]:
     """Every (module, line) the entrypoint imports, leaving out imports guarded by
-    a ``try`` that catches ImportError: those are optional by the author's intent."""
+    a ``try`` that catches ImportError: those are optional by the author's intent.
+
+    ``caught_by``: the handlers that count as a guard ("bare" is ``except:``)."""
     found: list[tuple[str, int]] = []
 
     def guarded(node: ast.Try) -> bool:
         for handler in node.handlers:
             names = ast.dump(handler.type) if handler.type is not None else "bare"
-            if any(n in names for n in ("ImportError", "ModuleNotFoundError", "Exception", "bare")):
+            if any(n in names for n in caught_by):
                 return True
         return False
 
@@ -911,7 +931,26 @@ _RUN_TIME_DEPENDENCIES = (
         "docling",
         "rag-parser-docling",
     ),
+    # These two fail on import, with gaik's own message. find_spec finds the
+    # module without running it, so the import check above lets them through.
+    (
+        "gaik.software_components.web_research",
+        ("WebResearcher",),
+        "trafilatura",
+        "web-research",
+    ),
+    (
+        "gaik.software_components.web_scraper",
+        ("WebScraper",),
+        "trafilatura",
+        "web-scraper",
+    ),
 )
+
+#: The gaik extras in _RUN_TIME_DEPENDENCIES whose part fails on import, so a
+#: ``try`` around the import does catch it. gaik raises a plain ImportError there,
+#: which ``except ModuleNotFoundError`` lets through.
+_FAILS_ON_IMPORT = frozenset({"web-research", "web-scraper"})
 
 
 def _rag_workflow_reads_text_only(tree: ast.AST) -> bool:
@@ -950,6 +989,7 @@ def _run_time_dependency_problems(tree: ast.AST) -> list[str]:
     """
     problems: list[str] = []
     reported: set[str] = set()
+    unguarded = set(_imports(tree, caught_by=("ImportError", "Exception", "bare")))
     text_only_rag = _rag_workflow_reads_text_only(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
@@ -964,8 +1004,15 @@ def _run_time_dependency_problems(tree: ast.AST) -> list[str]:
             for prefix, classes, needed, extra in _RUN_TIME_DEPENDENCIES:
                 part = name if name in classes else prefix.rsplit(".", 1)[-1]
                 uses = module == prefix or module.startswith(prefix + ".") or name in classes
+                if extra in _FAILS_ON_IMPORT:
+                    # Also ``from gaik.software_components import web_research``.
+                    uses = uses or f"{module}.{name}" == prefix
                 if not uses or part in reported or _resolvable(needed):
                     continue
+                if extra in _FAILS_ON_IMPORT:
+                    part = classes[0]
+                    if part in reported or (module, node.lineno) not in unguarded:
+                        continue
                 if part in ("RAGWorkflow", "RAG_workflow"):
                     if text_only_rag:
                         continue
@@ -973,6 +1020,11 @@ def _run_time_dependency_problems(tree: ast.AST) -> list[str]:
                         'pass parser="text" to RAGWorkflow (it then reads the '
                         "documents' text layer), or build the pipeline from components "
                         "the image has (for example PyMuPDFParser with the RAG components)"
+                    )
+                elif extra in _FAILS_ON_IMPORT:
+                    way_out = (
+                        "reach the web through an external service with a fallback "
+                        "(technical_spec.external_services), which the run then uses"
                     )
                 else:
                     way_out = (
@@ -1165,6 +1217,15 @@ def _version_files(poc_dir: str) -> list[str]:
             if _in_version(relpath.split(os.sep)) and regular_file(path, poc_dir):
                 names.add(relpath)
     return sorted(names)
+
+
+def version_files(poc_dir: str) -> list[str]:
+    """The files of the package that are there and decide what a run does."""
+    return [
+        name
+        for name in _version_files(poc_dir)
+        if regular_file(os.path.join(poc_dir, name), poc_dir)
+    ]
 
 
 def package_version(poc_dir: str) -> str:
@@ -1364,6 +1425,13 @@ def list_sample_inputs(poc_dir: str) -> list[dict[str, object]]:
     return entries
 
 
+def run_input_files(poc_dir: str) -> list[str]:
+    """Every file of ``sample_input/`` that goes into a run, those in its folders too."""
+    folder = SAMPLE_INPUT_DIR + "/"
+    files = [Path(relative).as_posix() for relative in package_files(poc_dir)]
+    return [f.removeprefix(folder) for f in files if f.startswith(folder)]
+
+
 def delete_sample_input(poc_dir: str, filename: str) -> bool:
     name = safe_input_name(filename)
     path = os.path.join(sample_input_dir(poc_dir), name)
@@ -1511,11 +1579,18 @@ def _pdf_escape(text: str) -> str:
     return one_byte.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+#: The most lines the one page takes, 10 points apart.
+_PDF_PAGE_LINES = 70
+
+
 def _minimal_pdf_bytes(title: str, lines: list[str]) -> bytes:
     """Build a valid, active-content-free PDF 1.4 document with plain Helvetica text."""
     stream_lines = ["BT", "/F1 14 Tf", "50 770 Td", f"({_pdf_escape(title)}) Tj", "/F1 10 Tf"]
-    for idx, line in enumerate(lines[:35]):
-        dy = -24 if idx == 0 else -16
+    shown = lines[:_PDF_PAGE_LINES]
+    # Many lines are set closer together, so that none falls off the page.
+    step = min(16, 700 // max(len(shown), 1))
+    for idx, line in enumerate(shown):
+        dy = -24 if idx == 0 else -step
         stream_lines.append(f"0 {dy} Td ({_pdf_escape(line)}) Tj")
     stream_lines.append("ET")
     stream = ("\n".join(stream_lines) + "\n").encode("cp1252")
@@ -1565,11 +1640,14 @@ def create_synthetic_sample(
 
     Intended for document, text, table or JSON slots when the user does not have
     a real file at hand yet. Audio/video slots cannot be synthesized meaningfully
-    and are refused clearly. The created file is NOT recorded in ``.uploaded``,
-    so it stays visibly marked as a synthetic example and never triggers an
-    unwanted auto-run on its own.
+    and are refused clearly. The file carries a made-up value for each agreed
+    output field (``sample_content``): one that fits the field's type, allowed
+    values and description, so the PoC's test run has something to extract.
+    The created file is NOT recorded in ``.uploaded``, so it stays visibly
+    marked as a synthetic example and never triggers an unwanted auto-run on
+    its own.
     """
-    from wizard_api.services import input_content
+    from wizard_api.services import input_content, sample_content
 
     slots = expected_poc_inputs(poc_dir, draft)
     descriptor = read_solution_descriptor(poc_dir)
@@ -1615,12 +1693,8 @@ def create_synthetic_sample(
         str(descriptor.get("name") or draft_use_case.get("name") or "").strip() or "GAIK PoC"
     )
     purpose = str(descriptor.get("purpose") or draft_use_case.get("description") or "").strip()
-    output_fields = descriptor.get("output_fields") or []
-    field_labels = [
-        str(f.get("label") or f.get("key") or "").strip()
-        for f in output_fields
-        if isinstance(f, dict) and (f.get("label") or f.get("key"))
-    ]
+    fields = sample_content.sample_fields(draft, descriptor)
+    made_up = "Everything in this file is made up for testing; no real person or case."
 
     exts = [str(e).lower() for e in target_slot.get("extensions") or []]
     chosen_ext = next((e for e in _SYNTHESIZABLE_EXTENSIONS if e in exts), ".txt")
@@ -1630,15 +1704,17 @@ def create_synthetic_sample(
         lines = [
             f"Use case: {solution_name}",
             "Status: Synthetic example document generated for PoC testing.",
-            "Date: 2026-01-15 | Reference: EX-2026-001 | Contact: Example User",
+            made_up,
         ]
         if purpose:
             lines.append(f"Summary: {purpose[:110]}")
-        for idx, label in enumerate(field_labels[:10], start=1):
-            lines.append(f"{label}: Sample value {idx} for PoC validation")
-        if not field_labels:
+        if fields:
+            lines.append("")
+            lines.extend(sample_content.record_lines(fields, 0, solution_name))
+        else:
             lines.extend(
                 [
+                    "Date: 2026-01-15 | Reference: EX-2026-001",
                     "Subject: Quarterly operations summary",
                     "Amount: 1,250.00 EUR",
                     "Notes: Replace this synthetic file with your own anonymised document.",
@@ -1647,25 +1723,35 @@ def create_synthetic_sample(
         data = _minimal_pdf_bytes(f"Synthetic Sample - {solution_name}", lines)
     elif chosen_ext == ".csv":
         filename = "example_table.csv"
-        headers = [f.replace(",", " ") for f in field_labels[:6]] or [
-            "id",
-            "title",
-            "category",
-            "amount",
-            "date",
-        ]
-        rows = [
-            ",".join(headers),
-            ",".join(f"sample_{i + 1}_a" for i in range(len(headers))),
-            ",".join(f"sample_{i + 1}_b" for i in range(len(headers))),
-        ]
-        data = ("\n".join(rows) + "\n").encode("utf-8")
+        if fields:
+            header = [f.label for f in fields]
+            body = [
+                [
+                    sample_content.as_text(sample_content.field_value(f, row, solution_name))
+                    for f in fields
+                ]
+                for row in range(3)
+            ]
+        else:
+            header = ["id", "title", "category", "amount", "date"]
+            body = [
+                ["EX-001", "Quarterly operations summary", "Report", "1250.00", "2026-01-15"],
+                ["EX-002", "Monthly stock count", "Inventory", "380.50", "2026-02-02"],
+            ]
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(body)
+        data = out.getvalue().encode("utf-8")
     elif chosen_ext == ".json":
         filename = "example_data.json"
         sample_obj: dict[str, Any] = {
             "source": "synthetic_example",
+            "note": made_up,
             "use_case": solution_name,
-            "items": [
+            "items": [sample_content.record(fields, row, solution_name) for row in range(2)]
+            if fields
+            else [
                 {
                     "id": "EX-001",
                     "summary": purpose or "Sample input item for PoC verification",
@@ -1680,13 +1766,15 @@ def create_synthetic_sample(
             if chosen_ext == ".md"
             else f"SYNTHETIC SAMPLE - {solution_name}",
             "",
-            "Date: 2026-01-15",
-            "Reference: EX-2026-001",
+            made_up,
+            "",
         ]
         if purpose:
             body_lines.append(f"Context: {purpose}")
-        for idx, label in enumerate(field_labels[:10], start=1):
-            body_lines.append(f"{label}: Sample value {idx}")
+        if fields:
+            body_lines.extend(sample_content.record_lines(fields, 0, solution_name))
+        else:
+            body_lines.extend(["Date: 2026-01-15", "Reference: EX-2026-001"])
         data = ("\n".join(body_lines) + "\n").encode("utf-8")
 
     allowed = input_content.allowed_kinds(draft)

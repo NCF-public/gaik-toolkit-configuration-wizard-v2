@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, func
+from sqlalchemy import Boolean, Date, DateTime, Float, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from wizard_api.models.base import Base
@@ -26,6 +26,9 @@ class UsageTotal(Base):
     sessions_held: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     #: The chat has said once that most of the cap is used.
     warned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    #: The first day (UTC) of the period a user's ``cost_usd`` was spent in. Spend of
+    #: an earlier period than the current one counts as nothing (usage_caps).
+    period_start: Mapped[date | None] = mapped_column(Date, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

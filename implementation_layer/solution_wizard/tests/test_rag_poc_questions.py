@@ -34,6 +34,12 @@ _STUBS = {
         "    config = {'provider': provider, **settings}\n"
         "    config.setdefault('embedding_model', 'stub-embedding')\n"
         "    return config\n"
+        "\n"
+        "\n"
+        "class ContentBlockedError(RuntimeError):\n"
+        "    def __init__(self, provider, model, reason, detail='', refusal_text=''):\n"
+        "        self.reason = reason\n"
+        "        super().__init__(f'{provider} model {model}: blocked')\n"
     ),
     "gaik/software_components/llm/providers.py": "def resolve_provider(name):\n    return name\n",
     "gaik/software_modules/__init__.py": "",
@@ -69,12 +75,20 @@ _STUBS = {
         "\n"
         "class RAGWorkflow:\n"
         "    def __init__(self, **settings):\n"
+        "        import os\n"
+        "        print('owner', settings.get('owner'), os.environ.get('GAIK_RAG_REQUIRE_OWNER'))\n"
         "        self.indexed = 0\n"
         "\n"
         "    def index_documents(self, documents):\n"
         "        self.indexed = len(documents)\n"
         "\n"
         "    def ask(self, query, stream=False):\n"
+        "        # A question that names a reason gets the error gaik raises for it.\n"
+        "        for reason in ('content_filter', 'refusal'):\n"
+        "            if reason in query:\n"
+        "                from gaik.software_components.llm import ContentBlockedError\n"
+        "\n"
+        "                raise ContentBlockedError('stub', 'stub-model', reason)\n"
         "        return _Result(f'answer to {query!r} from {self.indexed} document(s)')\n"
     ),
 }
@@ -119,6 +133,13 @@ def _results(poc_dir: Path) -> list[dict]:
     return json.loads((poc_dir / "output" / "session_results.json").read_text(encoding="utf-8"))
 
 
+def test_the_index_has_an_owner(poc, monkeypatch):
+    monkeypatch.delenv("RAG_OWNER", raising=False)
+    assert "owner poc 1" in _run(poc, "--query", "What?").stdout
+    monkeypatch.setenv("RAG_OWNER", "user-7")
+    assert "owner user-7 1" in _run(poc, "--query", "What?").stdout
+
+
 def test_a_question_attached_as_a_text_file_is_answered(poc):
     (poc / "sample_input" / "kysymys.txt").write_text(
         "How do I enrol on a course?\n", encoding="utf-8"
@@ -159,6 +180,43 @@ def test_the_users_own_question_file_is_read_instead_of_the_sample(poc):
 
     assert done.returncode == 0, done.stderr
     assert [r["query"] for r in _results(poc)] == ["My own question?"]
+
+
+def test_a_blocked_answer_is_recorded_and_the_other_questions_are_still_answered(poc):
+    """gaik 0.13 raises ContentBlockedError for a filtered or declined reply. It ended
+    the run: the questions after it were never asked, and the answers before it were
+    lost, because the results are written after the last question."""
+    (poc / "sample_input" / "kysymys.txt").write_text(
+        "First?\nA content_filter question?\nA refusal question?\nLast?\n", encoding="utf-8"
+    )
+
+    done = _run(poc)
+
+    assert done.returncode == 0, done.stderr
+    results = _results(poc)
+    assert [r["answer"] for r in results] == [
+        "answer to 'First?' from 1 document(s)",
+        "No answer: the model provider's content filter blocked the question or its answer.",
+        "No answer: the model declined to answer.",
+        "answer to 'Last?' from 1 document(s)",
+    ]
+    assert [r.get("blocked") for r in results] == [None, "content_filter", "refusal", None]
+    assert all(r["citations"] == [] for r in results)
+
+
+def test_a_single_blocked_question_on_the_command_line_writes_its_result(poc):
+    done = _run(poc, "--query", "A refusal question?")
+
+    assert done.returncode == 0, done.stderr
+    result = json.loads((poc / "output" / "query_result.json").read_text(encoding="utf-8"))
+    assert result == {
+        "query": "A refusal question?",
+        "answer": "No answer: the model declined to answer.",
+        "blocked": "refusal",
+        "citations": [],
+    }
+    # The reason is not the document's content, so the log says it without --verbose.
+    assert "No answer: the model declined to answer." in done.stdout
 
 
 def test_questions_piped_to_the_run_come_before_the_question_files(poc):
@@ -278,3 +336,44 @@ def test_rag_answers_without_citations_still_write_the_result(poc, monkeypatch, 
 
     assert done.returncode == 0, done.stderr
     assert [r["citations"] for r in _results(poc)] == [[]]
+
+
+def test_a_package_built_from_components_requires_an_owner_too(tmp_path):
+    """The wizard prefers separate components for ordinary text documents."""
+    data = json.loads((EXAMPLES / "rag_workflow_blueprint.json").read_text(encoding="utf-8"))
+    *tasks, module = data["workflow"]["steps"]
+    chain, before = [], module["depends_on"]
+    for component in ("VectorStore", "PgVectorStore"):
+        step = {**module, "id": component.lower(), "component": component, "depends_on": before}
+        chain.append({**step, "outputs": [f"{component.lower()}_out"]})
+        before = [step["id"]]
+    data["workflow"]["steps"] = [*tasks, *chain]
+    data["components"]["selected_modules"] = []
+    result = scaffold_poc(Blueprint.model_validate(data), tmp_path)
+    assert result["template_wired"] is False
+    code = (tmp_path / "poc" / "run_poc.py").read_text(encoding="utf-8")
+    setting = code.index('os.environ["GAIK_RAG_REQUIRE_OWNER"] = "1"')
+    assert code.index("load_dotenv(Path(") < setting < code.index("def load_config")
+    constructed = [
+        line
+        for line in code.splitlines()
+        if any(f"= {c}(" in line for c in ("VectorStore", "PgVectorStore"))
+    ]
+    assert len(constructed) == 2 and all("owner='poc'" in line for line in constructed)
+
+
+def test_an_index_filled_without_an_owner_looks_empty_to_one(tmp_path, monkeypatch):
+    """What the cards and the guide say of gaik's index, tried on it."""
+    pytest.importorskip("chromadb")
+    store = pytest.importorskip("gaik.software_components.RAG.vector_store.vector_store")
+    document = pytest.importorskip("langchain_core.documents").Document
+
+    def index(**settings):
+        return store.VectorStore(persist=True, persist_path=str(tmp_path / "index"), **settings)
+
+    monkeypatch.delenv("GAIK_RAG_REQUIRE_OWNER", raising=False)
+    index().add([document(page_content="a", metadata={"source": "a"})], [[1.0, 0.0]])
+    assert index().count() == 1 and index(owner="poc").count() == 0
+    monkeypatch.setenv("GAIK_RAG_REQUIRE_OWNER", "1")
+    with pytest.raises(ValueError, match="owner"):
+        index()

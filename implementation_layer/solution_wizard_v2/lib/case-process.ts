@@ -64,11 +64,15 @@ export type Case = {
   run_id: string | null;
   run_phase?: string;
   run_message: string | null;
+  /** What the run asked a person and the conflicts it found, when it stopped for a decision. */
+  open_points?: string[];
   inputs: { name: string; bytes: number; task?: string | null }[];
   steps_done?: string[];
   input_tasks?: Record<string, string>;
   notes?: Record<string, string>;
   return_to?: string | null;
+  /** The required fields the reviewer said nobody has a value for, by path (`missingPaths`). */
+  unavailable?: string[];
   /** It came back to its input to be run again, by the person's own choice, not a reviewer's return. */
   rerun?: boolean;
   result: {
@@ -90,6 +94,16 @@ const YES = APPROVE_FLOW;
 export const isHumanTask = (n?: ProcessNode) =>
   !!n && (n.kind === "userTask" || n.kind === "manualTask");
 export const isTask = (n?: ProcessNode) => !!n && /Task$|^task$/.test(n.kind);
+
+/**
+ * Whether the session has made no package yet, from the api's `package_problems`
+ * (wizard_api routers/cases.py, poc_service.package_problems): no package folder,
+ * or one with no entrypoint (test files can be added before the package is
+ * made). A package with other problems was made and has something to fix.
+ */
+export function packageNotMade(problems: string[]): boolean {
+  return problems.some((p) => p === "no PoC package" || p === "run_poc.py is missing");
+}
 
 /**
  * The parts of the process the UI needs: the steps in order (following the
@@ -307,6 +321,43 @@ export function problemCount(spec: OutputSpec, record: CaseRecord | CaseRecord[]
     formFields(spec).filter((f) => fieldProblem(spec, record, f)).length +
     rowProblems(spec, record).length
   );
+}
+
+/**
+ * The empty required fields, by the path wizard_api knows them by
+ * (case_service.record_problems): `site`, `line_items[1].serial`, `[0].site`.
+ */
+export function missingPaths(spec: OutputSpec, record: CaseRecord | CaseRecord[], at = ""): string[] {
+  if (Array.isArray(record)) return record.flatMap((r, i) => missingPaths(spec, r, `[${i}].`));
+  return [
+    ...formFields(spec)
+      .filter((f) => fieldProblem(spec, record, f)?.kind === "required")
+      .map((f) => at + f),
+    ...rowProblems(spec, record)
+      .filter((p) => p.problem.kind === "required")
+      .map((p) => `${at}${p.table}[${p.row - 1}].${p.column}`),
+  ];
+}
+
+/** A copy to show, not to export: `words` stands in each empty field the paths name. */
+export function withUnavailable(record: CaseRecord, paths: string[], words: string, at = ""): CaseRecord {
+  const here = new Set(paths);
+  const out: CaseRecord = { ...record };
+  for (const path of paths) {
+    if (at ? path.startsWith(at) : !path.startsWith("[")) {
+      const field = path.slice(at.length);
+      if (!/[[.]/.test(field)) out[field] = words;
+    }
+  }
+  for (const [table, rows] of Object.entries(record)) {
+    if (!isTable(rows)) continue;
+    out[table] = rows.map((row, i) => {
+      const start = `${at}${table}[${i}].`;
+      const gaps = [...here].filter((path) => path.startsWith(start)).map((path) => [path.slice(start.length), words]);
+      return gaps.length ? { ...row, ...Object.fromEntries(gaps) } : row;
+    });
+  }
+  return out;
 }
 
 /** A list of objects (participants, decisions…): edited as a table, not as text. */

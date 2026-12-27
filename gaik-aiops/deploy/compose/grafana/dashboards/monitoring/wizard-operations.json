@@ -1112,6 +1112,43 @@
    "id": 26
   },
   {
+   "type": "timeseries",
+   "title": "Model calls the provider blocked per 15 min, by path and provider",
+   "description": "Model calls the provider's safeguard or content filter stopped (wizard_provider_blocks_total). agent: a reply the provider declined, on every provider (the same events as agent failures of kind provider_refused). schema, poc_run, poc_case: read from the failed run's own error lines, which the run itself writes; with gaik 0.12 only Azure's content-filter errors are recognised there, and gaik 0.13's ContentBlockedError extends it to the other providers after the bump. Counted once per run.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 54,
+    "w": 24,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum by (path, provider) (increase(wizard_provider_blocks_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\"}[15m]))",
+     "legendFormat": "{{path}} / {{provider}}"
+    }
+   ],
+   "id": 29
+  },
+  {
    "type": "stat",
    "title": "Sandbox runs use the shared model key",
    "datasource": {
@@ -1120,7 +1157,7 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 54,
+    "y": 62,
     "w": 6,
     "h": 5
    },
@@ -1169,7 +1206,7 @@
    "title": "Active alerts",
    "gridPos": {
     "x": 6,
-    "y": 54,
+    "y": 62,
     "w": 18,
     "h": 6
    },
@@ -1187,6 +1224,73 @@
     "viewMode": "list"
    },
    "id": 28
+  },
+  {
+   "type": "timeseries",
+   "title": "Uploads by content check result per 15 min",
+   "description": "Refused: the check graded the file at or above its level. Not checkable: too large or not readable. Unavailable: the service gave no verdict (an outage, not a content matter). Sent for review: appeals of a refusal. Refusals and appeals are listed with python -m wizard_api.upload_review list.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 68,
+    "w": 24,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_content_checked_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", result=~\"allowed|allowed_by_review\"}[15m]))",
+     "legendFormat": "allowed"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_content_checked_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", result=~\"refused\"}[15m]))",
+     "legendFormat": "refused"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_content_checked_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", result=~\"too_large|uncheckable\"}[15m]))",
+     "legendFormat": "not checkable"
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_content_checked_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", result=~\"unavailable\"}[15m]))",
+     "legendFormat": "unavailable"
+    },
+    {
+     "refId": "E",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(wizard_uploads_appeals_total{service_name=\"wizard-v2-api\", deployment_environment_name=~\"$environment\", outcome=\"received\"}[15m]))",
+     "legendFormat": "sent for review"
+    }
+   ],
+   "id": 30
   }
  ]
 }

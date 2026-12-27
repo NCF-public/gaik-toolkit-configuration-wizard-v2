@@ -59,9 +59,10 @@ def test_the_undo_of_the_agents_turn_reaches_the_agent_in_the_same_line() -> Non
     from wizard_api.services import blueprint_edit_service
 
     class _Version:
-        def __init__(self, version: int, note: str) -> None:
+        def __init__(self, version: int, note: str, author: str | None = None) -> None:
             self.version = version
             self.note = note
+            self.author = author
 
     summary = blueprint_edit_service._undo_summary(
         _Version(5, "Agentin luonnos"), _Version(4, "Workspace edit: x"), None

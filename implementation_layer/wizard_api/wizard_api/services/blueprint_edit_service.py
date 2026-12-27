@@ -180,6 +180,7 @@ def apply_edit(
     base_version: int | None,
     operations_for: OperationsFor,
     note: str | None = None,
+    writer: str | None = None,
 ) -> blueprint_ops.OpsResult | None:
     """Apply the operations ``operations_for`` makes to the agent's draft.
 
@@ -244,6 +245,7 @@ def apply_edit(
             if note is not None
             else "Workspace edit: " + "; ".join(result.summaries)[:_NOTE_SUMMARY_CHARS],
             result=result,
+            writer=writer,
         )
 
     if base_version is None:
@@ -271,12 +273,24 @@ def _keep_unsaved_draft(
     (``parameters``, ``data_handling``): the chat sync then adds no version, so
     the active version's draft is an older one. A write that replaces the file
     would lose that work, and an undo would go back past it. Runs inside the
-    write's transaction, so a write that fails leaves no version behind. A
-    version without a draft (saved before migration 004) is not this case: the
-    backfill gives it the file's draft.
+    write's transaction, so a write that fails leaves no version behind.
+
+    An active version without a draft and without an author (saved before
+    migrations 004 and 007) is not this case: the backfill gives it the file's
+    draft. One without a draft that names its author (a user's save of the
+    reduced blueprint, the seed) did not make the file, so the file is kept
+    here as the agent's unless the newest version with a draft holds it.
     """
     active = blueprint_service.get_active_version(db, session)
-    if active is None or active.draft is None or active.draft == draft:
+    if active is None:
+        return None
+    if active.draft is None:
+        if active.author is None:
+            return None
+        held = blueprint_service.get_previous_draft_version(db, session)
+        if held is not None and held.draft == draft:
+            return None
+    elif active.draft == draft:
         return None
     mapped = artifact_sync.blueprint_from_draft(draft, marked)
     added = blueprint_service.add_version(
@@ -285,6 +299,8 @@ def _keep_unsaved_draft(
         note=note,
         content=mapped.model_dump() if mapped is not None else None,
         draft=draft,
+        # The file is the agent's work, kept before the user's write replaces it.
+        author=blueprint_service.AUTHOR_AGENT,
     )
     # So the write's own version is numbered after it.
     db.flush()
@@ -303,7 +319,7 @@ def cannot_undo() -> HTTPException:
     )
 
 
-def undo(db: Session, session, *, base_version: int) -> None:
+def undo(db: Session, session, *, base_version: int, writer: str | None = None) -> None:
     """Restore the draft of the version before the last write, as a new version.
 
     The draft restored is that of the newest version older than the active one
@@ -363,6 +379,7 @@ def undo(db: Session, session, *, base_version: int) -> None:
             ai=ai,
             note=UNDO_NOTE,
             undo_cursor=target.version,
+            writer=writer,
         )
 
     _write(db, session, base_version, change)
@@ -377,11 +394,16 @@ _USER_NOTE_PREFIX = "Workspace edit:"
 
 
 def _writer_of(version) -> str | None:
-    """``"agent"`` or ``"user"`` for a version whose note says who wrote it, else None.
+    """``"agent"`` or ``"user"`` for a version known to be written by one, else None.
 
-    Any other note (a form save with its own text, a gate step) says nothing
-    reliable, so the undo's message claims no writer for it.
+    The version's stored author says it. A version saved before authors were
+    stored (migration 007) is known by its note; any other note (a form save
+    with its own text, a gate step) says nothing reliable, so the undo's
+    message claims no writer for it.
     """
+    author = blueprint_service.author_of(version)
+    if author in (blueprint_service.AUTHOR_AGENT, blueprint_service.AUTHOR_USER):
+        return author
     note = version.note if version is not None else ""
     if note in _AGENT_NOTES:
         return "agent"
@@ -409,7 +431,7 @@ def _undo_summary(reverted, target, kept) -> str:
             "built from it may not match the blueprint now; rebuild it if it is out of date."
         )
     elif writer == "user":
-        text = f"Undid the user's workspace edit (version {number}): {back}"
+        text = f"Undid the user's change (version {number}): {back}"
     else:
         text = f"Undid version {number}: {back}"
     if kept is not None:
@@ -448,6 +470,9 @@ class _Write:
     #: (``artifact_sync.USER_LANES_KEY``), before ``_write`` keeps only those
     #: still participants; None keeps them as they are.
     user_lanes: list[str] | None = None
+    #: The user the request named (``X-Wizard-User-Id``), recorded with the
+    #: version when it is the session's owner (``blueprint_service.add_version``).
+    writer: str | None = None
 
 
 #: Makes the write from the draft and the session's metadata as read under the
@@ -538,8 +563,15 @@ def _apply(db: Session, session, base_version: int | None, change: _Change) -> _
             draft_store.refresh_derived_files(output_dir, written.blueprint, extra_lane_ids=lanes)
             mapped = artifact_sync.blueprint_from_draft(written.blueprint, written.ai)
             content = mapped.model_dump() if mapped is not None else None
+            # Every write here is the user's: an edit, an undo or a save.
             blueprint_service.add_version(
-                db, session, note=written.note, content=content, draft=written.blueprint
+                db,
+                session,
+                note=written.note,
+                content=content,
+                draft=written.blueprint,
+                author=blueprint_service.AUTHOR_USER,
+                writer=written.writer,
             )
             if written.ai:
                 metadata[artifact_sync.AI_STEPS_KEY] = sorted(written.ai)

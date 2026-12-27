@@ -16,6 +16,7 @@ import {
   pocRunOutput,
   nestedNumber,
   recordRows,
+  nothingProcessed,
   restoredRun,
   runEndMessage,
   runFileHref,
@@ -248,6 +249,20 @@ describe("brokenStreamOutcome", () => {
       phase: "timeout",
       message: "deadline",
     });
+  });
+
+  it("carries how many inputs a run left out when it processed none", () => {
+    const run = { phase: "failed", finished: true, reason: "none", nothing_processed: 4 };
+    expect(brokenStreamOutcome(run)).toEqual({
+      kind: "finished",
+      phase: "failed",
+      message: "none",
+      nothingProcessed: 4,
+    });
+    expect(restoredRun(run)?.nothingProcessed).toBe(4);
+    for (const n of [0, -1, "4", null, undefined]) {
+      expect(nothingProcessed({ nothing_processed: n })).toBe(0);
+    }
   });
 
   it("asks again for a run that is still going", () => {

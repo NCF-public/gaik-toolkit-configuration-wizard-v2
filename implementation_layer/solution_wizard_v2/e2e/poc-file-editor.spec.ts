@@ -482,7 +482,7 @@ test.describe("The .env form beside the deployable package", () => {
     await openPoc(page);
 
     const form = page.getByTestId("poc-env-form");
-    await expect(page.getByTestId("poc-env").locator("summary")).toHaveText("Ympäristömuuttujat (.env)");
+    await expect(page.getByTestId("poc-env").locator("summary")).toHaveText("Avaimet ja asetukset (.env)");
     await expect(form.getByTestId("poc-env-note")).toContainText("Avaimet pysyvät omalla koneellasi");
     // From the package's .env.example, with the comment above each as its help.
     await expect(form.locator("label")).toHaveText([
@@ -494,6 +494,10 @@ test.describe("The .env form beside the deployable package", () => {
     await expect(key).toHaveAttribute("type", "password");
     await expect(key).toHaveAttribute("autocomplete", "off");
     await expect(key).not.toHaveAttribute("name");
+    // An endpoint is no credential: it is typed in the clear, with no eye.
+    const endpoint = form.locator('[data-testid="poc-env-value"][data-name="AZURE_ENDPOINT"]');
+    await expect(endpoint).toHaveAttribute("type", "text");
+    await expect(form.getByTestId("poc-env-toggle")).toHaveCount(2);
 
     await key.fill(TYPED);
     await form.getByTestId("poc-env-toggle").first().click();
@@ -572,6 +576,13 @@ test.describe("The .env form beside the deployable package", () => {
       /^AZURE_API_VERSION$/,
     ]);
     await expect(shown.last().locator("label")).toHaveText([/^TAVILY_API_KEY\s*tarvitaan · Web search/]);
+    // The provider's section says where its key is made; a service outside GAIK has no such page.
+    const keyPage = shown.first().getByTestId("poc-env-key-page");
+    await expect(keyPage).toHaveText("Hae avain");
+    await expect(keyPage).toHaveAttribute("href", "https://portal.azure.com");
+    await expect(keyPage).toHaveAttribute("rel", "noopener noreferrer");
+    await expect(keyPage).toHaveAccessibleName("Hae avain: Azure (avautuu uuteen välilehteen)");
+    await expect(shown.last().getByTestId("poc-env-key-page")).toHaveCount(0);
     // No heading of the file is anyone's help, and nothing here is "optional".
     await expect(form).not.toContainText("---");
     await expect(form.getByText("valinnainen")).toHaveCount(0);
@@ -583,6 +594,9 @@ test.describe("The .env form beside the deployable package", () => {
     await rest.locator("summary").click();
     await expect(rest.locator("h4")).toHaveText(["OpenAI", "Native Google Gemini Developer API"]);
     await expect(rest.locator("label")).toHaveCount(5);
+    expect(
+      await rest.getByTestId("poc-env-key-page").evaluateAll((links) => links.map((a) => a.getAttribute("href"))),
+    ).toEqual(["https://platform.openai.com/api-keys", "https://aistudio.google.com/apikey"]);
 
     // A value typed behind the disclosure is written like any other.
     await form.locator('[data-testid="poc-env-value"][data-name="AZURE_API_KEY"]').fill(TYPED);

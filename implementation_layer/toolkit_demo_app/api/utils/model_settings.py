@@ -20,7 +20,7 @@ import httpx
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
 
-from .errors import public_error
+from .errors import UNREADABLE_PDF, is_provider_busy, is_unreadable_pdf, public_error
 
 HEADER = b"x-gaik-model-settings"
 _AZURE_HOST = re.compile(
@@ -71,7 +71,8 @@ class ServerModel:
     provider: str
     model: str
     label: str
-    # Costlier models: only the GAIK team (admin, demo account, haaga-helia.fi).
+    # Not an open model (open_models): only the GAIK team (admin, demo account,
+    # haaga-helia.fi).
     staff: bool = False
     # False when the provider has no speech-to-text: the audio demos then
     # transcribe with the server's own transcriber and extract with this model.
@@ -85,8 +86,9 @@ class ServerModel:
 
 
 _server_model: ContextVar[ServerModel | None] = ContextVar("demo_server_model", default=None)
-# Whether the request carries the team tier, set by ModelSettingsMiddleware for the
-# routes that check a named model (utils/model_allow_list.py).
+# Whether the request carries the team tier, set by ModelSettingsMiddleware on every
+# request. It decides the model a request without a choice runs on
+# (config.server_api_config) and the models a route may name (utils/model_allow_list.py).
 _staff: ContextVar[bool] = ContextVar("demo_model_staff", default=False)
 
 # The reasoning effort picked in the model menu. Absent means Auto: each model
@@ -101,34 +103,47 @@ _LABELS = {
     "gpt-6.1-sol": "GPT-6.1 Sol",
     "gpt-6.2-sol": "GPT-6.2 Sol",
     "gpt-6-astra": "GPT-6 Astra",
+    "gpt-6.2-astra": "GPT-6.2 Astra",
     "google/gemma-4-31b-it": "Gemma 4 31B",
     "Qwen/Qwen3.8-27B": "Qwen 3.8 27B",
     "Qwen/Qwen3.6-35B-A3B": "Qwen 3.6 35B",
     "openai/gpt-oss-120b": "gpt-oss 120B",
 }
 
-# (family, model, staff only). Families map to the provider that has credentials.
+# The chat models everyone signed in may run on the server's credentials. Every other
+# model is for the GAIK team (admin, demo account, haaga-helia.fi): the demo shows
+# what the toolkit does on the small models a user would test with. DEMO_OPEN_MODELS
+# replaces the list (comma-separated names); a DEMO_SERVER_MODELS entry decides for
+# the model it names.
+_OPEN_MODELS = "gpt-6-luna,claude-haiku-5-5"
+# Families whose built-in models are open whatever DEMO_OPEN_MODELS says: CSC hosts
+# the Aitta models for Finnish universities at no cost.
+_OPEN_FAMILIES = ("aitta",)
+
+# (family, model). Families map to the provider that has credentials.
 _DEFAULT_MODELS = (
-    ("gpt", "gpt-6-luna", False),
-    ("gpt", "gpt-6-sol", False),
-    ("gpt", "gpt-6.1-sol", True),
-    ("gpt", "gpt-6.2-sol", True),
-    ("gpt", "gpt-6-astra", True),
-    ("claude", "claude-haiku-5-5", False),
-    ("claude", "claude-sonnet-5-5", False),
-    ("claude", "claude-opus-5-5", True),
-    ("gemini", "gemini-3.8-flash", False),
-    ("gemini", "gemini-4-argon", True),
+    ("gpt", "gpt-6-luna"),
+    ("gpt", "gpt-6-sol"),
+    ("gpt", "gpt-6.2-sol"),
+    ("gpt", "gpt-6.2-astra"),
+    ("claude", "claude-haiku-5-5"),
+    ("claude", "claude-sonnet-5-5"),
+    ("claude", "claude-opus-5-5"),
+    # Gemini runs in Vertex AI's `eu` multi-region only: the data stays in the EU, and
+    # no single EU region serves these models. Gemini 3.8 Flash is left out: there it
+    # answered nearly every call with 429 RESOURCE_EXHAUSTED on 2026-12-02
+    # (docs/MODEL_REQUIREMENTS.md).
+    ("gemini", "gemini-4-argon"),
     # Read every test receipt right on 2026-11-19, but takes 25 s to 3 min a page.
     # Gemini 4 Neon and Hydrogen answer too, but left line prices empty
     # (docs/MODEL_REQUIREMENTS.md); DEMO_SERVER_MODELS can list them.
-    ("gemini", "gemini-4-carbon", True),
+    ("gemini", "gemini-4-carbon"),
     # CSC Aitta: open models hosted in Finland. Of the models tested through
     # gaik on 2026-11-16 these two are worth offering: Gemma reads images, and
     # gpt-oss answers three times faster (docs/MODEL_REQUIREMENTS.md). Others
     # can be listed with DEMO_SERVER_MODELS.
-    ("aitta", "google/gemma-4-31b-it", False),
-    ("aitta", "openai/gpt-oss-120b", False),
+    ("aitta", "google/gemma-4-31b-it"),
+    ("aitta", "openai/gpt-oss-120b"),
 )
 _FAMILIES = {
     "gpt": ("azure", "openai"),
@@ -205,6 +220,11 @@ def _has_credentials(provider: str) -> bool:
     }.get(provider, False)
 
 
+def gemini_provider() -> str | None:
+    """The provider whose server credentials run Gemini, Vertex AI first, or None."""
+    return next((p for p in _FAMILIES["gemini"] if _has_credentials(p)), None)
+
+
 def _server_default() -> tuple[str, str] | None:
     """Provider and model of the deployment's own config, or None if it has none."""
     from .config import server_api_config
@@ -213,8 +233,65 @@ def _server_default() -> tuple[str, str] | None:
         config = server_api_config()
     except Exception:
         return None
-    provider, model = config.get("provider"), config.get("model")
+    provider, model = menu_provider(config), config.get("model")
     return (str(provider), str(model)) if provider and model else None
+
+
+def _configured_entries() -> list[tuple[str, str, bool, bool]]:
+    """``DEMO_SERVER_MODELS`` as (provider, model, team only, text only) entries."""
+    import os
+
+    entries = []
+    for item in os.getenv("DEMO_SERVER_MODELS", "").split(","):
+        parts = [p.strip() for p in item.split(":")]
+        if len(parts) >= 2 and parts[0] and parts[1]:
+            entries.append((parts[0], parts[1], "staff" in parts[2:], "text" in parts[2:]))
+    return entries
+
+
+def open_models() -> list[str]:
+    """The chat models everyone may run on the server's credentials (``DEMO_OPEN_MODELS``)."""
+    import os
+
+    names = os.getenv("DEMO_OPEN_MODELS", _OPEN_MODELS)
+    return [name.strip() for name in names.split(",") if name.strip()]
+
+
+def is_open_model(model: str | None) -> bool:
+    """Whether everyone may run ``model`` on the server's credentials.
+
+    A ``DEMO_SERVER_MODELS`` entry decides for the model it names (``:staff`` or
+    not); any other model is open when ``open_models`` lists it or it is a built-in
+    model of an open family (CSC Aitta).
+    """
+    for _provider, name, staff, _text in _configured_entries():
+        if name == model:
+            return not staff
+    if not model:
+        return False
+    return model in open_models() or any(
+        name == model and family in _OPEN_FAMILIES for family, name in _DEFAULT_MODELS
+    )
+
+
+def is_listed_team_model(model: str | None) -> bool:
+    """Whether the server catalogue lists ``model`` (built in or in
+    ``DEMO_SERVER_MODELS``) and keeps it for the team. A deployment name the
+    catalogue does not know is not one: it may be the only model the account has."""
+    listed = {m for _family, m in _DEFAULT_MODELS} | {m for _p, m, _s, _t in _configured_entries()}
+    return model in listed and not is_open_model(model)
+
+
+def open_model_for(provider: str) -> str | None:
+    """The first open model on ``provider``: what a request outside the team runs
+    when the deployment's own model is for the team (``config.server_api_config``)."""
+    configured = _configured_entries()
+    candidates = (
+        [(p, m) for p, m, _staff, _text in configured]
+        if configured
+        else [(p, m) for family, m in _DEFAULT_MODELS for p in _FAMILIES[family]]
+    )
+    return next((m for p, m in candidates if p == provider and is_open_model(m)), None)
 
 
 def server_models() -> list[ServerModel]:
@@ -223,30 +300,30 @@ def server_models() -> list[ServerModel]:
     ``DEMO_SERVER_MODELS`` overrides the list as comma-separated
     ``provider:model`` entries, with ``:staff`` for a team-only model and
     ``:text`` for one that cannot read images. A provider without credentials
-    is left out.
+    is left out. Without it, a model is for the team unless ``open_models``
+    lists it.
     """
-    import os
-
-    configured = os.getenv("DEMO_SERVER_MODELS", "").strip()
+    configured = _configured_entries()
     entries: list[tuple[str, str, bool]] = []
     text_only: set[tuple[str, str]] = set()
     if configured:
-        for item in configured.split(","):
-            parts = [p.strip() for p in item.split(":")]
-            if len(parts) >= 2 and parts[0] and parts[1]:
-                entries.append((parts[0], parts[1], "staff" in parts[2:]))
-                if "text" in parts[2:]:
-                    text_only.add((parts[0], parts[1]))
+        for provider, model, staff, text in configured:
+            entries.append((provider, model, staff))
+            if text:
+                text_only.add((provider, model))
     else:
-        for family, model, staff in _DEFAULT_MODELS:
+        for family, model in _DEFAULT_MODELS:
             provider = next((p for p in _FAMILIES[family] if _has_credentials(p)), None)
             if provider:
-                entries.append((provider, model, staff))
-    # The model a request without a choice runs on leads the list and is open to
-    # everyone: it already runs for anyone who picks nothing.
+                entries.append((provider, model, not is_open_model(model)))
+    # The model a request without a choice runs on leads the list. Outside the team
+    # that is an open model (config.server_api_config), or, when the deployment's
+    # provider has none, the deployment's own model, which then runs for anyone and
+    # so is not locked for them.
     default = _server_default()
     if default is not None:
-        entries = [(default[0], default[1], False)] + [
+        staff = request_is_staff() and not is_open_model(default[1])
+        entries = [(default[0], default[1], staff)] + [
             e for e in entries if (e[0], e[1]) != default
         ]
     models, seen = [], set()
@@ -484,6 +561,160 @@ def _validate_public_endpoint(endpoint: str) -> None:
         )
 
 
+def region_overrides(provider: str) -> dict:
+    """Settings that keep a server provider's requests in their region.
+
+    Vertex AI: the location is named (GOOGLE_CLOUD_LOCATION, default the EU), so
+    gaik uses it as given and never hands requests to the global endpoint by
+    itself. A fallback only when GOOGLE_CLOUD_LOCATION_FALLBACK names one.
+    """
+    import os
+
+    if provider != "vertex":
+        return {}
+    overrides: dict = {"location": os.getenv("GOOGLE_CLOUD_LOCATION") or "eu"}
+    if os.getenv("GOOGLE_CLOUD_LOCATION_FALLBACK"):
+        overrides["location_fallback"] = os.environ["GOOGLE_CLOUD_LOCATION_FALLBACK"]
+    return overrides
+
+
+# Gemini and Claude menu models go through gaik's LiteLLM connector, the one client
+# the demo is moving every provider to. A location fallback is a feature of gaik's
+# own Google connector only, so a deployment that names one keeps that connector.
+_LITELLM_SERVICE = {
+    "vertex": "vertex_ai",
+    "google": "gemini",
+    "anthropic": "anthropic",
+    "anthropic_foundry": "azure_ai",
+}
+_CLAUDE_PROVIDERS = frozenset({"anthropic", "anthropic_foundry"})
+_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001"
+# OpenAI's embedding models, which a deployment's EMBEDDING_MODEL may name.
+_OPENAI_EMBEDDING_PREFIXES = ("text-embedding-3-", "text-embedding-ada-")
+
+
+def _litellm_takes_plain_models() -> bool:
+    """Whether the installed gaik's LiteLLM connector takes a plain model name and
+    LiteLLM is installed. The image runs gaik from PyPI, so an older release keeps
+    the Gemini models on gaik's Google connector instead of failing them."""
+    import importlib.util
+
+    from gaik.software_components.llm import providers
+
+    return bool(getattr(providers, "LITELLM_PLAIN_MODELS", False)) and (
+        importlib.util.find_spec("litellm") is not None
+    )
+
+
+def _litellm_sends_claude() -> bool:
+    """Whether the installed gaik's LiteLLM connector sends Claude what its Claude
+    connector sends (effort, output limit, strict schema). An older release keeps
+    the Claude models on gaik's Claude connector."""
+    from gaik.software_components.llm import providers
+
+    return bool(getattr(providers, "LITELLM_CLAUDE", False)) and _litellm_takes_plain_models()
+
+
+def menu_provider(config: dict) -> str | None:
+    """The provider the model menu lists a config's model under: ``vertex`` for a
+    Gemini model and ``anthropic_foundry`` for a Claude one that runs through LiteLLM
+    (``litellm_config``)."""
+    return config.get("menu_provider") or config.get("provider")
+
+
+def with_litellm(config: dict) -> dict:
+    """``config``, or its LiteLLM config when it names a Gemini or Claude model
+    (``litellm_config``)."""
+    provider, model = config.get("provider"), config.get("model")
+    if not provider or not model:
+        return config
+    return litellm_config(str(provider), str(model)) or config
+
+
+def litellm_config(provider: str, model: str) -> dict | None:
+    """A LiteLLM config for a Gemini or Claude menu model, or None to keep the
+    provider's own.
+
+    The model keeps its plain name (``litellm_provider`` names the service), so the
+    menu, the allow lists and the messages see the name they always have. Vertex
+    keeps the location ``region_overrides`` names, the EU by default; Claude on
+    Foundry keeps the deployment's resource.
+    """
+    import os
+
+    service = _LITELLM_SERVICE.get(provider)
+    if service is None or (provider == "vertex" and os.getenv("GOOGLE_CLOUD_LOCATION_FALLBACK")):
+        return None
+    if not _litellm_takes_plain_models():
+        return None
+    from gaik.software_components.llm import get_llm_config
+
+    if provider in _CLAUDE_PROVIDERS:
+        # gaik's LiteLLM connector knows Claude by its name. A Foundry deployment
+        # may have another (sonnet-prod), so that one keeps the Claude connector.
+        if not model.startswith("claude") or not _litellm_sends_claude():
+            return None
+        return _claude_litellm_config(provider, service, model)
+    own = get_llm_config(provider, model=model, **region_overrides(provider))
+    # EMBEDDING_MODEL may name the deployment's OpenAI model; Gemini needs its own.
+    # Any other name (text-embedding-005, text-multilingual-embedding-002) is Google's.
+    embedding = str(own.get("embedding_model") or "")
+    if not embedding or "/" in embedding or embedding.startswith(_OPENAI_EMBEDDING_PREFIXES):
+        embedding = _GEMINI_EMBEDDING_MODEL
+    overrides: dict = {
+        "model": model,
+        "litellm_provider": service,
+        # The provider the model menu lists the model under, for its comparisons.
+        "menu_provider": provider,
+        # Never inherit a LiteLLM endpoint or key the deployment set for itself.
+        "api_key": None,
+        "base_url": None,
+        "api_version": None,
+        "embedding_model": f"{service}/{embedding}",
+    }
+    if provider == "vertex":
+        overrides.update(
+            vertex_project=own["project_id"],
+            vertex_location=own["location"],
+            vertex_credentials=own.get("service_account_json"),
+        )
+    else:
+        overrides["api_key"] = own["api_key"]
+    return get_llm_config("litellm", **overrides)
+
+
+def _claude_litellm_config(provider: str, service: str, model: str) -> dict:
+    """The LiteLLM config for a Claude menu model: the Anthropic API, or the
+    deployment's Foundry resource, with its key and ANTHROPIC_MAX_TOKENS."""
+    import os
+
+    from gaik.software_components.endpoints import ANTHROPIC_URL, foundry_host
+    from gaik.software_components.llm import get_llm_config
+
+    own = get_llm_config(provider, model=model)
+    env_url = os.getenv("ANTHROPIC_BASE_URL", "").strip()
+    overrides: dict = {
+        "model": model,
+        "litellm_provider": service,
+        "menu_provider": provider,
+        "api_key": own["api_key"],
+        # Always named, so gaik checks the address the key goes to: LiteLLM would
+        # otherwise read ANTHROPIC_API_BASE or ANTHROPIC_BASE_URL itself, unchecked.
+        "base_url": env_url or ANTHROPIC_URL,
+        # The host the deployment set in ANTHROPIC_BASE_URL is trusted, as gaik's
+        # Claude connector trusts it; LiteLLM's check knows only LITELLM_BASE_URL.
+        "allowed_endpoint_hosts": [env_url] if env_url else None,
+        "api_version": None,
+        "max_tokens": own.get("max_tokens"),
+        # Claude has no embeddings, as through gaik's Claude connector.
+        "embedding_model": "",
+    }
+    if provider == "anthropic_foundry":
+        # Checked as gaik's Claude connector checks it: one DNS label.
+        overrides["base_url"] = f"https://{foundry_host(own['resource'])}"
+    return get_llm_config("litellm", **overrides)
+
+
 def get_request_api_config() -> dict | None:
     settings = _settings.get()
     if settings is None:
@@ -492,7 +723,9 @@ def get_request_api_config() -> dict | None:
             return None
         from gaik.software_components.llm import get_llm_config
 
-        return get_llm_config(chosen.provider, model=chosen.model)
+        return litellm_config(chosen.provider, chosen.model) or get_llm_config(
+            chosen.provider, model=chosen.model, **region_overrides(chosen.provider)
+        )
     from gaik.software_components.llm import get_llm_config
 
     overrides = {
@@ -536,17 +769,39 @@ def unsupported_option_detail(exc: BaseException) -> str | None:
     )
 
 
+def busy_model_detail() -> str:
+    """The message for a provider that refused a request as over its rate limit or out
+    of capacity (``errors.is_provider_busy``), naming the server model it ran on."""
+    if _settings.get() is not None:
+        return (
+            "Your model provider refused the request: it is over a rate limit or out of "
+            "capacity. Wait a moment and try again, or check the quota of your key or "
+            "deployment."
+        )
+    chosen = _server_model.get()
+    default = None if chosen is not None else _server_default()
+    name = chosen.label if chosen is not None else _label(default[1]) if default else "The model"
+    return (
+        f"{name} is over its provider's request limit or out of capacity right now, so "
+        "the provider refused the request. Try again in a few minutes, or pick another "
+        "model in the model menu."
+    )
+
+
 def provider_error_detail(exc: Exception, what: str = "The request") -> str:
     """A message for a failed request that never carries the exception's own text.
 
     A request on the user's credential gets a hint about their settings; one on the
     server's credentials gets an error id, with the exception logged under it
-    (utils/errors.py). An HTTPException raised on purpose keeps its detail.
+    (utils/errors.py). An HTTPException raised on purpose keeps its detail. A provider
+    that refused the request as busy is named as such (``busy_model_detail``).
     """
     if (detail := unsupported_option_detail(exc)) is not None:
         return detail
     if isinstance(exc, HTTPException):
         return str(exc.detail)
+    if is_unreadable_pdf(exc):
+        return UNREADABLE_PDF
     if getattr(exc, "status_code", None) == 413:
         # CSC Aitta answers a large scanned page this way.
         return (
@@ -554,6 +809,8 @@ def provider_error_detail(exc: Exception, what: str = "The request") -> str:
             "Try a smaller file or fewer pages, or pick another model."
         )
     if _settings.get() is not None:
+        if is_provider_busy(exc):
+            return busy_model_detail()
         return (
             "Model request failed. Check your credentials, model or deployment, "
             "and the operation supported by that model."
@@ -651,7 +908,8 @@ class ModelSettingsMiddleware:
             logging.getLogger(__name__).warning("Model request failed (%s)", type(exc).__name__)
             if response_started:
                 raise RuntimeError("Model request failed while streaming.") from None
-            await JSONResponse({"detail": provider_error_detail(exc)}, status_code=502)(
+            status = 503 if is_provider_busy(exc) else 502
+            await JSONResponse({"detail": provider_error_detail(exc)}, status_code=status)(
                 scope, receive, private_send
             )
         finally:

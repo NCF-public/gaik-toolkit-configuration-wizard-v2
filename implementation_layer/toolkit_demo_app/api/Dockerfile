@@ -63,13 +63,15 @@ COPY implementation_layer/toolkit_demo_app/public/rag-example/ ./public/rag-exam
 # Report Writer v2 examples, at their repository paths: routers/report_writer_v2.py
 # finds them by walking up from /app/routers, and the specs name their files by
 # relative path. Only the files the specs name, not the dataset generator or the
-# recording scripts. The multi_source_report_generator folder also gets
-# report_config.json because the legacy routers/report_writer.py now finds this
+# recording scripts; web_research.json fills the optional web search. The
+# multi_source_report_generator folder also gets report_config.json because the legacy routers/report_writer.py now finds this
 # folder before /app/report_examples and reads its config from it.
 COPY implementation_layer/examples/software_modules/report_writer/project_meeting/report_spec.json \
+     implementation_layer/examples/software_modules/report_writer/project_meeting/web_research.json \
      ./implementation_layer/examples/software_modules/report_writer/project_meeting/
 COPY implementation_layer/examples/software_modules/report_writer/house_condition_assessment/report_spec.json \
      implementation_layer/examples/software_modules/report_writer/house_condition_assessment/sample_report.docx \
+     implementation_layer/examples/software_modules/report_writer/house_condition_assessment/web_research.json \
      ./implementation_layer/examples/software_modules/report_writer/house_condition_assessment/
 COPY implementation_layer/examples/software_modules/report_writer/house_condition_assessment/inputs \
      ./implementation_layer/examples/software_modules/report_writer/house_condition_assessment/inputs
@@ -95,4 +97,7 @@ USER 1001
 
 EXPOSE 8000
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+# The smoke test runs once in the background when the server is up and reports to GAIK
+# ops (smoke.py --on-start; off without OPS_URL and OPS_INGEST_KEY, or with
+# DEMO_SMOKE_ON_START=0). exec keeps uvicorn as the process that gets the stop signal.
+CMD ["sh", "-c", "python smoke.py --on-start & exec uvicorn main:app --host 0.0.0.0 --port 8000"]

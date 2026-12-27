@@ -33,7 +33,9 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from gaik.observability import component_scope, module_span
 from gaik.software_components._log_names import file_tag
+from gaik.software_components._xlsx import sheet_rows
 from gaik.software_components.input_limits import InputLimits
 from gaik.software_components.source_material import (
     SourceMaterial,
@@ -278,7 +280,8 @@ def _rows_to_markdown_table(rows: list[list[Any]]) -> str:
     return "\n".join(lines)
 
 
-def _xlsx_to_markdown(path: Path) -> str:
+def _xlsx_to_markdown(path: Path, limits: InputLimits | None = None) -> str:
+    limits = limits or InputLimits()
     try:
         from openpyxl import load_workbook
     except ImportError:
@@ -291,13 +294,16 @@ def _xlsx_to_markdown(path: Path) -> str:
 
     wb = load_workbook(filename=str(path), read_only=True, data_only=True)
     blocks: list[str] = []
-    for ws in wb.worksheets:
-        rows = [[("" if v is None else v) for v in row] for row in ws.iter_rows(values_only=True)]
-        rows = [r for r in rows if any(str(c).strip() for c in r)]
-        if not rows:
-            continue
-        blocks.append(f"### Sheet: {ws.title}\n\n{_rows_to_markdown_table(rows)}")
-    wb.close()
+    try:
+        for ws in wb.worksheets:
+            sheet = sheet_rows(ws, limits, f"{path.name} / {ws.title}", values_only=True)
+            rows = [[("" if v is None else v) for v in row] for row in sheet]
+            rows = [r for r in rows if any(str(c).strip() for c in r)]
+            if not rows:
+                continue
+            blocks.append(f"### Sheet: {ws.title}\n\n{_rows_to_markdown_table(rows)}")
+    finally:
+        wb.close()
     return "\n\n".join(blocks) if blocks else "_(no tabular data found)_"
 
 
@@ -465,21 +471,25 @@ def _extract_sample_pdf(path: Path) -> str:
     Uses pymupdf4llm when available (detects headings from font sizes), falling
     back to plain PyMuPDF text extraction.  Proper ``##`` headings are required
     for ``_split_sample_sections`` to find section boundaries.
-    """
-    try:
-        import pymupdf4llm
 
-        return pymupdf4llm.to_markdown(str(path))
-    except ImportError:
-        pass
-    # Fallback: plain text (section matching will not work without headings,
-    # but at least the sample content reaches the writer as a style hint).
+    The PDF is closed when a page fails too, so the caller can delete the file
+    (on Windows an open file cannot be deleted).
+    """
     import fitz
 
-    doc = fitz.open(str(path))
-    pages = [doc[i].get_text() for i in range(doc.page_count)]
-    doc.close()
-    return "\n\n".join(pages).strip()
+    try:
+        import pymupdf4llm
+    except ImportError:
+        pymupdf4llm = None
+    with fitz.open(str(path)) as doc:
+        if pymupdf4llm is not None:
+            try:
+                return pymupdf4llm.to_markdown(doc)
+            except ImportError:
+                pass  # An optional backend pymupdf4llm loads on first use is missing.
+        # Fallback: plain text (section matching will not work without headings,
+        # but at least the sample content reaches the writer as a style hint).
+        return "\n\n".join(page.get_text() for page in doc).strip()
 
 
 def _extract_sample_docx(path: Path) -> str:
@@ -563,6 +573,10 @@ class MultiSourceReportGenerator:
 
     # -- public API -------------------------------------------------------
 
+    # The module writes and reviews with its own client: those calls name it as their
+    # component. A parser or transcriber it uses names itself.
+    @module_span("MultiSourceReportGenerator")
+    @component_scope("MultiSourceReportGenerator")
     def run(
         self,
         *,
@@ -913,7 +927,7 @@ class MultiSourceReportGenerator:
         if source_type == "csv":
             return _csv_to_markdown(path)
         if source_type == "xlsx":
-            return _xlsx_to_markdown(path)
+            return _xlsx_to_markdown(path, self.limits)
         if source_type == "pdf":
             return self._parse_pdf(path, parser_choice=parser_choice, parser_options=parser_options)
         if source_type == "docx":

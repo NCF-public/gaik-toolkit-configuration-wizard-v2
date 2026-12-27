@@ -15,7 +15,12 @@ import uuid
 
 import pytest
 from helpers import requires_postgres
-from test_blueprint_operations_api import _approved_through_gate_3, _create, _write_draft
+from test_blueprint_operations_api import (
+    _adopted,
+    _approved_through_gate_3,
+    _create,
+    _write_draft,
+)
 from test_blueprint_ops import _draft
 from wizard_api.models import BlueprintVersion
 from wizard_api.ownership import USER_HEADER
@@ -140,7 +145,7 @@ def test_another_users_session_is_not_found(client, db_session, not_busy) -> Non
 def test_a_json_edit_of_a_step_redraws(client, db_session, not_busy) -> None:
     created = _create(client, "full-user")
     sid = created["id"]
-    base = created["active_version"]
+    base = _adopted(db_session, created)
     draft = _draft()
     draft["workflow"]["steps"][1]["name"] = "Read the invoice"
 

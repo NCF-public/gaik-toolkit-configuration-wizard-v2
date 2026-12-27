@@ -56,6 +56,14 @@ items:
                 - --cookie-secure=true
                 - --cookie-samesite=lax
                 - --cookie-expire=8h
+                # The sign-in's own cookie, set when a sign-in starts and checked
+                # when Keycloak sends the user back. One per sign-in, so two tabs
+                # do not overwrite each other's, and kept an hour, so a sign-in
+                # page left open or a slow MFA step does not fail the first try.
+                # With one name and 15 minutes it did, now and then.
+                - --cookie-csrf-per-request=true
+                - --cookie-csrf-per-request-limit=10
+                - --cookie-csrf-expire=60m
                 # Shorter than the access token's 15 minutes, so the token the web
                 # app checks is renewed before it expires.
                 - --cookie-refresh=5m

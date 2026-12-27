@@ -65,9 +65,9 @@ except ImportError:
     from api.utils.schema_view import describe_fields, specs_by_name, structure_of
 
 try:
-    from utils.upload_check import upload_problem
+    from utils.upload_check import upload_problem, without_image_metadata
 except ImportError:
-    from api.utils.upload_check import upload_problem
+    from api.utils.upload_check import upload_problem, without_image_metadata
 
 try:
     from utils.errors import error_detail
@@ -96,7 +96,7 @@ ReasoningEffort = Literal["low", "medium", "high"]
 
 _OPENAI_MODELS = tuple(
     value.strip()
-    for value in os.getenv("DEMO_OPENAI_MODELS", "gpt-6-luna,gpt-6-sol,gpt-5.6-terra").split(",")
+    for value in os.getenv("DEMO_OPENAI_MODELS", "gpt-6-luna,gpt-6-sol,gpt-6.2-sol").split(",")
     if value.strip()
 )
 PROVIDER_MODELS: dict[str, tuple[str, ...]] = {
@@ -107,12 +107,10 @@ PROVIDER_MODELS: dict[str, tuple[str, ...]] = {
     ),
     # Gemini 4 Argon and Carbon are team-only (utils/model_settings.py). Of the
     # Gemini 4 models, Neon and Hydrogen left line prices empty on test receipts
-    # (2026-11-19, docs/MODEL_REQUIREMENTS.md) and are not offered.
-    "google": tuple(
-        os.getenv("DEMO_GOOGLE_MODELS", "gemini-3.8-flash,gemini-4-argon,gemini-4-carbon").split(
-            ","
-        )
-    ),
+    # (2026-11-19, docs/MODEL_REQUIREMENTS.md) and are not offered. Gemini 3.8 Flash
+    # is not either: in Vertex AI's `eu`, where the demo runs Gemini, it answered
+    # nearly every call with 429 on 2026-12-02.
+    "google": tuple(os.getenv("DEMO_GOOGLE_MODELS", "gemini-4-argon,gemini-4-carbon").split(",")),
 }
 
 AITTA_REFUSAL = (
@@ -134,7 +132,7 @@ EXAMPLE_REQUIREMENTS_PATH = EXAMPLE_SCHEMA_DIR / "requirements.json"
 DEMO_EXAMPLES_DIR = Path(__file__).parent.parent / "schemas" / "vision_extractor_examples"
 DEMO_EXAMPLE_PREFIX = "example:"
 
-TEMPORARY_SCHEMA_LIMIT = 32
+TEMPORARY_SCHEMA_LIMIT = 500
 
 
 @dataclass(frozen=True)
@@ -433,11 +431,17 @@ def _server_model() -> str:
 def _offered_models(provider: str) -> tuple[str, ...]:
     """The models of a provider; the server's own model is always among the OpenAI/Azure ones.
 
-    Google offers none without credentials, so the demo does not show a provider that fails.
+    Google and Claude offer none without credentials, so the demo does not show a provider
+    that fails (the LLM Judge panel takes its Claude judge from here too).
     """
     models = PROVIDER_MODELS[provider]
     if provider == "google" and not any(
         os.getenv(name) for name in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_PROJECT_ID")
+    ):
+        return ()
+    if provider == "claude" and not (
+        os.getenv("ANTHROPIC_API_KEY")
+        or (os.getenv("ANTHROPIC_FOUNDRY_API_KEY") and os.getenv("ANTHROPIC_FOUNDRY_RESOURCE"))
     ):
         return ()
     if provider in {"openai", "azure"}:
@@ -571,6 +575,7 @@ async def extract_vision(
             suffix = Path(uploaded_file.filename or "").suffix.lower()
             if (problem := await upload_problem(suffix, content)) is not None:
                 raise HTTPException(status_code=problem.status, detail=problem.message)
+            content = await without_image_metadata(suffix, content)
             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
                 tmp.write(content)
                 temp_paths.append(Path(tmp.name))

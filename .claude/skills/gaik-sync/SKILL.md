@@ -1,6 +1,6 @@
 ---
 name: gaik-sync
-description: Audits the GAIK Solution Wizard's component registry, reference cards, and SKILL.md guidance against the installed gaik package, then proposes and applies the updates needed to keep them in sync. Use after changing gaik components (new component, renamed constructor/method, changed options, removed component, new install extra, new module) or after bumping the gaik version. Runs a deterministic introspection scan, classifies each finding, and edits only after you approve a change table.
+description: Audits the GAIK Solution Wizard's component registry, reference cards, and SKILL.md guidance against the installed gaik package, then proposes and applies the updates needed to keep them in sync. Use after changing gaik components (new component, renamed constructor/method, changed options, removed component, new install extra, new module) or after bumping the gaik version. Runs a deterministic introspection scan, classifies each finding, and edits only after you approve a change table. Taking a gaik release into the Solution Wizard v2 fork is the wizard-upstream-sync skill.
 ---
 
 # GAIK Sync — keep the Solution Wizard in step with gaik
@@ -11,23 +11,16 @@ The Solution Wizard ([implementation_layer/solution_wizard/](../../../implementa
 |---|---|---|
 | Component registry | `registries/gaik_component_registry.json` | components added/removed/renamed, `input/output_artifact_types`, `supported_providers`, `subsumes`/`uses_components`, `install_extra` |
 | Reference cards | `registries/component_reference_cards.json` | `import`, `construct` kwargs, `call` method, `returns`, `options` |
-| Selection guidance | `SKILL.md` (Phase 5/6) | option-inference rules, subsumption rules, provider/model consistency |
-| Schema constraints | `CLAUDE.md` + `SKILL.md` Phase 4 | `ExtractionRequirements.field_type` enum, Azure structured-output rules |
+| Selection guidance | `phases/2-design.md` (Phase 5/6) | option-inference rules, subsumption rules, provider/model consistency |
+| Schema constraints | `CLAUDE.md` + `phases/2-design.md` Phase 4 | `ExtractionRequirements.field_type` enum, Azure structured-output rules |
 
 **Operating principle (same as the wizard itself): Python detects, the agent decides.** The scan is deterministic; mapping each finding to the right edit — and judging whether a change is intentional — is your job. Never blind-delete a finding.
 
 This skill does **not** modify gaik. It only edits the four wizard assets above.
 
-### Mandatory approval gate (applies in BOTH modes — never skip)
+### Approval gate
 
-Regardless of mode, the order is always **scan → present findings → wait for approval → sync only what was approved → test**. Concretely:
-
-1. **Always present the findings first.** After the scan (and, in discovery mode, the diff reconstruction), show the user the full change table from Phase 3 before editing anything. This holds even in informed mode where the user already named the change, and even when there is only one finding.
-2. **Never edit a wizard asset until the user has approved it.** The user may approve all findings, approve a subset, amend rows, or reject. Apply (Phase 4) **only** the approved rows; leave everything else untouched.
-3. **If the user approves nothing** (or there are zero findings), stop after presenting — make no edits, run no sync, change no pin.
-4. Only after applying the approved subset do you run the tests and re-scan (Phase 5). Tests run against the synced changes, not before approval.
-
-Do not batch-apply, do not "fix while scanning", and do not assume approval from the fact that the user invoked the skill. Invoking the skill authorizes the **scan and the proposal**, not the edits.
+In both modes the order is: scan, present the full change table (Phase 3), wait for the user's answer, apply only the approved rows (Phase 4), then test and re-scan (Phase 5). Present the table even when the user already named the change and even for a single finding. The user may approve all rows, a subset, amend rows or reject; when nothing is approved, or there are no findings, stop there with no edits, no sync and no pin change. Invoking the skill authorizes the scan and the proposal, not the edits.
 
 ---
 
@@ -77,9 +70,14 @@ The scan only sees what introspection exposes. It **cannot** see `subsumes` rela
 # What does the wizard consider its last-validated state?
 cat implementation_layer/solution_wizard/gaik_validated_version.txt 2>/dev/null
 
-# Local source changes (when gaik is edited in-repo):
-git log --oneline -15 -- implementation_layer/src/gaik/
-git diff HEAD~1 -- implementation_layer/src/gaik/
+# Local source changes since that release. The pin is committed before its tag, so
+# diff from the tag; fall back to the pin commit only while the tag does not exist yet.
+git fetch --tags -q
+BASE="v$(tr -d '\r\n' < implementation_layer/solution_wizard/gaik_validated_version.txt)"
+git rev-parse -q --verify "$BASE^{commit}" >/dev/null ||
+  BASE=$(git log -1 --format=%H -- implementation_layer/solution_wizard/gaik_validated_version.txt)
+git log --oneline "$BASE"..HEAD -- implementation_layer/src/gaik/
+git diff "$BASE" -- implementation_layer/src/gaik/
 ```
 
 If gaik arrived as a *dependency bump* (no local source diff), the introspection scan in Phase 1 is your only signal — lean on it and read the installed source directly via the module paths in the findings.
@@ -88,7 +86,7 @@ For every scan finding, and every diff hunk, read the actual gaik class to estab
 - a component now provides a capability internally → a new `subsumes` entry (so the wizard stops adding a redundant step);
 - a new `install_extra` / pip extra → registry entry + `pip_requirements` will pick it up;
 - changed `input`/`output` artifact types → registry `*_artifact_types`;
-- a new option that should be auto-inferred from a blueprint field (e.g. `human_review == yes`) → SKILL.md Phase 5.
+- a new option that should be auto-inferred from a blueprint field (e.g. `human_review == yes`) → Phase 5 in `phases/2-design.md`.
 
 ## Phase 3 — Classify and propose (no edits yet)
 
@@ -108,14 +106,14 @@ Rules for the table:
 - Mark confidence. Anything below "high" gets an explicit question to the user before Phase 4.
 - If a finding is an intentional gaik deprecation with no wizard-side equivalent, say so and propose removing the registry/card entry (and any SKILL.md reference).
 
-**STOP here and present the table.** Do not proceed to Phase 4 until the user responds. Explicitly ask them to approve all rows, approve a subset (by number), amend, or reject. If they approve nothing, end the run cleanly with no edits.
+Present the table and ask the user to approve all rows, a subset (by number), amend or reject; then wait (see the approval gate).
 
-## Phase 4 — Apply (approved rows only — requires explicit approval from Phase 3)
+## Phase 4 — Apply (approved rows only)
 
 Edit only the four wizard assets, only the approved rows:
 - `registries/gaik_component_registry.json` — add/remove/modify entries; keep `input_artifact_types`, `output_artifact_types`, `required_parameters`, `supported_providers`, `subsumes`, `install_extra` correct.
 - `registries/component_reference_cards.json` — fix `import`, `construct`, `call`, `returns`, `options`; add cards for newly-tracked components.
-- `SKILL.md` (Phase 5/6, and Phase 4 schema constraints if the extraction contract changed) — selection rules, option inference, subsumption, provider/model consistency. For approved **new software module** findings, also check whether the Phase 5 module-first rule table (`| Pattern | Module to try first |`) needs a new row mapping the module's primary use-case pattern to its name. For approved **new software module** findings whose `output_artifact_types` is **not** `structured_json` (e.g. a report, audio, answer), also check whether Phase 2 Round 3 in `SKILL.md` has an explicit requirement-collection branch for that pattern — if not, add one describing what the wizard must ask the user about the target output (e.g. section titles, per-section instructions, and dependency relationships for a report module). For approved **new software component** findings, also check whether the Phase 5 Step 2 composition bullets (e.g. "Input is audio → Transcriber") need a new bullet for any input→output transformation the new component introduces that is not already covered.
+- `phases/2-design.md` (Phase 5/6, and Phase 4 schema constraints if the extraction contract changed) — selection rules, option inference, subsumption, provider/model consistency. For approved **new software module** findings, also check whether the Phase 5 module-first rule table (`| Pattern | Module to try first |`) needs a new row mapping the module's primary use-case pattern to its name. For approved **new software module** findings whose `output_artifact_types` is **not** `structured_json` (e.g. a report, audio, answer), also check whether Phase 2 Round 3 in `SKILL.md` has an explicit requirement-collection branch for that pattern — if not, add one describing what the wizard must ask the user about the target output (e.g. section titles, per-section instructions, and dependency relationships for a report module). For approved **new software component** findings, also check whether the Phase 5 Step 2 composition bullets (e.g. "Input is audio → Transcriber") need a new bullet for any input→output transformation the new component introduces that is not already covered.
 - `CLAUDE.md` in the wizard dir — only if a schema/`field_type` constraint changed.
 
 Keep edits surgical and in the existing JSON/markdown style. Do not reformat whole files.
@@ -169,7 +167,7 @@ the user to confirm — never silently fabricate `best_for`/`known_limitations`.
 Run the wizard's own structural tests (they cross-check cards against gaik via `inspect`) plus re-scan:
 
 ```bash
-uv run python -m pytest implementation_layer/solution_wizard/tests -q
+uv run python -m pytest implementation_layer/solution_wizard/tests -m "not llm" -q   # as CI; without the filter one test starts the real Claude Code CLI
 uv run python .claude/skills/gaik-sync/scripts/audit_registry.py --strict   # expect exit 0 (version finding alone is OK)
 ```
 

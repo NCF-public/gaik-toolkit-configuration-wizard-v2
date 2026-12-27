@@ -18,13 +18,27 @@ dependencies = [
     # Keep it at or above the floor of the root pyproject's `wizard` extra and at
     # the version the root uv.lock resolves, so one environment can hold both and
     # solution_wizard's guard is tested on the same SDK as this one.
-    "claude-agent-sdk==0.2.185",
+    "claude-agent-sdk==0.2.202",
     "opentelemetry-api==1.45.2",
     "opentelemetry-sdk==1.45.2",
     "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    # Not used here: chromadb, which the image installs with gaik's vector-store
+    # extra, brings it at the newest version. Pinned with the rest so the image
+    # holds one OpenTelemetry version: a 1.46 exporter beside the 1.45 SDK fails
+    # chromadb's import (No module named 'opentelemetry.sdk.logs').
+    "opentelemetry-exporter-otlp-proto-grpc==1.45.2",
     # An uploaded TIFF, or an image the metadata cleaner cannot walk, is saved
     # again without its tags (services/image_metadata.py).
     "pillow>=11.0",
+    # AES-GCM for the database's user content at rest (wizard_api/data_crypto.py).
+    "cryptography>=44.0",
+    # Checks the token the sign-in service gave the user (wizard_api/user_token.py).
+    "pyjwt[crypto]>=2.10",
+    # Passes a test run's recording on to the organisation's transcription server.
+    "requests>=2.32",
+    # The content check reads an uploaded PDF's text (services/content_safety.py);
+    # the image also has it through gaik's parser extras.
+    "pymupdf>=1.24",
 ]
 
 [project.scripts]

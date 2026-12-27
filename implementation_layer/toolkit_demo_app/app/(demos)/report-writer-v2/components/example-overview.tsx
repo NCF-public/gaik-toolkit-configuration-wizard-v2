@@ -1,10 +1,15 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import {
+  ChevronDown,
   Download,
   ExternalLink,
   FileAudio,
@@ -143,11 +148,7 @@ function Preview({ doc }: { doc: Doc }) {
           </Button>
         )}
         <Button asChild size="sm" variant="outline">
-          <a
-            href={url}
-            download={doc.name}
-            aria-label={`Download ${doc.name}`}
-          >
+          <a href={url} download={doc.name} aria-label={`Download ${doc.name}`}>
             <Download className="size-4" />
             Download file
           </a>
@@ -198,6 +199,16 @@ export function ExampleOverview({ rw }: { rw: ReportWriter }) {
     },
   ];
   const current = docs.find((doc) => doc.name === selected) ?? docs[0];
+  // Stage 1 writes each source as normalized/NN_<stem>.md, the sample as sample_report.md.
+  const stem = current?.name.replace(/\.[^.]+$/, "");
+  const readPath =
+    current?.group === "sample"
+      ? "sample_report.md"
+      : Object.keys(rw.artifacts).find(
+          (path) =>
+            path.startsWith("normalized/") && path.endsWith(`_${stem}.md`),
+        );
+  const readText = readPath ? rw.artifacts[readPath] : undefined;
 
   if (!example || docs.length === 0)
     return (
@@ -238,7 +249,7 @@ export function ExampleOverview({ rw }: { rw: ReportWriter }) {
                   <div
                     role="radiogroup"
                     aria-label={group.title}
-                    className="space-y-1.5"
+                    className="space-y-0.5"
                   >
                     {items.map((doc) => {
                       const Icon = kindOf(doc.name).icon;
@@ -250,23 +261,26 @@ export function ExampleOverview({ rw }: { rw: ReportWriter }) {
                           role="radio"
                           aria-checked={active}
                           onClick={() => setSelected(doc.name)}
+                          title={doc.name}
                           className={cn(
-                            "flex w-full items-center gap-3 rounded-lg border-2 px-3 py-2 text-left transition-colors",
+                            "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors",
                             active
-                              ? "border-primary bg-primary/5"
-                              : "bg-card hover:border-primary/40",
+                              ? "bg-primary/10 text-foreground font-medium"
+                              : "hover:bg-muted",
                           )}
                         >
-                          <span className="bg-primary/10 text-primary flex size-8 shrink-0 items-center justify-center rounded-md">
-                            <Icon className="size-4" />
+                          <Icon
+                            className={cn(
+                              "size-4 shrink-0",
+                              active ? "text-primary" : "text-muted-foreground",
+                            )}
+                            aria-hidden
+                          />
+                          <span className="min-w-0 flex-1 truncate">
+                            {labelOf(doc.name)}
                           </span>
-                          <span className="min-w-0">
-                            <span className="block truncate text-sm font-medium">
-                              {labelOf(doc.name)}
-                            </span>
-                            <span className="text-muted-foreground block truncate text-xs">
-                              {doc.name}
-                            </span>
+                          <span className="text-muted-foreground shrink-0 text-xs font-normal uppercase">
+                            {ext(doc.name)}
                           </span>
                         </button>
                       );
@@ -277,7 +291,8 @@ export function ExampleOverview({ rw }: { rw: ReportWriter }) {
             })}
           </div>
 
-          <div className="min-w-0 space-y-3 border-t pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-4">
+          {/* Sticky beside the longer list, so the picked source stays in view. */}
+          <div className="min-w-0 space-y-3 border-t pt-4 lg:sticky lg:top-24 lg:self-start lg:border-t-0 lg:border-l lg:pt-0 lg:pl-4">
             <div>
               <h4 className="font-semibold">{labelOf(current.name)}</h4>
               <p className="text-muted-foreground text-sm">
@@ -287,54 +302,85 @@ export function ExampleOverview({ rw }: { rw: ReportWriter }) {
               </p>
             </div>
             <Preview key={current.name} doc={current} />
+            <div className="space-y-1.5 border-t pt-3">
+              <h5 className="text-sm font-medium">What stage 1 read</h5>
+              {readText ? (
+                <pre className="bg-muted/50 h-72 overflow-auto rounded-md p-3 font-sans text-xs leading-relaxed whitespace-pre-wrap">
+                  {readText}
+                </pre>
+              ) : (
+                <p className="bg-muted/30 text-muted-foreground flex h-72 items-center justify-center rounded-md border border-dashed p-6 text-center text-sm">
+                  The text stage 1 reads from this file appears here after the
+                  Normalize stage.
+                </p>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="space-y-2 border-t pt-4">
-          <div>
-            <h4 className="text-sm font-semibold">
-              The report that will be written: {rw.sections.length} sections
-            </h4>
-            <p className="text-muted-foreground text-xs">
-              An item that no source covers is marked as missing.
-            </p>
-          </div>
-          <ol className="grid gap-2 md:grid-cols-2">
-            {rw.sections.map((section, index) => {
-              const derived = section.depends_on.length > 0;
-              return (
-                <li
-                  key={effectiveId(section)}
-                  className="bg-card flex gap-3 rounded-lg border p-3"
-                >
-                  <span className="bg-primary/10 text-primary flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
-                    {index + 1}
-                  </span>
-                  <span className="min-w-0 space-y-1">
-                    <span className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium">
-                        {section.title}
+        {/* Closed at first, so Write the report follows the sources without a long scroll. */}
+        <Collapsible className="border-t pt-4">
+          <CollapsibleTrigger className="group/sections hover:bg-muted/50 -mx-2 flex w-[calc(100%+1rem)] items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left">
+            <span>
+              <span className="block text-sm font-semibold">
+                The report that will be written: {rw.sections.length} sections
+              </span>
+              <span className="text-muted-foreground block text-xs">
+                An item that no source covers is marked as missing.
+              </span>
+            </span>
+            <span className="text-muted-foreground flex shrink-0 items-center gap-1 text-xs font-medium">
+              <span className="group-data-[state=open]/sections:hidden">
+                Show sections
+              </span>
+              <span className="hidden group-data-[state=open]/sections:inline">
+                Hide
+              </span>
+              <ChevronDown
+                aria-hidden
+                className="size-4 transition-transform group-data-[state=open]/sections:rotate-180"
+              />
+            </span>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="pt-3">
+            {/* Two columns read top to bottom, so the sections keep their order. */}
+            <ol className="gap-x-6 md:columns-2">
+              {rw.sections.map((section, index) => {
+                const derived = section.depends_on.length > 0;
+                return (
+                  <li
+                    key={effectiveId(section)}
+                    className="mb-3 flex break-inside-avoid gap-3"
+                  >
+                    <span className="bg-primary/10 text-primary flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
+                      {index + 1}
+                    </span>
+                    <span className="min-w-0 space-y-1">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">
+                          {section.title}
+                        </span>
+                        {derived && (
+                          <span className="text-muted-foreground text-xs">
+                            from the other sections
+                          </span>
+                        )}
                       </span>
-                      {derived && (
-                        <Badge variant="outline" className="font-normal">
-                          written from the other sections
-                        </Badge>
+                      <span className="text-muted-foreground line-clamp-2 block text-xs">
+                        {section.instructions}
+                      </span>
+                      {(section.required_items?.length ?? 0) > 0 && (
+                        <span className="text-muted-foreground block text-xs">
+                          Must cover {section.required_items!.length} items
+                        </span>
                       )}
                     </span>
-                    <span className="text-muted-foreground line-clamp-2 block text-xs">
-                      {section.instructions}
-                    </span>
-                    {(section.required_items?.length ?? 0) > 0 && (
-                      <span className="text-muted-foreground block text-xs">
-                        Must cover {section.required_items!.length} items
-                      </span>
-                    )}
-                  </span>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </CollapsibleContent>
+        </Collapsible>
       </CardContent>
     </Card>
   );

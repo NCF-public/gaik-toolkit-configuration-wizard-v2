@@ -16,8 +16,8 @@ description: >-
 # Extracting structured data with gaik
 
 ```bash
-pip install "gaik[extract]==0.12.0"
-pip install "gaik[vision-extract]==0.12.0"   # PDF/image extraction
+pip install "gaik[extract]==0.18.0"
+pip install "gaik[vision-extract]==0.18.0"   # PDF/image extraction
 # Add llm-google for shared Google/Vertex configs, or llm-litellm for LiteLLM.
 ```
 
@@ -51,7 +51,8 @@ configuration from `gaik.software_components.llm`. Choose `azure`, `openai`, `go
 `vertex`, `anthropic`, `anthropic_foundry`, `aitta`, `openai_compatible`, or optional
 `litellm`; the model must support structured output. Native Google/Vertex and Anthropic
 need the `llm-google` and `llm-anthropic` extras respectively. LiteLLM requires
-`gaik[llm-litellm]` and a provider-prefixed model identifier. Aitta uses
+`gaik[llm-litellm]` and a provider-prefixed model identifier, or a plain model name with
+`litellm_provider` (for example `vertex_ai`, or `anthropic` / `azure_ai` for Claude). Aitta uses
 `AITTA_API_KEY` (aliases `AITTA_API_TOKEN`, `AITTA_TOKEN`) and `AITTA_MODEL`, defaulting to
 `google/gemma-4-31b-it`. Other compatible servers require `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
 and `OPENAI_MODEL`, or equivalent explicit config overrides.
@@ -63,9 +64,12 @@ use a hand-built Pydantic schema and `ExtractionRequirements` when you already k
 schema. A repeated collection is a `ChildRequirements` in `CompositeExtractionRequirements`;
 since gaik 0.12.0 it has `nullable` (default `False`), and a collection
 the task lets be null is `list[Row] | None` instead of a list that is empty when there
-are no rows. `LLMJudge(config=config)` also accepts the shared config; visual judging requires
-images, while `judge_text_pair(...)` only needs a chat model. Keep credentials in runtime
-configuration or environment variables, not generated source code.
+are no rows. Since gaik 0.13.0 a field's key in the schema and the data is
+`field_key(name)`: ASCII with accents folded and camelCase split (`dueDate` is
+`due_date`), and two names with one key are refused. `LLMJudge(config=config)` also
+accepts the shared config; visual judging requires images, while `judge_text_pair(...)`
+only needs a chat model. Keep credentials in runtime configuration or environment
+variables, not generated source code.
 
 ## Choose providers separately for audio, vision and extraction
 
@@ -73,7 +77,7 @@ The modules accept stage configs so transcription can stay on a supported audio 
 while text extraction uses Aitta or another chat provider:
 
 ```bash
-pip install "gaik[audio-to-structured-data,documents-to-structured-data]==0.12.0"
+pip install "gaik[audio-to-structured-data,documents-to-structured-data]==0.18.0"
 ```
 
 ```python

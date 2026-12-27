@@ -325,6 +325,10 @@ def step_reached(output_dir: str) -> int | None:
     return step
 
 
+#: What ``gate_missing`` says when the package is there and no run of it has succeeded.
+SUCCESSFUL_RUN_MISSING = "a successful sandbox run"
+
+
 def gate_missing(
     gate_key: str, output_dir: str, *, successful_run: bool, sandbox: bool
 ) -> str | None:
@@ -357,7 +361,7 @@ def gate_missing(
         if not os.path.exists(os.path.join(artifact_path(output_dir, POC_DIR), PACKAGE_ENTRYPOINT)):
             return "the PoC package"
         if sandbox and not successful_run:
-            return "a successful sandbox run"
+            return SUCCESSFUL_RUN_MISSING
         return None
     return None
 
@@ -710,7 +714,14 @@ def sync_blueprint_from_draft(
     )
     metadata = dict(session.session_metadata or {})
     if added:
-        blueprint_service.add_version(db, session, note=note, content=content, draft=draft)
+        blueprint_service.add_version(
+            db,
+            session,
+            note=note,
+            content=content,
+            draft=draft,
+            author=blueprint_service.AUTHOR_AGENT,
+        )
         # A new draft from the agent: an undo goes back from it, not from
         # where an earlier undo had walked to.
         metadata = blueprint_service.without_undo_cursor(metadata)

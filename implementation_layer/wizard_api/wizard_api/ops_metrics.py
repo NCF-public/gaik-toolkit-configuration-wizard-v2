@@ -74,6 +74,25 @@ uploads_scanned = meter.create_counter(
     "wizard.uploads.scanned",
     description="Uploaded files by malware check result: clean, refused, unavailable",
 )
+uploads_content_checked = meter.create_counter(
+    "wizard.uploads.content_checked",
+    description="Uploaded files by content check result: allowed, refused, too_large, "
+    "uncheckable, no_text, not_checked (audio), unavailable, limited (the user's requests "
+    "of the hour), allowed_by_review (a reviewer allowed this owner's exact file)",
+)
+upload_refusals = meter.create_counter(
+    "wizard.uploads.refusals_recorded",
+    description="Content check refusals recorded for a possible review, by category",
+)
+upload_appeals = meter.create_counter(
+    "wizard.uploads.appeals",
+    description="Requests for a person to review a refused upload, by outcome: "
+    "received or refused (and why; review_full: the review folder is near its limit)",
+)
+upload_decisions = meter.create_counter(
+    "wizard.uploads.review_decisions",
+    description="Reviewers' decisions on refused uploads, by outcome: allowed or upheld",
+)
 budget_stops = meter.create_counter(
     "wizard.agent.budget_stops",
     description="Chat turns the agent ended at its budget, by limit: agent "
@@ -94,6 +113,13 @@ usage_warnings = meter.create_counter(
 tool_calls = meter.create_counter(
     "wizard.agent.tool_calls",
     description="Agent tool calls the tool guard decided, by kind, decision and reason code",
+)
+provider_blocks = meter.create_counter(
+    "wizard.provider.blocks",
+    description="Model calls the model provider blocked or declined under its content rules, "
+    "by path (agent, schema, poc_run, poc_case) and provider. The agent path mirrors "
+    "wizard.agent.errors{kind=provider_refused}; the other paths are read from the failed "
+    "run's own error lines",
 )
 turn_duration = meter.create_histogram(
     "wizard.turn.duration", unit="s", description="Length of a chat turn, start to end"
@@ -152,6 +178,112 @@ def refusal(code: str, status: int | str | None = None) -> None:
     refusals.add(1, {"code": code if _CODE.match(code or "") else "other"})
 
 
+#: Where a blocked model call was made: the agent's own reply, the schema
+#: generator the agent runs, a run of the PoC package, a case run of the PoC.
+PROVIDER_BLOCK_PATHS = ("agent", "schema", "poc_run", "poc_case")
+#: Who blocked it. The agent's model is reached through Anthropic, Foundry,
+#: Bedrock or Vertex; the PoC and the schema generator call the use case's own
+#: provider. ``unknown``: a block whose words name no provider.
+PROVIDER_BLOCK_PROVIDERS = (
+    "anthropic",
+    "foundry",
+    "bedrock",
+    "vertex",
+    "azure",
+    "openai",
+    "google",
+    "unknown",
+)
+
+# What tells a block apart in a failed run's error lines (``case_service.
+# failure_lines``), matched on lower-cased text. With gaik 0.12 only Azure's
+# content filter reaches them in words of its own: the openai SDK's 400 error
+# ("... Azure OpenAI's content management policy ... ResponsibleAIPolicyViolation")
+# for a filtered prompt, and its ContentFilterFinishReasonError for a filtered
+# reply (raised for OpenAI too, so its provider is ``unknown``). gaik 0.12 turns
+# Anthropic refusals, Google safety blocks and OpenAI parse refusals into generic
+# errors, which are not counted. From gaik 0.13 every provider raises
+# ContentBlockedError ("<provider> model <model>: the provider's content filter
+# blocked ..." or "... the model declined to answer"), the primary signal then.
+_BLOCK_MARKERS: tuple[tuple[str, str], ...] = (
+    ("responsibleaipolicyviolation", "azure"),
+    ("azure openai's content management policy", "azure"),
+    ("contentfilterfinishreasonerror", "unknown"),
+)
+_CONTENT_BLOCKED = re.compile(r"contentblockederror: ([a-z0-9_.-]+) model ")
+#: gaik's provider names (ContentBlockedError.provider) in the fixed label set.
+_GAIK_PROVIDERS = {
+    "azure": "azure",
+    "openai": "openai",
+    "google": "google",
+    "vertex": "google",
+    "anthropic": "anthropic",
+    "claude": "anthropic",
+}
+
+
+def provider_block_in(text: str | None) -> str | None:
+    """The provider whose content rules stopped a model call, as ``text`` tells it, or None.
+
+    ``text`` is the error lines of a failed run or tool call, not its whole
+    output; only the fixed provider name is kept, never the text.
+    """
+    lowered = (text or "").lower()
+    named = _CONTENT_BLOCKED.search(lowered)
+    if named:
+        return _GAIK_PROVIDERS.get(named.group(1), "unknown")
+    for marker, provider in _BLOCK_MARKERS:
+        if marker in lowered:
+            return provider
+    return None
+
+
+def agent_provider() -> str:
+    """How the agent reaches its model: the Claude Code provider switch that is on."""
+    for variable, provider in (
+        ("CLAUDE_CODE_USE_FOUNDRY", "foundry"),
+        ("CLAUDE_CODE_USE_BEDROCK", "bedrock"),
+        ("CLAUDE_CODE_USE_VERTEX", "vertex"),
+    ):
+        if os.getenv(variable, "").strip().lower() in ("1", "true", "yes", "on"):
+            return provider
+    return "anthropic"
+
+
+#: Runs already counted, so that following a run again (a reload, a second
+#: tab) or reading a settled case does not count its block twice. Bounded and
+#: per process: a run is read once more only after a restart, and the Job and
+#: its log are removed once its result is saved.
+_COUNTED_RUNS: dict[str, None] = {}
+_COUNTED_RUNS_MAX = 4096
+_counted_lock = threading.Lock()
+
+
+def provider_block_of_run(run_id: str, path: str, error_lines: Iterable[str]) -> None:
+    """Count a failed run whose error lines name a provider block, once per run."""
+    provider = provider_block_in("\n".join(error_lines))
+    if not provider:
+        return
+    with _counted_lock:
+        if run_id in _COUNTED_RUNS:
+            return
+        _COUNTED_RUNS[run_id] = None
+        while len(_COUNTED_RUNS) > _COUNTED_RUNS_MAX:
+            _COUNTED_RUNS.pop(next(iter(_COUNTED_RUNS)))
+    provider_block(path, provider)
+
+
+def provider_block(path: str, provider: str) -> None:
+    """Count a model call the provider blocked; a label of neither list is ``unknown``."""
+    provider_blocks.add(
+        1,
+        {
+            "path": path if path in PROVIDER_BLOCK_PATHS else "unknown",
+            "provider": provider if provider in PROVIDER_BLOCK_PROVIDERS else "unknown",
+        },
+    )
+
+
 # Label sets the alerts read, created at zero when export starts. A counter
 # series that first appears at 1 shows no increase to Prometheus, so without
 # this the first failed deletion or the first capacity refusal would not alert.
@@ -171,11 +303,44 @@ _PRIMED = {
             "unavailable",
             "input_unsafe",
             "scanner_unavailable",
+            "content_refused",
+            "content_check_unavailable",
+            "upload_rate_limited",
             "usage_cap",
             "session_limit",
         )
     ],
     "uploads_scanned": [{"result": r} for r in ("clean", "refused", "unavailable")],
+    "uploads_content_checked": [
+        {"result": r}
+        for r in (
+            "allowed",
+            "refused",
+            "too_large",
+            "uncheckable",
+            "limited",
+            "no_text",
+            "not_checked",
+            "unavailable",
+            "allowed_by_review",
+        )
+    ],
+    "upload_refusals": [
+        {"category": c}
+        for c in ("Hate", "Sexual", "Violence", "SelfHarm", "too_large", "uncheckable")
+    ],
+    "upload_appeals": [
+        {"outcome": o}
+        for o in (
+            "received",
+            "rate_limited",
+            "file_differs",
+            "already_appealed",
+            "too_large",
+            "review_full",
+        )
+    ],
+    "upload_decisions": [{"outcome": o} for o in ("allowed", "upheld")],
     "session_deletes": [
         {"reason": r, "outcome": o}
         for r in ("owner", "data-subject-request", "owner-left", "retention", "other")
@@ -183,7 +348,15 @@ _PRIMED = {
     ],
     "turns": [{"outcome": o} for o in ("completed", "failed", "aborted")],
     "agent_errors": [
-        {"kind": k} for k in ("rate_limited", "overloaded", "server_error", "timeout", "other")
+        {"kind": k}
+        for k in (
+            "rate_limited",
+            "overloaded",
+            "server_error",
+            "timeout",
+            "provider_refused",
+            "other",
+        )
     ],
     "sandbox_runs": [
         {"kind": k, "phase": p}
@@ -199,6 +372,13 @@ _PRIMED = {
     "budget_stops": [{"limit": limit} for limit in ("agent", "usage_cap")],
     "usage_cost": [{}],
     "usage_unreported": [{}],
+    # The agent's own provider is primed where it is known (agent_provider);
+    # the other paths by the providers a use case calls.
+    "provider_blocks": [
+        {"path": p, "provider": v}
+        for p in ("schema", "poc_run", "poc_case")
+        for v in ("azure", "openai", "google", "anthropic", "unknown")
+    ],
     "usage_warnings": [{"scope": s} for s in ("session", "user", "deployment")],
     # Metered calls refused at a limit (agent_tool_guard.METERED_KINDS).
     "tool_calls": [
@@ -215,6 +395,7 @@ def prime() -> None:
         counter = globals()[name]
         for attrs in label_sets:
             counter.add(0, attrs)
+    provider_blocks.add(0, {"path": "agent", "provider": agent_provider()})
 
 
 def agent_error_kind(cause: object) -> str:
@@ -519,6 +700,43 @@ def _scanner_state() -> dict[str, float]:
 _scanner = _Cached(_scanner_state, seconds=lambda: 60)
 
 
+def _content_safety() -> Iterable[tuple[float | None, dict]]:
+    from wizard_api.services import content_safety
+
+    yield (1.0 if content_safety.enabled() else 0.0), {}
+
+
+def _content_safety_block_at() -> Iterable[tuple[float | None, dict]]:
+    from wizard_api.services import content_safety
+
+    if not content_safety.enabled():
+        return
+    for category, level in content_safety.thresholds().items():
+        yield float(level), {"category": category}
+
+
+def _review_state() -> dict[str, float]:
+    from sqlalchemy import func, select
+
+    from wizard_api.db import SessionLocal
+    from wizard_api.models import UploadRefusal
+
+    with SessionLocal() as db:
+        count = db.scalar(
+            select(func.count())
+            .select_from(UploadRefusal)
+            .where(UploadRefusal.appealed_at.is_not(None), UploadRefusal.decision.is_(None))
+        )
+    return {"waiting": float(count or 0)}
+
+
+_reviews = _Cached(_review_state, seconds=lambda: 60)
+
+
+def _reviews_waiting() -> Iterable[tuple[float | None, dict]]:
+    yield _reviews.get().get("waiting"), {}
+
+
 def _malware_scan() -> Iterable[tuple[float | None, dict]]:
     from wizard_api.services import malware_scan
 
@@ -583,6 +801,21 @@ _GAUGES = [
         _shared_runner_key,
     ),
     ("wizard.config.malware_scan", "1 while uploads must pass the malware check", _malware_scan),
+    (
+        "wizard.config.content_safety",
+        "1 while uploads must pass the content check",
+        _content_safety,
+    ),
+    (
+        "wizard.config.content_safety_block_at",
+        "The lowest severity the content check refuses, by category (absent while it is off)",
+        _content_safety_block_at,
+    ),
+    (
+        "wizard.uploads.reviews_waiting",
+        "Refused uploads whose user asked for a review and nobody has decided",
+        _reviews_waiting,
+    ),
     ("wizard.malware_scanner.up", "1 while the malware scanner answers", _scanner_up),
     (
         "wizard.malware_scanner.signatures_age",

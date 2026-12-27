@@ -18,7 +18,7 @@ deciding which extra to install.
 | `gaik[multimodal-parser]` | PyMuPDF, Anthropic, Google auth, markdown-it | `MultimodalParser` |
 | `gaik[llm-google]` | Google Gen AI SDK and auth | Shared `google` and `vertex` clients |
 | `gaik[llm-anthropic]` | Anthropic SDK | Shared `anthropic` and `anthropic_foundry` clients |
-| `gaik[llm-litellm]` | LiteLLM | Optional `litellm` client; use a provider-prefixed model |
+| `gaik[llm-litellm]` | LiteLLM | Optional `litellm` client; use a provider-prefixed model, or a plain one with `litellm_provider` |
 
 `DoclingParser` and `VisionPlusParser` need `parser`, not `parser-cpu`; `DoclingApiClientParser`
 needs `requests`, which `parser` brings. Components swallow a missing optional dependency
@@ -45,12 +45,12 @@ from `gaik.software_components.llm`. Supply it through `VisionParser(openai_conf
 | `openai` | `OPENAI_API_KEY`, optional `OPENAI_MODEL` |
 | `azure` | `AZURE_API_KEY`, `AZURE_ENDPOINT`, `AZURE_DEPLOYMENT`; optional `AZURE_API_VERSION` |
 | `google` | `GOOGLE_API_KEY` (or `GEMINI_API_KEY`), optional `GOOGLE_MODEL` |
-| `vertex` | `GOOGLE_PROJECT_ID` (or `GOOGLE_CLOUD_PROJECT`), optional `GOOGLE_CLOUD_LOCATION` (unset: the EU multi-region `eu` first, the global endpoint as its fallback; gaik 0.9.1 and earlier defaulted to `global`); Google application-default credentials or `GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_APPLICATION_CREDENTIALS` |
+| `vertex` | `GOOGLE_PROJECT_ID` (or `GOOGLE_CLOUD_PROJECT`), optional `GOOGLE_CLOUD_LOCATION` (unset: the EU multi-region `eu`, and requests stay there unless `GOOGLE_CLOUD_LOCATION_FALLBACK` names a fallback such as `global`; gaik 0.12.0 and earlier fell back to `global` by themselves, 0.9.1 and earlier defaulted to `global`); Google application-default credentials or `GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_APPLICATION_CREDENTIALS` |
 | `anthropic` | `ANTHROPIC_API_KEY`, optional `ANTHROPIC_MODEL` |
 | `anthropic_foundry` | `ANTHROPIC_FOUNDRY_API_KEY` (or `AZURE_API_KEY`), `ANTHROPIC_FOUNDRY_RESOURCE`, optional `ANTHROPIC_MODEL` |
 | `aitta` | `AITTA_API_KEY` (aliases `AITTA_API_TOKEN`, `AITTA_TOKEN`), optional `AITTA_MODEL` |
 | `openai_compatible` | `OPENAI_API_KEY`, explicit `OPENAI_BASE_URL` and `OPENAI_MODEL` |
-| `litellm` | `LITELLM_MODEL` with a provider prefix (`azure/<deployment>`); optional `LITELLM_API_KEY`, `LITELLM_BASE_URL`, `LITELLM_API_VERSION`, sent with each request — when unset, LiteLLM reads that backend's own variables; `LITELLM_EMBEDDING_MODEL` for embeddings |
+| `litellm` | `LITELLM_MODEL` with a provider prefix (`azure/<deployment>`), or a plain model with `litellm_provider` (`vertex_ai`; `anthropic` or `azure_ai` for Claude); optional `LITELLM_API_KEY`, `LITELLM_BASE_URL`, `LITELLM_API_VERSION`, sent with each request — when unset, LiteLLM reads that backend's own variables; `LITELLM_EMBEDDING_MODEL` for embeddings |
 
 Explicit `api_key`, `base_url`, `model`, and other overrides are applied before
 validation. Do not copy one provider's credentials into another provider's config.

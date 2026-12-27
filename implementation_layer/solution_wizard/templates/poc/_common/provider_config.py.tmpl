@@ -156,10 +156,13 @@ _PROVIDER_SPECIFIC = (
 def _azure_instead(config: dict, provider: str, error: Exception) -> bool:
     """The sandbox holds only the Azure credentials. A stage whose provider has no key
     there (the agent often records ``openai`` for a case that names no provider) cannot
-    run; when Azure is available it can run on Azure instead. Never when the blueprint
-    allows no external model API: Azure is one."""
+    run; when Azure is available it can run on Azure instead. Only in the sandbox, whose
+    Job sets WIZARD_RUN_ID: anywhere else the user chose the provider, and a missing key
+    is theirs to set, not a reason to send the data to another one. Never when the
+    blueprint allows no external model API: Azure is one."""
     return (
-        provider != "azure"
+        bool(os.environ.get("WIZARD_RUN_ID"))
+        and provider != "azure"
         and not external_model_forbidden(config)
         and "not found in environment" in str(error)
         and bool(os.environ.get("AZURE_API_KEY") and os.environ.get("AZURE_ENDPOINT"))
@@ -361,10 +364,16 @@ def get_stage_config(config: dict, stage: str) -> dict:
     except ValueError as exc:
         # Self-hosted Whisper takes LOCAL_TRANSCRIBER_* constructor arguments; OpenAI/Azure
         # credentials are then needed only for optional transcript enhancement.
-        if stage == "transcription" and settings.get("transcription_model") == "whisper_local":
-            result = {**settings, "provider": provider, "use_azure": provider == "azure"}
-        elif _azure_instead(config, provider, exc):
+        whisper_local = (
+            stage == "transcription" and settings.get("transcription_model") == "whisper_local"
+        )
+        if _azure_instead(config, provider, exc):
             result = _on_azure(stage, provider, settings)
+            if whisper_local:
+                # Only the enhancement moves; the audio still goes to the own server.
+                result["transcription_model"] = "whisper_local"
+        elif whisper_local:
+            result = {**settings, "provider": provider, "use_azure": provider == "azure"}
         else:
             message = _missing_key_message(config, stage, provider, exc)
             if message:

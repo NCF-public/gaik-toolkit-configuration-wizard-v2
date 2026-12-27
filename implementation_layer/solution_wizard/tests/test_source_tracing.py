@@ -14,6 +14,7 @@ from solution_wizard.blueprint import Blueprint
 from solution_wizard.registry import get_reference_cards, get_registry
 from solution_wizard.scaffolder import _determine_pattern, scaffold_poc, validate_generated_python
 from solution_wizard.validator import validate
+from wizard_instructions import instructions_text
 
 WIZARD = Path(__file__).parent.parent
 REPO = WIZARD.parent.parent
@@ -272,7 +273,7 @@ def test_scaffold_without_source_tracing_keeps_the_fixed_template(tmp_path):
 # SKILL.md guidance
 # ---------------------------------------------------------------------------
 
-SKILL = (WIZARD / "SKILL.md").read_text(encoding="utf-8")
+SKILL = instructions_text()
 
 
 def _step3() -> str:

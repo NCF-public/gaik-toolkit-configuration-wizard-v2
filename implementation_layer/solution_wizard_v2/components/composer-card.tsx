@@ -78,8 +78,10 @@ export function ComposerCard({
   readOnly = false,
   large = false,
   tools,
+  leading,
   sendLabel,
   sendDisabled = false,
+  sendReady = false,
   sendBusy = false,
   stop,
 }: {
@@ -99,8 +101,13 @@ export function ComposerCard({
   large?: boolean;
   /** What sits at the start of the tools row. */
   tools?: ReactNode;
+  /** A control before the text (attaching a file): at the start of the tools
+   *  row when there is one, else beside the field. */
+  leading?: ReactNode;
   sendLabel: string;
   sendDisabled?: boolean;
+  /** Something besides the text is ready to send (an attached file). */
+  sendReady?: boolean;
   /** The message is on its way: the button turns. */
   sendBusy?: boolean;
   /** A reply is being written: the button stops it. `busy` once it is pressed. */
@@ -110,7 +117,7 @@ export function ComposerCard({
   // longer one (a gate's change request) may wrap.
   useGrowingField(fieldRef, FIELD_MAX, [value, large, placeholder]);
 
-  const empty = value.trim() === "";
+  const empty = !sendReady && value.trim() === "";
   const round = `inline-flex shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-150 ease-out active:scale-90 disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 ${
     large ? "h-9 w-9" : "h-8 w-8"
   }`;
@@ -167,6 +174,7 @@ export function ComposerCard({
         large ? "p-2 shadow-md" : "p-1.5 shadow-sm"
       }`}
     >
+      {!tools && leading}
       <textarea
         ref={fieldRef}
         id={fieldId}
@@ -193,7 +201,10 @@ export function ComposerCard({
       {tools ? (
         <div className="flex min-h-9 items-center gap-2 pl-0.5 pt-1">
           {/* A container: a tool gives up its label for its icon when the row is narrow. */}
-          <div className="@container flex min-w-0 flex-1 items-center gap-2">{tools}</div>
+          <div className="@container flex min-w-0 flex-1 items-center gap-2">
+            {leading}
+            {tools}
+          </div>
           {send}
         </div>
       ) : (

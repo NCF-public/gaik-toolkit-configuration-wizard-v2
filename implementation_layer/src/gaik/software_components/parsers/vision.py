@@ -23,10 +23,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from gaik.observability.tracing import llm_span, provider_of, record_request, record_response
 from gaik.software_components._log_names import file_tag
 from gaik.software_components.endpoints import check_openai_endpoint
 from gaik.software_components.env_file import load_env_file
 from gaik.software_components.file_type import IMAGE_TYPES, MIME_TYPES, check_file_type
+from gaik.software_components.image_metadata import strip_image_metadata
 from gaik.software_components.input_limits import InputLimits
 from gaik.software_components.llm.base import ProviderClient, UsageCounter
 from gaik.software_components.llm.factory import create_llm_client
@@ -190,11 +192,11 @@ def get_openai_config(use_azure: bool = True) -> OpenAIConfig:
             api_key=api_key,
             azure_endpoint=endpoint,
             api_version=api_version,
-            model=model or "gpt-4.1",
+            model=model or "gpt-6-luna",
         )
 
     api_key = _first_env("OPENAI_API_KEY")
-    model = _first_env("OPENAI_MODEL") or "gpt-4o-2024-11-20"
+    model = _first_env("OPENAI_MODEL") or "gpt-6-luna"
     return OpenAIConfig(
         use_azure=False,
         api_key=api_key,
@@ -454,7 +456,7 @@ class VisionParser:
                 timeout = 600.0
 
         return OpenAIConfig(
-            model=config.get("model") or "gpt-4.1",
+            model=config.get("model") or "gpt-6-luna",
             use_azure=(
                 provider == Provider.AZURE.value
                 if provider is not None
@@ -510,8 +512,8 @@ class VisionParser:
         return images
 
     def _image_to_base64(self, image_bytes: bytes) -> str:
-        """Convert PNG image bytes to base64 string."""
-        return base64.b64encode(image_bytes).decode("utf-8")
+        """Base64 of the image, without the text its file carries besides the pixels."""
+        return base64.b64encode(strip_image_metadata(image_bytes, strict=True)[0]).decode("utf-8")
 
     def _sampling_kwargs(self) -> dict[str, float | str]:
         """Return only sampling options explicitly configured by the caller."""
@@ -591,6 +593,14 @@ class VisionParser:
 
         None when the model returned no content and was not cut off.
         """
+        with llm_span(
+            "VisionParser", provider=provider_of(self._client), model=self.config.model
+        ) as call:
+            text = self._chat_content_traced(messages)
+            call.record_text(messages, text)
+        return text
+
+    def _chat_content_traced(self, messages: list[dict]) -> str | None:
         if isinstance(self._client, ProviderClient):
             chat = self._client.chat(
                 messages,
@@ -605,9 +615,11 @@ class VisionParser:
             {"max_completion_tokens": self.max_tokens, **self._sampling_kwargs()},
             config=self._request_config,
         )
+        record_request(options)
         response = self._client.chat.completions.create(
             model=self.config.model, messages=messages, **options
         )
+        record_response(response)
         if response.usage:
             self.usage.add(
                 {k: v for k, v in response.usage.model_dump().items() if isinstance(v, int)}

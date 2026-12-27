@@ -10,6 +10,8 @@ import {
   isDocument,
   isLastInput,
   isTable,
+  missingPaths,
+  packageNotMade,
   parseInput,
   problemCount,
   reusablePocInputsForTask,
@@ -20,6 +22,7 @@ import {
   tableColumns,
   toCsv,
   toMarkdown,
+  withUnavailable,
 } from "@/lib/case-process";
 
 // A voice report reviewed by a supervisor, in the shape wizard_api reads from the BPMN.
@@ -230,6 +233,27 @@ describe("table columns named in the spec", () => {
   });
 });
 
+describe("a required value nobody has", () => {
+  const spec: OutputSpec = {
+    fields: ["site", "equipment", "equipment.serial"],
+    required_fields: ["site", "equipment.serial"],
+  };
+  const record = { site: "", equipment: [{ serial: "A1" }, { serial: null }] };
+
+  it("is named by the path wizard_api checks", () => {
+    expect(missingPaths(spec, record)).toEqual(["site", "equipment[1].serial"]);
+    expect(missingPaths(spec, [record])).toEqual(["[0].site", "[0].equipment[1].serial"]);
+  });
+
+  it("is shown as not available in a copy, and the record stays empty", () => {
+    const shown = { site: "n/a", equipment: [{ serial: "A1" }, { serial: "n/a" }] };
+    expect(withUnavailable(record, missingPaths(spec, record), "n/a")).toEqual(shown);
+    expect(withUnavailable(record, missingPaths(spec, [record]), "n/a", "[0].")).toEqual(shown);
+    expect(withUnavailable(record, missingPaths(spec, [record]), "n/a", "[1].")).toEqual(record);
+    expect(record).toEqual({ site: "", equipment: [{ serial: "A1" }, { serial: null }] });
+  });
+});
+
 describe("several people giving the input", () => {
   // Procurement uploads the figures, quality the audit, then the AI, then the review.
   const multi: Process = {
@@ -401,5 +425,15 @@ describe("reusablePocInputsForTask", () => {
         { name: "report.pdf", bytes: 8192, task: "T_audio" },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("packageNotMade", () => {
+  it("tells a package not made yet from one made with something to fix", () => {
+    expect(packageNotMade(["no PoC package"])).toBe(true);
+    // Test files added before the package: its folder is there, its entrypoint not.
+    expect(packageNotMade(["run_poc.py is missing", "requirements.txt is missing", "README.md is missing"])).toBe(true);
+    expect(packageNotMade(["schema.json cannot be loaded by gaik"])).toBe(false);
+    expect(packageNotMade(["README.md is missing"])).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 # The public OTLP/HTTP address for producers in other projects (M2):
 # https://otlp-gaik-aiops.2.rahtiapp.fi, the name Rahti would assign anyway. The Route reaches only the token-checked receiver on port
-# 4320 (otlp-ingress-collector.yaml); the collector's open in-project ports 4317 and 4318 stay internal.
+# 4320 (otlp-ingress-collector.yaml); the collector's ports without a token, 4317 and 4318, listen inside its pod only.
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
@@ -18,8 +18,9 @@ spec:
     # token in clear before any redirect.
     insecureEdgeTerminationPolicy: None
 ---
-# The OpenShift router may reach this token-checked receiver. The only other collector port it may
-# reach is the wizard API's own, also token-checked (otlp-wizard-api.yaml).
+# The OpenShift router may reach this token-checked receiver. The only other collector ports it may
+# reach are the wizard API's own and the toolkit's own, also token-checked (otlp-wizard-api.yaml,
+# otlp-toolkit.yaml).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

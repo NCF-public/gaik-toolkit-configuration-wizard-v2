@@ -21,6 +21,8 @@ seen = {{
     "argv": sys.argv[1:],
     "cwd": os.getcwd(),
     "env": {{k: v for k, v in os.environ.items() if k.startswith(("CLAUDE_", "SAMPLE_", "API_"))}},
+    # Only the test's own marked values, never the rest of the environment.
+    "marked": sorted(k for k, v in os.environ.items() if v.startswith("api-only-")),
 }}
 if sys.argv[1:2] == ["--wait"]:
     open(sys.argv[2], "w").write(str(os.getpid()))
@@ -54,15 +56,17 @@ def bridge():
         env=env,
         stderr=subprocess.PIPE,
     )
-    for _ in range(100):
-        if socket.exists():
-            break
-        time.sleep(0.05)
-    assert socket.exists(), server.stderr.read() if server.poll() is not None else "no socket"
-    yield {"root": root, "work": work, "socket": socket}
-    server.terminate()
-    server.wait(timeout=5)
-    shutil.rmtree(root, ignore_errors=True)
+    try:
+        for _ in range(100):
+            if socket.exists():
+                break
+            time.sleep(0.05)
+        assert socket.exists(), "the bridge did not start"
+        yield {"root": root, "work": work, "socket": socket}
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def _client(bridge, args, *, cwd=None, extra_env=None, **kwargs):
@@ -193,3 +197,48 @@ def test_only_the_api_container_has_the_service_secrets_and_a_cluster_token() ->
     assert mounts == {"session-output", "agent-socket"}
     assert "cluster-token" in {m["name"] for m in api["volumeMounts"]}
     assert agent["command"][0] == "wizard-agent-bridge"
+
+
+def _pod():
+    yaml = pytest.importorskip("yaml")
+    manifest = Path(__file__).resolve().parents[2] / "deploy" / "openshift" / "deployment-api.yaml"
+    return yaml.safe_load(manifest.read_text())["spec"]["template"]["spec"]
+
+
+def test_of_the_api_containers_settings_only_the_agents_own_reach_the_agent(bridge) -> None:
+    """Every variable the api container's manifest sets, each with a marked value of its own,
+    goes to the client; only the ones the bridge passes on reach the CLI."""
+    api = next(c for c in _pod()["containers"] if c["name"].endswith("-api"))
+    settings = {e["name"]: f"api-only-{i}" for i, e in enumerate(api["env"])}
+    assert {"WIZARD_DATABASE_URL", "WIZARD_API_TOKEN"} <= settings.keys()
+    settings.pop(agent_bridge.SOCKET_ENV, None)  # the client's own: here the test's socket
+    client = _client(bridge, [], extra_env=settings)
+    out, err = client.communicate(b"", timeout=20)
+    assert out, f"the CLI did not start (exit {client.returncode})"
+
+    crossed = set(json.loads(out.decode().splitlines()[0])["marked"])
+    assert crossed == set(agent_bridge.passed_env(settings))
+    assert crossed and all(name.startswith(("CLAUDE_", "ANTHROPIC_")) for name in crossed)
+
+
+#: What the agent container is given, by name; a new variable is added here on purpose.
+AGENT_SETTINGS = {
+    "WIZARD_SESSION_OUTPUT_ROOT",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "AZURE_API_KEY",
+    "AZURE_ENDPOINT",
+    "AZURE_API_VERSION",
+    "AZURE_DEPLOYMENT",
+}
+
+
+def test_the_agent_container_gets_only_its_listed_settings() -> None:
+    containers = _pod()["containers"]
+    agent = next(c for c in containers if c["name"] == "agent")
+
+    assert {e["name"] for e in agent["env"]} <= AGENT_SETTINGS
+    # A whole secret or config map in either container would bring settings not listed here.
+    assert all("envFrom" not in c for c in containers)

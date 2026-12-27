@@ -2,32 +2,89 @@
 
 import asyncio
 import os
+import subprocess
 import tempfile
 from difflib import SequenceMatcher
 from pathlib import Path
 
 try:
     from utils import get_transcription_api_config, validate_audio_file_size
-    from utils.config import server_api_config
+    from utils.config import gemini_speech_config, server_api_config
+    from utils.model_allow_list import (
+        DIALECT_MODEL,
+        check_model,
+        dialect_server,
+        transcriber_page_models,
+    )
     from utils.model_settings import request_server_model
 except ImportError:
     from api.utils import get_transcription_api_config, validate_audio_file_size
-    from api.utils.config import server_api_config
+    from api.utils.config import gemini_speech_config, server_api_config
+    from api.utils.model_allow_list import (
+        DIALECT_MODEL,
+        check_model,
+        dialect_server,
+        transcriber_page_models,
+    )
     from api.utils.model_settings import request_server_model
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 try:
-    from utils.upload_check import upload_problem
+    from utils.upload_check import upload_problem, without_image_metadata
 except ImportError:
-    from api.utils.upload_check import upload_problem
+    from api.utils.upload_check import upload_problem, without_image_metadata
 
 try:
     from utils.errors import error_detail
 except ImportError:
     from api.utils.errors import error_detail
 
+try:
+    from utils.model_settings import request_is_staff
+except ImportError:
+    from api.utils.model_settings import request_is_staff
+
 router = APIRouter()
+
+# The longest recording a visitor may transcribe; the GAIK team (the demo account,
+# Haaga-Helia addresses, the admin: lib/model-tier.ts) has no limit.
+MAX_AUDIO_MINUTES = int(os.getenv("TRANSCRIBER_MAX_MINUTES", "30"))
+
+
+def _audio_seconds(path: str) -> float | None:
+    """The recording's length from ffprobe, or None when it cannot be read."""
+    try:
+        out = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                path,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+        return float(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def too_long_detail(seconds: float | None) -> str | None:
+    """Why a recording is refused for being too long, or None when it may run."""
+    if seconds is None or seconds <= MAX_AUDIO_MINUTES * 60:
+        return None
+    return (
+        f"Recordings can be up to {MAX_AUDIO_MINUTES} minutes; "
+        f"this one is {seconds / 60:.0f} minutes. Cut it shorter and try again."
+    )
 
 
 class TranscriptSegment(BaseModel):
@@ -87,9 +144,20 @@ async def transcribe_audio(
     prefer_local_first: bool = Form(True),
     fix_transcription_errors: bool = Form(False),
     enhanced_transcript_instructions: str | None = Form(None),
+    # A Gemini model instead of the HH server and the server's own cloud model, or
+    # the dialect model (DIALECT_MODEL), which runs on the HH server like its Whisper.
+    transcription_model: str | None = Form(None),
 ):
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
+    check_model(transcription_model, transcriber_page_models(), "transcription model")
+    # check_model does not limit a request on the user's own key: the dialect model
+    # still needs its server.
+    dialect = dialect_server() if transcription_model == DIALECT_MODEL else None
+    if transcription_model == DIALECT_MODEL and dialect is None:
+        raise HTTPException(
+            status_code=422, detail="The Finnish dialect model is not available on this demo."
+        )
 
     enhanced = fix_transcription_errors
 
@@ -105,7 +173,7 @@ async def transcribe_audio(
         except HTTPException:
             aitta = False
     use_azure = bool(os.getenv("AZURE_API_KEY"))
-    if not use_azure and not aitta:
+    if not use_azure and not aitta and not transcription_model:
         raise HTTPException(
             status_code=500,
             detail="AZURE_API_KEY environment variable must be set",
@@ -122,20 +190,43 @@ async def transcribe_audio(
     content = await validate_audio_file_size(file)
     if (problem := await upload_problem(suffix, content)) is not None:
         raise HTTPException(status_code=problem.status, detail=problem.message)
+    content = await without_image_metadata(suffix, content)
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(content)
         tmp_path = tmp.name
 
     try:
+        if not request_is_staff():
+            seconds = await asyncio.to_thread(_audio_seconds, tmp_path)
+            if (detail := too_long_detail(seconds)) is not None:
+                raise HTTPException(status_code=413, detail=detail)
+
         from gaik.software_components.transcriber import Transcriber, get_openai_config
 
-        if aitta:
+        local_api_base = os.getenv("LOCAL_TRANSCRIBER_API_BASE")
+        local_api_key = os.getenv("LOCAL_TRANSCRIBER_API_KEY")
+        # The name a run on the HH server reports as its model.
+        local_model = "whisper_local"
+        # The api_config of that run: the dialect server's address, set in the
+        # deployment's own environment, is allowed to receive its key.
+        local_extra: dict = {}
+        if dialect is not None:
+            # The dialect model first, the server's own cloud model if it fails.
+            config = (
+                get_transcription_api_config() if aitta else get_openai_config(use_azure=use_azure)
+            )
+            local_api_base, local_api_key = dialect
+            local_model = DIALECT_MODEL
+            local_extra = {"allowed_endpoint_hosts": [local_api_base]}
+            prefer_local_first = True
+        elif transcription_model:
+            config = gemini_speech_config(transcription_model)
+            prefer_local_first = False
+        elif aitta:
             config = get_transcription_api_config()
             prefer_local_first = False
         else:
             config = get_openai_config(use_azure=use_azure)
-        local_api_base = os.getenv("LOCAL_TRANSCRIBER_API_BASE")
-        local_api_key = os.getenv("LOCAL_TRANSCRIBER_API_KEY")
 
         transcriber_kwargs = {
             "api_config": config,
@@ -164,12 +255,12 @@ async def transcribe_audio(
             if prefer_local_first and local_api_base and local_api_key:
                 try:
                     transcriber = Transcriber(
-                        **transcriber_kwargs,
+                        **{**transcriber_kwargs, "api_config": {**config, **local_extra}},
                         transcription_model="whisper_local",
                     )
                     return (
                         transcriber.transcribe(file_path=tmp_path, custom_context=custom_context),
-                        "whisper_local",
+                        local_model,
                         None,
                     )
                 except Exception as exc:
@@ -230,6 +321,8 @@ async def transcribe_audio(
             vtt_content=result.vtt_content,
             usage=result.usage or None,
         )
+    except HTTPException:
+        raise
     except ImportError as e:
         raise HTTPException(
             status_code=500, detail=error_detail(e, "Loading the transcriber")

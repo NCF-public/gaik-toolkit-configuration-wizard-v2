@@ -83,6 +83,53 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const TYPE_WORDS = new Set(
+  (
+    "str string text int integer float number bool boolean date datetime decimal list array enum object " +
+    "optional required nullable null pakollinen valinnainen teksti luku numero kokonaisluku desimaaliluku " +
+    "päivämäärä totuusarvo kyllä ei valinta lista"
+  ).split(" "),
+);
+
+/** True for "text, required", "str / optional" or "text required": a type note, not a human label. */
+function isTypeOrRequirementList(text: string): boolean {
+  const tokens = text
+    .toLowerCase()
+    .split(/[\s,/;|]+/)
+    .filter(Boolean);
+  return tokens.length > 0 && tokens.every((t) => TYPE_WORDS.has(t));
+}
+
+/** Type words that never begin a label. Finnish words that can (Numero, Lista) are left out. */
+const LEADING_TYPE_WORDS = new Set(
+  [...TYPE_WORDS].filter((w) => !["luku", "numero", "lista", "valinta", "kyllä", "ei", "päivämäärä"].includes(w)),
+);
+
+/** True for "str max 20" or "enum: low / high"; false for "Strategia" or "Strömmen nimi". */
+function startsWithTypeWord(text: string): boolean {
+  const word = /^[\p{L}\p{N}_]+/u.exec(text)?.[0];
+  return !!word && LEADING_TYPE_WORDS.has(word.toLowerCase());
+}
+
+/**
+ * The human label in a note after the field key. An example ("esim. ...",
+ * "e.g., ...", "example: ...") goes with all that follows it, since its own
+ * commas separate examples. A note that begins with a type is no label, whatever
+ * follows ("date, YYYY-MM-DD", "str, max 20"). Otherwise the label is its parts
+ * that are not a type or requirement: "Toimittajan nimi, pakollinen" gives
+ * "Toimittajan nimi".
+ */
+function humanLabel(text: string): string | null {
+  const parts = text
+    .replace(/(?:^|[,;])\s*(?:esim\.?|esimerkiksi|esimerkki|e\.g\.?|example)(?=[\s,:.]|$).*$/is, "")
+    .split(/[,;]/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (!parts.length || isTypeOrRequirementList(parts[0])) return null;
+  const label = parts.filter((p) => !isTypeOrRequirementList(p)).join(", ");
+  return startsWithTypeWord(label) ? null : label;
+}
+
 /**
  * Best-effort read of human labels and examples per field key from
  * `extraction_requirements.md`. Recognises common bullet/heading patterns such as:
@@ -117,16 +164,8 @@ function parsePromptMetadata(markdown: string, fieldNames: string[]): Map<string
         `\`?${escapeRegExp(name)}\`?(?:\\*\\*)?\\s*\\(\\s*([^)\\n\`]{2,60}?)\\s*\\)`,
       ).exec(line);
       if (afterKey) {
-        const candidate = afterKey[1].trim();
-        if (
-          candidate &&
-          !/^(?:str|int|float|bool|date|decimal|list|optional|required|pakollinen|valinnainen|null|string|number)/i.test(
-            candidate,
-          ) &&
-          !/^(?:esim\.?|e\.g\.?|example)/i.test(candidate)
-        ) {
-          meta.label = candidate;
-        }
+        const candidate = humanLabel(afterKey[1].trim());
+        if (candidate) meta.label = candidate;
       }
     }
 

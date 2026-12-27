@@ -23,6 +23,7 @@ class FakeStore:
         self.traces: dict[str, dict] = {}
         self.experiment: dict[str, str] = {}
         self.runs: dict[str, dict] = {}
+        self.version_runs: dict[str, dict] = {}
         self.span_reads: list[str] = []
         self.writes: list[tuple] = []
         self._ids = 0
@@ -34,6 +35,7 @@ class FakeStore:
             "spans": list(spans),
             "tags": dict(LABELS if tags is None else tags),
             "scores": {},
+            "ratings": {},
         }
 
     def experiment_tag(self, key):
@@ -60,6 +62,7 @@ class FakeStore:
                     t["session"],
                     dict(t["tags"]),
                     dict(t["scores"]),
+                    dict(t["ratings"]),
                 )
             )
         # One at a time, like the real store: nothing may count on a list.
@@ -80,6 +83,20 @@ class FakeStore:
         del scores[name]
         self.writes.append(("delete", name))
 
+    def log_rating(self, trace_id, run, rating):
+        self._ids += 1
+        self.traces[trace_id]["ratings"][run] = (f"a-{self._ids}", rating)
+        self.writes.append(("rate", run, rating))
+
+    def delete_rating(self, trace_id, assessment_id):
+        ratings = self.traces[trace_id]["ratings"]
+        (run,) = [r for r, (i, _v) in ratings.items() if i == assessment_id]
+        del ratings[run]
+        self.writes.append(("unrate", run))
+
+    def rated(self, trace_id):
+        return {run: rating for run, (_id, rating) in self.traces[trace_id]["ratings"].items()}
+
     def set_trace_tag(self, trace_id, key, value):
         self.traces[trace_id]["tags"][key] = value
 
@@ -89,6 +106,13 @@ class FakeStore:
 
     def groups(self):
         return list(self.runs)
+
+    def write_version(self, key, name, tags, metrics, ratings, at_ms):
+        # Like the real store: found by its key, made once, its tags, metrics and file rewritten.
+        if key not in self.version_runs:
+            self.version_runs[key] = {"name": name, "made": 0}
+            self.version_runs[key]["made"] += 1
+        self.version_runs[key].update(tags=tags, metrics=metrics, ratings=ratings, at_ms=at_ms)
 
     def write_group(self, group, name, params, metrics, at_ms):
         # Like the real store: a run that exists keeps its name and params.
@@ -474,3 +498,202 @@ def test_a_sessions_scores_are_the_same_without_what_is_not_the_wizards_own():
     assert scored[facts.FINISHED] == 1.0 and scored[facts.POC_PASSED] == 1.0
     assert scored[facts.COST_EUR] == 0.75
     assert not [key for span in read for key in span.attributes if not key.startswith("gaik.")]
+
+
+def _rating(value, run="run-1", comment=None, at=1):
+    attributes = {"gaik.rating.value": value, "gaik.rating.run_id": run}
+    if comment is not None:
+        attributes["gaik.rating.comment"] = comment
+    return Span(facts.RATING, at, at + 1, True, attributes)
+
+
+def test_each_runs_rating_is_written_as_feedback_on_the_sessions_first_trace():
+    store = FakeStore()
+    store.add("t1", "s", 90, [_turn(1.0)])
+    store.add("t2", "s", 60, [_rating("down", comment="Wrong total"), _rating("up", run="run-2")])
+
+    _pass(store)
+
+    assert store.rated("t1") == {
+        "run-1": facts.Rating("down", "Wrong total"),
+        "run-2": facts.Rating("up"),
+    }
+    assert store.rated("t2") == {}
+
+
+def test_a_rating_changed_later_replaces_the_feedback_and_an_unchanged_one_is_left():
+    store = FakeStore()
+    store.add("t1", "s", 300, [_rating("down", comment="Wrong total"), _rating("up", run="run-2")])
+    _pass(store)
+    store.writes.clear()
+    store.add("t2", "s", 60, [_rating("up", comment="Right after the fix", at=2)])
+
+    _pass(store)
+
+    assert store.rated("t1") == {
+        "run-1": facts.Rating("up", "Right after the fix"),
+        "run-2": facts.Rating("up"),
+    }
+    assert [w for w in store.writes if w[0] in ("rate", "unrate")] == [
+        ("unrate", "run-1"),
+        ("rate", "run-1", facts.Rating("up", "Right after the fix")),
+    ]
+
+
+def test_a_rating_taken_back_later_removes_its_feedback():
+    store = FakeStore()
+    store.add("t1", "s", 300, [_rating("down", comment="Wrong total"), _rating("up", run="run-2")])
+    _pass(store)
+    store.writes.clear()
+    store.add("t2", "s", 60, [_rating("removed", at=2)])
+
+    _pass(store)
+
+    assert store.rated("t1") == {"run-2": facts.Rating("up")}
+    assert [w for w in store.writes if w[0] in ("rate", "unrate")] == [("unrate", "run-1")]
+
+
+def test_ratings_move_with_the_scores_when_an_earlier_trace_turns_up():
+    store = FakeStore()
+    store.add("late", "s", 40, [_rating("down")])
+    _pass(store)
+    store.add("early", "s", 50)
+
+    _pass(store)
+
+    assert store.rated("early") == {"run-1": facts.Rating("down")}
+    assert store.rated("late") == {}
+
+
+def test_a_rating_is_feedback_from_the_user_that_the_job_marks_as_written_by_itself():
+    written = []
+
+    class _MLflow:
+        @staticmethod
+        def log_feedback(**kwargs):
+            written.append(kwargs)
+
+    store = job.Store.__new__(job.Store)
+    store._mlflow = _MLflow()
+
+    store.log_rating("tr-1", "run-1", facts.Rating("down", "Wrong total"))
+
+    [feedback] = written
+    assert feedback["name"] == facts.USER_RATING == "User rating"
+    assert (feedback["value"], feedback["rationale"]) == ("down", "Wrong total")
+    assert feedback["source"].source_type == "HUMAN"
+    assert feedback["source"].source_id == job.RATING_SOURCE_ID != job.SOURCE_ID
+    assert feedback["metadata"] == {job.WRITTEN_BY: job.SOURCE_ID, job.RATED_RUN: "run-1"}
+
+
+def test_a_header_lists_only_the_ratings_this_job_wrote():
+    # A person's feedback of the same name in MLflow has no mark, and is never changed.
+    mine = _Assessment(facts.USER_RATING, "down", job.RATING_SOURCE_ID)
+    mine.metadata, mine.rationale = {job.WRITTEN_BY: job.SOURCE_ID, job.RATED_RUN: "run-1"}, "Wrong"
+    persons = _Assessment(facts.USER_RATING, "up", "someone")
+    persons.metadata, persons.rationale = {}, None
+    header = job._header(_Info(assessments=[mine, persons]))
+    assert header.ratings == {"run-1": ("a-x", facts.Rating("down", "Wrong"))}
+    assert header.scores == {}
+
+
+def _versioned_tags(version):
+    return {**LABELS, facts.BLUEPRINT_VERSION: version}
+
+
+def _result(phase, run):
+    return Span(
+        facts.SANDBOX_RESULT,
+        1,
+        2,
+        phase == "succeeded",
+        {"gaik.sandbox.kind": "run", "gaik.sandbox.phase": phase, "gaik.sandbox.run_id": run},
+    )
+
+
+def test_each_blueprint_version_of_a_session_gets_one_run_with_its_checks_cost_and_ratings():
+    import json
+
+    store = FakeStore()
+    store.add("t1", "s", 300, [_turn(1.0)], tags=_versioned_tags("1"))
+    store.add("t2", "s", 290, [_result("failed", "run-a")], tags=_versioned_tags("1"))
+    store.add(
+        "t3", "s", 280, [_turn(0.5), _result("succeeded", "run-b")], tags=_versioned_tags("2")
+    )
+    store.add(
+        "t4",
+        "s",
+        270,
+        [_rating("up", run="run-b", comment="Right totals")],
+        tags=_versioned_tags("2"),
+    )
+
+    summary = _pass(store)
+
+    assert summary.versions == 2
+    assert set(store.version_runs) == {"s|1", "s|2"}
+    run = store.version_runs["s|2"]
+    assert run["made"] == 1
+    assert run["name"] == "blueprint v2 · s4 · session s"
+    assert run["tags"] == {
+        facts.BLUEPRINT_VERSION: "2",
+        job.SESSION_TAG: "s",
+        job.FIRST_TRACE_TAG: "t1",
+        **LABELS,
+    }
+    assert run["metrics"][facts.TEST_RUNS_PASSED] == 1.0
+    assert run["metrics"][facts.TEST_RUNS_TOTAL] == 1.0
+    assert run["metrics"][facts.VERSION_COST_EUR] == 0.5
+    assert run["metrics"][facts.THUMBS_UP] == 1.0 and run["metrics"][facts.THUMBS_DOWN] == 0.0
+    assert set(run["metrics"]) == set(facts.VERSION_METRICS)
+    assert json.loads(run["ratings"]) == [{"run": "run-b", "rating": "up", "commented": True}]
+    first = store.version_runs["s|1"]["metrics"]
+    assert (first[facts.TEST_RUNS_PASSED], first[facts.TEST_RUNS_TOTAL]) == (0.0, 1.0)
+
+
+def test_a_second_pass_updates_a_versions_run_and_makes_no_other():
+    import json
+
+    store = FakeStore()
+    store.add("t1", "s", 300, [_result("failed", "run-a")], tags=_versioned_tags("1"))
+    _pass(store)
+    assert store.version_runs["s|1"]["metrics"][facts.THUMBS_DOWN] == 0.0
+    store.add(
+        "t2",
+        "s",
+        60,
+        [_rating("down", run="run-a", comment="Missed the dates")],
+        tags=_versioned_tags("1"),
+    )
+
+    _pass(store)
+
+    assert list(store.version_runs) == ["s|1"]
+    run = store.version_runs["s|1"]
+    assert run["made"] == 1
+    assert run["metrics"][facts.THUMBS_DOWN] == 1.0
+    assert json.loads(run["ratings"]) == [{"run": "run-a", "rating": "down", "commented": True}]
+    assert "Missed the dates" not in run["ratings"]
+    # A pass with nothing new reads and writes nothing.
+    before = dict(run)
+    assert _pass(store).unchanged == 1
+    assert store.version_runs["s|1"] == before
+
+
+def test_a_number_a_version_has_none_of_is_written_as_not_a_number():
+    store = FakeStore()
+    store.add("t1", "s", 90, [_result("succeeded", "run-a")], tags=_versioned_tags("1"))
+
+    _pass(store)
+
+    metrics = store.version_runs["s|1"]["metrics"]
+    assert math.isnan(metrics[facts.VERSION_COST_EUR]) and math.isnan(
+        metrics[facts.VERSION_COST_USD]
+    )
+
+
+def test_a_session_without_blueprint_versions_gets_no_version_run():
+    store = FakeStore()
+    store.add("t1", "s", 90, [_turn(1.0)])
+    assert _pass(store).versions == 0
+    assert store.version_runs == {}

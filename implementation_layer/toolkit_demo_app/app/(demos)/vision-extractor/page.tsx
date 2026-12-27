@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { modelLabel } from "@/lib/model-labels";
 import { apiFetch, RateLimitError } from "@/lib/api-client";
 import { cn, formatFileSize } from "@/lib/utils";
 import { openFileInNewTab } from "@/components/demo/file-upload";
@@ -62,6 +63,7 @@ import {
   runHint,
   type VisionExample,
 } from "./vision-data";
+import { UploadReminder } from "@/components/upload-reminder";
 
 const ACCEPT_ATTR = ACCEPTED_EXTENSIONS.join(",");
 
@@ -555,7 +557,7 @@ export default function VisionExtractorPage() {
           </ul>
         </section>
 
-        <div className="grid items-start gap-6 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
           <Card className="lg:col-start-1 lg:row-start-1">
             <CardHeader>
               <StepTitle n={1}>Add the documents</StepTitle>
@@ -611,6 +613,7 @@ export default function VisionExtractorPage() {
                   className="sr-only"
                 />
               </label>
+              <UploadReminder />
 
               {isLoadingExample && (
                 <p className="text-muted-foreground flex items-center gap-2 text-sm">
@@ -835,7 +838,7 @@ export default function VisionExtractorPage() {
               results={[result.data]}
               documentCount={result.documents_processed}
               seconds={result.duration_s}
-              detail={result.model}
+              detail={modelLabel(result.model) ?? result.model}
               verification={includeVerification ? result.verification : null}
               extraTabs={[
                 ...(result.sources

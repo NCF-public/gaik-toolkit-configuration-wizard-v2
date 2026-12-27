@@ -9,6 +9,7 @@ import types
 from pathlib import Path
 
 import pytest
+from wizard_instructions import instructions_text
 
 TEMPLATES = Path(__file__).parent.parent / "templates" / "poc"
 
@@ -132,12 +133,11 @@ def test_missing_requirements_file_is_left_alone(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-SKILL = Path(__file__).parent.parent / "SKILL.md"
 CARDS = Path(__file__).parent.parent / "registries" / "component_reference_cards.json"
 
 
 def test_skill_tells_the_agent_paths_are_not_json_and_to_key_manifests_once():
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "`Path` objects are not JSON" in text
     assert 'spec.model_dump(mode="json")' in text
@@ -212,9 +212,10 @@ def _needs_keys(provider_config):
     provider_config._ns["get_llm_config"] = get_llm_config
 
 
-def test_a_stage_on_a_provider_without_a_key_runs_on_azure_when_azure_is_there(
+def test_in_the_sandbox_a_stage_on_a_provider_without_a_key_runs_on_azure(
     provider_config, monkeypatch, capsys
 ):
+    monkeypatch.setenv("WIZARD_RUN_ID", "run-1")  # set by the sandbox Job
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("AZURE_API_KEY", "k")
     monkeypatch.setenv("AZURE_ENDPOINT", "https://azure.invalid/")
@@ -238,9 +239,26 @@ def test_a_stage_on_a_provider_without_a_key_runs_on_azure_when_azure_is_there(
     assert "WARNING" in out and "Azure" in out and "dropped" in out
 
 
+def test_outside_the_sandbox_a_missing_key_is_an_error_even_with_azure_set_up(
+    provider_config, monkeypatch
+):
+    """A Claude Code or demo user chose the provider: their data does not go to Azure
+    because they forgot that provider's key."""
+    monkeypatch.delenv("WIZARD_RUN_ID", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("AZURE_API_KEY", "k")
+    monkeypatch.setenv("AZURE_ENDPOINT", "https://azure.invalid/")
+    _needs_keys(provider_config)
+    config = {"stages": {"extraction": {"provider": "openai", "model": "gpt-6-luna"}}}
+
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        provider_config.get_stage_config(config, "extraction")
+
+
 def test_a_missing_key_is_still_an_error_when_azure_is_not_there_either(
     provider_config, monkeypatch
 ):
+    monkeypatch.setenv("WIZARD_RUN_ID", "run-1")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("AZURE_API_KEY", raising=False)
     monkeypatch.delenv("AZURE_ENDPOINT", raising=False)
@@ -264,6 +282,7 @@ def test_a_provider_that_has_its_key_is_left_alone(provider_config, monkeypatch)
 
 
 def test_other_errors_are_not_turned_into_azure(provider_config, monkeypatch):
+    monkeypatch.setenv("WIZARD_RUN_ID", "run-1")
     monkeypatch.setenv("AZURE_API_KEY", "k")
     monkeypatch.setenv("AZURE_ENDPOINT", "https://azure.invalid/")
 
@@ -278,6 +297,7 @@ def test_other_errors_are_not_turned_into_azure(provider_config, monkeypatch):
 
 
 def test_self_hosted_whisper_keeps_its_own_path(provider_config, monkeypatch):
+    monkeypatch.setenv("WIZARD_RUN_ID", "run-1")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("AZURE_API_KEY", "k")
     monkeypatch.setenv("AZURE_ENDPOINT", "https://azure.invalid/")
@@ -288,11 +308,13 @@ def test_self_hosted_whisper_keeps_its_own_path(provider_config, monkeypatch):
 
     result = provider_config.get_stage_config(config, "transcription")
 
-    assert result["provider"] == "openai" and result["transcription_model"] == "whisper_local"
+    # The audio keeps its path; only the text's correction runs on the key there is.
+    assert result["transcription_model"] == "whisper_local"
+    assert result["provider"] == "azure"
 
 
 def test_skill_names_azure_as_the_provider_of_a_sandbox_poc():
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "Provider of a PoC that runs in the wizard's sandbox: `azure`" in text
     assert "do not pick `openai` as a neutral default" in text
@@ -300,7 +322,7 @@ def test_skill_names_azure_as_the_provider_of_a_sandbox_poc():
 
 def test_skill_gives_the_extraction_prompt_rules_from_uc05():
     """Each rule answers a miss that recurred in every UC05 run (#255)."""
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "Show each citation format as a filled-in example, never as a placeholder" in text
     assert "Normalise dates to ISO 8601" in text
@@ -314,7 +336,32 @@ def test_skill_gives_the_extraction_prompt_rules_from_uc05():
 def test_skill_says_a_finished_entrypoint_has_no_todo_markers():
     """#252: the api refuses a package whose run_poc.py has TODO/FIXME markers; the
     agent must know the rule, or an ordinary note keeps a working package not ready."""
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "A finished `run_poc.py` has no TODO/FIXME markers" in text
     assert "put follow-up ideas" in text and "in `README.md`" in text
+
+
+def test_skill_asks_before_the_schema_goes_to_azure_instead_of_the_named_provider():
+    """#424: the Azure retry sends the field requirements to Azure; a provider the
+    user named may have been chosen for where the text is processed."""
+    text = instructions_text()
+
+    paragraph = next(
+        line for line in text.splitlines() if "not found in environment` before" in line
+    )
+    assert (
+        "ask the user first, in the language you reply in, each time the schema is generated"
+        in paragraph
+    )
+    assert "never retry without that yes" in paragraph
+    assert "On a yes, run it once more with the same files, `--provider azure`" in paragraph
+    assert "on a no, tell the user the schema could not be generated here and stop" in paragraph
+    # The user is told that the server's test run of the PoC goes to Azure too.
+    assert "the sample files of the test run would go to Azure too" in paragraph
+    # The governance flags rule the retry out before anyone is asked.
+    flags = paragraph.index(
+        "`external_model_api_allowed` is false or `local_processing_required` is true"
+    )
+    assert paragraph.index("Do not offer the retry when the provider is already `azure`") < flags
+    assert flags < paragraph.index("ask the user first")

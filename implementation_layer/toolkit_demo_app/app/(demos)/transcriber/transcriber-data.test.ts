@@ -4,7 +4,13 @@ import {
   EXAMPLES,
   activeSegment,
   applyChanges,
+  availableEngines,
   changedParts,
+  differingWords,
+  engineById,
+  engineRequest,
+  languageMatters,
+  pickedEngines,
   formatTime,
   hasSpeakers,
   segmentsToText,
@@ -104,5 +110,119 @@ describe("reviewing the changes", () => {
   });
   test("accepting some mixes the two", () => {
     expect(applyChanges(parts, new Set([1]))).toBe("Hello world and uh");
+  });
+});
+
+describe("models", () => {
+  test("Finnish Whisper always asks the HH server for Finnish", () => {
+    expect(engineRequest("hh-fi", "en")).toEqual({
+      language: "fi",
+      preferLocalFirst: true,
+    });
+  });
+  test("Whisper large never sends Finnish, which would switch models", () => {
+    expect(engineRequest("hh-large", "fi").language).toBe("auto");
+    expect(engineRequest("hh-large", "en").language).toBe("en");
+  });
+  test("OpenAI takes the language as set and skips the HH server", () => {
+    expect(engineRequest("openai", "fi")).toEqual({
+      language: "fi",
+      preferLocalFirst: false,
+    });
+  });
+  test("Gemini is named in the request and takes the language as set", () => {
+    expect(engineRequest("gemini", "fi")).toEqual({
+      language: "fi",
+      preferLocalFirst: false,
+      transcriptionModel: "gemini-4-hydrogen",
+    });
+    expect(engineRequest("openai", "fi").transcriptionModel).toBeUndefined();
+  });
+  test("Gemini is shown only to a user the server lists it for", () => {
+    const ids = (offered: string[]) =>
+      availableEngines(offered).map((engine) => engine.id);
+    expect(ids([])).toEqual(["hh-fi", "hh-large", "openai"]);
+    expect(ids(["gemini-4-hydrogen"])).toEqual([
+      "hh-fi",
+      "hh-large",
+      "openai",
+      "gemini",
+    ]);
+  });
+  test("the dialect model is named, reads Finnish and runs on the HH server", () => {
+    expect(engineRequest("fi-dialects", "en")).toEqual({
+      language: "fi",
+      preferLocalFirst: true,
+      transcriptionModel: "whisper_fi_dialects",
+    });
+    // It times the text and tells speakers apart like the server's Whisper.
+    expect(engineById("fi-dialects").server).toBe(true);
+  });
+  test("the dialect model is shown where the server lists it, after Finnish Whisper", () => {
+    const ids = (offered: string[]) =>
+      availableEngines(offered).map((engine) => engine.id);
+    expect(ids(["whisper_fi_dialects"])).toEqual([
+      "hh-fi",
+      "fi-dialects",
+      "hh-large",
+      "openai",
+    ]);
+    expect(
+      pickedEngines(["fi-dialects"], availableEngines(["whisper_fi_dialects"])),
+    ).toEqual(["fi-dialects"]);
+    expect(pickedEngines(["fi-dialects"], availableEngines([]))).toEqual([
+      "hh-fi",
+    ]);
+  });
+  test("before the server's list is known, the models open to everyone show", () => {
+    expect(availableEngines(null).map((engine) => engine.id)).toEqual([
+      "hh-fi",
+      "fi-dialects",
+      "hh-large",
+      "openai",
+    ]);
+  });
+  test("a picked model that is no longer on offer is not run", () => {
+    const without = availableEngines([]);
+    expect(pickedEngines(["openai", "gemini"], without)).toEqual(["openai"]);
+    expect(pickedEngines(["gemini"], without)).toEqual(["hh-fi"]);
+    expect(
+      pickedEngines(["gemini"], availableEngines(["gemini-4-hydrogen"])),
+    ).toEqual(["gemini"]);
+  });
+  test("no example picks a model some users cannot run", () => {
+    for (const example of EXAMPLES)
+      for (const id of example.options.engines ?? [])
+        expect(engineById(id).model).toBeUndefined();
+  });
+  test("the language matters unless only the Finnish models run", () => {
+    expect(languageMatters(["hh-fi"])).toBe(false);
+    expect(languageMatters(["fi-dialects"])).toBe(false);
+    expect(languageMatters(["hh-fi", "fi-dialects"])).toBe(false);
+    expect(languageMatters(["hh-fi", "openai"])).toBe(true);
+    expect(languageMatters(["fi-dialects", "hh-large"])).toBe(true);
+  });
+  test("every example names known models", () => {
+    for (const example of EXAMPLES)
+      for (const id of example.options.engines ?? [])
+        expect(engineById(id).id).toBe(id);
+  });
+});
+
+describe("differingWords", () => {
+  test("marks the words that are not shared, ignoring case and punctuation", () => {
+    expect(
+      differingWords(
+        "Kometankuja 6, keskiviikko.",
+        "kometankuja kuusi keskiviikko",
+      ),
+    ).toEqual([false, true, false]);
+  });
+  test("an added word is marked", () => {
+    expect(differingWords("a b", "a x b")).toEqual([false, true, false]);
+  });
+  test("texts too long to compare give null", () => {
+    const long = "sana ".repeat(2001);
+    expect(differingWords(long, long)).toBeNull();
   });
 });

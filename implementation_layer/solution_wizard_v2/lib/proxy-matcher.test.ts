@@ -7,7 +7,9 @@ const runs = (path: string) => config.matcher.some((m) => new RegExp(`^${m}$`).t
 describe("which requests the proxy sees", () => {
   it("leaves the file uploads to their routes, which check the owner themselves", () => {
     expect(runs("/api/sessions/abc/poc/input")).toBe(false);
+    expect(runs("/api/sessions/abc/attachments")).toBe(false);
     expect(runs("/api/sessions/abc/cases/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/inputs")).toBe(false);
+    expect(runs("/api/sessions/abc/upload-refusals/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/appeal")).toBe(false);
   });
 
   it("leaves public images to the server, but no API route", () => {
@@ -22,5 +24,10 @@ describe("which requests the proxy sees", () => {
     expect(runs("/api/sessions/abc/poc/input/report.pdf")).toBe(true);
     expect(runs("/api/sessions/abc/cases/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/inputs/a.wav")).toBe(true);
     expect(runs("/api/sessions/abc/cases/3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b/submit")).toBe(true);
+  });
+
+  it("guards the run ratings like every other session route", () => {
+    expect(runs("/api/sessions/abc/runs/r1/rating")).toBe(true);
+    expect(runs("/api/sessions/abc/ratings")).toBe(true);
   });
 });

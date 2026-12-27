@@ -64,6 +64,16 @@ describe("nowLine", () => {
     );
   });
 
+  it("while items wait for a decision asks for the decision and a new run, not the approval", () => {
+    for (const loc of LOCALES) {
+      const t = dictionary(loc);
+      const line = nowLine(t, GATE_STEPS[2], buildGateStatus(GATE_STEPS[2]), true, false, 2);
+      expect(line).toBe(t.nowGate3Waiting);
+      expect(line).not.toContain(t.gateDecisions[2]);
+      expect(line).not.toMatch(/\{\w+\}/);
+    }
+  });
+
   it("after a run of a package that changed since asks for a new run and names no approval", () => {
     for (const loc of LOCALES) {
       const t = dictionary(loc);
@@ -79,6 +89,14 @@ describe("nowLine", () => {
     // Only Gate 3 waits for the run: an approved last gate is still done.
     const done = { ...buildGateStatus(STEP_COUNT), [STEP_COUNT]: "approved" as const };
     expect(nowLine(fi, STEP_COUNT, done, true, true)).toBe(fi.nowDone);
+  });
+
+  it("says who checks the test run once Gate 3 is sent to a second person", () => {
+    const at = GATE_STEPS[2];
+    expect(nowLine(fi, at, buildGateStatus(at), true, false, 2, true)).toBe(fi.nowGate3Sent);
+    expect(nowLine(fi, at, buildGateStatus(at), true, false, 2)).toContain("odottamaan päätöstäsi");
+    // A changed package needs a new run, whoever was asked before it.
+    expect(nowLine(fi, at, buildGateStatus(at), true, true, 2, true)).not.toBe(fi.nowGate3Sent);
   });
 
   it("on an approved gate before the last points onwards instead of asking to check again", () => {

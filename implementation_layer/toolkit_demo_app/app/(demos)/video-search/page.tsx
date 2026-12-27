@@ -70,9 +70,11 @@ interface StatusInfo {
   embedding_model: string;
 }
 
+/** A result's score against the best one: it ranks, it is no measure of relevance. */
 function formatMatchScore(score: number, topScore: number): string {
-  if (score <= 0 || topScore <= 0) return "0%";
-  return `${Math.max(1, Math.round((score / topScore) * 100))}%`;
+  if (score <= 0 || topScore <= 0) return "";
+  const percent = Math.max(1, Math.round((score / topScore) * 100));
+  return percent === 100 ? "Best match" : `${percent}% of the best match`;
 }
 
 const SEARCH_TYPE_INFO: Record<
@@ -333,11 +335,11 @@ export default function VideoSearchPage() {
               <AlertCircle className="text-destructive mt-0.5 h-5 w-5 shrink-0" />
               <div>
                 <p className="text-destructive font-medium">
-                  Backend unreachable
+                  Video search is not available right now
                 </p>
                 <p className="text-muted-foreground text-sm">
-                  Start the FastAPI backend or verify the local proxy target in
-                  `BACKEND_URL` before using video search.
+                  The demo&apos;s server did not answer. Reload the page in a
+                  moment.
                 </p>
               </div>
             </CardContent>
@@ -373,7 +375,7 @@ export default function VideoSearchPage() {
                     id="video-search-query"
                     name="query"
                     ref={searchInputRef}
-                    placeholder="Search your videos with normal words"
+                    placeholder="Search videos"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     onKeyDown={handleKeyDown}
@@ -410,19 +412,19 @@ export default function VideoSearchPage() {
               <div className="mt-4 space-y-3">
                 <Tabs value={searchType} onValueChange={setSearchType}>
                   <div className="flex flex-wrap items-end gap-4">
-                    <div className="space-y-1.5">
+                    <div className="w-full space-y-1.5 sm:w-auto">
                       <Label className="text-muted-foreground text-xs font-normal">
                         Search style
                       </Label>
-                      <TabsList className="bg-muted border-border flex h-auto w-fit rounded-xl border p-1">
+                      <TabsList className="bg-muted border-border flex h-auto w-full rounded-xl border p-1 sm:w-fit">
                         {Object.entries(SEARCH_TYPE_INFO).map(
                           ([key, { icon: Icon, label }]) => (
                             <TabsTrigger
                               key={key}
                               value={key}
-                              className="data-[state=active]:bg-background data-[state=active]:border-border h-auto gap-1.5 rounded-lg border border-transparent px-3 py-2 whitespace-nowrap data-[state=active]:shadow-sm"
+                              className="data-[state=active]:bg-background data-[state=active]:border-border h-auto flex-1 gap-1.5 rounded-lg border border-transparent px-2 py-2 whitespace-nowrap data-[state=active]:shadow-sm sm:flex-none sm:px-3"
                             >
-                              <Icon className="h-3.5 w-3.5 shrink-0" />
+                              <Icon className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
                               <span className="text-sm font-medium">
                                 {label}
                               </span>
@@ -573,7 +575,7 @@ export default function VideoSearchPage() {
                               {result.timestamp}
                             </span>
                             <span className="text-muted-foreground shrink-0 text-xs">
-                              {formatMatchScore(result.score, topScore)} match
+                              {formatMatchScore(result.score, topScore)}
                             </span>
                           </div>
                           <p className="text-muted-foreground line-clamp-2 text-sm leading-relaxed">
@@ -621,11 +623,12 @@ export default function VideoSearchPage() {
                       </CardDescription>
                     </CardHeader>
                     <CardContent>
-                      <div className="grid gap-2">
+                      {/* minmax(0, 1fr): a long title wraps instead of widening the page on a phone. */}
+                      <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
                         {videos.map((video) => (
                           <button
                             key={video.video_id}
-                            className="hover:bg-muted/50 flex items-center justify-between rounded-lg px-3 py-2.5 text-left transition-colors"
+                            className="hover:bg-muted/50 flex min-w-0 items-center justify-between rounded-lg px-3 py-2.5 text-left transition-colors"
                             onClick={() => {
                               setVideoFilter(video.video_id);
                               setQuery("");
@@ -636,7 +639,7 @@ export default function VideoSearchPage() {
                               <div className="bg-muted flex h-8 w-8 shrink-0 items-center justify-center rounded-md">
                                 <Video className="text-muted-foreground h-4 w-4" />
                               </div>
-                              <span className="truncate text-sm font-medium">
+                              <span className="line-clamp-2 text-sm font-medium">
                                 {video.video_title}
                               </span>
                             </div>

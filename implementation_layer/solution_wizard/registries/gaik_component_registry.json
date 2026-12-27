@@ -232,8 +232,7 @@
       "Embedder",
       "VectorStore",
       "Retriever",
-      "AnswerGenerator",
-      "VectorStore"
+      "AnswerGenerator"
     ],
     "required_parameters": [],
     "optional_parameters": [
@@ -1507,7 +1506,7 @@
       ]
     },
     "known_limitations": [
-      "Fixed dispatch per extension: .pdf -> PyMuPDFParser (text layer with a [Page N] line before each page), .docx -> DocxParser, .xlsx/.csv -> SpreadsheetParser (Markdown table per sheet with source row numbers), .txt/.md as UTF-8, audio -> Transcriber raw transcript, .png/.jpg/.jpeg/.webp -> VisionParser description. No parser choice.",
+      "Fixed dispatch per extension: .pdf -> PyMuPDFParser (text layer with a [Page N] line before each page), .docx -> DocxParser, .xlsx/.csv -> SpreadsheetParser (Markdown table per sheet with source row numbers), .txt/.md as text (UTF-8, UTF-16, UTF-32 with a byte order mark, or Windows-1252; content that is none of them raises, and so does UTF-8 with a damaged byte when its other characters show it is UTF-8 -- a file with few non-ASCII letters may be read as Windows-1252 instead; CR and CRLF line ends become LF), audio -> Transcriber raw transcript, .png/.jpg/.jpeg/.webp -> VisionParser description. No parser choice.",
       "Fails instead of skipping: an unsupported type (.pptx, .doc, .xls, ...), a missing path, two files with the same name (the name is the citation key), a recording or image without a config, a PDF with no text layer (e.g. a scan), a failed transcript segment, or a file yielding no text. All files are checked before the first conversion.",
       "Recordings and images need an LLM config; recordings need an OpenAI/Azure config because they go to the Transcriber. Documents need none.",
       "Transcripts carry no per-utterance timestamps (long recordings get one [Timestamp: start - end] line per chunk) and no speaker labels.",
@@ -2200,7 +2199,7 @@
     },
     "known_limitations": [
       "Supports only 'fi' (Finnish) and 'en' (English) language options",
-      "Voice names are provider-specific; default 'marin' is Finnish-optimised"
+      "Voice names are provider-specific; without one, a model that gets the instructions (a 'gpt' name or send_instructions=True) speaks with 'marin', which the tts-1 family refuses, and any other model with 'alloy'"
     ],
     "best_for": [
       "text_to_audio",
@@ -3551,6 +3550,104 @@
     "example_script_path": "implementation_layer/examples/software_components/web_scraper/web_scraper_example.py",
     "readme_path": "implementation_layer/src/gaik/software_components/web_scraper/README.md",
     "install_extra": "web-scraper"
+  },
+  {
+    "id": "web_research",
+    "name": "WebResearcher",
+    "type": "software_component",
+    "input_artifact_types": [
+      "text",
+      "url"
+    ],
+    "output_artifact_types": [
+      "answer_with_citations",
+      "text",
+      "word_document"
+    ],
+    "knowledge_processes": [
+      "knowledge_capture",
+      "knowledge_access"
+    ],
+    "uses_components": [],
+    "required_parameters": [
+      "request"
+    ],
+    "optional_parameters": [
+      "config",
+      "mode",
+      "model",
+      "searxng_url",
+      "support_config",
+      "chat_options",
+      "native_options",
+      "scraper_options",
+      "use_web_fetch",
+      "max_chars_per_page",
+      "max_quote_chars",
+      "timeout_seconds",
+      "grounding"
+    ],
+    "supported_providers": [
+      "openai",
+      "azure",
+      "anthropic",
+      "anthropic_foundry",
+      "google",
+      "vertex",
+      "aitta",
+      "openai_compatible",
+      "litellm"
+    ],
+    "cost_relevant_parameters": [
+      "mode",
+      "grounding",
+      "max_chars_per_page",
+      "support_config"
+    ],
+    "quality_tradeoffs": {
+      "speed_vs_accuracy": "Every cited page is fetched with WebScraper (or PyMuPDF for PDFs) and every quote is checked verbatim in code before findings are written; grounding=True adds one extra model call per unverified claim to search for a verbatim supporting passage",
+      "cost_sensitivity": "medium -- searxng mode makes one model call per loop step and page read plus one to write; openai and claude native modes make one or two search calls (billed per search on top of tokens) plus one to write; grounding=False or a smaller support_config cuts cost",
+      "degrades_on": [
+        "javascript_only_sites_without_render_js",
+        "pages_behind_login_or_cookie_walls",
+        "scanned_pdfs_without_a_text_layer",
+        "searxng_engines_rate_limited_or_captchad"
+      ]
+    },
+    "known_limitations": [
+      "mode='searxng' works with any gaik LLM provider but needs a self-hosted SearXNG instance with JSON format enabled (SEARXNG_URL or searxng_url).",
+      "mode='openai' requires provider 'openai' or 'azure' (where the tenant allows web search, and queries may leave Azure's compliance boundary); mode='claude' requires provider 'anthropic' or 'anthropic_foundry' and the llm-anthropic extra.",
+      "Every page read stays inside ResearchRequest.domains (or allow_any_domain=True) on public addresses with robots.txt obeyed via WebScraper; cited PDFs are read with PyMuPDF (up to 20 MB / 200 pages) and need a text layer.",
+      "A quote proves the page says it, not that the page is accurate; claims whose quote is not found stay under 'Not verified' and never enter to_source_document() or save_sources().",
+      "Instructions and search queries leave for the chosen mode's search service (SearXNG engines, OpenAI or Anthropic); keep confidential data out of instructions.",
+      "to_docx() requires pypandoc and the Pandoc binary."
+    ],
+    "best_for": [
+      "web_research_with_verified_quotes",
+      "official_site_background_sources_for_reports",
+      "domain_scoped_web_search_assistant",
+      "comparing_public_sources_with_citations"
+    ],
+    "example_blueprint_steps": [
+      {
+        "id": "research_web",
+        "component": "WebResearcher",
+        "inputs": [
+          "research_question"
+        ],
+        "outputs": [
+          "web_research_document"
+        ],
+        "parameters": {
+          "mode": "searxng"
+        }
+      }
+    ],
+    "source_path": "implementation_layer/src/gaik/software_components/web_research/",
+    "import_path": "gaik.software_components.web_research",
+    "example_script_path": "implementation_layer/examples/software_components/web_research/web_research_live_check.py",
+    "readme_path": "implementation_layer/src/gaik/software_components/web_research/README.md",
+    "install_extra": "web-research"
   },
   {
     "id": "source_tracing",

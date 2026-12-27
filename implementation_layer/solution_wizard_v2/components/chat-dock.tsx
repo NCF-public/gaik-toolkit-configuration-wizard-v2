@@ -10,11 +10,13 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import type { UploadReview, UploadReviewStrings } from "@/lib/upload-review";
 import type { ChatMessage, PendingTurn } from "@/lib/mock-sessions";
 import { ChatPanel, type ChatGateAction } from "./chat-panel";
 import type { RecordingChoiceLabels } from "./recording-choice";
 import { Icon } from "./icons";
 import type { ChatActivityLabels } from "@/lib/chat-activity";
+import type { ChatAttachLabels } from "@/lib/chat-attachments";
 import type { ChatErrorLabels } from "@/lib/chat-limits";
 import {
   CHAT_REFERENCE_EVENT,
@@ -84,9 +86,13 @@ export function ChatDock({
   lead = false,
   leadHeader,
   autoSend,
+  autoSendWake,
   busyLabel,
   activityLabels,
   errorLabels,
+  attachLabels,
+  uploadReview,
+  uploadReviews,
   questionLabels,
   pendingTurn = null,
   gateAction,
@@ -127,10 +133,16 @@ export function ChatDock({
   leadHeader?: ReactNode;
   /** A message the panel sends on its own once (a gate approved in the panel, #173). */
   autoSend?: string;
+  autoSendWake?: number;
   /** Shown when the wizard is still answering the previous message. */
   busyLabel: string;
   activityLabels?: ChatActivityLabels;
   errorLabels?: ChatErrorLabels;
+  /** Labels for files attached to a message; without them the chat takes no files. */
+  attachLabels?: ChatAttachLabels;
+  /** The words for a refused file's review, and the reviews asked for in this session. */
+  uploadReview?: UploadReviewStrings;
+  uploadReviews?: UploadReview[];
   /** Labels for answering a round of questions one by one. */
   questionLabels?: ChatQuestionLabels;
   /** The message the wizard is answering as the page loads (a reload mid-reply). */
@@ -634,8 +646,12 @@ export function ChatDock({
             inputValue={chatInput}
             onInputChange={setChatInput}
             autoSend={autoSend}
+            autoSendWake={autoSendWake}
             busyLabel={busyLabel}
             errorLabels={errorLabels}
+            attachLabels={attachLabels}
+            uploadReview={uploadReview}
+            uploadReviews={uploadReviews}
             questionLabels={questionLabels}
             activityLabels={activityLabels}
             hideChatLabel={hideChatLabel}

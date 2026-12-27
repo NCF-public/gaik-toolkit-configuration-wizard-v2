@@ -1,7 +1,8 @@
 """Removing a whole session: everything the wizard keeps for it.
 
 The session's row and blueprint versions, its folder (uploads, cases, the PoC
-package, saved runs), its sandbox Jobs and the agent's conversation files.
+package, saved runs), its sandbox Jobs, the agent's conversation files and its
+content check refusal records (with any file kept for a review).
 The row goes last, so a removal that stops halfway can be repeated: until then
 the session is still listed and every step below finds what is left.
 """
@@ -15,8 +16,9 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from wizard_api.config import get_session_output_root
+from wizard_api.data_crypto import stored_json
 from wizard_api.models import WizardSession
-from wizard_api.services import agent_service, sandbox_runner, usage_caps
+from wizard_api.services import agent_service, sandbox_runner, upload_refusals, usage_caps
 
 logger = logging.getLogger(__name__)
 
@@ -104,8 +106,9 @@ def _claimed_elsewhere(db: Session, session: WizardSession) -> frozenset[str]:
     """The conversation ids the other sessions stored, read without their messages."""
     rows = (
         db.query(
-            WizardSession.session_metadata["agent_sdk_session_id"],
-            WizardSession.session_metadata[CONVERSATIONS_KEY],
+            # Two keys the metadata keeps unencrypted (data_crypto), read as stored.
+            stored_json(WizardSession.session_metadata)["agent_sdk_session_id"],
+            stored_json(WizardSession.session_metadata)[CONVERSATIONS_KEY],
         )
         .filter(WizardSession.id != session.id)
         .all()
@@ -123,6 +126,10 @@ def _remove_conversations(db: Session, session: WizardSession) -> None:
     state_dir = agent_service.agent_state_dir()
     if state_dir is None:
         return
+    # The folder an agent with a pod of its own keeps them in is this session's alone.
+    own = agent_service.own_state_dir(str(session.id))
+    if own is not None and own.is_dir():
+        shutil.rmtree(own)
     for conversation in conversation_ids(state_dir, session, _claimed_elsewhere(db, session)):
         for project in (state_dir / "projects").glob("*"):
             (project / f"{conversation}.jsonl").unlink(missing_ok=True)
@@ -142,6 +149,9 @@ def remove(db: Session, session: WizardSession) -> None:
     _remove_conversations(db, session)
     if folder.exists():
         shutil.rmtree(folder)
+    # Its content check refusals, the allowances made from them and any file
+    # kept for a review go with it.
+    upload_refusals.remove_for_session(db, session.id)
     db.delete(session)
     # Its place under WIZARD_MAX_SESSIONS_PER_USER goes back with it; its spend stays.
     usage_caps.release_session(db, session.user_id)

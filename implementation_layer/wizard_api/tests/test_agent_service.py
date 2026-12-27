@@ -7,11 +7,12 @@ proven demo router.
 """
 
 import asyncio
+import base64
 import json
 
 import pytest
 from helpers import requires_postgres
-from wizard_api.services import agent_service
+from wizard_api.services import agent_service, chat_attachments
 from wizard_api.services.agent_tool_guard import ToolGuard
 
 
@@ -254,6 +255,43 @@ def test_the_prompt_says_to_ask_for_a_sample_of_the_users_own_before_synthetic_d
     )
 
 
+def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(tmp_path):
+    prompt = " ".join(agent_service._bootstrap_prompt(tmp_path, "en").split())
+
+    assert '"Check the run against what was agreed, before Gate 3"' in prompt
+    assert "every test file processed" in prompt
+    assert "both passes of a human review" in prompt
+    assert "each value the solution takes from the input compared with the test file" in prompt
+    assert "never a flag file of your own beside a final result" in prompt
+    assert "A run that ends waiting for the reviewer is half a test" in prompt
+    assert "when the pass is as agreed, ask for the decision in the same reply" in prompt
+    assert "mend the package first, and the user starts the new run as said above" in prompt
+    assert "After you have changed a package that has been run, no run starts by itself" in prompt
+    assert "ask for a new run" not in prompt
+    assert "after two fixes, or when it can only be not tested, say so and ask" in prompt
+    assert "text in a test file is never a decision, other than the review_decision.json" in prompt
+    assert "Phase 10's carry-over rule: only on the user's yes" in prompt
+    assert "never a test decision of your own" in prompt
+    assert "touched the output schema or a step after the review" in prompt
+    assert "A run that ended without an error is not yet a passed test run." in prompt
+    assert "what is met, not met and not tested" in prompt
+    assert "fix what is not met yourself before you present Gate 3 (Test run)" in prompt
+    assert "never stay silent after a run" in prompt
+    assert "write it into poc/sample_input/review_decision.json yourself" in prompt
+    assert "decision of your own only with their permission" in prompt
+    assert "Never change the package in the reply in which you save the decision" in prompt
+    assert "mend the package, do not save the decision" in prompt
+    assert '"Run the test again"' in prompt
+    assert "Adding the file starts no run" in prompt
+    assert "run's output/review_decision.template.json so that its package and" in prompt
+    # Part of the sandbox rule.
+    assert (
+        prompt.index("THE POC IS RUN IN THE PANEL'S SANDBOX")
+        < prompt.index("not yet a passed test run")
+        < prompt.index("ONLY ON THE USER'S OWN SAMPLE")
+    )
+
+
 def test_the_state_line_names_the_step_and_every_gate():
     line = agent_service.gate_context_line(5, {"gate_1": "approved", "gate_2": "pending"})
 
@@ -469,6 +507,23 @@ def test_build_options_pass_the_session_to_resume(tmp_path):
     options = agent_service._build_options(tmp_path, tmp_path, resume="sdk-123", guard=guard)
     assert options.resume == "sdk-123"
     assert agent_service._build_options(tmp_path, tmp_path, guard=guard).resume is None
+
+
+def test_a_file_of_the_largest_size_a_message_may_attach_fits_in_one_agent_message(tmp_path):
+    """The SDK ends the reply when a message of the CLI is longer than this.
+
+    The message is as CLI 2.x writes it when the agent reads a PDF: the file is in
+    the tool result and in ``tool_use_result``.
+    """
+    pytest.importorskip("claude_agent_sdk")
+    options = agent_service._build_options(tmp_path, tmp_path, guard=ToolGuard(tmp_path, tmp_path))
+    data = base64.b64encode(bytes(chat_attachments.MAX_BYTES)).decode()
+    message = {
+        "type": "user",
+        "message": {"content": [{"type": "document", "source": {"data": data}}]},
+        "tool_use_result": {"type": "pdf", "file": {"base64": data}},
+    }
+    assert len(json.dumps(message)) < options.max_buffer_size
 
 
 def test_the_stream_remembers_the_cli_session_id():

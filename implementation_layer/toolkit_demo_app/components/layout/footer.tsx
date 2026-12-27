@@ -18,6 +18,7 @@ import {
   GlimpseDescription,
   GlimpseImage,
 } from "@/components/kibo-ui/glimpse";
+import { DiscordIcon } from "@/components/discord-icon";
 import { GitHubIcon } from "@/components/github-icon";
 import { useOnboarding } from "@/components/onboarding/onboarding-provider";
 import { GITHUB_REPO_URL, type LinkPreview } from "@/lib/link-previews";
@@ -25,6 +26,9 @@ import { useHasMounted } from "@/hooks/use-has-mounted";
 
 const DOCS_URL = "https://gaik-project.github.io/gaik-toolkit/" as const;
 const PYPI_URL = "https://pypi.org/project/gaik/" as const;
+// AAIF Helsinki Hackathon server; the invite never expires and gives the
+// Participant role.
+const DISCORD_URL = "https://discord.gg/sgEFy96vW3" as const;
 
 // Sections of the home page.
 const DEMO_LINKS = [
@@ -134,6 +138,15 @@ export function Footer({ githubPreview }: FooterProps) {
               <Package className="h-3.5 w-3.5" />
               PyPI
             </a>
+            <a
+              href={DISCORD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={linkClassName}
+            >
+              <DiscordIcon className="h-3.5 w-3.5" />
+              Discord
+            </a>
           </FooterColumn>
 
           <FooterColumn title="Project">
@@ -186,7 +199,7 @@ export function Footer({ githubPreview }: FooterProps) {
 }
 
 const DISCLAIMER =
-  " The demo website uses Microsoft Azure APIs for OpenAI's and Anthropic's models, and Google's Vertex AI for Gemini models. No user data is retained, and neither Azure nor Vertex AI uses any user data for model training.";
+  " The demo website uses Microsoft Azure APIs for OpenAI's and Anthropic's models, Google's Vertex AI for Gemini models and CSC's Aitta for open models. Neither Azure nor Vertex AI uses your data for model training. The privacy notice says what the demo keeps and for how long.";
 
 function FooterColumn({
   title,

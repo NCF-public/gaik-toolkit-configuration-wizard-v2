@@ -15,12 +15,17 @@ describe("chat refusal message", () => {
   const labels = {
     tooLong: "too long",
     capacity: "capacity",
+    unavailable: "unavailable",
     agentBusy: "agent busy",
     rateLimited: "rate limited",
     turnLimit: "turn limit",
+    providerRefused: "provider refused",
     usageSession: "session cap",
     usageUser: "user cap",
     usageDeployment: "deployment cap",
+    ownKeyRefused: "own key refused",
+    ownKeyUnavailable: "own key unavailable",
+    contextFull: "context full",
   };
 
   it("says the user's own agents are busy for a 429 agent_busy", () => {
@@ -38,8 +43,14 @@ describe("chat refusal message", () => {
   it("keeps the existing 413 and 503 messages and leaves other answers alone", () => {
     expect(chatRefusalLabel(413, undefined, labels)).toBe("too long");
     expect(chatRefusalLabel(503, undefined, labels)).toBe("capacity");
+    expect(chatRefusalLabel(503, "agent_unavailable", labels)).toBe("unavailable");
     expect(chatRefusalLabel(200, undefined, labels)).toBeUndefined();
     expect(chatRefusalLabel(429, "agent_busy", undefined)).toBeUndefined();
+  });
+
+  it("says a key this wizard cannot run is to be changed, and no other 422", () => {
+    expect(chatRefusalLabel(422, "own_key_unavailable", labels)).toBe("own key unavailable");
+    expect(chatRefusalLabel(422, "attachment_missing", labels)).toBeUndefined();
   });
 
   it("names whose usage cap a 402 reached, the session's when the scope is unknown", () => {

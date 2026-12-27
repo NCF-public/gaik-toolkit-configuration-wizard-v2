@@ -10,6 +10,8 @@ import {
   wrapLanguageModel,
 } from "ai";
 import { z } from "zod";
+import { USER_HEADER } from "@/lib/api-access";
+import { deploymentFor } from "@/lib/model-tier";
 import { SKILL_TEXT } from "./skill.generated";
 import { intakeProblems } from "./verify";
 
@@ -32,7 +34,7 @@ const deployment =
   process.env.HELPDESK_CHAT_DEPLOYMENT ??
   "gpt-6-sol";
 
-function chatModel() {
+function chatModel(staff: boolean) {
   const azure = createAzure({
     apiKey: process.env.AZURE_API_KEY,
     baseURL: azureBaseUrl(),
@@ -43,7 +45,8 @@ function chatModel() {
   // Classifying against the Act is reasoning work; the questions are not. A
   // little reasoning keeps the findings consistent without a long wait.
   return wrapLanguageModel({
-    model: azure.responses(deployment),
+    // Outside the GAIK team an open model (lib/model-tier.ts).
+    model: azure.responses(deploymentFor(deployment, staff)),
     middleware: defaultSettingsMiddleware({
       settings: {
         providerOptions: {
@@ -117,14 +120,21 @@ export interface CheckResult {
   screening: Record<string, unknown> | null;
 }
 
-/** Runs the skill's checker in the FastAPI backend. */
+/**
+ * Runs the skill's checker in the FastAPI backend, for the signed-in user: the
+ * API refuses a state-changing request that names none (api/utils/caller.py).
+ */
 export async function checkScreening(
   intake: unknown,
   screening: unknown,
+  userId: string | null = null,
 ): Promise<CheckResult> {
   const response = await fetch(`${BACKEND_URL}/ai-act-screening/check`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(userId ? { [USER_HEADER]: userId } : {}),
+    },
     body: JSON.stringify({ intake, screening }),
     signal: AbortSignal.timeout(20_000),
   });
@@ -132,7 +142,7 @@ export async function checkScreening(
   return (await response.json()) as CheckResult;
 }
 
-function buildTools(userTexts: string[]) {
+function buildTools(userTexts: string[], userId: string | null) {
   return {
     submitScreening: tool({
       // The screening is a free-form object checked server-side; strict mode
@@ -153,7 +163,7 @@ function buildTools(userTexts: string[]) {
         if (problems.length > 0)
           return { ok: false as const, errors: problems, screening: null };
         try {
-          const result = await checkScreening(intake, screening);
+          const result = await checkScreening(intake, screening, userId);
           return {
             ok: result.ok,
             errors: result.errors,
@@ -181,11 +191,15 @@ function buildTools(userTexts: string[]) {
   };
 }
 
-export function createScreeningAgent(userTexts: string[]) {
+export function createScreeningAgent(
+  userTexts: string[],
+  staff = false,
+  userId: string | null = null,
+) {
   return new ToolLoopAgent({
-    model: chatModel(),
+    model: chatModel(staff),
     instructions: buildInstructions(new Date().toISOString().slice(0, 10)),
-    tools: buildTools(userTexts),
+    tools: buildTools(userTexts, userId),
     stopWhen: isStepCount(6),
     maxOutputTokens: 16_000,
   });

@@ -8,15 +8,23 @@ import { Icon } from "./icons";
  * notice is about (WORKSPACE_SHOW_EVENT), so the notice does not have to tell
  * them where to go and look.
  */
-export function ShowInWorkspaceButton({ place, label }: { place: WorkspacePlace; label: string }) {
+export function ShowInWorkspaceButton({
+  place,
+  label,
+  className = "btn-inline",
+}: {
+  place: WorkspacePlace;
+  label: string;
+  className?: string;
+}) {
   return (
     <button
       type="button"
       data-testid={`show-${place}`}
       onClick={() => window.dispatchEvent(new CustomEvent<WorkspacePlace>(WORKSPACE_SHOW_EVENT, { detail: place }))}
-      className="btn-inline"
+      className={className}
     >
-      <Icon name="play" size={14} />
+      <Icon name={place === "run-test" ? "rotateCcw" : "play"} size={14} />
       {label}
     </button>
   );

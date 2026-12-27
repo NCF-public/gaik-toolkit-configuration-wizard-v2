@@ -255,6 +255,19 @@ def test_the_agent_at_its_cost_limit_is_ended_so_the_next_message_resumes_it(
 
 
 @needs_sdk
+def test_an_agent_killed_at_its_limit_is_ended_so_the_next_message_starts_anew(
+    monkeypatch, stops
+) -> None:
+    """OpenCode, killed when it does not stop at its step limit, still reports the limit."""
+    monkeypatch.setattr(_Client, "process_ended", True, raising=False)
+    client, _, payloads, _ = _turn(monkeypatch, [_result("error_max_turns", is_error=True)])
+
+    assert payloads[-1] == agent_service.TURN_LIMIT_FRAME
+    assert client.disconnected
+    assert "sid" not in agent_service.AGENT_SESSIONS
+
+
+@needs_sdk
 def test_the_notice_is_in_the_sessions_language(monkeypatch, stops) -> None:
     _, _, payloads, parts = _turn(
         monkeypatch, [_result("error_max_budget_usd", is_error=True)], locale="fi"

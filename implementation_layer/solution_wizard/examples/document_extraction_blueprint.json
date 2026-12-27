@@ -101,7 +101,7 @@
   },
   "models": {
     "provider": "azure_openai",
-    "extraction_model": "gpt-5.4",
+    "extraction_model": "gpt-6-luna",
     "temperature": 0.0
   },
   "validation": {

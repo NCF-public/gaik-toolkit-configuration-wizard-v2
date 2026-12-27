@@ -35,12 +35,14 @@ import {
   Zap,
 } from "lucide-react";
 import Link from "next/link";
+import { useEffect, useRef } from "react";
 import { SectionEditor } from "../report-writer/components/section-editor";
 import { downloadBlob } from "./components/artifact-browser";
 import { ReportResults } from "./components/report-results";
 import { SettingsForm } from "./components/settings-form";
 import { SourceList } from "./components/source-list";
 import { StageStepper } from "./components/stage-stepper";
+import { WebSearchSource } from "./components/web-search-source";
 import type { useReportWriter } from "./use-report-writer";
 
 type ReportWriter = ReturnType<typeof useReportWriter>;
@@ -70,6 +72,9 @@ export function ReportWriterCreateSection({ rw }: { rw: ReportWriter }) {
     setInstructions,
     precedenceNote,
     sources,
+    webSearch,
+    setWebSearch,
+    webSettings,
     setSources,
     sample,
     setSample,
@@ -80,11 +85,26 @@ export function ReportWriterCreateSection({ rw }: { rw: ReportWriter }) {
     setSettings,
   } = rw;
 
+  // The report and the evidence need the page's whole width, so they sit under
+  // both columns. A run that finished scrolls to them; a stopped or failed one
+  // leaves the page where its error shows, in the stage column.
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const seenRuns = useRef(rw.finishedRuns);
+  useEffect(() => {
+    if (rw.finishedRuns === seenRuns.current) return;
+    seenRuns.current = rw.finishedRuns;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+    resultsRef.current?.scrollIntoView({
+      behavior: reduce.matches ? "auto" : "smooth",
+      block: "start",
+    });
+  }, [rw.finishedRuns]);
+
   return (
     <div className="space-y-6">
       <p className="text-muted-foreground text-sm">
-        Files can total up to 100 MB. Download the workspace ZIP and your
-        report spec before reloading or closing this tab.
+        Files can total up to 100 MB. Download the workspace ZIP and your report
+        spec before reloading or closing this tab.
       </p>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -123,7 +143,7 @@ export function ReportWriterCreateSection({ rw }: { rw: ReportWriter }) {
                   onClick={() =>
                     loadExample(examples.find((e) => e.id === exampleId)!)
                   }
-                  disabled={busy || loadingExample || !exampleId}
+                  disabled={busy || !exampleId}
                 >
                   {loadingExample ? (
                     <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
@@ -277,11 +297,20 @@ export function ReportWriterCreateSection({ rw }: { rw: ReportWriter }) {
                 onSampleChange={setSample}
                 disabled={busy}
               />
+              <div className="mt-4">
+                <WebSearchSource
+                  web={webSearch}
+                  onWebChange={setWebSearch}
+                  settings={webSettings}
+                  disabled={busy}
+                />
+              </div>
             </CardContent>
           </Card>
         </div>
 
-        {/* Running it and what comes out */}
+        {/* Running it. From lg the stage buttons stay in view beside the form
+            while it scrolls, and end just above the results. */}
         <div className="space-y-4">
           <HowItWorksCard description="What you define, what each stage does, and how to edit in between">
             <p>
@@ -372,8 +401,20 @@ export function ReportWriterCreateSection({ rw }: { rw: ReportWriter }) {
               sections, not the writing order.
             </p>
 
+            {rw.proofreads && (
+              <p>
+                <strong>Stage 4: Proofread (optional).</strong> Enable it in the
+                stepper to run a final pass over the assembled report with
+                editable instructions. It checks Markdown formatting, typos and
+                cross-section coherence using surgical search-and-replace edits
+                only (never full rewrites), keeps section files and{" "}
+                <code>report.docx</code> in sync and records every edit in{" "}
+                <code>proofread_log.json</code>.
+              </p>
+            )}
+
             <p>
-              <strong>Running.</strong> <em>Run all</em> does the three stages
+              <strong>Running.</strong> <em>Run all</em> does the enabled stages
               in turn. You can also run one stage at a time once its inputs
               exist, and cancel a run. Progress and the token usage of each
               stage are shown as it goes.
@@ -455,23 +496,31 @@ export function ReportWriterCreateSection({ rw }: { rw: ReportWriter }) {
             </Accordion>
           </Card>
 
-          <StageStepper
-            artifacts={rw.artifacts}
-            stale={rw.stale}
-            running={rw.running}
-            ready={rw.ready}
-            progress={rw.progress}
-            error={rw.error}
-            onRun={rw.run}
-            onStop={rw.stop}
-            stacked
-            runAllHint="Add at least one source file, and a file for every source listed, to run the stages."
-          />
-          <ReportResults
-            rw={rw}
-            emptyText="Add your sources and press Run all three stages. The report and the evidence behind it appear here."
-          />
+          <div className="lg:sticky lg:top-24">
+            <StageStepper
+              artifacts={rw.artifacts}
+              stale={rw.stale}
+              running={rw.running}
+              ready={rw.ready}
+              progress={rw.progress}
+              error={rw.error}
+              proofread={rw.proofread}
+              proofreads={rw.proofreads}
+              onProofreadChange={rw.setProofread}
+              onRun={rw.run}
+              onStop={rw.stop}
+              stacked
+              runAllHint="Add at least one source file, and a file for every source listed, to run the stages."
+            />
+          </div>
         </div>
+      </div>
+
+      <div ref={resultsRef} className="scroll-mt-24">
+        <ReportResults
+          rw={rw}
+          emptyText="Add your sources and press Run all three stages. The report and the evidence behind it appear here."
+        />
       </div>
     </div>
   );

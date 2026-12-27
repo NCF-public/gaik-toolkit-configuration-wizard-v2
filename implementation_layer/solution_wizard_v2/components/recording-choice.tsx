@@ -13,6 +13,12 @@ export type RecordingChoiceLabels = {
   inForceStored: string;
   /** It stands, and was given to a wording that says message text is stored too. */
   inForceStoredText: string;
+  /** It stands, and was given to a wording that names the model's reasoning too. */
+  inForceStoredThinking: string;
+  /** It stands, and was given to a wording that names the files' content too. */
+  inForceStoredFiles: string;
+  /** It stands, and was given to a wording that names both. */
+  inForceStoredThinkingAndFiles: string;
   /** It stands, and was given to a wording this app does not know: nothing is said of the text. */
   inForceStoredUnknown: string;
   inForceNotStored: string;
@@ -49,7 +55,12 @@ export function RecordingChoice({
       aria-describedby="recording-choice-body"
       className="mb-2 rounded-xl border border-border-strong bg-surface px-4 py-3"
     >
-      <p id="recording-choice-body" className="text-sm leading-relaxed text-text-secondary">
+      <p
+        id="recording-choice-body"
+        // As tall as the window leaves beside the buttons, the field and the header (24rem), so the
+        // longest wording shows whole on a usual phone; a small window scrolls the text here.
+        className="max-h-[max(32dvh,calc(100dvh-24rem))] overflow-y-auto text-sm leading-relaxed text-text-secondary"
+      >
         {labels.body}{" "}
         {/* What the question has no room for: how long it is kept and how to have it removed.
             In a new tab, so the question and the waiting first message stay where they are. */}

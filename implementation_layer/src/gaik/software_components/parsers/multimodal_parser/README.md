@@ -75,6 +75,7 @@ image messages; native PDF-upload support is not required.
 
 Set provider-specific request options, such as `reasoning_effort`, in the shared
 config. Legacy constructor reasoning defaults apply only to the legacy route.
+OpenAI's GPT-4.x and GPT-3.5 reject a reasoning setting, so none is sent to them.
 Install `gaik[llm-litellm]` to use `provider="litellm"` and a model with its
 LiteLLM provider prefix. Token usage is recorded when the provider returns it;
 unknown model prices remain zero in the local pricing table.
@@ -144,7 +145,7 @@ result = parser.parse("document.pdf")
 ```python
 from gaik.software_components.parsers.multimodal_parser import MultimodalParser
 
-parser = MultimodalParser(model_provider="claude", model="claude-sonnet-5-5", use_azure=True, reasoning_effort="high")
+parser = MultimodalParser(model_provider="claude", model="claude-sonnet-5-6", use_azure=True, reasoning_effort="high")
 result = parser.parse("document.pdf")
 ```
 
@@ -153,7 +154,7 @@ result = parser.parse("document.pdf")
 ```python
 from gaik.software_components.parsers.multimodal_parser import MultimodalParser
 
-parser = MultimodalParser(model_provider="claude", model="claude-sonnet-5-5", use_azure=False, reasoning_effort="high")
+parser = MultimodalParser(model_provider="claude", model="claude-sonnet-5-6", use_azure=False, reasoning_effort="high")
 result = parser.parse("document.pdf")
 ```
 
@@ -207,7 +208,7 @@ line without quotes or angle brackets.
 | `AZURE_API_KEY` | `use_azure=True` | — | Fallback when the Foundry key is unset |
 | `ANTHROPIC_FOUNDRY_RESOURCE` | `use_azure=True` | — | Foundry resource name |
 | `ANTHROPIC_API_KEY` | `use_azure=False` | — | Direct Anthropic API key |
-| `ANTHROPIC_MODEL` | Always | `claude-sonnet-5-5` | Model name (fallback when `model=None`) |
+| `ANTHROPIC_MODEL` | Always | `claude-sonnet-5-6` | Model name (fallback when `model=None`) |
 
 ### Google (Gemini)
 

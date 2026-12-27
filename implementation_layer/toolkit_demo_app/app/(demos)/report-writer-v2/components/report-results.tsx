@@ -3,6 +3,7 @@
 import { EmptyStateCard } from "@/components/demo/result-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { parseProofreadLog } from "@/lib/report-writer/proofread";
 import { reportOutOfDate, STAGES } from "@/lib/report-writer/workspace";
 import { FilePen } from "lucide-react";
 import { effectiveId } from "../../report-writer/components/section-editor";
@@ -48,6 +49,9 @@ export function ReportResults({
         sectionCount={sectionCount}
         stale={rw.stale}
         running={rw.running}
+        proofreadLog={parseProofreadLog(
+          rw.artifacts["report/proofread_log.json"],
+        )}
         onRebuild={() => rw.run(["rebuild"])}
         defaultPreview
       />
@@ -57,7 +61,7 @@ export function ReportResults({
         key={hasEvidence ? "evidence" : "files"}
         defaultValue={hasEvidence ? "evidence" : "files"}
       >
-        <TabsList>
+        <TabsList className="max-w-full flex-wrap justify-start group-data-[orientation=horizontal]/tabs:h-auto">
           <TabsTrigger value="evidence">Evidence by section</TabsTrigger>
           <TabsTrigger value="files">Workspace files</TabsTrigger>
           {Object.keys(rw.usage).length > 0 && (
@@ -72,6 +76,7 @@ export function ReportResults({
             disabled={rw.busy}
             onSave={rw.saveArtifact}
             outOfDate={reportOutOfDate(rw.stale, rw.artifacts, rw.running)}
+            apiNamesSides={rw.apiNamesSides}
             onDropRequirement={(sectionId, item) =>
               rw.setSections(
                 rw.sections.map((section) =>

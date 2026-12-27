@@ -104,6 +104,12 @@ export type BpmnModelerHandle = {
   isEditing: () => boolean;
   /** The mapping or the steps behind `ops` changed: the tools and the derived marks are drawn again. */
   refreshOps: () => void;
+  /**
+   * The `importKey` whose import has ended on this canvas, drawn or failed;
+   * null until one has. While it is not the one asked for, the canvas still
+   * shows a diagram that is about to go.
+   */
+  drawnImportKey: () => number | null;
   /** Open or close the large view (`onToggleFullscreen`): the diagram over the whole screen. */
   toggleFullscreen: () => void;
   /** The `<bpmn:documentation>` of the element `id` on the canvas (a step's description); null when it is not there. */
@@ -113,6 +119,15 @@ export type BpmnModelerHandle = {
   /** The ids of the flows that start or end at the element `id`. */
   edgesOf: (id: string) => string[];
 };
+
+/** The editor's tools read `ops` again (lib/bpmn-editor-module). */
+function contextChanged(modeler: BpmnCanvas) {
+  try {
+    (modeler.get("eventBus") as EventBus).fire("gaik.context.changed");
+  } catch {
+    /* tearing down */
+  }
+}
 
 function selectionFromModeler(modeler: BpmnCanvas): BpmnSelectionInfo {
   try {
@@ -162,6 +177,8 @@ export const BpmnModeler = forwardRef<
     onEditingEnd?: () => void;
     /** A new value imports `xml` again even when the text is the same (after an edit was refused). */
     importKey?: number;
+    /** An edit or a redraw is on its way: the canvas says it is busy until the diagram it brings is drawn. */
+    busy?: boolean;
     /** The diagram can be looked at, moved and its elements picked, but not changed. */
     readOnly?: boolean;
     /** The minimap's name for a screen reader, in the UI language. */
@@ -183,6 +200,7 @@ export const BpmnModeler = forwardRef<
     onImported,
     onEditingEnd,
     importKey = 0,
+    busy = false,
     readOnly = false,
     minimapLabel,
     onToggleFullscreen,
@@ -214,6 +232,8 @@ export const BpmnModeler = forwardRef<
   const [modeler, setModeler] = useState<BpmnCanvas | null>(null);
   const [error, setError] = useState(false);
   const [ready, setReady] = useState(false);
+  // The `xml` and `importKey` last drawn (or that failed to draw): a newer pair is still on its way.
+  const [drawn, setDrawn] = useState<{ xml: string; importKey: number } | null>(null);
 
   const viewMode = useRef<BpmnViewMode>("start");
   // True while this component moves the view itself; any other change of the
@@ -223,6 +243,8 @@ export const BpmnModeler = forwardRef<
   // An import clears the selection before it is put back: the panel must not
   // close the name field under the user's cursor for that moment.
   const importing = useRef(false);
+  // What `drawnImportKey` says: set the moment an import ends, before React draws again.
+  const drawnKey = useRef<number | null>(null);
   // The view and the selection of the canvas that was just replaced by the
   // other kind ("Muokkaa" on a locked diagram): the new one opens on them.
   const carried = useRef<{ viewbox: ReturnType<Canvas["viewbox"]>; selected: string | null } | null>(null);
@@ -293,6 +315,7 @@ export const BpmnModeler = forwardRef<
         }
       },
       toggleFullscreen: () => callbacks.current.onToggleFullscreen?.(),
+      drawnImportKey: () => drawnKey.current,
       documentationOf: (id: string) => {
         const m = modelerRef.current;
         if (!m) return null;
@@ -457,6 +480,7 @@ export const BpmnModeler = forwardRef<
       modelerRef.current = null;
       // The next canvas imports the diagram afresh.
       importedOnce.current = false;
+      drawnKey.current = null;
       setReady(false);
       setModeler(null);
     };
@@ -482,12 +506,21 @@ export const BpmnModeler = forwardRef<
       } catch (err) {
         importing.current = false;
         console.error("[BpmnModeler] import failed:", err);
-        if (!cancelled) setError(true);
+        if (!cancelled) {
+          setError(true);
+          setDrawn({ xml, importKey });
+          // Not drawn, but over: the tools are not held back for a diagram that does not come.
+          drawnKey.current = importKey;
+          contextChanged(modeler);
+        }
         return;
       }
       importing.current = false;
       if (cancelled) return;
       importedOnce.current = true;
+      // The tools work on this diagram from now: the selection put back below opens its pad with them.
+      drawnKey.current = importKey;
+      contextChanged(modeler);
       if (keepView && keepView.width > 0) {
         moveView(() => canvas.viewbox(keepView));
       } else {
@@ -499,6 +532,7 @@ export const BpmnModeler = forwardRef<
       if (again) (modeler.get("selection") as Selection).select(again);
       else callbacks.current.onSelectionChange?.(null);
       setReady(true);
+      setDrawn({ xml, importKey });
       callbacks.current.onImported?.();
     })();
 
@@ -559,7 +593,7 @@ export const BpmnModeler = forwardRef<
         className={`bpmn-viewer-themed bpmn-editable isolate h-full overflow-hidden ${className}`}
         role="application"
         aria-label={ariaLabel}
-        aria-busy={!ready}
+        aria-busy={!ready || busy || drawn?.xml !== xml || drawn.importKey !== importKey}
         data-read-only={readOnly}
       />
     </>

@@ -36,6 +36,21 @@ def guard(tmp_path):
     return g
 
 
+def test_the_attached_files_are_read_but_never_written(guard) -> None:
+    # What the user attached, and the text read from it, stay as the user sent them:
+    # a file the agent wrote there would sit in the composer as if the user had.
+    files = guard.session / "attachments"
+    (files / ".text").mkdir(parents=True)
+    for target in (files / "spec.pdf", files / ".text" / "spec.docx.txt", files / "new.md"):
+        assert guard.check("Read", {"file_path": str(target)}) is None
+        for tool in ("Write", "Edit"):
+            refused = guard.check(tool, {"file_path": str(target)})
+            assert refused is not None and "attachments" in refused
+    command = f"python scripts/run_wizard.py --output-dir {files}"
+    assert guard.check("Bash", {"command": command}) is not None
+    assert guard.check("Write", {"file_path": str(guard.session / "attachments.md")}) is None
+
+
 def _blueprint(path, description="Asset id"):
     path.write_text(
         json.dumps(
@@ -94,6 +109,15 @@ def test_session_files_and_wizard_assets_are_allowed(guard) -> None:
 )
 def test_files_outside_the_session_and_other_tools_are_refused(guard, tool, tool_input) -> None:
     assert guard.check(tool, tool_input)
+
+
+def test_the_phase_files_are_read_but_never_written(guard) -> None:
+    # SKILL.md sends the agent to phases/ for each phase's instructions.
+    phase = "phases/1-requirements.md"
+    assert guard.check("Read", {"file_path": phase}) is None
+    assert guard.check("Glob", {"pattern": "phases/*.md"}) is None
+    assert guard.check("Write", {"file_path": phase})
+    assert guard.check("Edit", {"file_path": phase})
 
 
 def test_a_path_the_tool_would_expand_is_refused_even_if_it_resolves_inside(guard) -> None:

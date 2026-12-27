@@ -5,6 +5,8 @@
 // NOTE: not persistent storage. Data lives in dev-server memory and resets on
 // restart. Real persistence is wired to the same model later.
 
+import type { ApiApproval } from "@/lib/wizard-api-client";
+import { RECORDING_NOTICE_VERSION } from "./recording-notice";
 import {
   buildGateStatus,
   transition,
@@ -105,6 +107,8 @@ export type ChatMessage = {
   stopped?: boolean;
   /** The note the stored text of a stopped reply ends with ("(Pysäytetty)"). */
   stoppedNote?: string;
+  /** Files the user attached to the message (lib/chat-attachments), by name. */
+  attachments?: string[];
 };
 
 export type SessionRecordingState = "stored" | "not_stored" | "not_asked";
@@ -152,6 +156,14 @@ export type WizardSession = {
   /** That digest for `lastSuccessfulRun`. Gate 3 is refused while the package
    *  that is there now has another digest (lib/poc-result-state). */
   lastSuccessfulRunPackage?: string | null;
+  /** A reopened gate took the test run away and none has succeeded since:
+   *  Gate 3 waits for a new one. Absent in the mock store. */
+  runTakenBack?: boolean;
+  /** How many items of `lastSuccessfulRun` wait for a person's decision. While
+   *  any do, Gate 3 takes only an approval that says so. */
+  reviewWaiting?: number;
+  /** How many of them have a saved decision that the next run applies. */
+  reviewDecided?: number;
   /** The mock store only: the digest of the session's package as it is now.
    *  With wizard_api it is read from the package itself (lib/sessions
    *  getPackageDigest). */
@@ -163,6 +175,8 @@ export type WizardSession = {
    *  the next message starts one first (lib/wizard-start). Absent in the mock
    *  store, and null from a wizard_api that does not say. */
   agentLive?: boolean | null;
+  /** Who approves the gates and what has been decided; absent in the mock store. */
+  approval?: ApiApproval | null;
   /**
    * The user's answer to whether the session's usage data may be stored for
    * monitoring: "stored", "not_stored", or "not_asked" while the chat still has
@@ -171,6 +185,8 @@ export type WizardSession = {
   recording?: SessionRecordingState;
   /** The version of the wording that answer was given to (lib/recording-notice.ts). */
   recordingNotice?: number;
+  /** The wording this deployment asks with (wizard_api's `aiops_notice_offered`). */
+  recordingNoticeOffered?: number;
   /** The gate reopened for a change that still waits for its new approval. */
   gateReopened?: GateReopened | null;
   /** How far the files the wizard has written reach, as wizard_api reads them
@@ -178,12 +194,13 @@ export type WizardSession = {
   reachedStep?: number | null;
 };
 
-export type PendingTurn = { userMessage: string; startedAt: string };
+/** A message the wizard is answering; `attachments` are the files it carries. */
+export type PendingTurn = { userMessage: string; startedAt: string; attachments?: string[] };
 
 /** A gate whose approval was taken back for a change; set until it is approved again. */
 export type GateReopened = {
   gate: number;
-  by: "user" | "agent" | "change";
+  by: "user" | "agent" | "change" | "edit";
   reason: string;
   /** When it was reopened: tells one reopening from the next. */
   at?: string;
@@ -354,7 +371,7 @@ function buildSeedSessions(): WizardSession[] {
           type: "ai",
           component: "Azure OpenAI",
           description: "Compose an answer from the retrieved content",
-          settings: { model: "gpt-4o", temperature: "0.2" },
+          settings: { model: "gpt-6-luna", temperature: "0.2" },
         },
         {
           id: "review",
@@ -800,7 +817,7 @@ const MOCK_POC_FILES: Record<string, string> = {
     "",
   ].join("\n"),
   "requirements.txt": "gaik[extract]\npython-dotenv\n",
-  "config.yaml": "stages:\n  extraction:\n    provider: azure\n    model: gpt-4.1\n",
+  "config.yaml": "stages:\n  extraction:\n    provider: azure\n    model: gpt-6-luna\n",
   "schemas/output_schema.py": "from pydantic import BaseModel\n\n\nclass Invoice(BaseModel):\n    supplier: str\n",
   ".env.example": [
     "# Azure OpenAI: the model the PoC calls.",
@@ -963,7 +980,8 @@ export function createSession(
     activeVersion: 1,
     // Started from a first message, as the live wizard's sessions are: its
     // chat asks the recording question before the first reply.
-    ...(chatLed ? { recording: "not_asked" as const } : {}),
+    // The mock stands for a deployment that stores message text.
+    ...(chatLed ? { recording: "not_asked" as const, recordingNoticeOffered: RECORDING_NOTICE_VERSION } : {}),
     // A new session starts in gathering: the backend opens with the first
     // question as a persisted assistant message.
     messages: chatLed
@@ -1078,7 +1096,7 @@ export function setSessionStep(
   successfulRun?: string | null,
   /** The digests wizard_api keeps of the package: the one the successful run tested, and the one there now.
    *  `latestRun` is the session's latest run, whatever its outcome, which a reloaded PoC tab asks about. */
-  digests: { testedPackage?: string | null; packageDigest?: string | null; latestRun?: string | null } = {},
+  digests: { testedPackage?: string | null; packageDigest?: string | null; latestRun?: string | null; reviewWaiting?: number; reviewDecided?: number; approval?: ApiApproval } = {},
 ): WizardSession | undefined {
   const s = getSession(id);
   if (!s) return undefined;
@@ -1087,6 +1105,9 @@ export function setSessionStep(
   if (digests.testedPackage !== undefined) s.lastSuccessfulRunPackage = digests.testedPackage;
   if (digests.packageDigest !== undefined) s.packageDigest = digests.packageDigest;
   if (digests.latestRun !== undefined) s.latestRun = digests.latestRun;
+  if (digests.reviewWaiting !== undefined) s.reviewWaiting = digests.reviewWaiting;
+  if (digests.reviewDecided !== undefined) s.reviewDecided = digests.reviewDecided;
+  if (digests.approval !== undefined) s.approval = digests.approval;
   s.updatedAt = new Date().toISOString();
   return s;
 }
