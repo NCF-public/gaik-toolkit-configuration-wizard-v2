@@ -318,7 +318,7 @@ export function CaseWorkflow({
   // first attachment, remember that case ID so a retry reuses it instead of
   // creating a duplicate blank case (#253).
   const pendingFirstCaseId = useRef<string | null>(null);
-  const [carryNote, setCarryNote] = useState<{ caseId: string; taskId: string; note: string } | null>(null);
+  const [carryDraft, setCarryDraft] = useState<({ caseId: string } & InputDraft) | null>(null);
   // Kept here, since a first file's new case replaces the box that sent it.
   const [personalData, setPersonalData] = useState<Record<string, string>>({});
   const notePersonalData = (key: string, warning: string) => setPersonalData((prev) => ({ ...prev, [key]: warning }));
@@ -326,7 +326,7 @@ export function CaseWorkflow({
 
   async function createFirstCaseForInput(
     attach: (caseBase: string) => Promise<{ okCount: number; problem: string | null }>,
-    draftNote?: { taskId: string; note: string },
+    draft?: InputDraft,
   ): Promise<string | null> {
     if (firstInputLock.current) return null;
     firstInputLock.current = true;
@@ -361,7 +361,7 @@ export function CaseWorkflow({
         }
       }
       pendingFirstCaseId.current = null;
-      setCarryNote(draftNote?.note ? { caseId, ...draftNote } : null);
+      setCarryDraft(draft ? { caseId, ...draft } : null);
       setCarryProblem(problem ? { caseId, problem } : null);
       prevStatus.current = null;
       await loadCase(caseId);
@@ -379,6 +379,7 @@ export function CaseWorkflow({
           if (!serverCase) return s.networkError;
           if (serverCase.inputs.length > 0) {
             pendingFirstCaseId.current = null;
+            setCarryDraft(draft ? { caseId, ...draft } : null);
             prevStatus.current = null;
             await loadCase(caseId);
             await loadCases();
@@ -731,7 +732,7 @@ export function CaseWorkflow({
             uploadReview={uploadReview}
             personalData={personalData}
             notePersonalData={notePersonalData}
-            initialNote={carryNote?.caseId === current.id ? carryNote : undefined}
+            initialDraft={carryDraft?.caseId === current.id ? carryDraft : undefined}
             initialUploadProblem={carryProblem?.caseId === current.id ? carryProblem.problem : undefined}
             reload={async () => {
               setCarryProblem(null);
@@ -790,9 +791,12 @@ export function CaseWorkflow({
   );
 }
 
+/** What a person has written on an input step and not added or sent yet. */
+type InputDraft = { taskId: string; note: string; typed: string };
+
 type FirstInputAttach = (
   attach: (caseBase: string) => Promise<{ okCount: number; problem: string | null }>,
-  draftNote?: { taskId: string; note: string },
+  draft?: InputDraft,
 ) => Promise<string | null>;
 
 type ViewProps = {
@@ -816,7 +820,7 @@ type ViewProps = {
   /** Present on first-arrival direct input (0 cases): creates the first case only once an input is added (#253). */
   onFirstInput?: FirstInputAttach;
   /** Carried over when the virtual first case becomes a saved case on upload. */
-  initialNote?: { taskId: string; note: string };
+  initialDraft?: InputDraft;
   initialUploadProblem?: string;
   reload: () => Promise<void>;
   sessionId: string;
@@ -992,7 +996,8 @@ function CaseView(p: ViewProps) {
 
 function InputView(p: ViewProps & { task: ProcessNode }) {
   const { caseData: c, s, base } = p;
-  const carriedNote = p.initialNote?.taskId === p.task.id ? p.initialNote.note : "";
+  const carried = p.initialDraft?.taskId === p.task.id ? p.initialDraft : null;
+  const carriedNote = carried?.note ?? "";
   const [note, setNote] = useState(c.notes?.[p.task.id] ?? carriedNote);
   const first = p.shaped.inputTasks[0];
   // A file belongs to the step that uploaded it; untagged files to the first step.
@@ -1033,6 +1038,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
   const [uploadProblem, setUploadProblem] = useState<string | null>(p.initialUploadProblem ?? null);
   // Files the content check refused, each with the reference a review is asked by.
   const [refused, setRefused] = useState<RefusedUpload[]>([]);
+  const [typedText, setTypedText] = useState(carried?.typed ?? "");
 
   async function noteRefusal(res: Response, name: string, file?: File) {
     const reference = refusalReference(await res.clone().json().catch(() => null));
@@ -1073,8 +1079,15 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
     return { okCount, problem, warned };
   }
 
-  /** Adds the files to the case; "warned" when all were taken and one seems to hold personal data. */
-  async function upload(files: File[]): Promise<"taken" | "warned" | "refused"> {
+  /** What the first case's own view starts with, since it replaces this one. */
+  const draftOf = (typed: string): InputDraft | undefined =>
+    note || typed ? { taskId: p.task.id, note, typed } : undefined;
+
+  /**
+   * Adds the files to the case; "warned" when all were taken and one seems to hold
+   * personal data. `typedLeft` is the typed text that is not among the files.
+   */
+  async function upload(files: File[], typedLeft = typedText): Promise<"taken" | "warned" | "refused"> {
     setUploading(true);
     setUploadProblem(null);
     let outcome: "taken" | "warned" | "refused" = "refused";
@@ -1082,7 +1095,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
       if (p.onFirstInput) {
         const problem = await p.onFirstInput(
           (caseBase) => uploadToCase(caseBase, files),
-          note ? { taskId: p.task.id, note } : undefined,
+          draftOf(typedLeft),
         );
         if (problem) setUploadProblem(problem);
         return problem ? "refused" : "taken";
@@ -1115,7 +1128,6 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
   const typedFor = p.task.outputs.find(isTypedInput) ?? null;
   const typed =
     typedFor !== null && (p.accepted.length === 0 || p.accepted.some((a) => a.extensions.includes(".txt")));
-  const [typedText, setTypedText] = useState("");
   const typedId = useId();
   const pendingText = typed && typedText.trim().length > 0;
   // Text typed and not added yet counts as the step's input once the case
@@ -1130,7 +1142,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
       typedFor,
       c.inputs.map((f) => f.name),
     );
-    const outcome = await upload([new File([`${text}\n`], name, { type: "text/plain" })]);
+    const outcome = await upload([new File([`${text}\n`], name, { type: "text/plain" })], "");
     if (outcome !== "refused") setTypedText("");
     return outcome;
   }
@@ -1150,7 +1162,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
     };
     try {
       if (p.onFirstInput) {
-        const problem = await p.onFirstInput(attach, note ? { taskId: p.task.id, note } : undefined);
+        const problem = await p.onFirstInput(attach, draftOf(typedText));
         if (problem) setUploadProblem(problem);
         return;
       }

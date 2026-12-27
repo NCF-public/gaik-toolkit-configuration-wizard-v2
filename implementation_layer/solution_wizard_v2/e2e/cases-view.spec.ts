@@ -929,6 +929,26 @@ test.describe("cases view: a question is typed, not uploaded (#121)", () => {
     expect(sent.map((s) => s.name)).toEqual(["user_question.txt"]);
   });
 
+  test("a question typed before a file makes the first case is still in the field", async ({ page }) => {
+    const fake = await fakeCases(page, [], QA_MODEL);
+    const { sent } = await takeTypedFiles(page, fake);
+    await openCases(page);
+
+    await page.getByLabel("User Question").fill("Miten laite nollataan?");
+    await page.getByTestId("case-file").setInputFiles({
+      name: "manual.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("Ohje"),
+    });
+    await expect(page.getByTestId("case-inputs")).toContainText("manual.txt");
+    await expect(page.getByLabel("User Question")).toHaveValue("Miten laite nollataan?");
+
+    await page.getByTestId("case-typed-add").click();
+    await expect(page.getByTestId("case-inputs")).toContainText("user_question.txt");
+    await expect(page.getByLabel("User Question")).toHaveValue("");
+    expect(sent.map((s) => s.name)).toEqual(["manual.txt", "user_question.txt"]);
+  });
+
   test("typed text that seems to hold personal data is sent only after its warning was shown", async ({ page }) => {
     const fake = await fakeCases(page, [fakeCase(1, "draft")], QA_MODEL);
     const { state } = await takeTypedFiles(page, fake);
