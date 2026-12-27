@@ -1039,8 +1039,12 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
     if (reference) setRefused((prev) => [...prev.filter((r) => r.reference !== reference), { reference, name, file }]);
   }
 
-  async function uploadToCase(targetBase: string, files: File[]): Promise<{ okCount: number; problem: string | null }> {
+  async function uploadToCase(
+    targetBase: string,
+    files: File[],
+  ): Promise<{ okCount: number; problem: string | null; warned: boolean }> {
     let okCount = 0;
+    let warned = false;
     let problem: string | null = null;
     for (const f of files) {
       const form = new FormData();
@@ -1051,6 +1055,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
         okCount += 1;
         const body: unknown = await res.json().catch(() => null);
         const found = personalDataFound(body);
+        if (found) warned = true;
         const name = (body as { name?: unknown } | null)?.name;
         // Empty for a clean file, which may take a removed file's name.
         if (typeof name === "string") {
@@ -1065,14 +1070,14 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
         problem = problem ? `${problem}\n${line}` : line;
       }
     }
-    return { okCount, problem };
+    return { okCount, problem, warned };
   }
 
-  /** Adds the files to the case; true when every one was taken. */
-  async function upload(files: File[]): Promise<boolean> {
+  /** Adds the files to the case; "warned" when all were taken and one seems to hold personal data. */
+  async function upload(files: File[]): Promise<"taken" | "warned" | "refused"> {
     setUploading(true);
     setUploadProblem(null);
-    let taken = false;
+    let outcome: "taken" | "warned" | "refused" = "refused";
     try {
       if (p.onFirstInput) {
         const problem = await p.onFirstInput(
@@ -1080,11 +1085,11 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
           note ? { taskId: p.task.id, note } : undefined,
         );
         if (problem) setUploadProblem(problem);
-        return !problem;
+        return problem ? "refused" : "taken";
       }
-      const { problem } = await uploadToCase(base, files);
+      const { problem, warned } = await uploadToCase(base, files);
       if (problem) setUploadProblem(problem);
-      taken = !problem;
+      else outcome = warned ? "warned" : "taken";
     } catch {
       // The request got no answer (no network): the buttons stayed disabled
       // under "Ladataan…" until the page was reloaded.
@@ -1101,7 +1106,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
     } finally {
       setUploading(false);
     }
-    return taken;
+    return outcome;
   }
 
   // A question or a message is typed, not uploaded (#121). It goes to the case
@@ -1113,18 +1118,21 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
   const [typedText, setTypedText] = useState("");
   const typedId = useId();
   const pendingText = typed && typedText.trim().length > 0;
+  // Text typed and not added yet counts as the step's input once the case
+  // exists; before that, adding it is what creates the case.
+  const nothingToSend = mine.length === 0 && (!pendingText || Boolean(p.onFirstInput));
 
-  /** Adds the typed text to the case; true when it was taken, or there was none. */
-  async function addTyped(): Promise<boolean> {
+  /** Adds the typed text to the case, as `upload` does; "taken" when there was none. */
+  async function addTyped(): Promise<"taken" | "warned" | "refused"> {
     const text = typedInputText(typedFor, typedText);
-    if (!text) return true;
+    if (!text) return "taken";
     const name = typedInputFileName(
       typedFor,
       c.inputs.map((f) => f.name),
     );
-    const taken = await upload([new File([`${text}\n`], name, { type: "text/plain" })]);
-    if (taken) setTypedText("");
-    return taken;
+    const outcome = await upload([new File([`${text}\n`], name, { type: "text/plain" })]);
+    if (outcome !== "refused") setTypedText("");
+    return outcome;
   }
 
   async function reusePocFile(filename: string) {
@@ -1477,14 +1485,13 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
           type="button"
           className="btn-brand"
           data-testid="case-submit"
-          // Text typed and not added yet counts as the step's input once the
-          // case exists; before that, adding it is what creates the case.
-          disabled={p.busy || blocked || (mine.length === 0 && (!pendingText || Boolean(p.onFirstInput)))}
-          title={mine.length === 0 && !pendingText ? s.inputMissing : undefined}
+          disabled={p.busy || blocked || nothingToSend}
+          title={nothingToSend ? s.inputMissing : undefined}
           onClick={async () => {
             // It is what the person means to send: it was dropped when only
-            // "Add to the case" added it.
-            if (pendingText && !(await addTyped())) return;
+            // "Add to the case" added it. When it seems to hold personal data,
+            // the warning is now on the screen, and the next press sends it.
+            if (pendingText && (await addTyped()) !== "taken") return;
             const body = JSON.stringify({ task: p.task.id, role: p.roleName(p.task.lane), note });
             const res = await p.act(() =>
               fetch(`${base}/${last ? "submit" : "step"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body }),

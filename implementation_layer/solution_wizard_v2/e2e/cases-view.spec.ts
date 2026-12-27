@@ -831,7 +831,7 @@ const QA_MODEL = {
  */
 async function takeTypedFiles(page: Page, fake: Fake) {
   const sent: { name: string; body: string }[] = [];
-  const state = { refuse: false, order: [] as string[] };
+  const state = { refuse: false, found: {} as Record<string, number>, order: [] as string[] };
   await page.route(`**${CASES}/${caseId(1)}/inputs`, async (route) => {
     const body = route.request().postDataBuffer()?.toString("utf8") ?? "";
     const name = /filename="([^"]+)"/.exec(body)?.[1] ?? "";
@@ -847,7 +847,10 @@ async function takeTypedFiles(page: Page, fake: Fake) {
     }
     sent.push({ name, body });
     list.push({ name, bytes: 32, task: "T_ask" });
-    return route.fulfill({ status: 201, json: { name, bytes: 32, task: "T_ask" } });
+    return route.fulfill({
+      status: 201,
+      json: { name, bytes: 32, task: "T_ask", personal_data: { checked: true, found: state.found } },
+    });
   });
   return { sent, state };
 }
@@ -924,6 +927,30 @@ test.describe("cases view: a question is typed, not uploaded (#121)", () => {
 
     await expect.poll(() => state.order).toEqual(["input", "submit"]);
     expect(sent.map((s) => s.name)).toEqual(["user_question.txt"]);
+  });
+
+  test("typed text that seems to hold personal data is sent only after its warning was shown", async ({ page }) => {
+    const fake = await fakeCases(page, [fakeCase(1, "draft")], QA_MODEL);
+    const { state } = await takeTypedFiles(page, fake);
+    state.found = { identity_code: 1 };
+    await page.route(`**${CASES}/${caseId(1)}/submit`, (route) => {
+      state.order.push("submit");
+      const found = fake.cases.find((c) => c.id === caseId(1));
+      if (found) found.status = "running";
+      return route.fulfill({ json: found });
+    });
+    await openCases(page);
+
+    const submit = page.getByTestId("case-submit");
+    await page.getByLabel("User Question").fill("Miksi 010190-999X sai kielteisen päätöksen?");
+    await submit.click();
+    await expect(page.getByTestId("case-personal-data")).toContainText("user_question.txt");
+    await expect(page.getByLabel("User Question")).toHaveValue("");
+    await expect(submit).toBeEnabled();
+    expect(state.order).toEqual(["input"]);
+
+    await submit.click();
+    await expect.poll(() => state.order).toEqual(["input", "submit"]);
   });
 
   test("a step that takes a recording has no text field, also where a text file is taken", async ({ page }) => {
