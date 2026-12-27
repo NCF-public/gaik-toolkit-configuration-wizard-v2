@@ -132,8 +132,9 @@ HARNESSES = ("claude-code", "opencode")
 MODEL_FORMAT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}")
 RESOURCE_FORMAT = re.compile(r"[a-z0-9][a-z0-9-]{1,62}")
 # What every provider's keys are made of; the API checks each provider's own form. The
-# longest the web app takes is a prefix such as "sk-ant-" and 250 characters after it.
-KEY_CHARACTERS = re.compile(r"[A-Za-z0-9_-]{20,260}")
+# longest the web app takes is a prefix such as "sk-ant-" and 250 characters after it, and
+# a Google Cloud key has a dot ("AQ.…").
+KEY_CHARACTERS = re.compile(r"[A-Za-z0-9_.-]{20,260}")
 CHAT = re.compile(r"/sessions/[^/]+/chat")  # the one route the account goes to
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 HIDDEN: list[str] = []  # secrets no log, summary or file of the run may hold
@@ -210,7 +211,8 @@ def own_account(args: argparse.Namespace, environ) -> tuple[Account | None, str]
         return None, "--agent-provider needs --agent-key-env, the variable that holds the key"
     key = environ.get(args.agent_key_env, "").strip()
     if not key:
-        return None, f"the environment variable {args.agent_key_env} is empty or not set"
+        # Not named here: a key given in the name's place would be printed.
+        return None, "the environment variable --agent-key-env names is empty or not set"
     if not KEY_CHARACTERS.fullmatch(key):
         return None, f"{args.agent_key_env} does not hold an API key"
     model = args.agent_model or ""
@@ -305,23 +307,27 @@ class Api:
         elif body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(
-            self.base + path, data=data, method=method, headers=headers
-        )
+        secrets = {}
         if self.token:
-            # Unredirected, as the account below: a redirect does not take the token along.
-            request.add_unredirected_header("X-Wizard-Service-Token", self.token)
+            secrets["X-Wizard-Service-Token"] = self.token
         if self.account and method == "POST" and CHAT.fullmatch(path):
-            # Only a chat message carries the account, as in the web app. Unredirected:
-            # a redirect does not take the key along (the web app's fetch refuses one).
-            for name, value in account_headers(self.account).items():
-                request.add_unredirected_header(name, value)
+            # Only a chat message carries the account, as in the web app.
+            secrets.update(account_headers(self.account))
         # A read is safe to repeat, and a port-forward drops a connection now and then.
         tries = 4 if method == "GET" and not stream else 1
         lost = ""
         for attempt in range(tries):
             if attempt:
                 time.sleep(3 * attempt)
+            # A new request for each try: urllib rewrites one it sends through a proxy, and
+            # sent again, an https request went to the proxy unencrypted, token and all.
+            request = urllib.request.Request(
+                self.base + path, data=data, method=method, headers=headers
+            )
+            for name, value in secrets.items():
+                # Unredirected: a redirect does not take the token or the key along (the
+                # web app's fetch refuses one).
+                request.add_unredirected_header(name, value)
             try:
                 # A chat reply or a run streams for many minutes; any other call answers at once.
                 response = self.opener.open(request, timeout=3600 if stream else 120)
@@ -803,7 +809,9 @@ class Walk:
                 self.note("! the reply stopped at the turn limit")
             else:
                 self.stream_errors.append(problem)
-                self.note(f"! stream error: {json.dumps(problem, ensure_ascii=False)[:300]}")
+                # Redacted before it is cut, or part of a key at the cut would stay.
+                shown = redact(json.dumps(problem, ensure_ascii=False))[:300]
+                self.note(f"! stream error: {shown}")
 
     def rejoin(self) -> tuple[str, int, list[dict], set[str]]:
         for _ in range(5):
@@ -1574,7 +1582,8 @@ def write_summary(
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    # No short forms: "--agent-key <the key>" would be read as --agent-key-env.
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     parser.add_argument("--base", default=os.environ.get("WIZARD_API_URL", "http://localhost:8100"))
     parser.add_argument("--user", default=os.environ.get("WIZARD_USER_ID", "dev@gaik.local"))
     parser.add_argument(

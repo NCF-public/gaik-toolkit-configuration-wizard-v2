@@ -705,7 +705,10 @@ class OwnAccount(unittest.TestCase):
         _, problem = self.own({}, agent_provider="openai")
         self.assertIn("--agent-key-env", problem)
         _, problem = self.own({"K": "  "}, agent_provider="openai", agent_key_env="K")
-        self.assertEqual(problem, "the environment variable K is empty or not set")
+        self.assertIn("is empty or not set", problem)
+        _, problem = self.own({}, agent_provider="openai", agent_key_env=OPENAI_KEY)
+        self.assertIn("is empty or not set", problem)
+        self.assertNotIn(OPENAI_KEY, problem)
         odd = 'sk-"' + "z" * 30
         account, problem = self.own({"K": odd}, agent_provider="openai", agent_key_env="K")
         self.assertIsNone(account)
@@ -721,6 +724,11 @@ class OwnAccount(unittest.TestCase):
         account, problem = self.own({"K": longest}, agent_provider="anthropic", agent_key_env="K")
         self.assertEqual(problem, "")
         self.assertEqual(account.key, longest)
+
+    def test_a_google_cloud_key_with_a_dot_is_taken(self):
+        dotted = "AQ." + "a" * 40
+        account, problem = self.own({"K": dotted}, agent_provider="google", agent_key_env="K")
+        self.assertEqual((problem, account.key), ("", dotted))
 
     def test_the_key_is_not_in_the_accounts_repr_or_label(self):
         account, _ = self.own({"K": OPENAI_KEY}, agent_provider="openai", agent_key_env="K")
@@ -905,6 +913,16 @@ class Redaction(unittest.TestCase):
         self.assertIn("Agent: own key: openai, model gpt-6.2-sol, harness opencode", summary)
         self.assertNotIn(OPENAI_KEY, summary + data)
 
+    def test_a_key_at_the_cut_of_a_stream_error_is_redacted_whole(self):
+        run_usecases.hide(OPENAI_KEY)
+        self.addCleanup(run_usecases.HIDDEN.clear)
+        noted = []
+        walk = mock.Mock(turn_limits=0, stream_errors=[], note=noted.append)
+        for before in range(240, 300):
+            run_usecases.Walk.take_problems(walk, [{"error": "x" * before + OPENAI_KEY}])
+        self.assertEqual(len(noted), 60)
+        self.assertNotIn(OPENAI_KEY[:12], "".join(noted))
+
     def test_an_error_body_that_echoes_the_key_is_redacted(self):
         def open_(opener, request, timeout):
             body = io.BytesIO(f"bad key {OPENAI_KEY}".encode())
@@ -929,6 +947,10 @@ class Listener(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.do_GET()
+
+    def do_CONNECT(self):
+        self.server.seen.append((self.path, dict(self.headers)))
+        self.send_error(502)
 
     def log_message(self, *args):
         pass
@@ -969,6 +991,18 @@ class NoProxyOnTheWay(unittest.TestCase):
         headers = {name.lower(): value for name, value in api.seen[1][1].items()}
         self.assertEqual(headers["x-wizard-service-token"], "service-token")
         self.assertEqual(headers["x-wizard-agent-key"], OPENAI_KEY)
+
+    def test_a_repeated_https_read_only_asks_the_proxy_for_a_tunnel(self):
+        proxy = self.listen()
+        with (
+            self.proxied(proxy.server_port),
+            mock.patch.object(run_usecases.time, "sleep"),
+        ):
+            runner = run_usecases.Api("https://wizard.example.test", "u", "service-token")
+            lost = runner.call("GET", "/sessions/s1")
+        self.assertEqual(lost["_error"], 0)
+        self.assertEqual([path for path, _ in proxy.seen], ["wizard.example.test:443"] * 4)
+        self.assertNotIn("service-token", str(proxy.seen))
 
     def test_an_https_api_keeps_the_environments_proxy(self):
         def proxies(base):
