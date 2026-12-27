@@ -35,7 +35,7 @@ export const POST = withLogging("session.create", async (req: NextRequest) => {
   const title = typed || (await getI18n()).t.untitledSession;
 
   try {
-    const session = await createSession(user.email, title);
+    const session = await createSession(user, title);
     audit("session.create", {
       actor: user.email,
       resource: { type: "session", id: session.id },

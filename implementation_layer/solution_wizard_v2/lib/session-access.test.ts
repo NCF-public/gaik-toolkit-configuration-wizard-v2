@@ -9,7 +9,7 @@ vi.mock("@/lib/current-user", () => currentUserMock);
 const sessionsMock = vi.hoisted(() => ({
   getSession: vi.fn(),
   claimLegacySessions: vi.fn(),
-  sessionOwnerFor: (email: string) => `owner:${email}`,
+  sessionOwnerFor: (user: { email: string }) => `owner:${user.email}`,
 }));
 vi.mock("@/lib/sessions", () => sessionsMock);
 
@@ -27,18 +27,18 @@ beforeEach(() => {
 describe("getSessionForUser", () => {
   it("returns undefined when the session does not exist", async () => {
     sessionsMock.getSession.mockResolvedValue(undefined);
-    expect(await getSessionForUser("s1", "owner@gaik.local")).toBeUndefined();
+    expect(await getSessionForUser("s1", { email: "owner@gaik.local" })).toBeUndefined();
   });
 
   it("returns undefined when the session belongs to someone else", async () => {
     sessionsMock.getSession.mockResolvedValue(session);
-    expect(await getSessionForUser("s1", "someone-else@gaik.local")).toBeUndefined();
+    expect(await getSessionForUser("s1", { email: "someone-else@gaik.local" })).toBeUndefined();
   });
 
   it("returns the session when the caller owns it, after moving their old sessions", async () => {
     sessionsMock.getSession.mockResolvedValue(session);
-    expect(await getSessionForUser("s1", "owner@gaik.local")).toBe(session);
-    expect(sessionsMock.claimLegacySessions).toHaveBeenCalledWith("owner@gaik.local");
+    expect(await getSessionForUser("s1", { email: "owner@gaik.local" })).toBe(session);
+    expect(sessionsMock.claimLegacySessions).toHaveBeenCalledWith({ email: "owner@gaik.local" });
   });
 });
 

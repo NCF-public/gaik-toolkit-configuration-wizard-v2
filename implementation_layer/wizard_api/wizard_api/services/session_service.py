@@ -677,9 +677,9 @@ def list_sessions(db: Session, user_id: str) -> list[WizardSession]:
     return list(db.scalars(stmt).all())
 
 
-def move_owner(db: Session, legacy_user_id: str, owner: str) -> int:
+def move_owner(db: Session, legacy_user_id: str, owner: str, *, commit: bool = True) -> int:
     """Move the sessions saved under ``legacy_user_id`` (an e-mail address, from
-    before owner ids) to ``owner``; how many moved.
+    before owner ids, or another owner id: ``owner_accounts``) to ``owner``; how many moved.
 
     ``updated_at`` stays as it was, so the move does not restart the retention
     period. The folders keep their paths: a session made before owner ids keeps
@@ -697,7 +697,8 @@ def move_owner(db: Session, legacy_user_id: str, owner: str) -> int:
     from wizard_api.services import upload_refusals
 
     upload_refusals.move_owner(db, legacy_user_id, owner)
-    db.commit()
+    if commit:
+        db.commit()
     return result.rowcount or 0
 
 

@@ -266,6 +266,12 @@ remembering anything.
 The user is named by an owner id, `o_` + 32 hex characters, not by the e-mail
 address: the web app computes it (`solution_wizard_v2/lib/owner-id.ts`), so the
 session rows, the session folders and the sandbox Jobs never hold the address.
+With Keycloak or Supabase it is made of the account's own id, so a new account
+with an earlier user's address does not get that user's sessions. On an
+account's first request the web app moves to it what is saved under the owner id
+of its address (`POST /owners/claim-account`): the sessions from before accounts
+owned them, with their spend, and the limits and rights an admin gave the
+address. The first account gets them, a later one with the same address nothing.
 Sessions made before owner ids are saved under the address; on a user's first
 request the web app moves theirs with `POST /owners/claim`, and
 `session_admin move-owners` moves the rest. The id is keyed with the web app's
@@ -1121,12 +1127,58 @@ the address, which needs the web app's key in the command's environment
 (`WIZARD_PSEUDONYM_KEY=… python -m …`). `owner-id <e-mail>` prints the id, and
 `move-owners [--apply]` moves the sessions still saved under an address.
 
+An address can have belonged to two people. Where it leads to more than one owner id,
+`list` shows the sessions owner by owner, and `export` writes nothing: find out which owner
+id is the person's, from the dates and the titles, and give that id instead of the address.
+
 Deleting a session does not remove what was stored of it for monitoring (its traces in MLflow, where the user
 allowed storing). When a user asks for that too, note the session's id before deleting: the removal goes by it
 (`gaik-aiops/deploy/k8s/stack/README.md`, "Removing one session's traces"), and once the
 session is gone the account no longer leads to the id.
 
 `--reason` is one of `data-subject-request`, `owner-left` or `other`, and it goes to the log with the session id. Deleting removes the database row and blueprint versions, the session folder, the session's sandbox Jobs and the agent's conversation files. It does not reach backups or logs already written. A session in mid-turn or a protected session is refused.
+
+### When an account is made again
+
+A new account has none of the earlier one's sessions, also when it is the same
+person's. `release-account` puts the earlier account's sessions, limits and rights
+back under its address, and the next account that signs in with the address gets
+them, at the latest ten minutes after its last request:
+
+```bash
+WIZARD_PSEUDONYM_KEY=… python -m wizard_api.session_admin release-account <e-mail> [--apply]
+```
+
+Without `--apply` it only lists what it would do. Where several accounts have used
+the address, it lists them and changes nothing: name the earlier one by its owner
+id. **Never release an account whose address now belongs to someone else.**
+
+The command runs in the API's container, and the key is the web app's. On Kubernetes
+this passes the key from one to the other without showing it or leaving it in the
+command history:
+
+```bash
+kubectl exec -n <namespace> deployment/<name>-web -- printenv WIZARD_PSEUDONYM_KEY |
+  kubectl exec -i -n <namespace> deployment/<name>-api -c <name>-api -- sh -c \
+  'read -r KEY && WIZARD_PSEUDONYM_KEY="$KEY" python -m wizard_api.session_admin release-account <e-mail>'
+```
+
+Add `--apply` inside the quotes once the list is right. Where the web app has only
+`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, read that one instead.
+
+Until the sessions have moved, the admin's list of users can show the address on two
+rows, one for each account. After the move there is one.
+
+`release-account --all --apply` does it for every account, before a change of
+sign-in service or before going back to a version that knows addresses only. Stop
+the web app first, or accounts still signed in take their sessions back. It leaves
+out an address that several accounts have used, and says so.
+It works without the web app's key, so nothing has to be read from the stopped web app:
+
+```bash
+kubectl exec -n <namespace> deployment/<name>-api -c <name>-api -- \
+  python -m wizard_api.session_admin release-account --all --apply
+```
 
 ### Sessions past the retention period
 

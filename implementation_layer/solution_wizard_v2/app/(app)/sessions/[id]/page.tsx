@@ -47,7 +47,7 @@ export default async function SessionPage({
   const { wake, notice, tab } = await searchParams;
   const user = await getCurrentUser();
   const { locale, t } = await getI18n();
-  const session = user ? await getSessionForUser(id, user.email) : undefined;
+  const session = user ? await getSessionForUser(id, user) : undefined;
 
   if (!session) notFound();
   // Said where test files are added (lib/upload-review); kept for a minute.

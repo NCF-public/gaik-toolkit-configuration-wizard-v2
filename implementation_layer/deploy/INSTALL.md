@@ -684,6 +684,24 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   choose it in the PoC tab. One that is only named in `LOCAL_TRANSCRIBER_API_BASE` in your
   copy of `sandbox-job.yaml` is no longer used, and a test run with a recording does not
   start. [What the server needs](SECURITY-SETUP.md#3-network).
+- **Sessions now belong to the account in the sign-in service, not to its e-mail address.**
+  They move by themselves: the first account that signs in with an address after the update
+  gets the sessions, limits and rights saved under that address. Before the update:
+  - If an address has been given to another person, delete the earlier person's sessions
+    first ([how](../wizard_api/README.md#deleting-a-session)), and remove that person from
+    the admin's list of users. Do the same after the update when someone leaves who has not
+    signed in since: until then their data waits under the address.
+  - With Keycloak, check that the access token has the claim `sub`. The client scope `basic`
+    puts it there, and it is on by default. Without it nobody can sign in, and the web app's
+    log says so. To check, open the wizard's client in Keycloak's admin console, then
+    *Client scopes*, *Evaluate*, choose a user and look for `sub` in *Generated access token*.
+
+  Update the API before the web app, as above. A user who keeps a provider key of their own
+  in the browser enters it once more.
+- **When you change the sign-in service** (from Supabase to Keycloak, for example), every
+  user gets a new account. Stop the web app, put the sessions back under the addresses
+  ([how](../wizard_api/README.md#when-an-account-is-made-again)), and start the web app with
+  the new sign-in. Do it before the first sign-in with the new service.
 - Use a new `VERSION` for every build. Under a label already in use, a node may go on running
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.

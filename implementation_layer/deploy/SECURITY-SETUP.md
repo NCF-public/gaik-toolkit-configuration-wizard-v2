@@ -49,9 +49,16 @@ With either one:
 - Name at least two admins, and only those who need it. An admin manages users,
   models and limits.
 - Agree who approves accounts and who closes them when a person leaves.
-- Sessions belong to an e-mail address. When you remove an account, delete the person's
-  sessions too ([how](#7-personal-data)), and always before the address is given to
-  someone else. Otherwise the new person sees them.
+- Sessions belong to the account, not to its e-mail address. Once a person has signed in,
+  a new account with the same address does not get their sessions, limits or rights.
+- What was saved under an address before that waits for the first account that signs in with
+  it: the sessions from before the
+  [update that tied them to the account](INSTALL.md#updating), what an admin gave a user who
+  has not signed in yet, and what `release-account` put back. If such a person leaves,
+  [delete their sessions](../wizard_api/README.md#deleting-a-session) and remove them from
+  the list of users before anyone else gets the address.
+- When an account has to be made again for the same person,
+  [move their sessions](../wizard_api/README.md#when-an-account-is-made-again).
 
 With Keycloak:
 

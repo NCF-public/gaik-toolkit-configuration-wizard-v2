@@ -257,7 +257,8 @@ identifier, but the address is not in the log. It is computed with the key
 `WIZARD_PSEUDONYM_KEY` or, without it, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`; without
 either it is a plain hash, and the log gets one warning. In `wizard_api`, sessions belong
 to an owner identifier computed with the same key (`o_` + 32 hex characters,
-`lib/owner-id.ts`), not to an address. **Do not change the key in an environment that is in
+`lib/owner-id.ts`), not to an address. It is made of the account's own id in Keycloak
+(`sub`) or Supabase; the development login has only the address. **Do not change the key in an environment that is in
 use:** a new key gives everyone a new identifier, and their old sessions no longer show.
 
 Passwords, tokens, cookies and full blueprint or chat contents are never logged.

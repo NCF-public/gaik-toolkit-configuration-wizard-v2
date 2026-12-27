@@ -35,7 +35,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   let rows: SessionRow[] = [];
   let loadFailed = false;
   try {
-    rows = sessionRows(await listSessions(user.email), new Date(), locale, t);
+    rows = sessionRows(await listSessions(user), new Date(), locale, t);
   } catch (err) {
     loadFailed = true;
     logger.error({ err }, "session.list failed");
@@ -45,7 +45,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const profile = await getProfile();
   const s = TIER_STRINGS[locale];
   // The page gets only the end of the user's own key, never the key.
-  const ownKey = await readOwnKey(user.email);
+  const ownKey = await readOwnKey(user);
   const ownKeyAllowed = ownKeyOffered(profile, wizardApiEnabled(), ownKey !== null);
   const harnesses = await getAgentHarnesses();
   // Whose Blueprint form drafts this browser keeps (lib/unsent-blueprint): a pseudonym, not the address.
