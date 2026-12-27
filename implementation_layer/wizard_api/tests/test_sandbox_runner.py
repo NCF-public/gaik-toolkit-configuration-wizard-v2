@@ -175,9 +175,9 @@ def test_a_deadline_is_reported_as_a_timeout_not_a_failure():
     assert "ten-minute" in status.message
 
 
-def _stopped_at_the_limit(ended_at=None):
+def _stopped_at_the_limit(ended_at=None, condition="Failed"):
     ended = SimpleNamespace(
-        type="Failed", reason="DeadlineExceeded", message="…", last_transition_time=ended_at
+        type=condition, reason="DeadlineExceeded", message="…", last_transition_time=ended_at
     )
     return _job(failed=1, conditions=[ended])
 
@@ -187,6 +187,22 @@ def last_seen(monkeypatch):
     seen: dict = {}
     monkeypatch.setattr(sandbox_runner, "_last_seen", seen)
     return seen
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_the_limit_is_known_while_the_pod_is_still_being_stopped(last_seen, started):
+    """The Job says ``FailureTarget`` first, and ``Failed`` once its pod is gone. A run
+    someone follows is read in between, and that answer is saved as its last."""
+    last_seen["run-1"] = (started, datetime.now(UTC).timestamp())
+    batch = FakeBatch()
+    batch.read_namespaced_job_status = lambda name, namespace: _stopped_at_the_limit(
+        datetime.now(UTC), condition="FailureTarget"
+    )
+
+    status = _runner(batch, FakeCore([])).final_status("run-1")
+
+    assert status.phase == "timeout"
+    assert ("passed its ten-minute limit" if started else "never started") in status.message
 
 
 def test_a_run_that_waited_until_its_limit_is_told_as_never_started(last_seen):

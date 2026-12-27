@@ -802,16 +802,16 @@ def status_from_job(run_id: str, job: Any) -> RunStatus:
         return RunStatus(run_id, "unknown")
 
     for condition in getattr(status, "conditions", None) or []:
-        if getattr(condition, "type", None) == "Failed":
-            reason = getattr(condition, "reason", "") or ""
-            if reason == "DeadlineExceeded":
-                return RunStatus(
-                    run_id,
-                    "timeout",
-                    message=_timeout_message(
-                        run_id, getattr(condition, "last_transition_time", None)
-                    ),
-                )
+        kind = getattr(condition, "type", None)
+        reason = getattr(condition, "reason", "") or ""
+        # At its limit the Job says FailureTarget first, and Failed once the pod is gone.
+        if kind in ("Failed", "FailureTarget") and reason == "DeadlineExceeded":
+            return RunStatus(
+                run_id,
+                "timeout",
+                message=_timeout_message(run_id, getattr(condition, "last_transition_time", None)),
+            )
+        if kind == "Failed":
             return RunStatus(run_id, "failed", message=getattr(condition, "message", None))
 
     if getattr(status, "succeeded", None):
