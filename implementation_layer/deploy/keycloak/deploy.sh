@@ -152,6 +152,20 @@ print(json.dumps(profile))' | kcadm_script '
     kcadm update realms/master -s bruteForceProtected=true -s failureFactor=5 -s waitIncrementSeconds=60 \
         -s maxFailureWaitSeconds=900
     echo "Brute-force detection is on in realm master."
+    # A new account in realm master sets up an authenticator app at its first
+    # sign-in. The bootstrap admin is left without one: this script signs in as it.
+    kcadm update authentication/required-actions/CONFIGURE_TOTP -r master -s enabled=true -s defaultAction=true
+    echo "New accounts in realm master sign in with a second factor."
+    # Where the console has an address of its own, realm master signs in there too,
+    # so the public address need not publish /realms/master/.
+    # Empty clears the address, when the console has none any more.
+    kcadm_script '
+        "$k" update realms/master --config "$cfg" -s "attributes.frontendUrl=${KC_HOSTNAME_ADMIN:-}" || exit 1
+        if [ -n "${KC_HOSTNAME_ADMIN:-}" ]; then
+            echo "Realm master signs in at the admin console'"'"'s own address."
+        else
+            echo "Realm master signs in at the public address: KC_HOSTNAME_ADMIN is not set (see README)."
+        fi' </dev/null
 
     # Groups added after a realm was first imported (the import runs once).
     local g

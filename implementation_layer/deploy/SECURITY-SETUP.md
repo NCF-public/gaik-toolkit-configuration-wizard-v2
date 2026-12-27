@@ -65,8 +65,12 @@ With Keycloak:
 - Registration is off, or new accounts wait for approval in a group that gets in
   nowhere.
 - Keep the admin console away from the public internet, on an address of its own
-  (`KC_HOSTNAME_ADMIN`), and block `/admin` on the public address in the proxy. The
-  setting alone does not block it. Change the first admin's password and store it.
+  (`KC_HOSTNAME_ADMIN`), and publish only the wizard's own realm (`/realms/gaik/`) and
+  `/resources/` on the public address. The setting alone closes neither `/admin` nor the main
+  admin's sign-in, `/realms/master/`.
+- Each person who maintains Keycloak has an account of their own there, with a second factor.
+  The first admin is for the scripts: keep its long random password
+  ([how](INSTALL.md#5-start-keycloak)).
 - Limit repeated failed sign-ins (brute force detection) and require long passwords.
   [realm-gaik.json](keycloak/realm-gaik.json) has both.
 
