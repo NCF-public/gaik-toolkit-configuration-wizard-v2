@@ -1507,7 +1507,7 @@
     "import": "from gaik.software_modules.audio_to_structured_data import AudioToStructuredData",
     "construct": "pipeline = AudioToStructuredData(transcription_config=get_stage_config(config, 'transcription'), extraction_config=get_stage_config(config, 'extraction'))",
     "call": "result = pipeline.run(file_path=input_path, user_requirements=user_requirements, schema=schema, requirements=requirements)\n    extracted_fields = result.extracted_fields\n    source_text = result.transcription.enhanced_transcript or result.transcription.raw_transcript",
-    "returns": "PipelineResult(.transcription, .extracted_fields, .schema, .requirements, .transcription_attempts, .empty_fields); .requirements preserves ExtractionRequirements or CompositeExtractionRequirements; .transcription_attempts counts the transcriptions made (failed retries included); .empty_fields lists the retry_when_empty fields still empty in the result returned, for the PoC to report as missing",
+    "returns": "PipelineResult(.transcription, .extracted_fields, .schema, .requirements, .transcription_attempts, .empty_fields); .extracted_fields is a list[dict], one dict per recording, also for a single file: take its items, never read it as one dict; .requirements preserves ExtractionRequirements or CompositeExtractionRequirements; .transcription_attempts counts the transcriptions made (failed retries included); .empty_fields lists the retry_when_empty fields still empty in the result returned, for the PoC to report as missing",
     "install_extra": "audio-to-structured-data",
     "subsumes": [
       "Transcriber",
@@ -1611,7 +1611,7 @@
     "import": "from gaik.software_modules.documents_to_structured_data import DocumentsToStructuredData",
     "construct": "pipeline = DocumentsToStructuredData(parser_config=get_stage_config(config, 'parser'), extraction_config=get_stage_config(config, 'extraction'))",
     "call": "result = pipeline.run(file_path=input_path, user_requirements=user_requirements, parser_choice='vision_parser', schema=schema, requirements=requirements)\n    extracted_fields = result.extracted_fields\n    source_text = '\\n\\n'.join(result.parsed_documents)",
-    "returns": "PipelineResult(.parsed_documents, .extracted_fields, .schema, .requirements); .requirements preserves ExtractionRequirements or CompositeExtractionRequirements",
+    "returns": "PipelineResult(.parsed_documents, .extracted_fields, .schema, .requirements); .extracted_fields is a list[dict], one dict per parsed document, also for a single file: take its items, never read it as one dict; .requirements preserves ExtractionRequirements or CompositeExtractionRequirements",
     "install_extra": "documents-to-structured-data",
     "subsumes": [
       "SchemaGenerator",
