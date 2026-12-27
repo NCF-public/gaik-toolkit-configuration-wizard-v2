@@ -14,7 +14,7 @@ import re
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -23,14 +23,18 @@ from sqlalchemy.orm import Session
 
 from wizard_api import audit, ops_metrics, telemetry
 from wizard_api.db import get_db
-from wizard_api.errors import api_error, internal_error, public_run_message
+from wizard_api.errors import api_error, internal_error, log_cause, public_run_message
 from wizard_api.ownership import requesting_user, session_belongs_to_requester
 from wizard_api.services import (
+    aiops_files,
     case_service,
+    content_safety,
     input_content,
     malware_scan,
+    personal_data,
     poc_service,
     session_service,
+    upload_refusals,
 )
 from wizard_api.services.artifact_sync import (
     DRAFT_BLUEPRINT_FILE,
@@ -66,6 +70,10 @@ class ReviewRequest(BaseModel):
     comment: str = Field(default="", max_length=2000)
     record: dict[str, Any] | list[dict[str, Any]] | None = None
     return_to: str | None = Field(default=None, max_length=200)
+    # Required fields nobody has a value for, by path (case_service.record_problems).
+    unavailable: list[Annotated[str, Field(max_length=300)]] = Field(
+        default_factory=list, max_length=500
+    )
 
 
 class ReusePocInputRequest(BaseModel):
@@ -331,6 +339,21 @@ def create_case(
         raise _state_error(exc) from exc
 
 
+def _not_started_message(runner: Any, run_id: str) -> str | None:
+    """What to tell of a run that never started, whose cause goes to the log; None if it did."""
+    from wizard_api.services.sandbox_runner import RUN_NOT_STARTED
+
+    try:
+        cause = runner.why_not_started(run_id)
+    except Exception:  # noqa: BLE001 - a failed run still settles, with the generic reason
+        logger.warning("could not read why case run %s failed", run_id, exc_info=True)
+        return None
+    if cause is None:
+        return None
+    log_cause("run_not_started", cause)
+    return RUN_NOT_STARTED
+
+
 @router.get("/{session_id}/cases/{case_id}")
 async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(get_db)) -> dict:
     """The case. A running case is settled here once its run has finished."""
@@ -369,6 +392,7 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
     # Read for a failed run too (#29): its reason is in its own log, and the
     # Job's own words ("reached the specified backoff limit") name no cause.
     log = None
+    message = public_run_message(status)
     try:
         log = await asyncio.to_thread(runner.read_log, case["run_id"])
     except sandbox_runner.RunNotFoundError:
@@ -377,6 +401,8 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
         if status.phase == "succeeded":
             raise
         logger.warning("log of failed case run %s could not be read", case["run_id"], exc_info=True)
+        if status.phase == "failed":
+            message = await asyncio.to_thread(_not_started_message, runner, case["run_id"])
     if log is not None and status.phase == "failed":
         # A provider block, from the error lines before the output markers;
         # once per run (a second read of a case settled meanwhile is not one).
@@ -395,10 +421,12 @@ async def get_case(session_id: uuid.UUID, case_id: str, db: Session = Depends(ge
         case_id,
         phase=status.phase,
         log=log,
-        message=public_run_message(status),
+        message=message,
         spec=output_spec(db, session),
         review_needed=_review_needed(db, session, session_id),
     )
+    # What the PoC answered, for a judge to read beside its review (WP5).
+    await asyncio.to_thread(aiops_files.sent_safely, aiops_files.record_case_run, session, settled)
     if log is not None:
         # The case holds what the log said; the Job's log, which every user of
         # the project can read, has nothing left to give. An unread log stays
@@ -437,17 +465,19 @@ async def upload_case_input(
             data = await poc_service.read_upload(file)
             # What the file is, from its bytes, before anything is written: only
             # the types the session's input contract asks for.
-            kind = await input_content.check_in_pool(
-                file.filename or "",
-                data,
-                input_content.allowed_kinds(_draft(session.output_dir)),
-            )
-            # Then the malware check; a file it reports, or one it could not
-            # check, is never written.
-            await malware_scan.check_upload(data)
-            # An image is stored without the text its file carries besides the
-            # pixels, so neither the agent nor the PoC's model reads that text.
-            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+            allowed = input_content.allowed_kinds(_draft(session.output_dir))
+            uploaded = data
+            async with upload_refusals.connection_given_back(db, session):
+                kind = await input_content.check_in_pool(file.filename or "", data, allowed)
+                # Then the malware check; a file it reports, or one it could not
+                # check, is never written.
+                await malware_scan.check_upload(data)
+                # An image is stored without the text its file carries besides the
+                # pixels, so neither the agent nor the PoC's model reads that text.
+                data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+            # Then what the file shows or says (content_safety): refused or not
+            # checked, nothing is written; a refusal is recorded for a review.
+            await upload_refusals.check(db, session, kind, uploaded, data, case_id=case_id)
             # Waits on the session's and the case's file locks and writes the file:
             # off the event loop, so one session's uploads do not stall the worker.
             name = await asyncio.to_thread(
@@ -465,10 +495,12 @@ async def upload_case_input(
             raise api_error(413, "input_too_large", str(exc)) from exc
         except input_content.UnsupportedInputError as exc:
             raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except content_safety.RefusedContentError as exc:
+            raise upload_refusals.refused_answer(exc) from exc
         except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
             raise api_error(422, "input_unsafe", str(exc)) from exc
         except malware_scan.ScannerUnavailableError as exc:
-            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+            raise content_safety.unavailable_answer(exc) from exc
         except poc_service.InputRejectedError as exc:
             raise api_error(422, "input_rejected", str(exc)) from exc
         except case_service.CaseStateError as exc:
@@ -481,7 +513,24 @@ async def upload_case_input(
         size=len(data),
         case_id=case_id,
     )
-    return {"name": name, "bytes": len(data), "task": task, "metadata_removed": list(removed)}
+    # Off the event loop: it hashes the file and reads it as text.
+    await asyncio.to_thread(
+        aiops_files.sent_safely,
+        aiops_files.record_file,
+        session,
+        "input",
+        name,
+        data,
+        case_id=case_id,
+    )
+    return {
+        "name": name,
+        "bytes": len(data),
+        "task": task,
+        "metadata_removed": list(removed),
+        # Advice for the person who added the file, never a refusal.
+        "personal_data": await personal_data.report_in_pool(db, kind, data, name),
+    }
 
 
 @router.post("/{session_id}/cases/{case_id}/inputs/from-poc", status_code=201)
@@ -533,11 +582,21 @@ async def reuse_poc_input(
                 raise input_content.UnsupportedInputError(
                     "the session's input contract has no file types for this step"
                 )
-            kind = await input_content.check_in_pool(safe_name, data, allowed)
-            await malware_scan.check_upload(data)
-            # Also a test file stored before images were cleaned, or one the wizard
-            # made: the case gets the picture without its file's text.
-            data, _ = await input_content.without_image_metadata_in_pool(kind, data)
+            stored = data
+            async with upload_refusals.connection_given_back(db, session):
+                kind = await input_content.check_in_pool(safe_name, data, allowed)
+                await malware_scan.check_upload(data)
+                # Also a test file stored before images were cleaned, or one the wizard
+                # made: the case gets the picture without its file's text.
+                data, _ = await input_content.without_image_metadata_in_pool(kind, data)
+            # A file the person added to the PoC passed the content check (or a
+            # reviewer allowed it) then; while it is that same file it is not
+            # checked again. Any other file, a sample the wizard made among them, is
+            # checked, and a refusal has no review: the person never held the file.
+            if not _checked_poc_input(session, safe_name, stored):
+                await upload_refusals.check(
+                    db, session, kind, stored, data, case_id=case_id, appealable=False
+                )
             name = await asyncio.to_thread(
                 case_service.save_input,
                 session.output_dir,
@@ -552,10 +611,13 @@ async def reuse_poc_input(
             raise api_error(413, "input_too_large", str(exc)) from exc
         except input_content.UnsupportedInputError as exc:
             raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except content_safety.RefusedContentError as exc:
+            # No reference: a new sample is made instead of a review asked for.
+            raise api_error(422, "content_refused", str(exc), from_poc=True) from exc
         except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
             raise api_error(422, "input_unsafe", str(exc)) from exc
         except malware_scan.ScannerUnavailableError as exc:
-            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+            raise content_safety.unavailable_answer(exc) from exc
         except poc_service.InputRejectedError as exc:
             raise api_error(422, "input_rejected", str(exc)) from exc
         except case_service.CaseStateError as exc:
@@ -569,7 +631,26 @@ async def reuse_poc_input(
         case_id=case_id,
         source="poc",
     )
+    await asyncio.to_thread(
+        aiops_files.sent_safely,
+        aiops_files.record_file,
+        session,
+        "input",
+        name,
+        data,
+        case_id=case_id,
+    )
     return {"name": name, "bytes": len(data), "task": payload.task}
+
+
+def _checked_poc_input(session, name: str, stored: bytes) -> bool:
+    """Whether ``name`` is a PoC input the person added (``.uploaded``) and
+    the content check passed as these very bytes."""
+    poc = os.path.join(session.output_dir, "poc")
+    if name not in poc_service.uploaded_sample_inputs(poc):
+        return False
+    recorded = session_service.checked_poc_inputs(session.session_metadata).get(name)
+    return recorded is not None and recorded == upload_refusals.digest(stored)
 
 
 @router.get("/{session_id}/cases/{case_id}/inputs/{filename}")
@@ -668,11 +749,15 @@ def submit_case(
         )
     # Refused here, before a Job exists, rather than when the run fetches the package.
     try:
-        case_service.case_package_inputs(
+        placed = case_service.case_package_inputs(
             poc_service.sample_input_dir(poc), case_service.inputs_dir(session.output_dir, case_id)
         )
     except case_service.InputClashError as exc:
         raise api_error(409, "input_clash", str(exc)) from exc
+    from wizard_api.routers.sessions import own_server, run_transcription
+
+    # The package's own documents go into the run beside the case's inputs.
+    service = run_transcription(db, session, poc, [target for _, target in placed])
     # The case is taken before the Job exists, so two submits at once cannot
     # both start one (#294); it is given back when no Job could be started.
     try:
@@ -689,6 +774,7 @@ def submit_case(
             run_id=run_id,
             case_id=case_id,
             user_id=session.user_id,
+            transcription_server=own_server(service),
             **_run_monitoring(session),
         )
     except sandbox_runner.RunLimitError as exc:
@@ -713,6 +799,7 @@ def submit_case(
             role=payload.role,
             note=payload.note,
             task=payload.task,
+            blueprint_version=session.active_version,
         )
     except case_service.CaseStateError as exc:
         # The claim was given back while the Job was being made (it went stale):
@@ -757,7 +844,7 @@ def review_case(
     session = _session(db, session_id)
     _case(session.output_dir, case_id)
     try:
-        return case_service.review(
+        reviewed = case_service.review(
             session.output_dir,
             case_id,
             action=payload.action,
@@ -766,6 +853,10 @@ def review_case(
             comment=payload.comment,
             spec=output_spec(db, session),
             return_to=payload.return_to,
+            unavailable=payload.unavailable,
         )
     except case_service.CaseStateError as exc:
         raise _state_error(exc) from exc
+    # The reviewer's decision is the PoC's quality signal: what the AI got right (WP5).
+    aiops_files.sent_safely(aiops_files.record_review, session, reviewed, payload.action)
+    return reviewed

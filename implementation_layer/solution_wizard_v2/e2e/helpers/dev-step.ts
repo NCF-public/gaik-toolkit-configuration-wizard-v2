@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect } from "@playwright/test";
+import type { ApiApproval } from "../../lib/wizard-api-client";
 
 /**
  * Move a mock session to `step` through the dev-only route.
@@ -16,7 +17,7 @@ export async function setMockSessionStep(
   successfulRun?: string,
   /** wizard_api's digests: of the package that run tested, and of the package as it is now;
    *  and the session's latest run, whatever its outcome, which the PoC tab opens on. */
-  digests: { testedPackage?: string; packageDigest?: string; latestRun?: string } = {},
+  digests: { testedPackage?: string; packageDigest?: string; latestRun?: string; reviewWaiting?: number; reviewDecided?: number; approval?: ApiApproval } = {},
 ): Promise<void> {
   const res = await request.post(`${baseURL}/api/dev/set-step`, {
     data: { id: sessionId, step, ...(successfulRun ? { successfulRun } : {}), ...digests },

@@ -1,0 +1,11 @@
+Clerk and finance manager decisions for the test (invoice -> what happens)
+
+A-5000 (Lumen Electrical): clerk checks the record and confirms it is complete and correct.
+
+B-5001 (Fjord Interiors): clerk confirms the record. Finance manager Helena Saari's first decision:
+  RETURN, reason: "Wrong project. This work belongs to the Harbor office fit-out, P-302."
+  The clerk corrects the project to P-302 and resubmits.
+  Finance manager's second decision: APPROVE.
+
+C-1200 (Sora Plumbing): the due date is missing. The clerk checks the supplier's order confirmation
+  and enters due date 28 Nov 2026, then confirms the record.

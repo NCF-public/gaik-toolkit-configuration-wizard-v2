@@ -12,10 +12,12 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
+import yaml
 from fastapi import (
     APIRouter,
     Depends,
     File,
+    Form,
     HTTPException,
     Path,
     Query,
@@ -56,12 +58,16 @@ from wizard_api.schemas.session import (
 )
 from wizard_api.services import (
     agent_service,
+    agent_thinking,
+    aiops_files,
     artifact_sync,
     blueprint_ops,
     blueprint_service,
     chat_attachments,
     gate_approval,
     org_settings,
+    personal_data,
+    run_rating,
     session_service,
     usage_caps,
     user_tiers,
@@ -621,6 +627,44 @@ def _run_monitoring(session: Any) -> dict[str, Any]:
     }
 
 
+def run_transcription(
+    db: Session, session: Any, poc: str, inputs: list[str]
+) -> dict[str, Any] | None:
+    """The service that transcribes a run's recordings, or None without any.
+
+    Refused before a run exists when none suits: a recording is never sent to
+    another service than the one the PoC tab shows.
+    """
+    from wizard_api.services import transcription
+
+    try:
+        return transcription.for_run(db, session, poc, inputs)
+    except transcription.TranscriptionError as exc:
+        raise api_error(409, exc.code, str(exc)) from exc
+
+
+def name_transcription(run_id: str, service: dict[str, Any] | None) -> None:
+    """Have the run's log start with the service that gets its recordings."""
+    from wizard_api.services import transcription_relay
+
+    if service is not None:
+        transcription_relay.note(run_id, service=service["name"] or "cloud model")
+
+
+def own_server(service: dict[str, Any] | None) -> str | None:
+    """The own server for ``create_run``; None for the deployment's cloud model."""
+    from wizard_api.services import transcription
+
+    if service is None or service["id"] == transcription.CLOUD:
+        return None
+    if not service["ref"]:
+        # None would mean the cloud model, which the user did not choose.
+        raise api_error(
+            409, "transcription_not_chosen", "choose the transcription service again in the PoC tab"
+        )
+    return service["ref"]
+
+
 def _busy(exc: Exception) -> HTTPException:
     """429 for a run the sandbox has no room for yet, with when to try again."""
     from wizard_api.services import sandbox_runner
@@ -752,6 +796,27 @@ def list_poc_files(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
         # a result whose digest differs from this one is of an older package.
         "package_digest": _approved_package_digest(poc),
     }
+
+
+@router.get("/{session_id}/poc/changes")
+def list_poc_changes(session_id: uuid.UUID, db: Session = Depends(get_db)) -> Response:
+    """What differs in the package from the one the latest test run was started on.
+
+    ``compared`` is False before the first run. The PoC tab shows the files
+    before the next run and does not start that run by itself.
+    """
+    from wizard_api.services import poc_service, run_changes
+
+    session, poc = _session_poc_dir(db, session_id)
+    before = run_changes.of_latest_run(db, session.id)
+    db.commit()  # the connection goes back before the files are read and compared
+    # Before the files are read: a change meanwhile reads as one after this answer.
+    version = poc_service.package_version(poc)
+    files = [] if before is None else run_changes.changes(before, run_changes.files_of(poc))
+    return JSONResponse(
+        {"compared": before is not None, "version": version, "files": files},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _max_file_chars() -> int:
@@ -887,7 +952,7 @@ def _save_package_file(db: Session, session, poc: str, path: str, payload: PocFi
     session = session_service.record_user_edit(db, session, f"poc/{saved['path']}")
     reopened = None
     try:
-        if _reopen_if_approved_content_changed(db, session):
+        if _reopen_if_approved_content_changed(db, session, by="edit"):
             noted = session.session_metadata.get(session_service.REOPENED_KEY) or {}
             reopened = noted.get("gate")
     except Exception:  # noqa: BLE001 - the file is saved; the approval must not outlive it
@@ -897,6 +962,7 @@ def _save_package_file(db: Session, session, poc: str, path: str, payload: PocFi
     # The session's own id, not the request's; the audit record in the web app
     # names the path.
     logger.info("session %s: the user saved a package file in the editor", session.id)
+    aiops_files.sent_safely(aiops_files.record_package, session, poc)
     return {
         **saved,
         "package_digest": _approved_package_digest(poc),
@@ -920,7 +986,7 @@ def _reopen_gate_3_after_unchecked_edit(db: Session, session, saved: dict) -> st
         db.refresh(session)
         if session.gate_statuses.get("gate_3") != "approved":
             return None
-        session_service.reopen_gate(db, session, "gate_3", by="change")
+        session_service.reopen_gate(db, session, "gate_3", by="edit")
         logger.info("session %s: gate_3 reopened after an edit that was not compared", session.id)
         return "gate_3"
     except Exception:  # noqa: BLE001 - logged; the download's own check holds
@@ -945,6 +1011,18 @@ def _approved_package_changed(session, poc: str) -> bool:
     return approved.get("package") != _approved_package_digest(poc)
 
 
+def _config_for_own_transcription(poc: str, text: str | None) -> str:
+    from wizard_api.services import poc_service, sandbox_runner
+    from wizard_api.services.transcription_relay import config_for_own_server
+
+    if text is None:
+        settings = poc_service.package_config(poc)
+        if settings is None:
+            raise api_error(409, "transcription_package", "the package has no readable settings")
+        text = yaml.safe_dump(settings, sort_keys=False, allow_unicode=True)
+    return config_for_own_server(text, sandbox_runner.api_host())
+
+
 @router.get("/{session_id}/poc")
 def download_poc(
     session_id: uuid.UUID,
@@ -954,6 +1032,13 @@ def download_poc(
             "A case id: the zip's sample_input/ carries that case's inputs and the "
             "package's own documents (a corpus and its manifest), but not the "
             "package's example inputs. This is how a case run gets its input."
+        ),
+    ),
+    transcription: Literal["own"] | None = Query(
+        None,
+        description=(
+            "For a run whose recordings go to the organisation's own transcription "
+            "server: the package's settings name a self-hosted server."
         ),
     ),
     db: Session = Depends(get_db),
@@ -1000,6 +1085,8 @@ def download_poc(
             raise api_error(409, "input_clash", str(exc)) from exc
     parent = os.path.dirname(poc)  # so archive entries keep the poc/ prefix
     package_config = poc_service.config_with_model_timeout(poc)
+    if transcription == "own":
+        package_config = _config_for_own_transcription(poc, package_config)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         # Real files only: a symlink planted in the session would otherwise
@@ -1122,6 +1209,7 @@ def generate_poc(
             target_output_spec=spec,
             force=force,
         )
+        aiops_files.sent_safely(aiops_files.record_package, session, _poc_dir(session.output_dir))
         return {**result, "model": ai_marking.model(session)}
     except poc_service.PlaceholderBlueprintError as exc:
         # Written for the user: nothing has been designed yet.
@@ -1394,11 +1482,18 @@ def decide_gates(
                 # approval and stored with it, so a file saved at the same moment
                 # shows as a change and is not taken for approved.
                 content = content or _approved_content(session)
+                kept: dict[str, Any] = {}
                 if content is not None:
-                    metadata = {
-                        **(payload.metadata or {}),
-                        session_service.APPROVED_CONTENT_KEY: content,
-                    }
+                    kept[session_service.APPROVED_CONTENT_KEY] = content
+                left = _left_undecided(session, payload.accept_waiting_items)
+                if by_maker and left:
+                    # A second person's approval is recorded by its own route.
+                    entry = gate_approval.history_entry(
+                        "gate_3", "approved", requester or session.user_id, waiting=left
+                    )
+                    kept[gate_approval.HISTORY_KEY] = gate_approval.with_history(session, entry)
+                if kept:
+                    metadata = {**(payload.metadata or {}), **kept}
                     payload = payload.model_copy(update={"metadata": metadata})
             try:
                 updated = session_service.update_session(db, session, payload, caller=caller)
@@ -1420,7 +1515,14 @@ def decide_gates(
             audit.gate_refused(session, caller, key, value, exc)
         db.rollback()  # the lock
         raise
+    if any(asked.get(gate) == "approved" for gate in aiops_files.PLAN_GATES):
+        aiops_files.sent_safely(aiops_files.record_approved_plan, updated)
     return session_service.session_detail(db, updated)
+
+
+def _left_undecided(session: Any, accepted: int | None) -> int | None:
+    """How many waiting items an approval leaves undecided, None when there are none."""
+    return accepted if accepted and accepted == session_service.review_waiting(session) else None
 
 
 def _check_maker_may_approve(asked: dict[str, str]) -> None:
@@ -1439,6 +1541,7 @@ def _check_maker_may_approve(asked: dict[str, str]) -> None:
 def request_gate_approval(
     session_id: uuid.UUID,
     gate: int = Path(ge=1, le=4),
+    accept_waiting_items: int | None = Query(default=None, ge=1),
     db: Session = Depends(get_db),
     requester: str | None = Depends(requesting_user),
 ) -> SessionDetailResponse:
@@ -1459,14 +1562,21 @@ def request_gate_approval(
     status = session.gate_statuses.get(key, "pending")
     if status == "approved" or session.step != GATE_KEY_TO_STEP[key]:
         raise api_error(409, "gate_not_waiting", "The session does not stand on this gate.")
-    _check_gate_readiness(session, SessionUpdate(gate_statuses={key: "approved"}))
+    _check_gate_readiness(
+        session,
+        SessionUpdate(gate_statuses={key: "approved"}, accept_waiting_items=accept_waiting_items),
+    )
     session_service.lock_fresh(db, session)
+    left = _left_undecided(session, accept_waiting_items) if key == "gate_3" else None
+    waiting = {"waiting": left} if left else {}
     asked = {
         "gate": key,
+        # Kept with the request, whose fingerprint names the run it counts.
+        **waiting,
         "at": datetime.now(UTC).isoformat(),
         "fingerprint": gate_approval.fingerprint(db, session),
     }
-    entry = gate_approval.history_entry(key, "requested", session.user_id)
+    entry = gate_approval.history_entry(key, "requested", session.user_id, **waiting)
     updated = session_service.update_session(
         db,
         session,
@@ -1734,6 +1844,7 @@ def _reopened_gate_note(session, lang: str = "en") -> str | None:
     who = {
         "agent": "you reopened it with reopen_gate",
         "change": "the server reopened it because what it covers was changed after the approval",
+        "edit": "the server reopened it because the user edited the PoC package after the approval",
     }.get(str(reopened.get("by")), "the user reopened it with Change in the panel")
     reason = str(reopened.get("reason") or "").strip()
     why = (
@@ -1793,14 +1904,21 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
             key, session.output_dir, successful_run=successful_run, sandbox=sandbox
         )
         if missing:
+            # The package is there and only a run of it is not: the way on is
+            # the test run, not the chat.
+            needs_run = missing == artifact_sync.SUCCESSFUL_RUN_MISSING
             raise HTTPException(
                 status_code=409,
                 detail={
                     "error": "gate_not_ready",
                     "gate": key,
                     "missing": missing,
+                    **({"reason": "run_missing"} if needs_run else {}),
                     "message": (
-                        f"{key} cannot be approved yet: the wizard has not produced {missing}."
+                        "No test run of the package as it is now has succeeded. "
+                        "Run the test, then approve."
+                        if needs_run
+                        else f"{key} cannot be approved yet: the wizard has not produced {missing}."
                     ),
                 },
             )
@@ -1818,6 +1936,23 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
                         if _successful_run_package(session) == session_service.UNKNOWN_RUN_PACKAGE
                         else "The package changed after the last successful test run. "
                         "Run the test again, then approve."
+                    ),
+                },
+            )
+        waiting = session_service.review_waiting(session) if key == "gate_3" and sandbox else 0
+        if waiting and payload.accept_waiting_items != waiting:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "gate_not_ready",
+                    "gate": key,
+                    "missing": "a test run that applied the reviewer's decisions",
+                    "reason": "review_pending",
+                    "waiting": waiting,
+                    "message": (
+                        f"The last test run left {waiting} item(s) waiting for a person's "
+                        "decision. Give the decisions in the chat and run the test again, or "
+                        "approve with those items left undecided."
                     ),
                 },
             )
@@ -2003,6 +2138,10 @@ async def _answer(
                 budget_usd=budget,
                 own_key=user_key,
                 choice=choice,
+                thinking=requester is not None
+                and telemetry.thinking_recorded(
+                    session.aiops_recording, session.aiops_notice_version
+                ),
             )
         except agent_service.AgentKeyBusyError as exc:
             raise HTTPException(status_code=409, detail="The wizard is still responding.") from exc
@@ -2092,6 +2231,7 @@ async def _answer(
         lang = (payload.locale or "fi").split("-")[0].lower()
         reopened_note = _reopened_gate_note(session, lang)
         gate1_note = await asyncio.to_thread(_gate1_missing_note, session)
+        gate3_note = await asyncio.to_thread(_gate3_waiting_note, session)
         references_note = await asyncio.to_thread(_process_references_note, session)
         edits_note, seen_edit = _user_edits_note(session)
         notes = [
@@ -2102,6 +2242,7 @@ async def _answer(
                 gate1_note,
                 references_note,
                 run_note,
+                gate3_note,
                 package_note,
                 edits_note,
                 blueprint_edits_note,
@@ -2130,6 +2271,14 @@ async def _answer(
             "gaik.own_key": bool(user_key),
             "gaik.agent.harness": agent.get("harness") or "claude-code",
         }
+        # The model the agent runs on: on the user's own account that account's
+        # model, not the session's choice that the ownership check named
+        # (``agent_service.model_run``). Its chat spans are named after it too.
+        turn_model = agent_service.model_run(user_key, choice)
+        telemetry.name_agent_model(turn_model)
+        if agent.get("harness") == "opencode":
+            # The level OpenCode runs at, not the one the session chose.
+            telemetry.name_agent_reasoning(agent.get("reasoning"))
         # What the user wrote and the reply are recorded too, only where the
         # deployment switched it on and this session's user allowed storing under
         # the notice that names the text. What the user wrote, not what the agent
@@ -2145,7 +2294,16 @@ async def _answer(
             said = telemetry.message_attributes(_written_by_user(user_message, payload.written))
             turn_attributes.update(said)
             telemetry.record_on_request(said)
-        elif requester is not None:
+        # Summaries of the agent's reasoning, only where all of that holds and the
+        # notice named them too. Set on every turn: an agent outlives the answer.
+        thinking = (
+            agent_thinking.TurnThinking()
+            if records_text
+            and telemetry.thinking_recorded(session.aiops_recording, session.aiops_notice_version)
+            else None
+        )
+        agent["turn_thinking"] = thinking
+        if not records_text and requester is not None:
             # No text on this turn: its row in MLflow says so instead of being blank.
             telemetry.record_on_request({telemetry.REQUEST_NAME: telemetry.CHAT_WITHOUT_TEXT})
         # This request's own database session is not needed while the reply
@@ -2208,6 +2366,7 @@ async def _answer(
                         budget_usd=budget,
                         own_key=user_key,
                         choice=choice,
+                        thinking=thinking is not None,
                     )
                 except (agent_service.AgentKeyBusyError, agent_service.AgentUserLimitError) as exc:
                     yield agent_service.sse(stream_error("agent_busy", str(exc)))
@@ -2225,6 +2384,7 @@ async def _answer(
                     )
                     return
                 agent["notice_pending"] = False
+                agent["turn_thinking"] = thinking
                 parts.clear()
                 parts.append(notice_text)
                 yield agent_service.sse({"delta": notice_text})
@@ -2441,10 +2601,11 @@ async def _answer(
                     frames(turn_db, turn_session),
                     turn_attributes,
                     turn_agents,
-                    agent_service.model_run(user_key, choice),
+                    turn_model,
                     _turn_failed,
                     lambda frame: agent_service.frame_stopped(frame) is not None,
                     turn_cost.append,
+                    thinking,
                 ):
                     # Each reader keeps its own connection alive (Turn.subscribe).
                     if not agent_service.is_heartbeat(frame):
@@ -2523,7 +2684,8 @@ def _runs_on(
     """The user's own account, if the message runs on one, and what the agent runs on.
 
     The web app keeps the own key and sends it with each message
-    (``wizard_api.own_key``); the user's tier decides whether they may use one.
+    (``wizard_api.own_key``); the user's tier decides whether they may use one,
+    and whether the agent may search the web.
     """
     if own_account is not None and not user_tiers.own_key_allowed(db, session.user_id):
         raise api_error(403, "own_key_not_allowed", "Your usage tier has no key of its own.")
@@ -2534,7 +2696,11 @@ def _runs_on(
         raise internal_error(
             503, "agent_unavailable", "The wizard is not available right now.", exc
         ) from exc
-    return own_account, agent_service.AgentChoice(model, effort, provider)
+    # Never on OpenCode (agent_service.session_guard): turning the setting on or
+    # off is then no change for its agent, which would lose its context if ended.
+    on_opencode = own_account is not None and own_account.on_opencode
+    web_search = not on_opencode and user_tiers.web_search_allowed(db, session.user_id)
+    return own_account, agent_service.AgentChoice(model, effort, provider, web_search)
 
 
 def _append_usage_notice(open_db, session_id: uuid.UUID, text: str) -> None:
@@ -2838,6 +3004,82 @@ def _gate1_missing_note(session) -> str | None:
     )
 
 
+def _gate3_waiting_note(session) -> str | None:
+    """The line saying what Gate 3's approval waits for, while it waits.
+
+    The agent cannot see the panel. In the rerun of the maintainers' nine cases
+    (15 Dec 2026) it kept telling the user to press Approve while the API
+    refused the approval, and 16 of 27 sessions stood still at Gate 3. Told with
+    every message while it holds, like Gate 1's line. Once Gate 3 is approved
+    with items left undecided, the line says that instead, so the handover does
+    not call the review tested.
+    """
+    from wizard_api.services import sandbox_runner
+
+    metadata = session.session_metadata or {}
+    run_id = metadata.get("last_successful_run")
+    if not run_id or not session.output_dir or not _gate_readiness_enforced():
+        return None
+    try:
+        if not (sandbox_runner.kubernetes_available() and sandbox_runner.runner_image()):
+            return None
+        waiting = session_service.review_waiting(session)
+        if session.gate_statuses.get("gate_3") == "approved":
+            if not waiting or session.gate_statuses.get("gate_4") == "approved":
+                return None
+            return (
+                f"[Gate 3 was approved with {waiting} item(s) of the last test run left without "
+                "a decision. The second pass of the review is not tested for them: say so in "
+                "the documents and at Gate 4, never that the whole test passed.]"
+            )
+        changed = _successful_run_is_of_another_package(session)
+        decided = session_service.review_decided(session)
+    except Exception:  # noqa: BLE001 - best-effort, like the package's line
+        logger.warning("Gate 3's state could not be read for the agent", exc_info=True)
+        return None
+    if changed:
+        return (
+            "[Gate 3 cannot be approved yet: the package changed after the test run that passed, "
+            "and the page keeps its Approve button disabled. Do not ask the user to approve. "
+            'Tell them a new test run is needed ("Run the test again" / "Aja testi uudelleen" in '
+            "the PoC tab when none starts by itself). A review decision made before the change is "
+            "stale: follow SKILL.md Phase 10's carry-over rule.]"
+        )
+    if not waiting:
+        return None
+    if decided:
+        left = (
+            f" {waiting - decided} item(s) still have no decision: ask for those first, in one "
+            "question."
+            if decided < waiting
+            else ""
+        )
+        return (
+            f"[Gate 3 cannot be approved yet: a decision on {decided} of the {waiting} waiting "
+            "item(s) is saved in poc/sample_input/review_decision.json, and no test run has used "
+            f"it.{left} Do not ask the user to approve Gate 3. Unless they want to change the "
+            'decision, the one next step is theirs: press "Run the test again" ("Aja testi '
+            'uudelleen"), which the page now shows above the Approve button.]'
+        )
+    return (
+        f"[Gate 3 cannot be approved yet: {waiting} item(s) of the last test run ({run_id}) wait "
+        "for a person's decision, and the page keeps its Approve button disabled. Do not ask the "
+        "user to approve Gate 3. Say what waits and ask ONE question they can answer in a word: "
+        "take the proposed values as they are, or what to correct or reject. When this message "
+        "answers it, write poc/sample_input/review_decision.json now from that run's "
+        "output/review_decision.template.json, as they gave it. An item with a required "
+        "field left empty is not approved by a yes: leave its decision empty and ask for the "
+        "value in one question, never fill it in yourself. For the other items, to take the "
+        'values as they are is "approve" with no corrections. '
+        "When the answer leaves the choice to you "
+        '("go on", "you decide", "make assumptions"), that is their permission for a test '
+        "decision: write it, with TEST DECISION in each comment, and say so. Then tell them the "
+        'one next step: press "Run the test again" ("Aja testi uudelleen"), which the page shows '
+        "once the decision is saved. They may also leave the items undecided: the page has its "
+        "own button for that.]"
+    )
+
+
 #: How many of the draft's decision and path problems one note names.
 MAX_PROCESS_REFERENCE_PROBLEMS = 10
 
@@ -2945,6 +3187,8 @@ def _sync_artifacts_and_advance(db: Session, session) -> None:
     draft = artifact_sync.read_draft_blueprint(session.output_dir)
     if draft is not None:
         artifact_sync.sync_blueprint_from_draft(db, session, draft)
+    # The agent may have written the package this turn: sent when it changed.
+    aiops_files.sent_safely(aiops_files.record_package, session, _poc_dir(session.output_dir))
     if _reopen_if_approved_content_changed(db, session):
         # The session now waits on the reopened gate; the step is not moved on.
         return
@@ -3029,6 +3273,10 @@ def _run_output_spec(session_id: uuid.UUID) -> dict[str, Any] | None:
         return None
 
 
+#: Why a run that passed is told as failed when the session could not keep it.
+RUN_NOT_SAVED = "The test ran, but its result could not be saved. Run the test again."
+
+
 def _save_run_for_agent(
     runner: Any, output_dir: str, run_id: str, status: Any, spec: dict[str, Any] | None = None
 ) -> bool:
@@ -3040,6 +3288,8 @@ def _save_run_for_agent(
 
     if not os.path.isdir(output_dir):  # the session was deleted during the run
         return False
+    if run_context.saved(output_dir, run_id) is not None:
+        return True  # another tab's stream saved it, and may have removed its Job since
     try:
         run_context.save(output_dir, run_id, status, runner.read_log(run_id), spec)
     except Exception:  # noqa: BLE001
@@ -3137,16 +3387,26 @@ def _record_successful_run(session_id: uuid.UUID, run_id: str) -> None:
         session_service.update_session(db, session, SessionUpdate(metadata=metadata))
 
 
+class RunStart(BaseModel):
+    # The package version (list_poc_changes) the user started the run on.
+    version: str | None = Field(default=None, max_length=64)
+
+
 @router.post("/{session_id}/runs", status_code=201)
 @telemetry.sandbox_start_span("run")
-def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+def create_poc_run(
+    session_id: uuid.UUID, payload: RunStart | None = None, db: Session = Depends(get_db)
+) -> dict:
     """Start a sandbox run of this session's generated PoC package.
+
+    A caller that names the version it showed the user gets 409
+    ``package_moved_on`` when the package is another one by now.
 
     The package must be complete — an unwired one downloads and does nothing,
     and starting a ten-minute Job to prove that helps nobody. Gate 3 is where
     the run belongs, so the gate below it has to be approved first.
     """
-    from wizard_api.services import poc_service, sandbox_runner
+    from wizard_api.services import poc_service, run_changes, sandbox_runner
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3177,14 +3437,23 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
             },
         )
 
+    inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
+    service = run_transcription(db, session, poc, poc_service.run_input_files(poc))
+    # Before the review decision is completed, which writes to the package itself.
+    if payload and payload.version and payload.version != poc_service.package_version(poc):
+        raise api_error(409, "package_moved_on", "the package has changed since it was shown")
+    session_service.complete_review_decision(session)
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
     package = _approved_package_digest(poc)
-    inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
+    files = run_changes.files_of(poc)
     try:
         runner = sandbox_runner.SandboxRunner()
         run_id = runner.create_run(
-            str(session_id), user_id=session.user_id, **_run_monitoring(session)
+            str(session_id),
+            user_id=session.user_id,
+            transcription_server=own_server(service),
+            **_run_monitoring(session),
         )
     except sandbox_runner.RunLimitError as exc:
         raise _busy(exc) from exc
@@ -3195,7 +3464,9 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
 
     # The agent hears about this run with the next chat message (run_context, #96).
     # The digest says which package the run tested, for Gate 3 (_check_gate_readiness);
-    # the inputs, which material, for the PoC tab.
+    # the inputs, which material, for the PoC tab. The files are what the next
+    # package is compared with (list_poc_changes); update_session commits them.
+    run_changes.remember(db, session.id, files)
     session_service.update_session(
         db,
         session,
@@ -3207,8 +3478,47 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
             }
         ),
     )
+    name_transcription(run_id, service)
     # The inputs as recorded, for the PoC tab: it may not have read the list yet.
     return {"run_id": run_id, "session_id": str(session_id), "phase": "pending", "inputs": inputs}
+
+
+class TranscriptionChoice(BaseModel):
+    service: str = Field(min_length=1, max_length=20)
+
+
+@router.get("/{session_id}/transcription")
+def get_transcription(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+    """The transcription services this session's runs may use, and the one they use."""
+    from wizard_api.services import transcription
+
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return transcription.session_view(db, session, _poc_dir(session.output_dir))
+
+
+@router.put("/{session_id}/transcription")
+def choose_transcription(
+    session_id: uuid.UUID, payload: TranscriptionChoice, db: Session = Depends(get_db)
+) -> dict:
+    """The user's choice for this session's runs, its cases included."""
+    from wizard_api.services import transcription
+
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    poc = _poc_dir(session.output_dir)
+    view = transcription.session_view(db, session, poc)
+    service = next((s for s in view["services"] if s["id"] == payload.service), None)
+    if service is None or service["reason"] is not None:
+        raise api_error(
+            409, "transcription_not_allowed", "this solution cannot use that transcription service"
+        )
+    session_service.update_session(
+        db, session, SessionUpdate(metadata={transcription.CHOICE_KEY: service["id"]})
+    )
+    return transcription.session_view(db, session, poc)
 
 
 @router.post("/{session_id}/poc/check", status_code=201)
@@ -3289,18 +3599,28 @@ def get_poc_run(session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db
             "message": summary.get("failure_reason"),
             "reason": summary.get("failure_reason"),
             "finished": True,
+            **_nothing_processed(summary),
         }
     # A finished run is saved with the failure reason read from its log, which
     # says more than the Job's own message ("BackoffLimitExceeded").
     summary = _saved_run(session, run_id) if status.finished else None
+    unprocessed = _nothing_processed(summary)
     return {
         "run_id": status.run_id,
-        "phase": status.phase,
+        # The Job of a run that processed none of its inputs still says succeeded.
+        "phase": "failed" if unprocessed else status.phase,
         "exit_code": status.exit_code,
         "message": public_run_message(status),
         "reason": (summary or {}).get("failure_reason"),
         "finished": status.finished,
+        **unprocessed,
     }
+
+
+def _nothing_processed(summary: dict[str, Any] | None) -> dict[str, int]:
+    """How many inputs a saved run had, for one that processed none of them; else nothing."""
+    given = (summary or {}).get("nothing_processed")
+    return {"nothing_processed": given} if given else {}
 
 
 @router.get("/{session_id}/runs/{run_id}/output")
@@ -3346,6 +3666,7 @@ def get_poc_run_output(session_id: uuid.UUID, run_id: str, db: Session = Depends
         # got no input). The run's phase stays what it was: these inform.
         "warnings": case_service.output_warnings(result, spec),
         "record": result["record"],
+        "record_files": result["record_files"],
         "validation": result["validation"],
         "transcript": result["transcript"],
         "document": result["document"],
@@ -3472,7 +3793,7 @@ async def stream_poc_run(
     answers — so the heartbeat is what keeps the connection from being dropped
     by a proxy in between.
     """
-    from wizard_api.services import agent_service, case_service, sandbox_runner
+    from wizard_api.services import agent_service, case_service, sandbox_runner, transcription_relay
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3506,9 +3827,16 @@ async def stream_poc_run(
         # them would push out of the tail (a provider block, _count_provider_block).
         errors: collections.deque[str] = collections.deque(maxlen=50)
         in_output = False
+        # What it says it skipped, and its last INPUTS: and REVIEW APPLIED: lines, kept
+        # apart from those: they say whether it processed any of its inputs.
+        skips: collections.deque[str] = collections.deque(maxlen=50)
+        verdict: dict[str, str] = {}
 
         def pump() -> None:
             nonlocal in_output
+            told = transcription_relay.notes(run_id)
+            if "service" in told:
+                queue.put_nowait(("log", f"Transcription service: {told['service']}"))
             try:
                 for line in runner.stream_logs(run_id):
                     tail.append(line)
@@ -3516,15 +3844,24 @@ async def stream_poc_run(
                         in_output = True
                     elif not in_output and case_service.is_failure_line(line):
                         errors.append(line.strip())
+                    if not in_output and line.startswith("SKIPPED "):
+                        skips.append(line.rstrip())
+                    elif not in_output and line.startswith(("INPUTS:", "REVIEW APPLIED:")):
+                        verdict[line.split(":", 1)[0]] = line.rstrip()
                     queue.put_nowait(("log", line))
             except Exception as exc:  # noqa: BLE001 - reported to the client below
                 queue.put_nowait(("error", exc))
             finally:
+                if failed := transcription_relay.notes(run_id).get("failed"):
+                    line = f"ERROR: {failed}"
+                    tail.append(line)
+                    queue.put_nowait(("log", line))
                 queue.put_nowait(("eof", None))
 
         task = asyncio.create_task(asyncio.to_thread(pump))
         try:
             status = None
+            not_started = False
             while True:
                 try:
                     kind, payload = await asyncio.wait_for(queue.get(), timeout=20)
@@ -3537,14 +3874,20 @@ async def stream_poc_run(
                     # The log stream broke, not necessarily the run. A Job that
                     # has already settled is reported (and recorded) by its own
                     # phase; only a run still going is an interruption (#228).
+                    # The watch's own error (a Kubernetes API message) is for the
+                    # log; the person hears that the run was interrupted, or that
+                    # it never started, which is no fault of the package.
+                    not_started = isinstance(payload, sandbox_runner.RunNotStartedError)
+                    code = "run_not_started" if not_started else "run_stream_interrupted"
+                    log_cause(code, payload)
                     status = await asyncio.to_thread(_settled_status, runner, run_id)
                     if status is None:
-                        # The watch's own error (a Kubernetes API message) is
-                        # for the log; the person hears the run was interrupted.
-                        log_cause("run_stream_interrupted", payload)
                         yield agent_service.sse(
                             stream_error(
-                                "run_stream_interrupted", "Following the run was interrupted."
+                                code,
+                                sandbox_runner.RUN_NOT_STARTED
+                                if not_started
+                                else "Following the run was interrupted.",
                             )
                         )
                         return
@@ -3554,28 +3897,22 @@ async def stream_poc_run(
             if status is None:
                 status = await asyncio.to_thread(runner.final_status, run_id)
             kind = await asyncio.to_thread(runner.run_kind, run_id)
-            with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
-                span.set_attributes(
-                    {
-                        "gaik.session.id": str(session_id),
-                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
-                        "gaik.sandbox.kind": kind or "run",
-                        "gaik.sandbox.phase": status.phase,
-                    }
-                )
-                if status.exit_code is not None:
-                    span.set_attribute("gaik.sandbox.exit_code", status.exit_code)
-                if status.phase != "succeeded":
-                    span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
-            ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": status.phase})
-            _count_provider_block(run_id, kind, status.phase, errors)
-            # Only a run of the package itself: a preflight calls no model, and a
-            # case run ran on one case's inputs, so neither proves the package.
-            if status.phase == "succeeded" and kind is None:
-                # Recorded rather than re-queried later: a finished Job is
-                # reaped an hour after it ends (ttlSecondsAfterFinished), and
-                # the deployable download must still know the run happened.
-                await asyncio.to_thread(_record_successful_run, session_id, run_id)
+            # A run of the package that processed none of its inputs exits 0 and
+            # tested nothing: it is told, counted and kept as a failed one.
+            inputs = [*skips, *verdict.values()]
+            unprocessed = (
+                case_service.inputs_not_processed("\n".join(inputs))
+                if status.phase == "succeeded" and kind is None
+                else 0
+            )
+            phase = "failed" if unprocessed else status.phase
+            why_failed = (
+                case_service.nothing_processed_message(unprocessed, "\n".join(inputs))
+                if unprocessed
+                else sandbox_runner.RUN_NOT_STARTED
+                if not_started and phase == "failed"
+                else None
+            )
             saved = False
             if status.finished and kind is None and session.output_dir:
                 # For the same reason the run's log and files are saved for the
@@ -3585,6 +3922,49 @@ async def stream_poc_run(
                 saved = await asyncio.to_thread(
                     _save_run_for_agent, runner, session.output_dir, run_id, status, spec
                 )
+                if saved:
+                    await asyncio.to_thread(
+                        aiops_files.sent_safely, aiops_files.record_run, session, run_id, spec
+                    )
+                if saved and not unprocessed and phase == "succeeded":
+                    # The stream can break before the INPUTS: line; the saved run
+                    # was read from the whole log.
+                    kept = await asyncio.to_thread(_saved_run, session, run_id) or {}
+                    unprocessed = kept.get("nothing_processed") or 0
+                    if unprocessed:
+                        phase, why_failed = "failed", kept.get("failure_reason")
+                elif not saved and phase == "succeeded":
+                    # How many items it left for a person to decide is kept with the
+                    # saved run; without it Gate 3 would open as if none waited.
+                    phase, why_failed = "failed", RUN_NOT_SAVED
+            # Counted once the saved run has had its say: it can still turn out failed.
+            with telemetry.tracer.start_as_current_span("wizard.sandbox.result") as span:
+                span.set_attributes(
+                    {
+                        "gaik.session.id": str(session_id),
+                        "gaik.sandbox.run_id": telemetry.run_ref(run_id),
+                        "gaik.sandbox.kind": kind or "run",
+                        "gaik.sandbox.phase": phase,
+                    }
+                )
+                if status.exit_code is not None:
+                    span.set_attribute("gaik.sandbox.exit_code", status.exit_code)
+                if phase != "succeeded":
+                    span.set_status(telemetry.Status(telemetry.StatusCode.ERROR))
+            ops_metrics.sandbox_runs.add(1, {"kind": kind or "run", "phase": phase})
+            # What a run skipped its inputs for is told on their SKIPPED lines.
+            said = [*errors, *inputs] if unprocessed else errors
+            _count_provider_block(run_id, kind, phase, said)
+            # Only a run of the package itself: a preflight calls no model, and a
+            # case run ran on one case's inputs, so neither proves the package.
+            if phase == "succeeded" and kind is None:
+                # Recorded rather than re-queried later: a finished Job is
+                # reaped an hour after it ends (ttlSecondsAfterFinished), and
+                # the deployable download must still know the run happened.
+                # After the save above: Gate 3 reads from the saved run how many
+                # items wait for a decision (session_service.review_waiting), and
+                # a run recorded first had none for that moment.
+                await asyncio.to_thread(_record_successful_run, session_id, run_id)
             if status.finished and kind == sandbox_runner.CHECK_KIND and session.output_dir:
                 saved = await asyncio.to_thread(
                     _save_check_for_agent, runner, session.output_dir, run_id, status
@@ -3596,18 +3976,28 @@ async def stream_poc_run(
                 # user of the project can read, has nothing left to give.
                 await asyncio.to_thread(_remove_run_quietly, runner, run_id)
             public = public_run_message(status)
-            done: dict[str, Any] = {"done": True, "phase": status.phase, "message": public}
-            if status.phase != "succeeded":
+            done: dict[str, Any] = {"done": True, "phase": phase, "message": public}
+            if unprocessed:
+                done["reason"] = why_failed
+                done["nothing_processed"] = unprocessed
+            elif why_failed:
+                done["reason"] = why_failed
+            elif phase != "succeeded":
                 # The reason in the run's own words, so the tab need not send the
                 # person into the traceback; the Job's message names no cause.
                 done["reason"] = case_service.run_failure_message(
-                    status.phase, "\n".join(tail), public
+                    phase, "\n".join(tail), public, run_id
                 )
-                if status.phase == "failed" and kind in (None, "run") and _provider_refused(errors):
-                    # The model provider's content rules stopped a call: the
-                    # package did not crash, and trying again with the same
-                    # input fails the same way, so the tab says so plainly.
-                    done["provider_refused"] = True
+            if (
+                phase == "failed"
+                and why_failed != RUN_NOT_SAVED
+                and kind in (None, "run")
+                and _provider_refused(said)
+            ):
+                # The model provider's content rules stopped a call: the
+                # package did not crash, and trying again with the same
+                # input fails the same way, so the tab says so plainly.
+                done["provider_refused"] = True
             yield agent_service.sse(done)
         finally:
             task.cancel()
@@ -3639,7 +4029,14 @@ async def upload_poc_input(
     Only that directory: the package root holds ``run_poc.py``, the file the Job
     executes, and an upload must never be able to become it.
     """
-    from wizard_api.services import case_service, input_content, malware_scan, poc_service
+    from wizard_api.services import (
+        case_service,
+        content_safety,
+        input_content,
+        malware_scan,
+        poc_service,
+        upload_refusals,
+    )
     from wizard_api.services.artifact_sync import read_draft_blueprint
 
     session = session_service.get_session(db, session_id)
@@ -3656,38 +4053,139 @@ async def upload_poc_input(
             # Same check as a case input: what the file is, from its bytes, and
             # only the types the session's input contract asks for.
             allowed = input_content.allowed_kinds(read_draft_blueprint(session.output_dir))
-            kind = await input_content.check_in_pool(file.filename or "", data, allowed)
-            # Then the malware check; a file it reports, or one it could not
-            # check, is never written.
-            await malware_scan.check_upload(data)
-            # An image is stored without the text its file carries besides the
-            # pixels, so neither the agent nor the PoC's model reads that text.
-            # Before the limits below, so they count the bytes that are stored.
-            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+            uploaded = data
+            async with upload_refusals.connection_given_back(db, session):
+                kind = await input_content.check_in_pool(file.filename or "", data, allowed)
+                # Then the malware check; a file it reports, or one it could not
+                # check, is never written.
+                await malware_scan.check_upload(data)
+                # An image is stored without the text its file carries besides the
+                # pixels, so neither the agent nor the PoC's model reads that text.
+                # Before the limits below, so they count the bytes that are stored.
+                data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+            # Then what the file shows or says: a file the terms of use do not
+            # allow, or one that could not be checked, is never written; its
+            # refusal is recorded, so the person can ask for a review.
+            checked = await upload_refusals.check(db, session, kind, uploaded, data)
             # Within the limits a case's input has, and counted with the cases'. Off the
             # event loop: it waits for the session's input lock and writes the file.
             name = await asyncio.to_thread(
                 case_service.save_sample_input, session.output_dir, poc, file.filename or "", data
             )
+            if checked:
+                # A case may take this file from the PoC inputs later: it is not
+                # checked again while it is the same file (routers/cases.py).
+                await upload_refusals.in_database(
+                    db, session_service.record_checked_poc_input, session, name, data
+                )
         # Both name the user's own file and the limit it broke.
         except poc_service.InputTooLargeError as exc:
             raise api_error(413, "input_too_large", str(exc)) from exc
         except input_content.UnsupportedInputError as exc:
             raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+        except content_safety.RefusedContentError as exc:
+            raise upload_refusals.refused_answer(exc) from exc
         except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
             raise api_error(422, "input_unsafe", str(exc)) from exc
         except malware_scan.ScannerUnavailableError as exc:
-            raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+            raise content_safety.unavailable_answer(exc) from exc
         except poc_service.InputRejectedError as exc:
             raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
     audit.input_stored(audit.POC_INPUT_STORED, session, caller, kind=kind, size=len(data))
+    # Off the event loop: it hashes the file and reads it as text.
+    await asyncio.to_thread(
+        aiops_files.sent_safely, aiops_files.record_file, session, "input", name, data
+    )
     return {
         "name": name,
         "bytes": len(data),
         "path": f"sample_input/{name}",
         "uploaded": True,
         "metadata_removed": list(removed),
+        # Advice for the person who added the file, never a refusal.
+        "personal_data": await personal_data.report_in_pool(db, kind, data, name),
+    }
+
+
+@router.post("/{session_id}/upload-refusals/{reference}/appeal", status_code=201)
+async def appeal_upload_refusal(
+    session_id: uuid.UUID,
+    reference: str,
+    file: UploadFile = File(...),
+    # Twice the stored limit: a form sends each line break as CRLF, and the
+    # note is measured once they are LF (below).
+    note: str = Form(default="", max_length=2000),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Ask a person to review an upload the content check refused.
+
+    ``reference`` is the one the refusal answered with, for this session. The
+    file must be the one refused (the same SHA-256); it is kept for the reviewer
+    outside every session folder, for at most 14 days (``upload_refusals``).
+    One appeal per refusal, a few a day per user; a 503 ``review_full`` while
+    the review folder is near its limit, and the refusal can be sent later."""
+    from wizard_api.models.upload_refusal import MAX_APPEAL_NOTE_CHARS
+    from wizard_api.services import malware_scan, poc_service, upload_refusals
+
+    row = upload_refusals.find(db, reference, session_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="refusal not found")
+    if len(note.replace("\r\n", "\n")) > MAX_APPEAL_NOTE_CHARS:
+        raise api_error(
+            422,
+            "appeal_note_too_long",
+            f"the note is longer than {MAX_APPEAL_NOTE_CHARS} characters",
+        )
+    try:
+        data = await poc_service.read_upload(file)
+        # Turned away before the scan when it would be anyway (taken already,
+        # the day's limit, another file); checked again under the locks.
+        await asyncio.to_thread(upload_refusals.precheck, db, row, data)
+        # The same bytes were scanned when they were refused; scanned again, as
+        # a reviewer will open the file.
+        await malware_scan.check_upload(data)
+        await asyncio.to_thread(upload_refusals.appeal, db, row, note, data)
+    except poc_service.InputTooLargeError as exc:
+        from wizard_api import ops_metrics
+
+        ops_metrics.upload_appeals.add(1, {"outcome": "too_large"})
+        raise api_error(413, "input_too_large", str(exc)) from exc
+    except malware_scan.UnsafeInputError as exc:
+        raise api_error(422, "input_unsafe", str(exc)) from exc
+    except malware_scan.ScannerUnavailableError as exc:
+        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+    except upload_refusals.AppealError as exc:
+        raise api_error(exc.status, exc.code, str(exc)) from exc
+    except OSError as exc:
+        raise internal_error(
+            503, "review_unavailable", "the file cannot be sent for review right now", exc
+        ) from exc
+    return {
+        "reference": str(row.id),
+        "appealed": True,
+        "kept_days": upload_refusals.QUARANTINE_DAYS,
+    }
+
+
+@router.get("/{session_id}/upload-refusals")
+def list_upload_reviews(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+    """What became of the refused uploads this session's owner sent for a review."""
+    from wizard_api.services import upload_refusals
+
+    if session_service.get_session(db, session_id) is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return {
+        "reviews": [
+            {
+                "reference": str(row.id),
+                "kind": row.kind,
+                "asked_at": row.appealed_at,
+                "decision": row.decision,
+                "file_kept": upload_refusals.quarantined_file(row) is not None,
+            }
+            for row in upload_refusals.reviews_of_session(db, session_id)
+        ]
     }
 
 
@@ -3734,7 +4232,7 @@ def create_poc_sample_input(
         raise HTTPException(status_code=409, detail="generate the PoC package first")
     draft = read_draft_blueprint(session.output_dir)
     try:
-        return poc_service.create_synthetic_sample(
+        created = poc_service.create_synthetic_sample(
             poc,
             draft,
             kind=payload.kind if payload else None,
@@ -3746,6 +4244,16 @@ def create_poc_sample_input(
         if exc.reason == "sample_not_supported":
             raise api_error(422, "sample_not_supported", str(exc)) from exc
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
+    # The example is a test file like an uploaded one: a judge reads what the PoC was given.
+    aiops_files.sent_safely(_record_sample, session, poc, created["name"])
+    return created
+
+
+def _record_sample(session: Any, poc: str, name: str) -> None:
+    from wizard_api.services import poc_service
+
+    with open(os.path.join(poc_service.sample_input_dir(poc), name), "rb") as fh:
+        aiops_files.record_file(session, "input", name, fh.read())
 
 
 @router.delete("/{session_id}/poc/input/{filename}", status_code=204)
@@ -3784,10 +4292,16 @@ async def upload_chat_attachment(
     """Keep one file for the next chat message, which names it (``chat_attachments``).
 
     Checked as a case input is before it is written: the name, the type from its
-    bytes (only the types the agent can read), the malware scan, and an image's
-    metadata. Nothing reaches the agent here; a message that names the file does.
+    bytes (only the types the agent can read), the malware scan, an image's metadata
+    and the content check. Nothing reaches the agent here; a message that names the file does.
     """
-    from wizard_api.services import input_content, malware_scan, poc_service
+    from wizard_api.services import (
+        content_safety,
+        input_content,
+        malware_scan,
+        poc_service,
+        upload_refusals,
+    )
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3796,13 +4310,19 @@ async def upload_chat_attachment(
         raise HTTPException(status_code=409, detail="the session has no folder yet")
 
     try:
-        await asyncio.to_thread(chat_attachments.check_room, session.output_dir)
+        output_dir = session.output_dir
+        await asyncio.to_thread(chat_attachments.check_room, output_dir)
         data = await poc_service.read_upload(file, chat_attachments.MAX_BYTES)
-        kind = await input_content.check_in_pool(file.filename or "", data, chat_attachments.KINDS)
-        # A file the scanner reports, or one it could not check, is never written.
-        await malware_scan.check_upload(data)
-        # The agent sees the picture, not the text its file carries besides it.
-        data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+        uploaded = data
+        async with upload_refusals.connection_given_back(db, session):
+            kind = await input_content.check_in_pool(
+                file.filename or "", data, chat_attachments.KINDS
+            )
+            # A file the scanner reports, or one it could not check, is never written.
+            await malware_scan.check_upload(data)
+            # The agent sees the picture, not the text its file carries besides it.
+            data, removed = await input_content.without_image_metadata_in_pool(kind, data)
+        await upload_refusals.check(db, session, kind, uploaded, data)
         name = await asyncio.to_thread(
             chat_attachments.save, session.output_dir, file.filename or "", data, kind
         )
@@ -3810,14 +4330,25 @@ async def upload_chat_attachment(
         raise api_error(413, "input_too_large", str(exc)) from exc
     except input_content.UnsupportedInputError as exc:
         raise api_error(415, "input_type_not_accepted", str(exc)) from exc
+    except content_safety.RefusedContentError as exc:
+        raise upload_refusals.refused_answer(exc) from exc
     except (malware_scan.UnsafeInputError, input_content.UnsafeContentError) as exc:
         raise api_error(422, "input_unsafe", str(exc)) from exc
     except malware_scan.ScannerUnavailableError as exc:
-        raise api_error(503, "scanner_unavailable", malware_scan.UNAVAILABLE_MESSAGE) from exc
+        raise content_safety.unavailable_answer(exc) from exc
     except poc_service.InputRejectedError as exc:
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
-    return {"name": name, "bytes": len(data), "kind": kind, "metadata_removed": list(removed)}
+    # Advice before the message is sent, never a refusal.
+    said = await personal_data.report_in_pool(db, kind, data, name)
+    chat_attachments.remember_personal_data(output_dir, name, said)
+    return {
+        "name": name,
+        "bytes": len(data),
+        "kind": kind,
+        "metadata_removed": list(removed),
+        "personal_data": said,
+    }
 
 
 def _attachments(output_dir: str | None, names: list[str]) -> list[chat_attachments.Attached]:
@@ -3844,14 +4375,23 @@ def _sent_attachments(session: WizardSession) -> set[str]:
 
 
 @router.get("/{session_id}/attachments")
-def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+async def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
     """The attached files no message took yet: the next message's, after a reload."""
-    session = session_service.get_session(db, session_id)
-    if session is None:
-        raise HTTPException(status_code=404, detail="session not found")
-    if not session.output_dir:
-        return {"files": []}
-    return {"files": chat_attachments.drafts(session.output_dir, _sent_attachments(session))}
+    from wizard_api.services import upload_refusals
+
+    def drafts(db: Session) -> tuple[str, list[dict]]:
+        session = session_service.get_session(db, session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        if not session.output_dir:
+            return "", []
+        return session.output_dir, chat_attachments.drafts(
+            session.output_dir, _sent_attachments(session)
+        )
+
+    # Off the event loop, and the connection is given back before a file is read.
+    output_dir, files = await upload_refusals.in_database(db, drafts)
+    return {"files": await chat_attachments.with_personal_data(output_dir, files)}
 
 
 class AttachmentRemoval(BaseModel):
@@ -3946,6 +4486,105 @@ def list_refinements(session_id: uuid.UUID, db: Session = Depends(get_db)) -> di
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
     return {"refinements": list(session.session_metadata.get("refinements") or [])}
+
+
+# ---------------------------------------------------------------------------
+# Run rating (M4): a thumbs up or down on a test run's result
+# ---------------------------------------------------------------------------
+
+
+class RunRatingRequest(BaseModel):
+    rating: Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=run_rating.COMMENT_MAX_CHARS)
+
+
+@router.post("/{session_id}/runs/{run_id}/rating", status_code=201)
+def rate_run(
+    session_id: uuid.UUID,
+    run_id: str,
+    payload: RunRatingRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Keep the user's thumbs up or down on a test run's result, with their comment.
+
+    Only for a session whose user allowed storing (``aiops_recording`` is
+    ``stored``): any other session is never asked, and a rating is refused.
+    Rated against the blueprint version active now. The comment is never logged.
+    """
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.aiops_recording != RECORDING_STORED:
+        raise api_error(
+            409, "rating_not_asked", "this session does not store ratings of its test runs"
+        )
+    if _saved_run(session, run_id) is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    # Per owner: the session's user, checked against X-Wizard-User-Id above.
+    owner = str(session.user_id)
+    try:
+        run_rating.check_rate(owner)
+    except run_rating.RatingRateLimitError as exc:
+        raise api_error(
+            429,
+            "rating_rate_limited",
+            str(exc),
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from exc
+
+    active = blueprint_service.get_active_version(db, session)
+    entry = run_rating.store(
+        db,
+        session,
+        run_id=run_id,
+        rating=payload.rating,
+        comment=payload.comment,
+        blueprint_version=active.version if active else None,
+    )
+    run_rating.count_rating(owner)
+    run_rating.record_span(session, entry)
+    return entry
+
+
+@router.delete("/{session_id}/runs/{run_id}/rating", status_code=204)
+def remove_run_rating(
+    session_id: uuid.UUID, run_id: str, db: Session = Depends(get_db)
+) -> Response:
+    """Take back the user's rating of a test run. A run with no rating stays so.
+
+    Refused like a rating for a session that does not store its data, and counted in
+    the same per-user limit."""
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.aiops_recording != RECORDING_STORED:
+        raise api_error(
+            409, "rating_not_asked", "this session does not store ratings of its test runs"
+        )
+    owner = str(session.user_id)
+    try:
+        run_rating.check_rate(owner)
+    except run_rating.RatingRateLimitError as exc:
+        raise api_error(
+            429,
+            "rating_rate_limited",
+            str(exc),
+            headers={"Retry-After": str(exc.retry_after_s)},
+        ) from exc
+    gone = run_rating.remove(db, session, run_id=run_id)
+    if gone is not None:
+        run_rating.count_rating(owner)
+        run_rating.record_span(session, run_rating.removed_entry(gone))
+    return Response(status_code=204)
+
+
+@router.get("/{session_id}/ratings")
+def list_ratings(session_id: uuid.UUID, db: Session = Depends(get_db)) -> list[dict]:
+    """The session's run ratings, oldest first."""
+    session = session_service.get_session(db, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return run_rating.ratings(session)
 
 
 def _package_bpmn(db: Session, session: Any) -> tuple[str | None, dict[str, Any]]:

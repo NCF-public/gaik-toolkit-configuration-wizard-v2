@@ -5,7 +5,7 @@
 # IP and drop the text before anything is stored: it passes span inputs and outputs from the wizard
 # API alone, and this event is not from it. Prints the trace id to look up in MLflow and Grafana (README.md, "Test event").
 #
-#   oc port-forward -n gaik-aiops svc/otel-collector 4318:4318     # in a second terminal
+#   oc port-forward -n gaik-aiops deploy/otel-collector 4318:4318     # in a second terminal
 #   deploy/k8s/stack/overlays/rahti/send-test-event.sh
 #
 # OTLP_ENDPOINT (default http://127.0.0.1:4318) and, for a protected endpoint, OTLP_TOKEN.

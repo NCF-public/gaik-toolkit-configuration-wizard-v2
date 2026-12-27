@@ -9,8 +9,10 @@ These tests render the files the way the scripts apply them.
 """
 
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -101,6 +103,35 @@ def test_the_proxy_admits_only_approved_users_and_forwards_their_token(
     assert args["cookie-refresh"].endswith("m") and int(args["cookie-refresh"][:-1]) < 15
     secrets = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in container["env"]}
     assert set(secrets.values()) == {f"{name}-signin"}
+
+
+def _csrf_args(args: list[str]) -> dict[str, str]:
+    return dict(a[2:].split("=", 1) for a in args if a.startswith("--cookie-csrf"))
+
+
+def test_a_sign_in_page_left_open_or_a_second_tab_does_not_fail_the_first_try(
+    instance: str, name: str
+) -> None:
+    """With one shared CSRF cookie kept 15 minutes, the first try failed now and then."""
+    stack = one(render("signin-proxy.yaml", instance), "Deployment", f"{name}-signin")
+    mlflow = one(aiops_docs("mlflow-signin.yaml"), "Deployment", "mlflow-signin")
+    for deployment in (stack, mlflow):
+        args = _csrf_args(deployment["spec"]["template"]["spec"]["containers"][0]["args"])
+        assert args["cookie-csrf-per-request"] == "true"
+        # A limit keeps many started sign-ins from growing the request headers.
+        assert 1 <= int(args["cookie-csrf-per-request-limit"]) <= 20
+        # Longer than Keycloak's login form (30 minutes by default) plus a second factor.
+        assert args["cookie-csrf-expire"].endswith("m")
+        assert int(args["cookie-csrf-expire"][:-1]) >= 45
+
+
+def test_grafanas_sign_in_state_outlasts_a_sign_in_page_left_open() -> None:
+    """Grafana keeps its sign-in state 10 minutes by default; the first try failed after that."""
+    patch = aiops_docs("patch-grafana-oidc.yaml")[0]
+    env = {
+        e["name"]: e.get("value") for e in patch["spec"]["template"]["spec"]["containers"][0]["env"]
+    }
+    assert int(env["GF_AUTH_OAUTH_STATE_COOKIE_MAX_AGE"]) >= 45 * 60
 
 
 def test_the_proxy_waits_as_long_as_the_route_for_a_streamed_reply(
@@ -248,6 +279,7 @@ def test_the_nightly_backup_dumps_the_keycloak_database_with_its_own_image() -> 
     assert script.index("pg_restore --list") < script.index('mv "$f.part" "$f"')
     assert script.index("--list-only --decrypt") < script.index('mv "$f.part" "$f"')
     assert script.index("-mtime +13 -delete") < script.index("pg_dump")
+    assert script.index("pg_isready") < script.index("pg_dump")
     assert "keep=3" in script
     # The password comes from the database's Secret, never from an argument.
     env = {e["name"]: e for e in container["env"]}
@@ -511,6 +543,120 @@ def test_keycloak_asks_everyone_for_a_second_factor_and_records_sign_ins() -> No
     assert "realms/master -s bruteForceProtected=true" in script
 
 
+def test_keycloaks_maintainers_sign_in_at_the_consoles_own_address() -> None:
+    script = (KEYCLOAK_DIR / "deploy.sh").read_text()
+    assert "CONFIGURE_TOTP -r master -s enabled=true -s defaultAction=true" in script
+    # Set on every run, so an address that was taken away is cleared as well.
+    assert '"attributes.frontendUrl=${KC_HOSTNAME_ADMIN:-}"' in script
+
+
+# Stands in for oc: answers the script's kcadm reads and writes down every call. A list
+# comes in two parts with a pause between them, as it can from a real pod.
+FAKE_OC = """#!{python}
+import json, os, sys, time
+args = sys.argv[1:]
+if "exec" in args and "-i" in args or args[:1] == ["apply"]:
+    sys.stdin.read()
+if "printenv" in args:
+    print("Admin")
+if "kcadm" not in args or "-i" in args:
+    sys.exit()
+call = args[args.index("kcadm") + 1 :]
+with open(os.environ["CALLS"], "a") as log:
+    log.write(json.dumps(call) + "\\n")
+realm = call[call.index("-r") + 1] if "-r" in call else ""
+if call[0] != "get":
+    sys.exit()
+def two_parts(first, rest):
+    print(first, flush=True)
+    time.sleep(0.2)
+    print(rest, flush=True)
+def user(name, *actions):
+    return {{"id": "id-" + name, "username": name, "requiredActions": list(actions)}}
+if call[1] == "client-scopes":
+    two_parts("groups", "email")
+elif call[1] == "clients":
+    print("id-client")
+elif call[1] == "users/profile":
+    print("{{}}")
+elif call[1].endswith("/credentials"):
+    two_parts("otp" if "with-app" in call[1] else "password", "password")
+elif call[1] == "groups":
+    print("id-group," + call[call.index("-q") + 1].split("=")[1])
+elif call[1] == "users" and "max=10000" in call:
+    print(json.dumps([
+        user("admin"), user(realm + "-without"), user(realm + "-with-app"),
+        user(realm + "-asked", "CONFIGURE_TOTP"), user("service-account-x"),
+    ]))
+elif call[1] == "users":
+    print("id-service-account")
+"""
+
+
+def keycloak_calls(tmp_path: Path, *command: str) -> list[list[str]]:
+    """What ``deploy.sh <command>`` asks of a Keycloak that is set up already."""
+    fake = tmp_path / "oc"
+    fake.write_text(FAKE_OC.format(python=sys.executable))
+    fake.chmod(0o755)
+    log = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(KEYCLOAK_DIR / "deploy.sh"), *command],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "PROJECT": PROJECT,
+            "CALLS": str(log),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_setup_runs_again_without_creating_what_is_there(tmp_path: Path) -> None:
+    calls = keycloak_calls(tmp_path, "setup")
+    assert [call for call in calls if call[0] == "create"] == []
+
+
+def test_setup_asks_existing_accounts_for_a_second_factor_but_not_the_first_admin(
+    tmp_path: Path,
+) -> None:
+    calls = keycloak_calls(tmp_path, "setup")
+    asked = {
+        (call[call.index("-r") + 1], call[1])
+        for call in calls
+        if call[0] == "update" and call[-1] == 'requiredActions=["CONFIGURE_TOTP"]'
+    }
+    # Another realm's account named admin is a person like any other.
+    assert asked == {
+        ("gaik", "users/id-admin"),
+        ("gaik", "users/id-gaik-without"),
+        ("master", "users/id-master-without"),
+    }
+
+
+def test_the_keycloak_script_reads_a_list_before_it_looks_for_a_line() -> None:
+    # With pipefail, grep -q at the end of a pipeline can miss a line that is there.
+    script = (KEYCLOAK_DIR / "deploy.sh").read_text()
+    code = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
+    assert [line for line in code if re.search(r"\|\s*grep -\w*q", line)] == []
+
+
+def test_the_guide_publishes_only_the_wizards_realm() -> None:
+    guide = (DEPLOY_DIR / "INSTALL.md").read_text()
+    step = guide.split("## 5. Start Keycloak", 1)[1].split("\n## ", 1)[0]
+    ingress = yaml.safe_load(step.split("k apply -f - <<END\n", 1)[1].split("\nEND\n", 1)[0])
+    paths = [p["path"] for rule in ingress["spec"]["rules"] for p in rule["http"]["paths"]]
+    assert paths == ["/realms/gaik/", "/resources/"]
+    # setup reads the console's address from the deployment, so it is set first.
+    assert step.index("KC_HOSTNAME_ADMIN=") < step.index("deploy.sh setup")
+    # The same order on OpenShift, where the address is set by hand after the scripts.
+    openshift = guide.split("## On OpenShift, after the scripts", 1)[1].split("\n## ", 1)[0]
+    assert openshift.index("KC_HOSTNAME_ADMIN") < openshift.index("deploy.sh setup")
+
+
 def test_the_keycloak_script_signs_in_once_and_keeps_the_scripts_stdin() -> None:
     script = (KEYCLOAK_DIR / "deploy.sh").read_text()
     assert script.count("KC_CLI_PASSWORD=") == 1
@@ -518,6 +664,11 @@ def test_the_keycloak_script_signs_in_once_and_keeps_the_scripts_stdin() -> None
     # the secret or JSON meant for the script after it.
     signin = script.split("KC_SIGNIN='", 1)[1].split("'\n", 1)[0]
     assert "</dev/null" in signin
+    # Calls in one pipeline run at the same time: each has a file of its own for
+    # its sign-in, and removes it (an exec would skip the trap).
+    assert "cfg=/tmp/kcadm.$$.config" in signin
+    assert 'trap "rm -f $cfg" EXIT' in signin
+    assert 'exec "$k"' not in script
     # The Google client id is an argument, not spliced into the pod's script.
     assert "'\"$GOOGLE_CLIENT_ID\"'" not in script
 

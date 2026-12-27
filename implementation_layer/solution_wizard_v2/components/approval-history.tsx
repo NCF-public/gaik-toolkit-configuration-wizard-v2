@@ -34,6 +34,7 @@ export function ApprovalHistory({
                 name: entry.by_name ?? s.approvals.someone,
                 reason: entry.reason ?? "",
               })}
+              {entry.waiting ? ` ${fillTemplate(s.approvals.leftUndecided, { n: String(entry.waiting) })}` : ""}
             </span>
           </li>
         ))}

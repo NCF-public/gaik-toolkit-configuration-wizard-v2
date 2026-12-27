@@ -115,7 +115,8 @@ class SessionDetailResponse(BaseModel):
     #: Text is stored only for a version that says so.
     aiops_notice_version: int = 1
     #: The recording notice to ask with in this deployment
-    #: (``session_state.notice_offered``): 3 where message text is stored, 4 elsewhere.
+    #: (``session_state.notice_offered``): 4 where message text is not stored, and
+    #: otherwise the one that names what is.
     aiops_notice_offered: int = NOTICE_WITH_AUDIT_WITHOUT_TEXT
     versions: list[BlueprintVersionSummary]
     blueprint: BlueprintContent
@@ -132,6 +133,12 @@ class SessionDetailResponse(BaseModel):
     #: released when idle for long, when its place is needed, or when the user
     #: ends it (POST /agent/end); the next message starts it again.
     agent_live: bool = False
+    #: How many items the test run that passed left waiting for a person's
+    #: decision. While any do, Gate 3 takes only an approval that says so
+    #: (``SessionUpdate.accept_waiting_items``).
+    review_waiting: int = 0
+    #: How many of them have a decision saved since: the next run applies it.
+    review_decided: int = 0
     #: What the next message runs on: ``model`` and ``effort`` (null: the model's own).
     agent: dict = Field(default_factory=dict)
     #: Who approves the session's gates and what has been decided

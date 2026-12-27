@@ -15,7 +15,7 @@ flowchart TB
   prometheus --> alerts["Alertmanager: hälytykset"]
 ```
 
-Wizard lähettää tietonsa vain collectorille. Collector korvaa käyttäjien ja sessioiden tunnisteet avaimellisilla tiivisteillä ja peittää verkko-osoitteet osittain ennen tallennusta.
+Wizard lähettää tietonsa vain collectorille. Jäljissä ja lokeissa collector korvaa käyttäjien ja sessioiden tunnisteet avaimellisilla tiivisteillä ja peittää verkko-osoitteet osittain ennen tallennusta. Mittarit eivät kulje tämän vaiheen läpi: luotujen sessioiden määrä lasketaan käyttäjittäin sillä tunnisteella, jota wizard käyttää sähköpostiosoitteen sijaan. Sama tunniste näkyy hälytyksessä, joka kertoo monesta sessiosta lyhyessä ajassa.
 
 ## Mitä voi seurata
 
@@ -23,8 +23,10 @@ Wizard lähettää tietonsa vain collectorille. Collector korvaa käyttäjien ja
 |---|---|---|
 | Toimivuus | pyyntöjen määrä, virheet, viive, jumittuneet vastaukset | Grafana |
 | Kapasiteetti | agentit ja sandbox-ajot suhteessa rajoihin, tallennustila, tietokannan koko | Grafana |
-| Kustannus | vastausten, sessioiden ja mallien hinta | Grafana ja MLflow |
+| Kustannus | kokonaiskulutus ja kattoaan lähellä olevat käyttäjät | Grafana |
+| Kustannus tarkemmin | vastausten, sessioiden ja mallien hinta | MLflow |
 | Laatu | valmistuneet sessiot, onnistuneet PoC-ajot, hylätyt gatet | MLflow |
+| PoC:n laatu | kuinka suuren osan PoC:n vastauksista ja niiden kentistä tarkastaja hyväksyi muuttamatta | MLflow |
 | Tietoturva | torjutut pyynnöt, gatet, poistot, asetusten muutokset | Audit-merkinnät |
 
 Sessioita voi verrata wizardin version, mallin ja päättelytason mukaan.
@@ -37,18 +39,25 @@ Wizard kysyy jokaisessa sessiossa, saako sen tietoja tallentaa valvontaan.
 |---|---|---|
 | Session jäljet | Tallennetaan | Ei tallenneta |
 | Viestien ja vastausten teksti | Vain jos asennus on ottanut sen käyttöön ja kysymys kertoi siitä | Ei tallenneta |
-| Yleiset mittarit ilman session tunnistetta | Tallennetaan | Tallennetaan |
-| Audit-merkinnät ilman mitään sisältöä | Tallennetaan | Tallennetaan |
+| Tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistä ja tiedostoista | Vain jos asennus on ottanut käyttöön sekä viestien tekstin että nämä ja kysymys kertoi siitä | Ei tallenneta |
+| Tiedostojen sisältö: testitiedostot, PoC:n vastaukset ja tarkastajan päätös (hyväksytty tietue, muutetut kentät, tarkastajan rooli ja kommentti) | Vain jos asennus on ottanut käyttöön sekä viestien tekstin että tiedostojen sisällön ja kysymys kertoi siitä | Ei tallenneta |
+| Näiden tiedostojen tyyppi ja koko sekä testitiedostojen tarkistussumma | Tallennetaan | Ei tallenneta |
+| Tarkastajan päätös lukuina: montako kenttää muutettiin | Tallennetaan | Ei tallenneta |
+| Mittarit ilman session tunnistetta | Tallennetaan | Tallennetaan |
+| Audit-merkinnät ilman viestejä tai tiedostojen sisältöä | Tallennetaan | Tallennetaan |
+| API:n varoitukset ja virheet, joista tunnisteet ja sähköpostiosoitteet on poistettu | Tallennetaan | Tallennetaan |
+
+Audit-merkintöihin tallentuvat myös muutettujen asetusten uudet arvot ja adminin perustelu gaten ohitukselle sellaisena kuin admin sen kirjoitti.
 
 Admin ei voi ottaa tekstin tallennusta käyttöön asetuksista. Siitä päätetään, kun wizard asennetaan.
 
 ## Hälytykset
 
-Valmiit hälytyssäännöt koskevat vastaamatonta API:a, epäonnistuneita vastauksia ja ajoja, lähellä olevia rajoja, täyttyvää tallennustilaa ja haittaohjelmatarkistusta. Hälytykset näkyvät Grafanassa. Jos ne halutaan sähköpostiin tai chattiin, asennukseen lisätään vastaanottaja Alertmanagerissa.
+Valmiit hälytyssäännöt koskevat vastaamatonta API:a, epäonnistuneita vastauksia ja ajoja, lähellä olevia rajoja, täyttyvää tallennustilaa, haittaohjelmatarkistusta ja sisältötarkistusta: hylätty tiedosto, ylläpitäjää odottava tarkistuspyyntö ja pois päältä oleva tarkistus. Hälytyksessä ei näy tiedoston nimeä eikä sisältöä. Hälytykset näkyvät Grafanassa. Jos ne halutaan sähköpostiin tai chattiin, asennukseen lisätään vastaanottaja Alertmanagerissa.
 
 ## Organisaation omat tehtävät
 
 - Päättäkää, kuka saa nähdä näkymät, jäljet ja audit-merkinnät.
 - Asettakaa lokien ja audit-merkintöjen säilytysajat.
 - Sovittakaa hälytysrajat omaan käyttöönne ja nimetkää, kuka niihin reagoi.
-- Kun käyttäjä pyytää tietojensa poistoa, poistakaa myös session jäljet.
+- Kun käyttäjä pyytää tietojensa poistoa, poistakaa session jäljet ennen itse sessiota: jäljet löytyvät session tunnisteella. Audit-merkinnät säilyvät säilytysaikansa loppuun.

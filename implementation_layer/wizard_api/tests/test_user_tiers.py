@@ -85,7 +85,7 @@ def test_a_user_nobody_gave_a_tier_is_normal_with_the_caps_of_before(client, cap
     assert (mine["tier"], mine["admin"], mine["approver"]) == ("normal", False, False)
     assert [m["id"] for m in mine["models"]] == ["claude-sonnet-5-5"]
     assert (mine["caps"]["user_usd"], mine["caps"]["session_usd"]) == (10, 5)
-    assert mine["own_key"]["allowed"] is False
+    assert mine["own_key"]["allowed"] is True
 
 
 def test_an_admin_without_a_tier_starts_on_advanced(client, caps) -> None:
@@ -385,18 +385,23 @@ def test_an_unknown_gate_approval_value_asks_for_a_second_person(monkeypatch) ->
 # --- keys -----------------------------------------------------------------------------
 
 
-def test_only_the_advanced_tier_may_use_an_own_key(client, db_session, monkeypatch) -> None:
+def test_the_advanced_and_normal_tiers_may_use_an_own_key_and_lite_may_not(
+    client, db_session, monkeypatch
+) -> None:
     """The web app keeps the key and sends it with each message: the tier says
     whether it may, and the database never holds it."""
     monkeypatch.delenv("WIZARD_OWN_KEYS", raising=False)
     me(client, MATTI, "matti@example.com")
-    assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": False}
-    assert not user_tiers.own_key_allowed(db_session, MATTI)
-    give(client, MATTI, tier="advanced")
+    # No tier given: the default one, Normal.
     assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": True}
     assert user_tiers.own_key_allowed(db_session, MATTI)
+    for tier, allowed in (("lite", False), ("advanced", True), ("normal", True)):
+        give(client, MATTI, tier=tier)
+        assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": allowed}
+        assert user_tiers.own_key_allowed(db_session, MATTI) is allowed
     # The admin can switch own keys off, never on where the environment has them off.
     monkeypatch.setenv("WIZARD_OWN_KEYS", "0")
+    assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": False}
     assert not user_tiers.own_key_allowed(db_session, MATTI)
     assert client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI)).status_code in (
         404,
@@ -406,6 +411,53 @@ def test_only_the_advanced_tier_may_use_an_own_key(client, db_session, monkeypat
         text("SELECT column_name FROM information_schema.columns WHERE table_name='wizard_users'")
     ).scalars()
     assert not [c for c in columns if "key" in c]
+
+
+def test_only_the_advanced_tier_searches_the_web_and_only_where_it_is_allowed(
+    client, db_session, monkeypatch
+) -> None:
+    """Off unless the deployment sets WIZARD_WEB_SEARCH=1; then for the Advanced
+    tier's sessions, never on OpenCode, and an admin can turn it off again."""
+    from wizard_api.own_key import OPENCODE, OwnAccount
+    from wizard_api.routers import sessions as sessions_router
+
+    monkeypatch.delenv("WIZARD_WEB_SEARCH", raising=False)
+    me(client, MATTI, "matti@example.com")
+    give(client, MATTI, tier="advanced")
+    created = new_session(client, MATTI, title="Haku")
+    assert created.status_code == 201, created.text
+    row = db_session.get(WizardSession, uuid.UUID(created.json()["id"]))
+    choice = lambda account=None: sessions_router._runs_on(db_session, row, account)[1]  # noqa: E731
+
+    # Off in the deployment: nobody searches, and an admin cannot turn it on.
+    assert not user_tiers.web_search_allowed(db_session, MATTI)
+    assert not choice().web_search
+    refused = put(client, web_search=True)
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["error"] == "above_bound"
+
+    monkeypatch.setenv("WIZARD_WEB_SEARCH", "1")
+    assert user_tiers.web_search_allowed(db_session, MATTI)
+    assert choice().web_search
+    # Not on OpenCode, whose agent keeps its own search denied: the setting is no
+    # change for it either.
+    on_opencode = OwnAccount("anthropic", KEY, harness=OPENCODE)
+    assert not choice(on_opencode).web_search
+    assert choice(OwnAccount("anthropic", KEY)).web_search
+
+    # The Normal and Lite tiers never search.
+    for tier in ("normal", "lite"):
+        give(client, MATTI, tier=tier)
+        assert not user_tiers.web_search_allowed(db_session, MATTI)
+        assert not choice().web_search
+    give(client, MATTI, tier="advanced")
+
+    # The admin turns it off, and on again within the deployment's bound.
+    assert put(client, web_search=False).status_code == 200
+    assert not user_tiers.web_search_allowed(db_session, MATTI)
+    assert not choice().web_search
+    assert put(client, web_search=True).status_code == 200
+    assert user_tiers.web_search_allowed(db_session, MATTI)
 
 
 def test_without_a_data_key_no_credential_is_stored(client, db_session, monkeypatch) -> None:
@@ -679,3 +731,38 @@ def test_a_locked_reset_day_leaves_the_interval_open(client, monkeypatch) -> Non
     monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "cap_reset_day")
     assert put(client, cap_reset_day="15").status_code == 409
     assert put(client, cap_reset="weekly", cap_reset_weekday="3").status_code == 200
+
+
+# --- the installation's protections, shown to the admin ----------------------------
+
+
+def protections(client) -> dict:
+    return client.get("/admin/settings", headers=ADMIN).json()["security"]
+
+
+def test_the_admin_sees_what_the_installation_protects(client, monkeypatch, data_key):
+    monkeypatch.setenv("WIZARD_AGENT_IMAGE", "api")
+    monkeypatch.setenv("WIZARD_AGENT_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("WIZARD_MALWARE_SCAN", "required")
+    assert protections(client) == {
+        "agent": "pod",
+        "agent_network": "listed",
+        "malware_scan": True,
+        "data_encrypted": True,
+    }
+    monkeypatch.delenv("WIZARD_AGENT_PROXY")
+    assert protections(client)["agent_network"] == "public"
+
+
+def test_a_proxy_without_the_agents_own_pod_protects_nothing(client, monkeypatch):
+    monkeypatch.delenv("WIZARD_AGENT_IMAGE", raising=False)
+    monkeypatch.setenv("WIZARD_AGENT_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("WIZARD_AGENT_BRIDGE_SOCKET", "/run/bridge.sock")
+    seen = protections(client)
+    assert (seen["agent"], seen["agent_network"]) == ("container", "shared")
+
+
+@pytest.mark.parametrize("name", ["agent", "agent_network", "malware_scan", "security"])
+def test_the_admin_cannot_change_a_protection(client, name):
+    res = put(client, **{name: False})
+    assert res.status_code >= 400

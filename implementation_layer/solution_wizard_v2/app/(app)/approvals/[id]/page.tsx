@@ -168,6 +168,11 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
           {gate >= 3 && (
             <>
               <Section title={s.result}>
+                {gate === 3 && (session.reviewWaiting ?? 0) > 0 && (
+                  <p className="mt-2 text-sm font-medium text-warning-text" data-testid="approval-waiting-items">
+                    {fillTemplate(s.waitingItems, { n: String(session.reviewWaiting) })}
+                  </p>
+                )}
                 {output?.warnings?.map((warning, index) => {
                   const text = typeof warning === "string" ? warning : (warning.message ?? "");
                   return text ? (

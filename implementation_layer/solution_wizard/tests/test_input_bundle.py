@@ -10,9 +10,9 @@ import json
 from pathlib import Path
 
 import pytest
+from wizard_instructions import instructions_text
 
 TEMPLATES = Path(__file__).parent.parent / "templates" / "poc"
-SKILL = Path(__file__).parent.parent / "SKILL.md"
 
 
 def _module(name):
@@ -270,7 +270,7 @@ def test_every_scaffolded_package_gets_the_input_helper(tmp_path):
 
 
 def test_skill_tells_the_agent_to_use_both_helpers_for_inputs():
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
 
     assert "Take the list of documents from `manifest.documents()`" in text
     assert "Find inputs with `input_bundle.py`; do not list `sample_input/` yourself" in text
@@ -498,6 +498,7 @@ def test_the_package_digest_is_the_same_before_and_after_a_run(ib, tmp_path):
     before = ib.package_digest(poc)
 
     _write(poc / "schemas" / "output_schema_model.json", {"saved": "by the run"})
+    _write(poc / "schemas" / "output_schema.hash", "of the requirements")
     _write(poc / "output" / "result.json", {})
     _write(poc / "__pycache__" / "run_poc.cpython-312.pyc", "x")
     _write(poc / "helpers" / "__pycache__" / "rules.cpython-312.pyc", "x")
@@ -519,7 +520,14 @@ def test_the_package_digest_is_the_same_in_two_downloads_of_one_package(ib, tmp_
 
 
 @pytest.mark.parametrize(
-    "changed", ["run_poc.py", "helpers/rules.py", "config.yaml", "schemas/output_schema.py"]
+    "changed",
+    [
+        "run_poc.py",
+        "helpers/rules.py",
+        "config.yaml",
+        "schemas/output_schema.py",
+        "prompts/extraction_requirements.md",
+    ],
 )
 def test_the_package_digest_changes_with_any_file_that_decides_a_run(ib, tmp_path, changed):
     poc = _package(tmp_path)

@@ -69,6 +69,14 @@ describe("saveOrganisation", () => {
     });
   });
 
+  it("sends web search and own keys as on or off, and only when changed", async () => {
+    await saveOrganisation({}, form({
+      web_search: "0", "was:web_search": "1",
+      own_keys: "1", "was:own_keys": "1",
+    }));
+    expect(api.apiChangeSettings).toHaveBeenCalledWith({ web_search: false });
+  });
+
   it("sends how often caps reset and on which day", async () => {
     await saveOrganisation({}, form({
       cap_reset: "weekly", "was:cap_reset": "monthly",

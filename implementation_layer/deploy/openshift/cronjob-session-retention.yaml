@@ -39,6 +39,41 @@ spec:
             runAsNonRoot: true
             seccompProfile:
               type: RuntimeDefault
+          initContainers:
+            # On some clusters a new pod's network rules take a few seconds to
+            # apply, and the purge would fail on its first connection. Waits for
+            # the database and the api, at most a minute each, then lets the purge
+            # start either way: its own error says what is wrong.
+            - name: wait-for-network
+              image: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-api:latest
+              command:
+                - python
+                - -c
+                - |
+                  import socket, time
+
+                  for address in (("NAME_PLACEHOLDER-db", 5432), ("NAME_PLACEHOLDER-api", 8100)):
+                      deadline = time.monotonic() + 60
+                      while time.monotonic() < deadline:
+                          try:
+                              socket.create_connection(address, timeout=2).close()
+                              break
+                          except OSError:
+                              time.sleep(1)
+                      else:
+                          print("no connection to %s:%s after a minute" % address)
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
           containers:
             - name: purge
               image: image-registry.apps.2.rahti.csc.fi/PROJECT_PLACEHOLDER/NAME_PLACEHOLDER-api:latest

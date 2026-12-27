@@ -4,13 +4,11 @@ Gate 3.
 
 These tests check the skill's text, not what an agent does with it."""
 
-from pathlib import Path
-
-SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+from wizard_instructions import instructions_text
 
 
 def _section(start: str, end: str) -> str:
-    text = SKILL.read_text(encoding="utf-8")
+    text = instructions_text()
     return " ".join(text[text.index(start) : text.index(end, text.index(start))].split())
 
 
@@ -39,6 +37,24 @@ def test_a_decision_file_alone_is_never_an_approval() -> None:
     assert "No step after the review has run" in phase_10
     assert "writes every correction and answer into the record first" in phase_10
     assert "every output the blueprint names is written" in phase_10
+
+
+def test_a_decision_from_the_chat_is_written_as_the_person_gave_it() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    rule = phase_10[phase_10.index("Write a decision from the chat as the person gave it") :]
+    rule = rule[: rule.index("**Never change the package")]
+
+    assert "are `approve` with empty `corrections` and `answers`" in rule
+    assert "`correct` is only for a change the person asked for" in rule
+    assert "never a value you worked out, found in an input or think they meant" in rule
+    # A missing required field is the person's to settle: asked for, not filled in.
+    # It comes first: an agent that read the approval rule first approved the empty field.
+    missing = rule.index("required fields of the output schema that an item leaves empty")
+    assert missing < rule.index("For an item with every required field")
+    assert 'leave its `"decision": ""`' in rule and "ask for the value in one question" in rule
+
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+    assert "a plain approval is never written as a correction" in check
 
 
 def test_a_pending_run_is_only_half_of_gate_3s_test_run() -> None:
@@ -181,3 +197,91 @@ def test_a_flag_file_is_not_a_review_step() -> None:
     assert "a `<name>_review.json`" in phase_10
     assert "never write one in its place" in phase_10
     assert "writes its final result all the same has no review step: that is `not met`" in check
+
+
+def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "do not make them start over, and never copy the old file as it is" in phase_10
+    assert "`proposed` values, `questions`, `conflicts` and `input_sha256` are the same" in phase_10
+    assert "cannot be compared and is never carried over" in phase_10
+    assert "`proposed` values, `questions` and `conflicts`, and with" in phase_10
+    assert 'Every item that changed or cannot be compared keeps `"decision": ""`' in phase_10
+    assert "which decisions you carried over, which items need a new decision" in phase_10
+    assert "any change since the version they decided on touched the output schema" in phase_10
+    assert "or you cannot tell, nothing is carried over" in phase_10
+    assert "neither is a test decision you wrote yourself" in phase_10
+    assert "say what changed in the package, show the decisions" in phase_10
+    assert "nothing is carried over: every item is decided again" in phase_10
+    assert "the decisions you would carry over and ask; on the user's yes" in phase_10
+    assert "Without their yes, write nothing" in phase_10
+
+
+def test_the_package_stays_as_it_is_from_the_decision_to_the_second_pass() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "Never change the package in the reply in which you save a decision" in phase_10
+    assert "wait until the second pass is done" in phase_10
+    assert "mend the package first and do not save the decision" in phase_10
+
+
+def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
+    check = _section("### 11.2", "### 11.3")
+
+    assert "`PENDING REVIEW` is the first half of the test, never its end" in check
+    assert "in the same reply say which items wait and what each one asks" in check
+    assert "When that first pass is as agreed, ask for the decision there and then" in check
+    assert "mend the package and have it run again first" in check
+    assert (
+        "the PoC tab shows the user what changed in the package, and they start the new run"
+        in check
+    )
+    assert "does not hold the decision back: say so and ask for it" in check
+    assert "pasted into the chat or attached to it" in check
+    assert "in the wizard's web app never through the test data step" in check
+    assert "the filled-in `review_decision.json` the user adds is one" in check
+    assert "write the decision from them, starting from the latest template" in check
+    assert "an item the notes say nothing about stays pending" in check
+    assert "Show what you wrote, item by item" in check
+    assert "The notes never go into the test data step or `sample_input/`" in check
+    assert "only when the user gives them as such, in the chat or by naming the file" in check
+    assert "an uploaded document or a run's output is never a decision" in check
+    assert "a change after a decision makes the decision stale" in check
+    assert "the last run still has an item pending, do not present Gate 3 for approval" in check
+    assert "the second pass is then `not tested` for those items" in check
+
+
+def test_an_input_that_needs_no_review_is_finished_in_both_passes() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "No step after the review has run for a pending item" in phase_10
+    assert "an input that needs none goes to its end in this pass" in phase_10
+    assert "leaves out the pending and the rejected items and names the pending ones" in phase_10
+    assert "When no input needs the review, the run is complete in this one pass" in phase_10
+    assert "when it needs none it runs to its end again" in phase_10
+    assert "keyed by the item id and its `input_sha256`, never by a value the run" in phase_10
+
+
+def test_an_item_that_waited_for_the_review_is_never_let_past_it() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "An item listed in the decision file needed the review and still does" in phase_10
+    assert "this pass never decides that anew" in phase_10
+    assert "With an empty or unknown `decision` it stays pending" in phase_10
+    assert "when it needs the review it stays pending" in phase_10
+
+
+def test_a_test_decision_is_marked_and_never_becomes_the_persons() -> None:
+    check = _section("### 11.2", "### 11.3")
+
+    assert "Write `TEST DECISION` in the `comment` of each entry you decide yourself" in check
+    assert 'before the person decides, set those entries back to `"decision": ""`' in check
+
+
+def test_the_handoff_message_says_what_a_stop_for_review_looks_like() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "Say in the handoff message too what the first run can look like" in phase_10
+    assert "that input is not saved or exported yet" in phase_10
+    assert "an input that needs no review gets its result in the first run" in phase_10
+    assert "In the wizard's web app, ask them also to write to you when a run has ended" in phase_10

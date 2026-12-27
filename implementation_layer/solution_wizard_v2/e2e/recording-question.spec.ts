@@ -351,7 +351,7 @@ for (const [name, viewport] of [
       await allow(other).click();
 
       await expect(other.getByTestId("recording-in-force")).toHaveText(
-        "Tähän sessioon on jo vastattu: tietoja ja viestejä ei tallenneta. Vastausta ei voi muuttaa.",
+        "Tähän sessioon on jo vastattu: tietoja, viestejä ja tiedostoja ei tallenneta seurantaa varten. Vastausta ei voi muuttaa.",
       );
       await other.close();
     });

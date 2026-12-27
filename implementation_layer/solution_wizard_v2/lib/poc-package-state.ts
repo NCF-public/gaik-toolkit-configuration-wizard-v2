@@ -1,3 +1,5 @@
+import type { ReviewWaiting } from "./poc-result-state";
+
 /**
  * What the PoC tab knows about the generated package.
  *
@@ -39,6 +41,8 @@ export type PocPackageState = {
   packageDigest: string | null;
   /** That digest as it was for the run recorded as successful (the session's `last_successful_run_package`). */
   testedPackage: string | null;
+  /** The items that run left waiting for a person's decision; null where the answer does not say. */
+  review: ReviewWaiting | null;
   /** Whether the package ships app.py + ui/solution.json so the opt-in Next.js starter can be bundled. */
   supportsFrontend: boolean;
 };
@@ -54,6 +58,7 @@ export const NO_POC_PACKAGE: PocPackageState = {
   version: null,
   packageDigest: null,
   testedPackage: null,
+  review: null,
   supportsFrontend: false,
 };
 
@@ -71,13 +76,19 @@ export function pocPackageState(raw: unknown): PocPackageState {
     version?: unknown;
     package_digest?: unknown;
     testedPackage?: unknown;
+    reviewWaiting?: unknown;
+    reviewDecided?: unknown;
   };
   const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
   const recordedRun = text(d.recordedRun);
   const version = text(d.version);
   const testedPackage = text(d.testedPackage);
+  const review =
+    typeof d.reviewWaiting === "number"
+      ? { waiting: d.reviewWaiting, decided: typeof d.reviewDecided === "number" ? d.reviewDecided : 0 }
+      : null;
   const generated = Boolean(d.generated);
-  if (!generated) return { ...NO_POC_PACKAGE, recordedRun, testedPackage };
+  if (!generated) return { ...NO_POC_PACKAGE, recordedRun, testedPackage, review };
   const strings = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
   const files = strings(d.files);
@@ -118,6 +129,7 @@ export function pocPackageState(raw: unknown): PocPackageState {
     version,
     packageDigest: text(d.package_digest),
     testedPackage,
+    review,
     supportsFrontend,
   };
 }
@@ -131,6 +143,8 @@ export function samePocPackage(a: PocPackageState, b: PocPackageState): boolean 
     a.version === b.version &&
     a.packageDigest === b.packageDigest &&
     a.testedPackage === b.testedPackage &&
+    a.review?.waiting === b.review?.waiting &&
+    a.review?.decided === b.review?.decided &&
     a.supportsFrontend === b.supportsFrontend &&
     a.problems.length === b.problems.length &&
     a.problems.every((p, i) => p === b.problems[i]) &&

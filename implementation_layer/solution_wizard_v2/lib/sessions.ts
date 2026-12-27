@@ -2,7 +2,7 @@
  * Session store — wizard_api when WIZARD_API_URL is set, else in-memory mock.
  */
 
-import { ownerId } from "@/lib/owner-id";
+import { ownerOf, type Owner } from "@/lib/owner-id";
 import {
   apiAnswerRecording,
   apiClaimLegacySessions,
@@ -81,7 +81,7 @@ function gateReopenedIn(detail: ApiSessionDetail): GateReopened | null {
   if (!match || detail.gate_statuses[gate as string] === "approved") return null;
   return {
     gate: Number(match[1]),
-    by: by === "agent" || by === "change" ? by : "user",
+    by: by === "agent" || by === "change" || by === "edit" ? by : "user",
     reason: typeof reason === "string" ? reason : "",
     ...(typeof at === "string" ? { at } : {}),
   };
@@ -176,6 +176,11 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
       ? detail.metadata.latest_run_inputs.filter((name): name is string => typeof name === "string")
       : null,
     lastSuccessfulRunPackage: metadataDigest(detail, "last_successful_run_package"),
+    // A reopened gate took the run away, and none has succeeded since.
+    runTakenBack:
+      !detail.metadata.last_successful_run &&
+      Array.isArray(detail.metadata.voided_runs) &&
+      detail.metadata.voided_runs.length > 0,
     pendingTurn: detail.pending_turn
       ? {
           userMessage: detail.pending_turn.user_message,
@@ -183,6 +188,8 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
           ...(detail.pending_turn.attachments?.length ? { attachments: detail.pending_turn.attachments } : {}),
         }
       : null,
+    reviewWaiting: detail.review_waiting ?? 0,
+    reviewDecided: detail.review_decided ?? 0,
     agentLive: typeof detail.agent_live === "boolean" ? detail.agent_live : null,
     approval: detail.approval ?? null,
     recording: recordingState(detail.aiops_recording),
@@ -233,12 +240,12 @@ const claimedOwners = new Set<string>();
  * user's to their owner id before anything looks them up. A failure is left for
  * the next request to retry and does not stop this one.
  */
-export async function claimLegacySessions(email: string): Promise<void> {
+export async function claimLegacySessions(user: Owner): Promise<void> {
   if (!wizardApiEnabled()) return;
-  const owner = ownerId(email);
+  const owner = ownerOf(user);
   if (claimedOwners.has(owner)) return;
   try {
-    await apiClaimLegacySessions(email);
+    await apiClaimLegacySessions(user.email);
     claimedOwners.add(owner);
   } catch {
     // The API is down or older than this app; the next request tries again.
@@ -251,29 +258,44 @@ export function resetClaimedOwnersForTests(): void {
 }
 
 /**
- * The owner `email`'s sessions are saved under: its owner id in wizard_api, the
+ * The owner `user`'s sessions are saved under: its owner id in wizard_api, the
  * address itself in the in-memory mock store, which never leaves the process.
  */
-export function sessionOwnerFor(email: string): string {
-  return wizardApiEnabled() ? ownerId(email) : email;
+export function sessionOwnerFor(user: Owner): string {
+  return wizardApiEnabled() ? ownerOf(user) : user.email;
 }
 
-/** The signed-in user's sessions; `email` is their address, the owner id is derived. */
-export async function listSessions(email: string): Promise<WizardSession[]> {
+/** The signed-in user's sessions; the owner id is derived. */
+export async function listSessions(user: Owner): Promise<WizardSession[]> {
   if (!wizardApiEnabled()) {
-    return mock.listSessions(email);
+    return mock.listSessions(user.email);
   }
-  await claimLegacySessions(email);
-  const summaries = await apiListSessions(ownerId(email));
+  await claimLegacySessions(user);
+  const summaries = await apiListSessions(ownerOf(user));
   return summaries.map(summaryToWizardSession);
 }
 
 export async function getSession(id: string): Promise<WizardSession | undefined> {
+  const found = await lookUpSession(id);
+  return found === "unavailable" ? undefined : found;
+}
+
+/**
+ * The session, undefined when there is none for the caller, or "unavailable" when
+ * wizard_api did not say: it could not be reached, or it answered with an error of
+ * its own (5xx).
+ */
+export async function lookUpSession(id: string): Promise<WizardSession | undefined | "unavailable"> {
   if (!wizardApiEnabled()) {
     return mock.getSession(id);
   }
+  let detail: ApiSessionDetail;
   try {
-    const detail = await apiGetSession(id);
+    detail = await apiGetSession(id);
+  } catch (error) {
+    return error instanceof WizardApiError && error.status < 500 ? undefined : "unavailable";
+  }
+  try {
     return detailToWizardSession(detail);
   } catch {
     return undefined;
@@ -291,18 +313,18 @@ export type CreateSessionOptions = {
   choice?: AgentChoice;
 };
 
-/** A new session owned by the signed-in user; `email` is their address. */
+/** A new session owned by the signed-in user. */
 export async function createSession(
-  email: string,
+  user: Owner,
   title: string,
   options?: CreateSessionOptions,
 ): Promise<WizardSession> {
   if (!wizardApiEnabled()) {
-    return options ? mock.createSession(email, title, options) : mock.createSession(email, title);
+    return options ? mock.createSession(user.email, title, options) : mock.createSession(user.email, title);
   }
   const detail = await (options?.choice
-    ? apiCreateSession(ownerId(email), title, options.choice)
-    : apiCreateSession(ownerId(email), title));
+    ? apiCreateSession(ownerOf(user), title, options.choice)
+    : apiCreateSession(ownerOf(user), title));
   return detailToWizardSession(detail);
 }
 
@@ -477,7 +499,12 @@ export async function regressSession(
 
 // With `gateStep`, only that gate: a request decided for one gate must not
 // approve the next one because the session has moved onto it meanwhile.
-export async function approveGate(id: string, gateStep?: number): Promise<WizardSession | undefined> {
+export async function approveGate(
+  id: string,
+  gateStep?: number,
+  /** Gate 3: how many items the user knowingly leaves without a decision. */
+  acceptWaiting?: number,
+): Promise<WizardSession | undefined> {
   if (!wizardApiEnabled()) {
     const standing = mock.getSession(id);
     if (gateStep !== undefined && standing && standing.step !== gateStep) return standing;
@@ -499,6 +526,17 @@ export async function approveGate(id: string, gateStep?: number): Promise<Wizard
         }),
       );
     }
+    // Nor on a run whose items wait for a decision, unless the user says so.
+    const waiting = standing?.step === GATE_STEPS[2] ? (standing.reviewWaiting ?? 0) : 0;
+    if (waiting > 0 && acceptWaiting !== waiting) {
+      throw new WizardApiError(
+        409,
+        `/sessions/${id}`,
+        JSON.stringify({
+          detail: { error: "gate_not_ready", gate: "gate_3", reason: "review_pending", waiting },
+        }),
+      );
+    }
     return mock.approveGate(id);
   }
   const current = await getSession(id);
@@ -513,7 +551,10 @@ export async function approveGate(id: string, gateStep?: number): Promise<Wizard
     });
     return detailToWizardSession(detail);
   }
-  await apiPatchSession(id, { gate_statuses: patch });
+  await apiPatchSession(id, {
+    gate_statuses: patch,
+    ...(acceptWaiting ? { accept_waiting_items: acceptWaiting } : {}),
+  });
   // Move on from the gate this approval was for, not from wherever a fresh read
   // finds the session: two approvals of one gate sent at about the same time
   // each re-read the step, and the second moved one step past the first.

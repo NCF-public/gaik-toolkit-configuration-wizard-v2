@@ -47,6 +47,8 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
     {
         "messages",
         "refinements",
+        # The runs' ratings (services/run_rating.py): only the rating route writes them.
+        "ratings",
         "last_successful_run",
         "latest_run",
         "latest_run_package",
@@ -85,8 +87,15 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
         "approval_request",
         "approval_history",
         "approval_wake",
+        # The PoC inputs the content check passed, by name and SHA-256: a case
+        # reuses such a file without checking it again (routers/cases.py).
+        "checked_poc_inputs",
     }
 )
+
+CHECKED_POC_INPUTS_KEY = "checked_poc_inputs"
+#: The most PoC inputs remembered as checked; the oldest go first.
+MAX_CHECKED_POC_INPUTS = 200
 
 #: Session metadata key: the gate whose approval was taken back for a change,
 #: with who did it and why. Kept until that gate is approved again; the page
@@ -481,6 +490,52 @@ def _pending_turn(session: WizardSession) -> PendingTurn | None:
     )
 
 
+def review_waiting(session: WizardSession) -> int:
+    """How many items the run that passed left waiting for a person's decision.
+
+    A PoC with a human review step runs twice: the first run proposes and stops
+    (it exits 0, so it is recorded as successful), the second applies the
+    reviewer's decisions and writes the result. The count is kept with the run
+    when it ends (``run_context.save``). 0 for a run that was not saved, or was
+    saved before the count was kept: Gate 3 opens then as it did.
+    """
+    from wizard_api.services import run_context
+
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    if not run_id or not session.output_dir:
+        return 0
+    pending = (run_context.saved(session.output_dir, run_id) or {}).get("pending_items")
+    if not isinstance(pending, int) or isinstance(pending, bool):
+        return 0
+    return max(pending, 0)
+
+
+def review_decided(session: WizardSession) -> int:
+    """How many of those items have a saved decision that only a new run can use."""
+    from wizard_api.services import run_context
+
+    if not review_waiting(session):
+        return 0
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    return run_context.decided_since(session.output_dir, run_id)
+
+
+def complete_review_decision(session: WizardSession) -> None:
+    """Make the saved decision whole for the run that is about to start.
+
+    Best effort: a run on the decision as it was written is better than none.
+    """
+    from wizard_api.services import run_context
+
+    if not review_waiting(session):
+        return
+    run_id = (session.session_metadata or {}).get("last_successful_run")
+    try:
+        run_context.complete_decision(session.output_dir, run_id)
+    except Exception:  # noqa: BLE001 - a cut emoji, for one, cannot be written as UTF-8
+        logger.warning("the review decision could not be completed", exc_info=True)
+
+
 def session_detail(
     db: Session,
     session: WizardSession,
@@ -537,6 +592,8 @@ def session_detail(
         agent_live=agent_service.is_live(str(session.id)),
         agent={"model": agent_model, "effort": agent_effort},
         approval=gate_approval.view(db, session),
+        review_waiting=review_waiting(session),
+        review_decided=review_decided(session),
         aiops_notice_offered=notice_offered(),
         created_at=session.created_at,
         updated_at=session.updated_at,
@@ -620,9 +677,9 @@ def list_sessions(db: Session, user_id: str) -> list[WizardSession]:
     return list(db.scalars(stmt).all())
 
 
-def move_owner(db: Session, legacy_user_id: str, owner: str) -> int:
+def move_owner(db: Session, legacy_user_id: str, owner: str, *, commit: bool = True) -> int:
     """Move the sessions saved under ``legacy_user_id`` (an e-mail address, from
-    before owner ids) to ``owner``; how many moved.
+    before owner ids, or another owner id: ``owner_accounts``) to ``owner``; how many moved.
 
     ``updated_at`` stays as it was, so the move does not restart the retention
     period. The folders keep their paths: a session made before owner ids keeps
@@ -636,7 +693,12 @@ def move_owner(db: Session, legacy_user_id: str, owner: str) -> int:
     )
     # The usage caps' spend and session count go with the sessions.
     usage_caps.move_user(db, legacy_user_id, owner)
-    db.commit()
+    # So do the content check refusals and a reviewer's allowances.
+    from wizard_api.services import upload_refusals
+
+    upload_refusals.move_owner(db, legacy_user_id, owner)
+    if commit:
+        db.commit()
     return result.rowcount or 0
 
 
@@ -726,6 +788,29 @@ def record_user_edit(db: Session, session: WizardSession, path: str) -> WizardSe
     return session
 
 
+def record_checked_poc_input(db: Session, session: WizardSession, name: str, data: bytes) -> None:
+    """Remember that the PoC input ``name``, stored as ``data``, passed the content check.
+
+    The SHA-256 of the stored bytes, so a file changed or replaced since (by
+    anyone, the agent included) no longer matches and is checked again."""
+    lock_fresh(db, session)
+    checked = dict(checked_poc_inputs(session.session_metadata))
+    checked.pop(name, None)
+    checked[name] = hashlib.sha256(data).hexdigest()
+    kept = dict(list(checked.items())[-MAX_CHECKED_POC_INPUTS:])
+    session.session_metadata = {**session.session_metadata, CHECKED_POC_INPUTS_KEY: kept}
+    db.commit()
+    db.refresh(session)
+
+
+def checked_poc_inputs(metadata: dict | None) -> dict[str, str]:
+    """The PoC inputs the content check passed: name to SHA-256 of the stored file."""
+    found = (metadata or {}).get(CHECKED_POC_INPUTS_KEY)
+    if not isinstance(found, dict):
+        return {}
+    return {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, str)}
+
+
 def pending_user_edits(metadata: dict | None) -> list[str]:
     """The summaries of the user's blueprint changes the agent has not been told of."""
     return [e for e in (metadata or {}).get(PENDING_USER_EDITS_KEY) or [] if isinstance(e, str)]
@@ -802,8 +887,9 @@ def reopen_gate(
     later ones pending, so the change is reviewed and approved the way the
     first version was. A run that passed before tested the old solution, so
     unless only the handover is reopened it no longer opens Gate 3 or the
-    deployable package. ``by`` is "user" (the panel), "agent" (its tool) or
-    "change" (a chat turn changed what was approved; see the sessions router).
+    deployable package. ``by`` is "user" (the panel), "agent" (its tool),
+    "change" (a chat turn changed what was approved; see the sessions router)
+    or "edit" (the user changed the package in the PoC tab's editor).
     ``caller`` is who the audit record names; without one, the agent or the
     API acting for the session's owner.
     """
@@ -1009,7 +1095,7 @@ def approved_package_digest(poc: str) -> str:
     return hashlib.sha256(poc_service.package_version(poc).encode()).hexdigest()[:16]
 
 
-def reopen_if_approved_content_changed(db: Session, session) -> bool:
+def reopen_if_approved_content_changed(db: Session, session, by: str = "change") -> bool:
     """After a chat turn or an edit: reopen the gate whose approved content it changed.
 
     Once Gate 3 is approved the solution and its package are what the user
@@ -1024,6 +1110,7 @@ def reopen_if_approved_content_changed(db: Session, session) -> bool:
     2; a changed package alone reopens Gate 3. Before Gate 3 is approved
     nothing is compared: refining the PoC is what that gate's loop is for
     (#96). Best-effort, like the rest of the sync. True when a gate was reopened.
+    ``by`` is kept with the reopening (``reopen_gate``).
     """
     if session.gate_statuses.get("gate_3") != "approved":
         return False
@@ -1048,7 +1135,7 @@ def reopen_if_approved_content_changed(db: Session, session) -> bool:
     else:
         return False
     try:
-        reopen_gate(db, session, gate_key, by="change")
+        reopen_gate(db, session, gate_key, by=by)
     except GateNotReopenableError:
         return False
     logger.info("session %s: %s reopened, its approved content changed", session.id, gate_key)

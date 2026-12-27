@@ -1027,7 +1027,8 @@ def test_an_edit_to_the_accepted_package_reopens_gate_3_like_the_agents_change(
     detail = client.get(f"/sessions/{sid}").json()
     assert detail["gate_statuses"]["gate_3"] == "pending"
     assert detail["gate_statuses"]["gate_2"] == "approved"
-    assert detail["metadata"]["gate_reopened"]["by"] == "change"
+    # Told apart from a change asked for in the chat: the page says which it was.
+    assert detail["metadata"]["gate_reopened"]["by"] == "edit"
     # The run that passed tested the package as it was.
     assert detail["metadata"]["last_successful_run"] is None
     assert client.get(f"/sessions/{sid}/poc/deployable").status_code == 409

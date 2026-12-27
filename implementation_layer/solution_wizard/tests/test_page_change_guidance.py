@@ -19,10 +19,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 from solution_wizard.blueprint import Blueprint  # noqa: E402
 from solution_wizard.scaffolder import scaffold_poc  # noqa: E402
 from test_hybrid_generic import _hybrid_blueprint  # noqa: E402
+from wizard_instructions import instructions_text
 
 WIZARD_DIR = Path(__file__).parent.parent
 EXAMPLES = WIZARD_DIR / "examples"
-SKILL = (WIZARD_DIR / "SKILL.md").read_text(encoding="utf-8")
+SKILL = instructions_text()
 WIRED_FILES = ("run_poc.py", "README.md", "config.yaml")
 
 

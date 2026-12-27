@@ -381,8 +381,8 @@ def build_initial_prompt(output_dir: Path) -> str:
 /solution-wizard
 
 You are starting an interactive GAIK Solution Configuration Wizard session.
-Load and follow the complete wizard instructions from ./SKILL.md (you are already
-in the wizard directory). {output_hint}
+Load and follow the wizard instructions in ./SKILL.md, and read each phase's file
+in ./phases/ when SKILL.md says to (you are already in the wizard directory). {output_hint}
 
 Begin Phase 1: introduce yourself briefly, then ask the user for their use-case
 description.
