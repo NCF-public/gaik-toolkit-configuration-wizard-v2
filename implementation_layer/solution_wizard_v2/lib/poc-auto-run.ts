@@ -6,8 +6,9 @@ import type { PackageStatus } from "./poc-preflight";
  * The run was a button: the package was ready and checked, the test material
  * was there, and the session still waited for someone to press "Run the test"
  * before there was anything to look at. Users asked why that step was theirs.
- * The run now starts when everything it needs is in place, and again when the
- * wizard has changed the package, so the user's part is to judge the result.
+ * The first run now starts when everything it needs is in place. Once the
+ * package has changed since a run, the next one waits for the user, who sees
+ * the changes first (lib/poc-changes).
  * "Run again" stays, for a run on the user's own material.
  *
  * A run is started once per package version. A session opened with a run
@@ -39,6 +40,8 @@ export type AutoRunInput = {
    * the package yet, so a run would test what was already tested.
    */
   heldVersion?: string | null;
+  /** The package differs from the one last run, or the page has not read whether it does. */
+  changesHeld?: boolean;
   /**
    * An added file seems to hold personal data and the user has not started a
    * run since: they take the file off or press "Run" themselves (lib/personal-data).
@@ -66,6 +69,7 @@ export function autoRunDecision(input: AutoRunInput): "run" | "adopt" | "wait" {
   if (input.ranVersion === input.version) return "wait";
   if (input.ranVersion === null && input.hasEarlierRun) return "adopt";
   if (input.heldVersion != null && input.heldVersion === input.version) return "wait";
+  if (input.changesHeld) return "wait";
   if (!input.hasInput || input.personalDataHeld) return "wait";
   return "run";
 }

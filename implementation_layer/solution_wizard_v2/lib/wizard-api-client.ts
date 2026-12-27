@@ -685,6 +685,15 @@ export async function apiGetPocFile(id: string, path: string): Promise<Response>
   });
 }
 
+/** What differs in the package from the one the latest test run was started on. */
+export async function apiGetPocChanges(id: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/poc/changes`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
 /**
  * One file the deployable package carries beside poc/ (`docs/user_guide.md`,
  * `AI-GENERATED.json`), read only, for the PoC tab's viewer. `path` is the
@@ -884,12 +893,13 @@ export async function apiChooseTranscription(id: string, service: string): Promi
   });
 }
 
-/** Start a sandbox run of the session's generated package. */
-export async function apiCreatePocRun(id: string): Promise<Response> {
+/** Start a sandbox run of the session's generated package, of the version the page showed. */
+export async function apiCreatePocRun(id: string, version: string | null): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   return fetch(`${base}/sessions/${encodeURIComponent(id)}/runs`, {
     method: "POST",
-    headers: await outgoingHeaders(),
+    headers: { "Content-Type": "application/json", ...(await outgoingHeaders()) },
+    body: JSON.stringify({ version }),
     cache: "no-store",
   });
 }

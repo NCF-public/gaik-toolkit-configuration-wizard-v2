@@ -1,6 +1,7 @@
 from wizard_api.models.base import Base
 from wizard_api.models.blueprint_version import BlueprintVersion
 from wizard_api.models.org_setting import OrgSetting
+from wizard_api.models.run_package import RunPackage
 from wizard_api.models.upload_refusal import UploadAllowance, UploadRefusal
 from wizard_api.models.usage_total import UsageTotal
 from wizard_api.models.wizard_session import WizardSession
@@ -10,6 +11,7 @@ __all__ = [
     "Base",
     "BlueprintVersion",
     "OrgSetting",
+    "RunPackage",
     "UploadAllowance",
     "UploadRefusal",
     "UsageTotal",

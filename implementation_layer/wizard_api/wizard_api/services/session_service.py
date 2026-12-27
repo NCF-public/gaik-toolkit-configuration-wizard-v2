@@ -886,8 +886,9 @@ def reopen_gate(
     later ones pending, so the change is reviewed and approved the way the
     first version was. A run that passed before tested the old solution, so
     unless only the handover is reopened it no longer opens Gate 3 or the
-    deployable package. ``by`` is "user" (the panel), "agent" (its tool) or
-    "change" (a chat turn changed what was approved; see the sessions router).
+    deployable package. ``by`` is "user" (the panel), "agent" (its tool),
+    "change" (a chat turn changed what was approved; see the sessions router)
+    or "edit" (the user changed the package in the PoC tab's editor).
     ``caller`` is who the audit record names; without one, the agent or the
     API acting for the session's owner.
     """
@@ -1093,7 +1094,7 @@ def approved_package_digest(poc: str) -> str:
     return hashlib.sha256(poc_service.package_version(poc).encode()).hexdigest()[:16]
 
 
-def reopen_if_approved_content_changed(db: Session, session) -> bool:
+def reopen_if_approved_content_changed(db: Session, session, by: str = "change") -> bool:
     """After a chat turn or an edit: reopen the gate whose approved content it changed.
 
     Once Gate 3 is approved the solution and its package are what the user
@@ -1108,6 +1109,7 @@ def reopen_if_approved_content_changed(db: Session, session) -> bool:
     2; a changed package alone reopens Gate 3. Before Gate 3 is approved
     nothing is compared: refining the PoC is what that gate's loop is for
     (#96). Best-effort, like the rest of the sync. True when a gate was reopened.
+    ``by`` is kept with the reopening (``reopen_gate``).
     """
     if session.gate_statuses.get("gate_3") != "approved":
         return False
@@ -1132,7 +1134,7 @@ def reopen_if_approved_content_changed(db: Session, session) -> bool:
     else:
         return False
     try:
-        reopen_gate(db, session, gate_key, by="change")
+        reopen_gate(db, session, gate_key, by=by)
     except GateNotReopenableError:
         return False
     logger.info("session %s: %s reopened, its approved content changed", session.id, gate_key)

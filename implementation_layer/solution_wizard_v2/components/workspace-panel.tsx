@@ -54,6 +54,8 @@ import {
   type PreflightStore,
 } from "@/lib/poc-preflight";
 import { isSandboxBusy, preflightRetryDelayMs, retryAfterMs } from "@/lib/sandbox-busy";
+import { PackageChanges } from "@/components/package-changes";
+import { pocChangesFrom, type PocChanges } from "@/lib/poc-changes";
 import { autoRunDecision, userInputs, type PocInputFile } from "@/lib/poc-auto-run";
 import type { AcceptedInput } from "@/lib/case-error";
 import {
@@ -1170,6 +1172,9 @@ export function WorkspacePanel({
   // again after the api's Retry-After, a few times, and meanwhile the step says so.
   const [autoRunWaiting, setAutoRunWaiting] = useState(false);
   const [autoRunRetry, setAutoRunRetry] = useState(0);
+  // What changed in the package since the latest run, read for one version of
+  // it; "unread" when the api's answer failed. null while it is not known.
+  const [packageChanges, setPackageChanges] = useState<PocChanges | "unread" | null>(null);
   const autoRunRetries = useRef(0);
   const autoRunTimer = useRef<number | null>(null);
   useEffect(
@@ -1547,6 +1552,21 @@ export function WorkspacePanel({
   // being written, now and then once it is ready (a rewrite is a new version,
   // which starts a new preflight). See lib/poc-package-poll.ts.
   const runActive = runPhase === "pending" || runPhase === "running";
+  // Compared again after each run, which is what the next change is compared with.
+  useEffect(() => {
+    setPackageChanges(null);
+    if (!pocActive || pocVersion === null || runActive) return;
+    let cancelled = false;
+    fetch(`/api/sessions/${sessionId}/poc/changes`, { cache: "no-store" })
+      .then(async (r) => (r.ok ? pocChangesFrom(await r.json()) : null))
+      .catch(() => null)
+      .then((read) => {
+        if (!cancelled) setPackageChanges(read ?? "unread");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pocActive, sessionId, pocVersion, runActive]);
   runActiveRef.current = runActive;
   // When the run in this view started, for the elapsed time beside it; a
   // run followed after a reload has none and shows its phase instead.
@@ -1762,6 +1782,7 @@ export function WorkspacePanel({
     setRunAsked(false);
     if (runInFlightRef.current) return;
     runInFlightRef.current = true;
+    const ranBefore = ranVersionRef.current;
     ranVersionRef.current = pocVersion;
     if (!byItself) {
       autoRunRetries.current = 0;
@@ -1791,7 +1812,11 @@ export function WorkspacePanel({
     let started = false;
     try {
       try {
-        const response = await fetch(`/api/sessions/${sessionId}/runs`, { method: "POST" });
+        const response = await fetch(`/api/sessions/${sessionId}/runs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ version: pocVersion }),
+        });
         const body = await response.json().catch(() => ({}));
         // The inputs the api recorded for the run: the list may not have been
         // read here when it was started.
@@ -1810,6 +1835,15 @@ export function WorkspacePanel({
               () => setAutoRunRetry((n) => n + 1),
               retryAfterMs(response.headers.get("Retry-After")),
             );
+            return;
+          }
+          // Not the package on the page any more: nothing ran, and the tab reads the new one.
+          if (body?.detail?.error === "package_moved_on") {
+            ranVersionRef.current = ranBefore;
+            setPocRefresh((n) => n + 1);
+            setRunStartedAt(null);
+            setRunPhase(byItself ? "idle" : "error");
+            if (!byItself) setRunMessage(t.pocChanges.movedOn);
             return;
           }
           setRunPhase("error");
@@ -2171,6 +2205,14 @@ export function WorkspacePanel({
     }
   }, [held, sessionId]);
   const autoRunHeld = heldVersion !== null && heldVersion === pocVersion;
+  // The user sees what changed before the changed package is run. An answer of
+  // another version is not of the package that would run: the next read is.
+  const changesRead =
+    packageChanges === "unread" ||
+    (packageChanges !== null && (packageChanges.version === null || packageChanges.version === pocVersion));
+  const changedFiles =
+    packageChanges !== null && packageChanges !== "unread" && changesRead ? packageChanges.files : [];
+  const changesHeld = !changesRead || packageChanges === "unread" || changedFiles.length > 0;
   // A file that seems to hold personal data goes to the model only when the
   // user starts the run. Kept for the browser tab, so a reload does not start it.
   if (pocInputsRead && warnedInputs === null) setWarnedInputs(readWarned());
@@ -2225,6 +2267,7 @@ export function WorkspacePanel({
     ranVersion: ranVersionRef.current,
     hasEarlierRun,
     heldVersion,
+    changesHeld,
     personalDataHeld,
   });
   // The run from before the page was loaded is taken as this package's, and
@@ -2240,10 +2283,12 @@ export function WorkspacePanel({
   }, [autoRun, pocVersion]);
   // The run the decision bar asked for: after the package has been read, and
   // not while the wizard may still be writing it.
-  const askedRunReady = runAsked && !transcriptionWaits && latestRunRead && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
+  const askedRunReady = runAsked && changesRead && !transcriptionWaits && latestRunRead && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
   useEffect(() => {
     if (!askedRunReady) return;
-    void runInSandbox();
+    // Pressed where the changes are not shown: the tab shows them, with its own button.
+    if (changesHeld) setRunAsked(false);
+    else void runInSandbox();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- started once per press, with the state of that render
   }, [askedRunReady]);
   // The sandbox had no room for a run the tab started: asked for again once
@@ -2267,7 +2312,7 @@ export function WorkspacePanel({
     gate2Approved && pocVersion !== null && (packageState === "checking" || packageState === "ready");
   const firstRunAhead = !hasEarlierRun && autoRunAhead;
   const autoRunComing =
-    !transcriptionWaits && firstRunAhead && !personalDataHeld && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
+    !transcriptionWaits && firstRunAhead && !changesHeld && !personalDataHeld && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
   const autoRunNeedsInput = firstRunAhead && (ownInputs.length === 0 || !inputReadiness.allRequiredPresent);
   // The test material is there for the first run once it is the user's own
   // and covers the required inputs, as the automatic run counts it: with only
@@ -2997,6 +3042,14 @@ export function WorkspacePanel({
   // 3 · The real run (#94). Enabled only once a package exists — a run with
   // nothing to run is the state the old simulated button reported as success.
   // What it produced is the result card beside it (below it on a narrow panel).
+  const changesWait =
+    runActive || !changesRead
+      ? null
+      : packageChanges === "unread"
+        ? t.pocChanges.unread
+        : changedFiles.length > 0
+          ? t.pocChanges.waits
+          : null;
   const runCard = (
     <StepCard
       n={3}
@@ -3009,6 +3062,10 @@ export function WorkspacePanel({
           pocGenerated ? (
             autoRunWaiting ? (
               <span data-testid="poc-auto-run">{t.pocAutoRunBusy}</span>
+            ) : changesWait ? (
+              // Before the held line: a package with changes to look at has been
+              // updated, by the wizard or in the editor.
+              <span data-testid="poc-auto-run">{changesWait}</span>
             ) : autoRunHeld ? (
               <span data-testid="poc-auto-run">{t.pocAutoRunHeld}</span>
             ) : firstRunAhead && heldForPersonalData.length > 0 ? (
@@ -3077,14 +3134,17 @@ export function WorkspacePanel({
                 : RUN_PHASE_LABEL[runPhase]
               : RUN_PHASE_LABEL[runPhase]}
           </span>
+          {changesWait && (
+            <span data-testid="poc-auto-run" className="mt-0.5 block">{changesWait}</span>
+            )}
           {autoRunAhead && !ranThisPackage && !runActive && heldForPersonalData.length > 0 && (
-            <span data-testid="poc-auto-run" className="mt-0.5 block">
+            <span data-testid={changesWait ? "poc-personal-data" : "poc-auto-run"} className="mt-0.5 block">
               {t.pocAutoRunPersonalData.replace("{files}", () => heldForPersonalData.join(", "))}
             </span>
           )}
           {nextRunNeedsInput && (
-            <span data-testid="poc-auto-run" className="mt-0.5 block">
-              {t.pocAutoRunMissingSlots.replace(
+            <span data-testid={changesWait ? "poc-missing-inputs" : "poc-auto-run"} className="mt-0.5 block">
+              {(changesWait ? t.pocChanges.missing : t.pocAutoRunMissingSlots).replace(
                 "{missing}",
                 inputReadiness.missingRequired.map(inputSlotLabel).join(", "),
               )}
@@ -3098,7 +3158,13 @@ export function WorkspacePanel({
           type="button"
           onClick={() => void runInSandbox()}
           disabled={
-            !pocGenerated || !pocReady || runActive || emphasis.runQueued || inputBusy || transcriptionWaits
+            !pocGenerated ||
+            !pocReady ||
+            runActive ||
+            emphasis.runQueued ||
+            inputBusy ||
+            transcriptionWaits ||
+            (pocVersion !== null && !changesRead)
           }
           title={!pocGenerated || !pocReady ? t.pocRunSandboxHint : undefined}
           className={emphasis.runPrimary ? "btn-brand font-semibold" : "btn-secondary"}
@@ -3116,7 +3182,9 @@ export function WorkspacePanel({
               : t.pocRunAgain}
         </button>
       }
-    />
+    >
+      {!runActive && changedFiles.length > 0 && <PackageChanges files={changedFiles} t={t.pocChanges} />}
+    </StepCard>
   );
 
   // Material in and the run succeeded: the three set-up steps have nothing

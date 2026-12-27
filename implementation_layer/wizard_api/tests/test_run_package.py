@@ -245,7 +245,7 @@ def test_without_a_successful_run_the_gate_asks_for_one_first(tmp_path, sandbox)
     with pytest.raises(HTTPException) as refused:
         _approve_gate_3(_session(tmp_path))
     assert refused.value.detail["missing"] == "a successful sandbox run"
-    assert "reason" not in refused.value.detail
+    assert refused.value.detail["reason"] == "run_missing"
 
 
 def test_without_a_sandbox_no_run_is_asked_for_and_none_is_compared(tmp_path, monkeypatch) -> None:

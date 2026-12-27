@@ -1013,6 +1013,7 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _SESSION + "/poc"): "Package downloaded",
     ("GET", _SESSION + "/poc/deployable"): "Deployable package downloaded",
     ("GET", _SESSION + "/poc/files"): "Package files listed",
+    ("GET", _SESSION + "/poc/changes"): "Package changes read",
     ("GET", _SESSION + "/poc/file"): "Package file opened",
     ("PUT", _SESSION + "/poc/file"): "Package file edited",
     ("GET", _SESSION + "/solution/file"): "Solution file opened",

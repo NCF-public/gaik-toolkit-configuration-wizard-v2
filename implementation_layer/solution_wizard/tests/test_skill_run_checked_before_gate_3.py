@@ -206,7 +206,10 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "in the same reply say which items wait and what each one asks" in check
     assert "When that first pass is as agreed, ask for the decision there and then" in check
     assert "mend the package and have it run again first" in check
-    assert "the new run starts by itself on the user's own sample while the PoC tab" in check
+    assert (
+        "the PoC tab shows the user what changed in the package, and they start the new run"
+        in check
+    )
     assert "does not hold the decision back: say so and ask for it" in check
     assert "pasted into the chat or attached to it" in check
     assert "in the wizard's web app never through the test data step" in check

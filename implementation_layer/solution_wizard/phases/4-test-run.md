@@ -114,8 +114,8 @@ Gate 3, or call a run passed, check its output yourself:
    `PENDING REVIEW` is the first half of the test, never its end: in the same reply say
    which items wait and what each one asks. When that first pass is as agreed, ask for the
    decision there and then; when something in it is `not met`, mend the package and have
-   it run again first (in the wizard's web app the new run starts by itself on the user's
-   own sample while the PoC tab is open; when none starts, they press "Run the test again"), and ask for the decision after a
+   it run again first (in the wizard's web app the PoC tab shows the user what changed in the
+   package, and they start the new run with "Run the test again"), and ask for the decision after a
    first pass that is as agreed. What is still `not met` after two fixes, or can only be
    `not tested`, does not hold the decision back: say so and ask for it, since a correction
    may be what the review is for. When the user has the

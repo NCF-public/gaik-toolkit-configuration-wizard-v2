@@ -45,6 +45,7 @@ READ_ROUTES = frozenset(
         "/sessions/{session_id}/blueprint/full",
         "/sessions/{session_id}/poc/files",
         "/sessions/{session_id}/poc/file",
+        "/sessions/{session_id}/poc/changes",
         "/sessions/{session_id}/poc/input",
         "/sessions/{session_id}/solution/file",
         "/sessions/{session_id}/refinements",

@@ -89,6 +89,8 @@ export type Dict = {
   gateReopenedByWizard: string;
   /** The server reopened it: a chat turn changed what the gate had approved. */
   gateReopenedByChange: string;
+  /** The user changed the package in the PoC tab's editor. */
+  gateReopenedByEdit: string;
   /** Shown in the decision bar while the gate stands rejected. */
   gateRejected: string;
   /** Why Gate 3 cannot be approved now: the result on the PoC tab is an earlier package's. */
@@ -759,6 +761,25 @@ export type Dict = {
   pocAutoRunNeedsOwnInput: string;
   /** Some expected input modalities are still missing ({missing}). */
   pocAutoRunMissingSlots: string;
+  /** What changed in the package since the latest run, shown before the next one. */
+  pocChanges: {
+    /** The run step, while the next run waits for the user. */
+    waits: string;
+    /** After it, the test material the package still needs ({missing}). */
+    missing: string;
+    /** The changes could not be read. */
+    unread: string;
+    /** The package changed after the page read it, so the run did not start. */
+    movedOn: string;
+    /** "{n}" files changed. */
+    title: string;
+    titleOne: string;
+    status: { added: string; removed: string; changed: string };
+    /** A file whose lines cannot be shown. */
+    notShown: string;
+    /** The file's changes go on past what is shown. */
+    cut: string;
+  };
   /** Plain-language progress stages shown near the PoC result during a run (#252). */
   pocProgress: {
     queued: string;
@@ -1039,6 +1060,7 @@ export type Dict = {
   noticeSecondApprover: string;
   /** Gate 3 was refused: the package changed after the test run that passed. */
   noticePackageChanged: string;
+  noticeRunMissing: string;
   noticeReviewWaiting: string;
   /** The button in that notice: opens the PoC tab at its run button. */
   noticePackageChangedAction: string;
@@ -1378,6 +1400,8 @@ const fi: Dict = {
     "Wizard avasi Gate {n}:n ({topic}) uudelleen pyytämääsi muutosta varten. Tarkista muutos ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
   gateReopenedByChange:
     "Gate {n} ({topic}) avattiin uudelleen, koska sen hyväksymä sisältö muuttui chatissa pyytämäsi muutoksen myötä. Tarkista muutos ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
+  gateReopenedByEdit:
+    "Gate {n} ({topic}) avattiin uudelleen, koska muokkasit pakettia hyväksynnän jälkeen. Aja testi uudelleen ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
   gateRejected: "Tämä gate on hylätty. Pyydä muutoksia tai hyväksy, kun korjaukset on tehty.",
   gateStaleResult: "Tulos on aiemmasta paketista. Hyväksy, kun nykyisen paketin ajo on onnistunut.",
   gateReviewWaiting: {
@@ -1951,6 +1975,17 @@ const fi: Dict = {
   pocAutoRunNeedsInput: "Lisää testitiedosto, niin ensimmäinen testiajo käynnistyy automaattisesti.",
   pocAutoRunNeedsOwnInput: "Valmis esimerkkitiedosto: {files}. Ajo ei käynnisty sillä itsestään — lisää oma testitiedosto automaattista ajoa varten tai paina Aja testi.",
   pocAutoRunMissingSlots: "Lisää vielä: {missing}. Testiajo käynnistyy sen jälkeen automaattisesti.",
+  pocChanges: {
+    waits: "Paketti on muuttunut edellisen testiajon jälkeen. Katso muutokset ja käynnistä ajo itse.",
+    missing: "Lisää vielä: {missing}.",
+    unread: "Paketin muutoksia ei voitu lukea. Tarkista paketti ja käynnistä ajo itse.",
+    movedOn: "Ajo ei käynnistynyt, koska paketti muuttui juuri. Katso uudet muutokset ja käynnistä ajo uudelleen.",
+    title: "{n} tiedostoa muuttui edellisen testiajon jälkeen",
+    titleOne: "1 tiedosto muuttui edellisen testiajon jälkeen",
+    status: { added: "Uusi", removed: "Poistettu", changed: "Muuttunut" },
+    notShown: "Tämän tiedoston rivejä ei voi näyttää. Avaa tiedosto paketista.",
+    cut: "Muutoksia on enemmän kuin tässä näkyy. Avaa tiedosto paketista.",
+  },
   pocProgress: {
     queued: "Odottaa testiajopaikkaa…",
     starting: "Käynnistetään testiajoa…",
@@ -1964,7 +1999,7 @@ const fi: Dict = {
     logSummary: "Tekninen loki",
   },
   pocResultInputsChanged: "Testiaineisto on muuttunut tämän ajon jälkeen.",
-  pocAutoRunHeld: "Testiajo käynnistyy, kun wizard on päivittänyt paketin. Voit myös ajaa sen nyt.",
+  pocAutoRunHeld: "Wizard ei ole vielä päivittänyt pakettia. Voit myös ajaa testin nyt.",
   pocAutoRunPersonalData: "Testiajo odottaa sinua, koska tiedostossa näyttää olevan henkilötietoja: {files}. Poista tiedosto tai käynnistä ajo itse.",
   pocAutoRunBusy: "Sandbox on varattu. Testiajo käynnistyy itsestään, kun tilaa vapautuu.",
   pocResultFrom: "Aineisto: {files}",
@@ -2205,6 +2240,8 @@ const fi: Dict = {
   noticeSecondApprover: "Tämän vaiheen hyväksyy nyt toinen henkilö, joten päätöstäsi ei tallennettu. Lähetä vaihe hyväksyttäväksi.",
   noticePackageChanged:
     "PoC-paketti muuttui viimeisen onnistuneen testiajon jälkeen, joten hyväksyntää ei tallennettu. Aja testi uudelleen ja hyväksy sitten.",
+  noticeRunMissing:
+    "Hyväksyntää ei tallennettu, koska nykyisellä paketilla ei ole vielä onnistunutta testiajoa. Aja testi ja hyväksy sitten.",
   noticeReviewWaiting: "Hyväksyntää ei tallennettu, koska testiajon kohtia odottaa vielä päätöstäsi.",
   noticePackageChangedAction: "Siirry testiajoon",
   bcTitle: "Liiketoimintakonteksti",
@@ -2617,6 +2654,8 @@ const en: Dict = {
     "The wizard reopened Gate {n} ({topic}) for the change you asked for. Check the change and approve the gate. After that you approve the gates after it again too.",
   gateReopenedByChange:
     "Gate {n} ({topic}) was reopened, because the change you asked for in the chat changed what it had approved. Check the change and approve the gate. After that you approve the gates after it again too.",
+  gateReopenedByEdit:
+    "Gate {n} ({topic}) was reopened, because you edited the package after the approval. Run the test again and approve the gate. After that you approve the gates after it again too.",
   gateRejected: "This gate was rejected. Request changes, or approve once the fixes are in.",
   gateStaleResult: "The result is of an earlier package. Approve once a run of the current package has succeeded.",
   gateReviewWaiting: {
@@ -3190,6 +3229,17 @@ const en: Dict = {
   pocAutoRunNeedsInput: "Add a test file, and the first test run starts automatically.",
   pocAutoRunNeedsOwnInput: "Ready sample file: {files}. The run does not start automatically on it — add your own test file to run automatically, or press Run the test.",
   pocAutoRunMissingSlots: "Still needed: {missing}. The test run starts automatically once added.",
+  pocChanges: {
+    waits: "The package has changed since the last test run. Look at the changes and start the run yourself.",
+    missing: "Still needed: {missing}.",
+    unread: "The changes to the package could not be read. Check the package and start the run yourself.",
+    movedOn: "The run did not start, as the package has just changed. Look at the new changes and start the run again.",
+    title: "{n} files changed since the last test run",
+    titleOne: "1 file changed since the last test run",
+    status: { added: "New", removed: "Removed", changed: "Changed" },
+    notShown: "The lines of this file cannot be shown. Open the file in the package.",
+    cut: "There are more changes than are shown here. Open the file in the package.",
+  },
   pocProgress: {
     queued: "Waiting for a test slot…",
     starting: "Starting the test run…",
@@ -3203,7 +3253,7 @@ const en: Dict = {
     logSummary: "Technical log",
   },
   pocResultInputsChanged: "The test material has changed since this run.",
-  pocAutoRunHeld: "The test run starts once the wizard has updated the package. You can also run it now.",
+  pocAutoRunHeld: "The wizard has not updated the package yet. You can also run the test now.",
   pocAutoRunPersonalData: "The test run waits for you, as a file seems to contain personal data: {files}. Remove the file or start the run yourself.",
   pocAutoRunBusy: "The sandbox is busy. The test run starts by itself once there is room.",
   pocResultFrom: "Material: {files}",
@@ -3443,6 +3493,8 @@ const en: Dict = {
   noticeSecondApprover: "A second person now approves this step, so your decision was not saved. Send the step for approval.",
   noticePackageChanged:
     "The PoC package changed after the last successful test run, so the approval was not saved. Run the test again, then approve.",
+  noticeRunMissing:
+    "The approval was not saved, because no test run of the current package has succeeded yet. Run the test, then approve.",
   noticeReviewWaiting: "The approval was not saved, because items of the test run still wait for your decision.",
   noticePackageChangedAction: "Go to the test run",
   bcTitle: "Business context",

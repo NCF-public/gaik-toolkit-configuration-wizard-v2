@@ -49,6 +49,9 @@ With either one:
 - Name at least two admins, and only those who need it. An admin manages users,
   models and limits.
 - Agree who approves accounts and who closes them when a person leaves.
+- Sessions belong to an e-mail address. When you remove an account, delete the person's
+  sessions too ([how](#7-personal-data)), and always before the address is given to
+  someone else. Otherwise the new person sees them.
 
 With Keycloak:
 
@@ -223,6 +226,15 @@ the wizard are for that: unless `WIZARD_GATE_APPROVAL` is set,
 the maker approves their own work. `second` asks for another person at every gate,
 `poc` only at Gate 3, the test run. With `poc` the maker still approves the last one,
 Gate 4 (the handover), alone.
+
+A language model reads the text of the files it is given, and wording in a file can affect
+its result. The solutions pass file text to the model as data, which lowers this risk but
+does not remove it:
+
+- A person checks a result against its sources before it is used: answers from documents,
+  collected facts, reports and the assessments a model makes of them.
+- Before a solution goes to production, assess this again with its real files, its model
+  and what its result decides. Record who accepts the risk that is left.
 
 A solution that answers from documents keeps them in an index, and gaik's `owner` setting says
 whose documents each search may use. Before several people use the same index:
@@ -405,8 +417,9 @@ Microsoft's instructions: [the default guardrails](https://learn.microsoft.com/e
 - **Rights.** Go through the admins, the approvers and who can administer the
   platform every few months, and when someone leaves.
 - **Secrets.** Change the service token, database passwords and provider keys once a
-  year and when someone who has seen them leaves. How, and which keys are not changed
-  this way: [below](#changing-keys-and-passwords).
+  year and when someone who has seen them leaves. A model provider's key usually does not
+  expire by itself, so put the next change in a calendar and name who does it. How, and
+  which keys are not changed this way: [below](#changing-keys-and-passwords).
 - **Incidents.** Write down who is called, how the service is closed
   (`WIZARD_MAINTENANCE=on` on the web app) and who informs users and authorities.
   Report a weakness in the software as [SECURITY.md](../../SECURITY.md) says.

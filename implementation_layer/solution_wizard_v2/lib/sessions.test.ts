@@ -511,6 +511,26 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
     });
   });
 
+  it("says that a reopened gate took the test run back, until another has succeeded", async () => {
+    const runTakenBack = async (metadata: Record<string, unknown>) => {
+      apiFns.apiGetSession.mockResolvedValue(apiDetail({ metadata }));
+      return (await getSession("s1"))?.runTakenBack;
+    };
+    expect(await runTakenBack({ last_successful_run: null, voided_runs: ["run-1"] })).toBe(true);
+    expect(await runTakenBack({ last_successful_run: "run-2", voided_runs: ["run-1"] })).toBe(false);
+    // A session that has not run yet has nothing taken back.
+    expect(await runTakenBack({})).toBe(false);
+  });
+
+  it("knows a gate reopened by the user's edit from one a chat change reopened", async () => {
+    for (const by of ["edit", "change"]) {
+      apiFns.apiGetSession.mockResolvedValue(
+        apiDetail({ gate_statuses: { gate_3: "pending" }, metadata: { gate_reopened: { gate: "gate_3", by } } }),
+      );
+      expect((await getSession("s1"))?.gateReopened).toMatchObject({ gate: 3, by });
+    }
+  });
+
   it("getPackageDigest reads the package's digest from its file list, and is null without one", async () => {
     apiFns.apiGetPocFiles.mockResolvedValue({ generated: true, files: [], version: "v1", package_digest: "d2" });
     expect(await getPackageDigest("s1")).toBe("d2");
