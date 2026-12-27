@@ -740,7 +740,9 @@ sends three things to that OpenTelemetry Collector and nowhere else; without it,
 nothing is sent. For the local compose stack the address is `http://127.0.0.1:4318`. On a
 cluster that port is closed: use the public address of the wizard API's own way in, with its
 token in `OTEL_EXPORTER_OTLP_HEADERS` (`gaik-aiops/deploy/k8s/stack/README.md`, "The wizard
-API's own way in"). The address inside the cluster, `http://otel-collector.<project>.svc:4321`,
+API's own way in"). An install with a key of its own uses port 4323 instead
+of 4321, here and below, and the collector then sets its environment name ("A key for each
+wizard install" in the same file). The address inside the cluster, `http://otel-collector.<project>.svc:4321`,
 needs two things more: the label `gaik-aiops/producer=true` on the API's namespace, and, where
 the API's network policy is installed (`deploy/openshift/networkpolicy-app.yaml`), an egress
 rule to TCP 4321 in the collector's namespace (`kubernetes.io/metadata.name: <project>`). That
@@ -990,11 +992,15 @@ token, and the API takes the OTLP header variables out of its environment once i
 exporters have read them, so the agent's processes do not get them as variables.
 The collector also knows those spans by two names the API must keep sending:
 the service name `wizard-v2-api` and the request span's name
-`POST /sessions/{session_id}/chat`. An `OTEL_SERVICE_NAME` set to something else drops
-the text from both spans, and an API served under a root path or a mount prefix (its
+`POST /sessions/{session_id}/chat`. On port 4321 an `OTEL_SERVICE_NAME` set to something else
+drops the text from both spans; on port 4323 the collector writes the service name itself, so it
+does not. On either port an API served under a root path or a mount prefix (its
 request spans are then named with that prefix) drops it from the request span, so
 MLflow's Request and Response stay empty. Both fail quietly and on the safe side;
 neither is set in any deployment today.
+Keep `deployment.environment.name` in `OTEL_RESOURCE_ATTRIBUTES` on port 4323 too, with the
+name the install's key has: the collector does not need it, but a test run gets its environment
+name from there.
 
 ### The pod's own log
 

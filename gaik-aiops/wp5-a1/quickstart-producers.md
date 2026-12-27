@@ -17,6 +17,7 @@ docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
 |---|---|---|
 | Collector (OTLP/HTTP) | `http://127.0.0.1:4318` | Where producers send |
 | Collector, the wizard API's own way in | `http://127.0.0.1:4321` | Where the wizard API sends, with its token (below) |
+| Collector, the wizard installs' way in | `http://127.0.0.1:4323` | The same with a key for each install: the collector sets the install's name |
 | Collector, the toolkit's own way in | `http://127.0.0.1:4322` | Where a run of the gaik library sends, with the toolkit's token (below) |
 | MLflow | `http://127.0.0.1:5000` | Traces, later evaluations and feedback |
 | Grafana | `http://127.0.0.1:3000` (`admin` / `admin-local-only`) | Service health, alerts |

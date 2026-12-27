@@ -40,6 +40,7 @@ probe() {  # namespace url expected
 post="-X POST -H 'Content-Type: application/json' -d '{}'"
 otlp="$post http://otel-collector.gaik-aiops.svc:4321/v1/traces"
 probe aiops-producer-test "$otlp" allow
+probe aiops-producer-test "$post http://otel-collector.gaik-aiops.svc:4323/v1/traces" allow
 # The way in without a token answers inside the collector's pod only, not even to the stack's own pods.
 collector_ip=$(k -n gaik-aiops get pod -l app.kubernetes.io/name=otel-collector -o jsonpath='{.items[0].status.podIP}')
 probe gaik-aiops "$post http://$collector_ip:4321/v1/traces" allow
@@ -49,6 +50,7 @@ probe gaik-aiops "--http2-prior-knowledge $post http://$collector_ip:4317/" deny
 probe aiops-producer-test "http://mlflow.gaik-aiops.svc:5000/health" deny
 probe aiops-producer-test "http://sink.gaik-aiops.svc:4319/healthz" deny
 probe aiops-outsider-test "$otlp" deny
+probe aiops-outsider-test "$post http://otel-collector.gaik-aiops.svc:4323/v1/traces" deny
 probe gaik-aiops "http://sink:4319/healthz" allow
 
 echo "== stack tests through port-forwards"

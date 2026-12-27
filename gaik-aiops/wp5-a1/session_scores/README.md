@@ -88,7 +88,8 @@ feedback, and a rating the user takes back (a span that says `removed`) removes 
 ``tags.`gaik.session_scores.version_run` LIKE '%' AND tags.`gaik.config.blueprint_version` = '2'``,
 or by the session (``tags.`gaik.session.id` = '<pseudonym>'``, the session's id in MLflow's
 **Sessions**). One run per session and blueprint version, written each time the session is scored and
-updated, never made twice (it is found by `gaik.session_scores.version_run`, the session and version).
+updated, never made twice (it is found by `gaik.session_scores.version_run`, the session and version, and its environment: the same
+session id from two environments is two sessions).
 
 | On the run | |
 |---|---|
