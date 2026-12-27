@@ -55,9 +55,9 @@ PROJECT=gaik ./deploy.sh setup    # groups, second factor, events, approvers, ni
 Keycloak is then at `https://gaik-keycloak-<project>.2.rahtiapp.fi`. The master
 admin's console is `/admin` (realm master: no GAIK account works there; approvers
 use `/admin/gaik/console/`); the first admin's password is in the Secret
-`gaik-keycloak-admin` (`oc extract secret/gaik-keycloak-admin --to=-`). Sign in
-once and change it (and then keep the Secret in step, or `setup`, `add-*` and
-`approve` cannot sign in).
+`gaik-keycloak-admin` (`oc extract secret/gaik-keycloak-admin --to=-`). Keep
+that password: `setup`, `add-*` and `approve` sign in with it from the Secret. For
+your own work make yourself an account ([below](#second-factor-and-sign-in-events)).
 
 ## Putting a wizard stack behind it
 
@@ -82,9 +82,16 @@ flow after it (`gaik post broker otp`) asks for the app as well. Someone who
 loses their phone: an approver removes the app in the console (Users → the user →
 Credentials → delete OTP), and the next sign-in sets up a new one.
 
-The master admin has no second factor: the scripts sign in with it by password
-grant. It has a long random password, and brute-force detection is on in realm
-master.
+The master admin (the first admin) has no second factor: the scripts sign in with
+it by password grant. It has a long random password, and brute-force detection is
+on in realm master. People who maintain Keycloak use accounts of their own in realm
+master, with the role `admin`: `setup` makes every new account there set up an
+authenticator app at its first sign-in.
+
+Where the console has an address of its own (`KC_HOSTNAME_ADMIN` on the deployment),
+`setup` also moves realm master's sign-in to that address. The public address then
+needs only `/realms/gaik` and `/resources`. Run `setup` again after changing the
+address.
 
 Sign-ins, failed sign-ins and second-factor changes are kept 30 days (Realm
 settings → Events → User events), admin changes 90 days.
@@ -225,6 +232,7 @@ the maintainers' Rahti deployment guide for the AIOps stack (Signing in).
 
 ## Next steps
 
-- Serve the admin console on its own hostname (`KC_HOSTNAME_ADMIN`) before the
-  realm holds real users.
+- Serve the admin console on its own hostname (`KC_HOSTNAME_ADMIN`), run `setup`, and
+  publish only `/realms/gaik` and `/resources` on the public address, before the realm
+  holds real users.
 - Decide who owns and updates Keycloak after the hand-over.

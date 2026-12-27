@@ -322,7 +322,8 @@ k rollout status deployment/gaik-keycloak-db --timeout=5m
 k rollout status deployment/gaik-keycloak --timeout=10m
 ```
 
-Publish only the paths that signing in needs. The admin console stays inside:
+Publish only the paths that signing in needs. The admin console and the main admin's sign-in
+(`/realms/master/`) stay inside:
 
 ```bash
 k apply -f - <<END
@@ -339,11 +340,12 @@ spec:
     - host: $KC_HOST
       http:
         paths:
-          - {path: /realms/, pathType: Prefix, backend: {service: {name: gaik-keycloak, port: {number: 8080}}}}
+          - {path: /realms/gaik/, pathType: Prefix, backend: {service: {name: gaik-keycloak, port: {number: 8080}}}}
           - {path: /resources/, pathType: Prefix, backend: {service: {name: gaik-keycloak, port: {number: 8080}}}}
 END
 curl -s "https://$KC_HOST/realms/gaik/.well-known/openid-configuration" | head -c 80; echo
-curl -s -o /dev/null -w '%{http_code}\n' "https://$KC_HOST/admin/"      # 404
+curl -s -o /dev/null -w '%{http_code}\n' "https://$KC_HOST/admin/"         # 404
+curl -s -o /dev/null -w '%{http_code}\n' "https://$KC_HOST/realms/master/"  # 404
 ```
 
 The first line has to begin with `{"issuer":"https://` and your sign-in address. **The
@@ -368,14 +370,21 @@ Use `setup`, `add-client`, `add-users`, `approve`, `join`, `users`, `backup-key`
 `backup` this way. `up` is for OpenShift only.
 
 **The admin console** opens on your own computer at `http://localhost:8080/admin/` while this
-runs. It signs in through the public address, so `/realms/` is published as a whole:
+runs:
 
 ```bash
 k port-forward service/gaik-keycloak 8080:8080
 ```
 
-Approvers who cannot use `kubectl` need an address of their own for the console, open only from
-the organisation's network. Set it as `KC_HOSTNAME_ADMIN` and publish `/admin/` there.
+The first admin (Secret `gaik-keycloak-admin`) has no second factor, because the script signs in
+as it. Use it once in the console: add an account of its own for each person who maintains
+Keycloak, with a password and the role `admin` (realm `master`, *Users*). Each sets up an
+authenticator app at the first sign-in. After that, leave the first admin to the script.
+
+Approvers use `http://localhost:8080/admin/gaik/console/` and their own account in realm `gaik`.
+Those who cannot use `kubectl` need an address of their own for the console, open only from the
+organisation's network. Set it as `KC_HOSTNAME_ADMIN`, publish `/admin/`, `/realms/` and
+`/resources/` there, and run `setup` again.
 
 ## 6. Start the sign-in proxy and the web app
 
@@ -678,6 +687,9 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   the updated database, so going back means restoring the backup.
 - Compare the manifests of the two versions
   (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed.
+- If Keycloak's public address publishes `/realms/` as a whole, run `keycloak/deploy.sh setup`
+  again, narrow the path to `/realms/gaik/` as in [step 5](#5-start-keycloak), and give the
+  people who maintain Keycloak accounts of their own, as the step says.
 - If the API has no volume for files that wait for a review, add it
   ([CONTENT-CHECK.md](openshift/CONTENT-CHECK.md#deploy)).
 - A Whisper server of your own is now added in the interface, under Settings, and its users
@@ -779,7 +791,7 @@ the same parts, but leave these to you. Set them before the first user:
 - The network policies: `./deploy.sh netpol`, and the policies for Keycloak and its database
   from step 7. The namespace label is there already.
 - Keycloak's address: the Route in `keycloak.yaml` publishes every path, the admin console too.
-  Publish only `/realms/` and `/resources/`, with a Route for each path, and give the console an
+  Publish only `/realms/gaik` and `/resources`, with a Route for each path, and give the console an
   address of its own that is open only from the organisation's network (`KC_HOSTNAME_ADMIN`).
 
 Then go through [the checklist](SECURITY-SETUP.md#checklist).

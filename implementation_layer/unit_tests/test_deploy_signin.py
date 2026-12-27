@@ -541,6 +541,23 @@ def test_keycloak_asks_everyone_for_a_second_factor_and_records_sign_ins() -> No
     assert "realms/master -s bruteForceProtected=true" in script
 
 
+def test_keycloaks_maintainers_sign_in_at_the_consoles_own_address() -> None:
+    script = (KEYCLOAK_DIR / "deploy.sh").read_text()
+    assert "CONFIGURE_TOTP -r master -s enabled=true -s defaultAction=true" in script
+    # Set on every run, so an address that was taken away is cleared as well.
+    assert '"attributes.frontendUrl=${KC_HOSTNAME_ADMIN:-}"' in script
+
+
+def test_the_guide_publishes_only_the_wizards_realm() -> None:
+    guide = (DEPLOY_DIR / "INSTALL.md").read_text()
+    step = guide.split("## 5. Start Keycloak", 1)[1].split("\n## ", 1)[0]
+    ingress = yaml.safe_load(step.split("k apply -f - <<END\n", 1)[1].split("\nEND\n", 1)[0])
+    paths = [p["path"] for rule in ingress["spec"]["rules"] for p in rule["http"]["paths"]]
+    assert paths == ["/realms/gaik/", "/resources/"]
+    # setup reads the console's address from the deployment, so it is set first.
+    assert step.index("KC_HOSTNAME_ADMIN=") < step.index("deploy.sh setup")
+
+
 def test_the_keycloak_script_signs_in_once_and_keeps_the_scripts_stdin() -> None:
     script = (KEYCLOAK_DIR / "deploy.sh").read_text()
     assert script.count("KC_CLI_PASSWORD=") == 1
