@@ -13,7 +13,8 @@ describes what to do, not how any existing installation is set up.
   installation with real users.
 
 Two guides go with this one, and the steps below point to them where they are needed:
-[ENCRYPTION.md](ENCRYPTION.md) and [SECURITY-SETUP.md](SECURITY-SETUP.md).
+[ENCRYPTION.md](ENCRYPTION.md) and [SECURITY-SETUP.md](SECURITY-SETUP.md). When the wizard
+is in use, [OPERATIONS.md](OPERATIONS.md) tells how to keep it running.
 
 ## What you install
 

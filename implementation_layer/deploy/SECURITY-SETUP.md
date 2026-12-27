@@ -419,6 +419,8 @@ Microsoft's instructions: [the default guardrails](https://learn.microsoft.com/e
 
 ## 8. Running it
 
+The daily work, breaks in the service and faults are in [OPERATIONS.md](OPERATIONS.md).
+
 - **Updates.** Use a released version, and follow the releases. Update the images,
   the database, the sign-in service and the scanner on a schedule, and quickly for a
   security fix. Pin images to a digest, so that a restart does not change the version.
