@@ -1,0 +1,17 @@
+# Refused uploads whose users asked for a person's review (services/upload_refusals.py),
+# kept until an admin decides and for 14 days at most. A volume of its own, mounted
+# by the api container only: the agent container mounts the whole sessions volume.
+# It outlives the pod, so a restart does not lose a file that waits. The api stops
+# taking files at 1.5 GiB (REVIEW_MAX_BYTES); change the two together.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: NAME_PLACEHOLDER-upload-review
+  labels:
+    app: NAME_PLACEHOLDER-api
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi

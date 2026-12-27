@@ -16,7 +16,7 @@ def _stored_session(client, db_session, title: str, answer: str = "stored") -> s
     sid = _session_ready_to_generate(client, title)["id"]
     client.post(
         f"/sessions/{sid}/recording",
-        json={"aiops_recording": answer, "notice_version": 3},
+        json={"aiops_recording": answer, "notice_version": 6},
         headers={"X-Wizard-User-Id": "poc-user"},
     )
     _write_poc(_session_output_dir(db_session, sid))

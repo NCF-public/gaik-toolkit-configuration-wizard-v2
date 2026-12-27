@@ -9,6 +9,8 @@
 
 import type { CaseStrings } from "@/lib/case-strings";
 import { caseErrorText, type AcceptedInput } from "@/lib/case-error";
+import { personalDataFound, type PersonalDataFound } from "@/lib/personal-data";
+import { isReference } from "@/lib/upload-review";
 
 /** wizard_api `chat_attachments.MAX_BYTES`, `MAX_PER_MESSAGE`, `MAX_FILES`, `MAX_TOTAL_BYTES`. */
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -69,29 +71,44 @@ export function attachmentSizeProblem(size: number, tooLarge: string): string | 
   return tooLarge.replace("{mb}", String(MAX_ATTACHMENT_BYTES / (1024 * 1024)));
 }
 
-/**
- * Uploads one file to the session's attachments: the name the session keeps it
- * under, or why it was refused (the route's own words, else `failed`).
- */
-export async function postAttachment(
-  sessionId: string,
-  file: File,
-  failed: string,
-): Promise<{ name: string } | { error: string }> {
+/** What became of one upload (`postAttachment`). */
+export type UploadOutcome =
+  | {
+      /** The name the session keeps the file under. */
+      name: string;
+      /** What the api found in it that looks like personal data. */
+      personalData: PersonalDataFound | null;
+    }
+  | {
+      /** Why it was refused: the route's own words, else the caller's. */
+      error: string;
+      /** A content check refusal's: a review can be asked for by it. */
+      reference?: string;
+    };
+
+/** Uploads one file to the session's attachments. `failed`: the words for a failure the route did not explain. */
+export async function postAttachment(sessionId: string, file: File, failed: string): Promise<UploadOutcome> {
   const form = new FormData();
   form.append("file", file, file.name);
   try {
     const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { method: "POST", body: form });
-    const body = (await res.json().catch(() => null)) as { name?: unknown; message?: unknown } | null;
-    if (res.ok && typeof body?.name === "string") return { name: body.name };
-    return { error: typeof body?.message === "string" ? body.message : failed };
+    const body = (await res.json().catch(() => null)) as {
+      name?: unknown;
+      message?: unknown;
+      reference?: unknown;
+    } | null;
+    if (res.ok && typeof body?.name === "string") return { name: body.name, personalData: personalDataFound(body) };
+    return {
+      error: typeof body?.message === "string" ? body.message : failed,
+      ...(isReference(body?.reference) ? { reference: body.reference } : {}),
+    };
   } catch {
     return { error: failed };
   }
 }
 
 /** A file the session holds that no message took yet (GET .../attachments). */
-export type DraftAttachment = { name: string; bytes: number };
+export type DraftAttachment = { name: string; bytes: number; personal_data?: { found: PersonalDataFound } };
 
 /** The files of a drafts listing; anything malformed is left out. */
 export function parseDrafts(body: unknown): DraftAttachment[] {
@@ -99,7 +116,9 @@ export function parseDrafts(body: unknown): DraftAttachment[] {
   if (!Array.isArray(files)) return [];
   return files.flatMap((f) => {
     const { name, bytes } = (f ?? {}) as { name?: unknown; bytes?: unknown };
-    return typeof name === "string" && name ? [{ name, bytes: typeof bytes === "number" ? bytes : 0 }] : [];
+    if (typeof name !== "string" || !name) return [];
+    const found = personalDataFound(f);
+    return [{ name, bytes: typeof bytes === "number" ? bytes : 0, ...(found ? { personal_data: { found } } : {}) }];
   });
 }
 
@@ -145,7 +164,10 @@ export function attachmentRefusalText(
   if (
     fields.error === "input_type_not_accepted" ||
     fields.error === "input_unsafe" ||
-    fields.error === "scanner_unavailable"
+    fields.error === "scanner_unavailable" ||
+    fields.error === "content_refused" ||
+    fields.error === "content_check_unavailable" ||
+    fields.error === "upload_rate_limited"
   ) {
     return caseErrorText(status, body, s, labels.failed, CHAT_ATTACHMENT_TYPES);
   }

@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 from helpers import requires_postgres, write_gate_artifacts
+from wizard_api import telemetry
 from wizard_api.services import (
     artifact_sync,
     case_service,
@@ -776,6 +777,18 @@ def test_a_markdown_report_is_the_result_when_no_json_is():
     assert case_service.record_problems(result["record"], {"fields": ["executive_summary"]}) == []
 
 
+@pytest.mark.parametrize("name", ["report.md", "roof_report.md", "summary.md", None])
+def test_the_list_of_a_reviewers_changes_is_never_the_result(name):
+    changes = ("report_changes.md", "# Changes made\n\n## Made\n\n### 1. Section: roof\n\nx\n")
+    report = "# Roof\n\n## Findings\n\nIt leaks.\n"
+    files = [changes, (name, report)] if name else [changes]
+    result = case_service.parse_run_output(_files_log(*files), None)
+    if name:
+        assert "It leaks." in str(result["record"]) and "Changes made" not in str(result["record"])
+    else:
+        assert result["record"] is None
+
+
 def test_a_markdown_note_without_sections_is_not_a_result():
     log = _files_log(("notes.md", "Run finished.\nSee the logs."))
     assert case_service.parse_run_output(log, SPEC)["record"] is None
@@ -946,7 +959,9 @@ def test_the_pending_review_file_is_never_the_result_itself():
 def test_several_items_waiting_for_a_review_are_a_list():
     other = {**RECORD, "location": "Hall 4"}
     log = _files_log(("pending_review.json", _pending(RECORD, other)))
-    assert case_service.parse_run_output(log, SPEC)["record"] == [RECORD, other]
+    result = case_service.parse_run_output(log, SPEC)
+    assert result["record"] == [RECORD, other]
+    assert result["record_files"] == ["file0.txt", "file1.txt"]
 
 
 def _cut_log(name="report_ticket.json", size=case_service.OUTPUT_FILE_LIMIT):
@@ -1270,6 +1285,35 @@ def test_a_value_nobody_has_is_told_over_the_api(client, db_session, monkeypatch
 
     assert res.status_code == 200
     assert (res.json()["status"], res.json()["unavailable"]) == ("approved", ["location"])
+
+
+@requires_postgres
+def test_an_approval_over_the_api_sends_its_review_for_a_stored_session(
+    client, db_session, monkeypatch, review_spans, file_spans, switches_on
+):
+    sid = _session_with_package(client, db_session)
+    answered = client.post(
+        f"/sessions/{sid}/recording",
+        json={"aiops_recording": "stored", "notice_version": 6},
+        # An answer names the user it is given for: the session's own.
+        headers={"X-Wizard-User-Id": "case-user"},
+    )
+    assert answered.status_code == 200, answered.text
+    case = _submitted_case(client, sid, monkeypatch)
+    out = session_service.get_session(db_session, uuid.UUID(sid)).output_dir
+    case_service.finish_run(out, case["id"], phase="succeeded", log=_log(), message=None, spec=SPEC)
+    review = f"/sessions/{sid}/cases/{case['id']}/review"
+
+    res = client.post(
+        review, json={"action": "approve", "record": {**RECORD, "location": "Hall 9"}}
+    )
+
+    assert res.status_code == 200, res.text
+    (span,) = review_spans()
+    assert span[telemetry.REVIEW_ACTION] == "approve"
+    assert span[telemetry.REVIEW_FIELDS_CHANGED] == 1
+    kinds = [s[telemetry.FILE_KIND] for s in file_spans()]
+    assert "input" in kinds and "review" in kinds
 
 
 def test_returning_or_rejecting_needs_a_reason(out):
@@ -1816,6 +1860,7 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
         kind=None,
         case_id=None,
         user_id=None,
+        transcription_server=None,
         monitored=False,
         blueprint_version=None,
     ):
@@ -2121,6 +2166,87 @@ def _answers_log():
 
 def test_several_records_stay_a_list():
     assert case_service.parse_run_output(_answers_log(), QA_SPEC)["record"] == ANSWERS
+
+
+def _parsed(*files, spec=QA_SPEC):
+    log = _files_log(*((name, json.dumps(body)) for name, body in files))
+    return case_service.parse_run_output(log, spec)
+
+
+@pytest.mark.parametrize("name", ["letter-{}_result.json", "Q{}.json", "result_Q{}.json"])
+def test_a_result_file_for_each_input_gives_every_result(name):
+    """Only the first file's result was shown, and nothing said of the others."""
+    names = [name.format(n) for n in (1, 2)]
+    result = _parsed(*zip(names, ANSWERS, strict=True))
+
+    assert result["record"] == ANSWERS
+    assert result["record_files"] == names
+
+
+def test_the_runs_own_list_of_all_results_is_the_result():
+    """Each record still names its input's file, so its sources stay under it."""
+    result = _parsed(("Q1.json", ANSWERS[1]), ("Q2.json", ANSWERS[0]), ("results.json", ANSWERS))
+
+    assert result["record"] == ANSWERS
+    assert result["record_files"] == ["Q2.json", "Q1.json"]
+
+
+def test_a_longer_list_beside_one_result_is_not_the_result():
+    """A CRM table that ends with the run's one result shows only that result."""
+    crm = [{**ANSWERS[1], "query_id": "Q0"}, ANSWERS[0]]
+    result = _parsed(("result.json", ANSWERS[0]), ("simulated_crm.json", crm))
+
+    assert result["record"] == ANSWERS[0]
+    assert result["record_files"] == []
+
+
+def test_results_of_ten_or_more_inputs_keep_the_inputs_order():
+    """The sandbox prints Q1, Q10, Q11, Q2: the results come in the questions' order."""
+    answers = [{**ANSWERS[0], "query_id": f"Q{n}"} for n in range(1, 12)]
+    printed = sorted((f"Q{n}.json", a) for n, a in enumerate(answers, 1))
+    result = _parsed(*printed)
+
+    assert [r["query_id"] for r in result["record"]] == [f"Q{n}" for n in range(1, 12)]
+    assert result["record_files"] == [f"Q{n}.json" for n in range(1, 12)]
+
+
+def test_another_kind_of_file_is_not_one_more_result():
+    """A copy, a draft for the reviewer or a file of confidences shares the fields too."""
+    scores = {"query_id": 0.9, "answer": 0.8, "access_decision": 0.7}
+    result = _parsed(
+        ("letter_result.json", ANSWERS[0]),
+        ("letter_confidence.json", scores),
+        ("record_for_review.json", ANSWERS[0]),
+        ("result.json", ANSWERS[0]),
+        ("summary_result.json", {"answer": "two letters", "count": 2}),
+    )
+
+    assert result["record"] == ANSWERS[0]
+    assert result["record_files"] == []
+
+
+def _checks(*checks):
+    """What a run over several inputs says of its grounding checks."""
+    return _parsed(*((f"in{n}_validation.json", c) for n, c in enumerate(checks, 1)))["validation"]
+
+
+def test_several_grounding_checks_tell_what_each_failed_one_found():
+    flag = {"field": "answer", "value": "Forty", "reason": "Not in the source."}
+    unread = {"passed": False, "hallucination_flags": [], "judge_error": "not JSON"}
+
+    found = _checks({"passed": True}, {"passed": False, "hallucination_flags": [flag]}, unread)
+
+    assert found == {
+        "passed": False,
+        "hallucination_flags": [{**flag, "file": "in2"}, {"reason": "not JSON", "file": "in3"}],
+    }
+
+
+def test_grounding_checks_that_name_no_value_stay_as_written():
+    unread = {"passed": False, "hallucination_flags": [], "judge_error": "not JSON"}
+
+    assert _checks({"passed": True}, unread) == unread
+    assert _checks({"passed": True}, {"passed": True}) == {"passed": True}
 
 
 def test_without_a_reviewer_the_result_completes_the_case(out):
@@ -2540,6 +2666,30 @@ def test_a_failed_case_run_whose_log_cannot_be_read_settles_with_a_generic_reaso
     assert "backoff" not in settled["run_message"]
 
 
+@requires_postgres
+def test_a_case_run_the_sandbox_did_not_start_says_so(client, db_session, monkeypatch, caplog):
+    from wizard_api.services.sandbox_runner import RUN_NOT_STARTED, RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = _submitted_case(client, sid, monkeypatch)
+
+    def unreadable(self, run_id):
+        raise RuntimeError("PodInitializing")
+
+    failed = lambda self, run_id, **k: RunStatus(run_id, "failed", message="backoff")  # noqa: E731
+    monkeypatch.setattr(SandboxRunner, "status", failed)
+    monkeypatch.setattr(SandboxRunner, "read_log", unreadable)
+    monkeypatch.setattr(
+        SandboxRunner, "why_not_started", lambda self, run_id: "check-network failed"
+    )
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}").json()
+
+    assert settled["status"] == "failed"
+    assert settled["run_message"] == RUN_NOT_STARTED
+    assert "check-network failed" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # A case run of a corpus-based package keeps the corpus (#28)
 # ---------------------------------------------------------------------------
@@ -2818,3 +2968,15 @@ def test_from_poc_refuses_names_that_leave_the_input_directory(client, db_sessio
         json={"filename": "run_poc.py", "task": "T_report"},
     )
     assert res.status_code == 404
+
+
+def test_a_submitted_case_keeps_the_blueprint_version_it_runs_on(out):
+    case = case_service.create_case(out, created_by="u")
+    case_service.save_input(out, case["id"], "report.wav", b"RIFF")
+
+    sent = case_service.mark_submitted(
+        out, case["id"], run_id="r1", role="Technician", note="", blueprint_version=2
+    )
+
+    assert sent["blueprint_version"] == 2
+    assert case_service.get_case(out, case["id"])["blueprint_version"] == 2

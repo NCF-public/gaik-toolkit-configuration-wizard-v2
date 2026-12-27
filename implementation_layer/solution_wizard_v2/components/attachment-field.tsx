@@ -2,6 +2,7 @@
 
 import { useRef } from "react";
 import { CHAT_ATTACHMENT_ACCEPT, type ChatAttachLabels } from "@/lib/chat-attachments";
+import { personalDataWarning, type PersonalDataFound, type PersonalDataStrings } from "@/lib/personal-data";
 import { FileIcon } from "./file-icon";
 import { Icon } from "./icons";
 
@@ -14,6 +15,8 @@ export type PendingAttachment = {
   /** The name the session keeps it under. */
   name?: string;
   error?: string;
+  /** What the api found in it that looks like personal data. */
+  personalData?: PersonalDataFound | null;
 };
 
 /**
@@ -72,6 +75,7 @@ export function AttachmentChips({
   labels,
   attached,
   note,
+  personalData,
   onRemove,
   locked = false,
 }: {
@@ -79,6 +83,8 @@ export function AttachmentChips({
   attached: PendingAttachment[];
   /** A line about the files as a whole (too many for one message, say). */
   note: string | null;
+  /** The words for a file that seems to contain personal data. */
+  personalData?: PersonalDataStrings;
   onRemove: (item: PendingAttachment) => void;
   /** The files are on their way with the message: none can be taken off. */
   locked?: boolean;
@@ -131,6 +137,14 @@ export function AttachmentChips({
               {a.label}: {a.error}
             </p>
           ))}
+        {personalData &&
+          attached.map((a) =>
+            a.state === "ready" && a.personalData ? (
+              <p key={a.key} className="m-0 text-warning-text" data-testid="chat-attachment-personal-data">
+                {personalDataWarning(a.label, a.personalData, personalData)}
+              </p>
+            ) : null,
+          )}
         {note && <p className="m-0 text-warning-text">{note}</p>}
         {attached.some((a) => a.state !== "failed") && <p className="m-0 text-text-muted">{labels.reminder}</p>}
       </div>

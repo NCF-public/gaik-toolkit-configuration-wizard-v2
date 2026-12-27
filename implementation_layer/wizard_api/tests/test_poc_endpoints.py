@@ -660,7 +660,11 @@ def test_a_run_sends_its_spans_only_for_a_session_whose_data_may_be_stored(
     _write_poc(_session_output_dir(db_session, created["id"]))
 
     assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
-    assert asked == {"monitored": monitored, "blueprint_version": "1"}
+    assert asked == {
+        "monitored": monitored,
+        "blueprint_version": "1",
+        "transcription_server": None,
+    }
 
 
 @requires_postgres
@@ -1466,6 +1470,7 @@ def test_a_run_that_wrote_nothing_has_no_output_and_another_sessions_run_is_not_
         "run_id": "run-1",
         "warnings": [],
         "record": None,
+        "record_files": [],
         "validation": None,
         "transcript": "",
         "document": "",
@@ -1858,6 +1863,34 @@ def test_a_run_that_settled_while_its_log_stream_broke_is_reported_by_its_phase(
     assert f'"phase": "{phase}"' in res.text
     recorded = client.get(f"/sessions/{sid}").json()["metadata"].get("last_successful_run")
     assert recorded == ("run-1" if phase == "succeeded" else None)
+
+
+@requires_postgres
+@pytest.mark.parametrize("phase", ["failed", "running"])
+def test_a_run_the_sandbox_did_not_start_is_told_as_one(client, monkeypatch, caplog, phase):
+    """Not as a failure of the package; the step that failed is in the api's log.
+
+    "running": the pod has failed and the Job's status has not caught up.
+    """
+    from wizard_api.services import sandbox_runner
+
+    def never(self, run_id):
+        raise sandbox_runner.RunNotStartedError("run run-1 did not start: check-network failed")
+        yield
+
+    sid = client.post("/sessions", json={"user_id": "a@example.com", "title": "a"}).json()["id"]
+    attrs = {"owner": sid, "phase": phase, "stream_logs": never}
+    monkeypatch.setattr(
+        sandbox_runner, "SandboxRunner", type("R", (_RunnerWhoseStreamBreaks,), attrs)
+    )
+
+    text = client.get(f"/sessions/{sid}/runs/run-1/stream").text
+
+    frames = [json.loads(f[6:]) for f in text.split("\n\n") if f.startswith("data: ")]
+    told = frames[-1]["reason" if phase == "failed" else "message"]
+    assert told == sandbox_runner.RUN_NOT_STARTED
+    assert "check-network" not in text
+    assert "check-network failed" in caplog.text
 
 
 @requires_postgres

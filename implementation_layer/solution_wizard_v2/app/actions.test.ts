@@ -58,7 +58,7 @@ describe("startSessionFromMessage", () => {
       id: "ses_new",
     });
     expect(state.createSession).toHaveBeenCalledTimes(1);
-    expect(state.createSession).toHaveBeenCalledWith("alice@example.test", "Luokittele saapuvat laskut", {
+    expect(state.createSession).toHaveBeenCalledWith({ email: "alice@example.test" }, "Luokittele saapuvat laskut", {
       chatLed: true,
     });
     expect(state.revalidatePath).toHaveBeenCalledWith("/", "layout");
@@ -73,7 +73,7 @@ describe("startSessionFromMessage", () => {
     await startSessionFromMessage(
       withStartLines(example.prompt, [fi.chatActivity.panel.technicalText, fi.chatActivity.panel.quickText]),
     );
-    expect(state.createSession).toHaveBeenCalledWith("alice@example.test", example.title, {
+    expect(state.createSession).toHaveBeenCalledWith({ email: "alice@example.test" }, example.title, {
       chatLed: true,
     });
   });
@@ -86,7 +86,7 @@ describe("startSessionFromMessage", () => {
         fi.chatActivity.panel.thoroughText,
       ]),
     );
-    expect(state.createSession).toHaveBeenCalledWith("alice@example.test", "Tiivistä kokousmuistiot", {
+    expect(state.createSession).toHaveBeenCalledWith({ email: "alice@example.test" }, "Tiivistä kokousmuistiot", {
       chatLed: true,
     });
   });
@@ -95,7 +95,7 @@ describe("startSessionFromMessage", () => {
     state.locale = "en";
     const example = fi.chatActivity.panel.start.exampleList[1];
     await startSessionFromMessage(example.prompt);
-    expect(state.createSession).toHaveBeenCalledWith("alice@example.test", example.title, {
+    expect(state.createSession).toHaveBeenCalledWith({ email: "alice@example.test" }, example.title, {
       chatLed: true,
     });
   });
@@ -105,7 +105,7 @@ describe("startSessionFromMessage", () => {
     await startSessionFromMessage(
       `${en.chatActivity.panel.technicalText}\n${en.chatActivity.panel.quickText}`,
     );
-    expect(state.createSession).toHaveBeenCalledWith("alice@example.test", en.untitledSession, {
+    expect(state.createSession).toHaveBeenCalledWith({ email: "alice@example.test" }, en.untitledSession, {
       chatLed: true,
     });
   });

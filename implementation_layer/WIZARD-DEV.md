@@ -22,7 +22,7 @@ UI http://localhost:3000 · API http://localhost:8100
 **Chat ja Azure Foundry:** kopioi `wizard_api/.env.example` → `wizard_api/.env` ja täytä
 `CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_API_KEY` ja `ANTHROPIC_FOUNDRY_RESOURCE`
 (resurssin nimi, ei URL). Foundry-resurssilla pitää olla deployment nimeltä
-`claude-sonnet-5-5`, tai aseta `ANTHROPIC_MODEL` deploymentin nimeksi. Compose vie
+`claude-sonnet-5-6`, tai aseta `ANTHROPIC_MODEL` deploymentin nimeksi. Compose vie
 `wizard-api`:lle vain nämä neljä muuttujaa; muutoksen jälkeen `docker compose up -d wizard-api`.
 Oireet ja syyt: ks. kohta 8. Portit kuuntelevat vain `127.0.0.1`:ssä.
 Jos olet rakentanut stackin ennen tätä muutosta, rakenna se kerran uudelleen (`docker compose up --build`):
@@ -260,4 +260,7 @@ uvx ruff@0.14.10 format --check implementation_layer/
 
 ## Security
 
-See the repository's [SECURITY.md](../SECURITY.md).
+See the repository's [SECURITY.md](../SECURITY.md). Installing for real users, on any
+platform: [deploy/INSTALL.md](deploy/INSTALL.md), with
+[deploy/SECURITY-SETUP.md](deploy/SECURITY-SETUP.md) and
+[deploy/ENCRYPTION.md](deploy/ENCRYPTION.md).

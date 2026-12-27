@@ -24,6 +24,8 @@ BLOCK = "-----BEGIN " + "PRIVATE KEY-----"
         f"HF_TOKEN = '{MADE_UP}'",
         f'password = "{MADE_UP}"',
         f"401 for key sk-{MADE_UP}",
+        f"400 from Gemini for key AIza{MADE_UP}",
+        f"400 from Gemini for key AQ.Ab8RN6{MADE_UP}",
         f"Authorization: Bearer {MADE_UP}",
         f"postgresql://wizard:{MADE_UP}@db:5432/app",
         f"{BLOCK}\n{MADE_UP}\n-----END PRIVATE KEY-----",

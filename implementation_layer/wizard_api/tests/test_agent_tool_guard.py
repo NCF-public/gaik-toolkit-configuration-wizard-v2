@@ -111,6 +111,15 @@ def test_files_outside_the_session_and_other_tools_are_refused(guard, tool, tool
     assert guard.check(tool, tool_input)
 
 
+def test_the_phase_files_are_read_but_never_written(guard) -> None:
+    # SKILL.md sends the agent to phases/ for each phase's instructions.
+    phase = "phases/1-requirements.md"
+    assert guard.check("Read", {"file_path": phase}) is None
+    assert guard.check("Glob", {"pattern": "phases/*.md"}) is None
+    assert guard.check("Write", {"file_path": phase})
+    assert guard.check("Edit", {"file_path": phase})
+
+
 def test_a_path_the_tool_would_expand_is_refused_even_if_it_resolves_inside(guard) -> None:
     """``~/x`` joined to the working directory looks inside it; the tool opens it
     under the home directory, so the guard must not judge the unexpanded text."""

@@ -325,6 +325,10 @@ def step_reached(output_dir: str) -> int | None:
     return step
 
 
+#: What ``gate_missing`` says when the package is there and no run of it has succeeded.
+SUCCESSFUL_RUN_MISSING = "a successful sandbox run"
+
+
 def gate_missing(
     gate_key: str, output_dir: str, *, successful_run: bool, sandbox: bool
 ) -> str | None:
@@ -357,7 +361,7 @@ def gate_missing(
         if not os.path.exists(os.path.join(artifact_path(output_dir, POC_DIR), PACKAGE_ENTRYPOINT)):
             return "the PoC package"
         if sandbox and not successful_run:
-            return "a successful sandbox run"
+            return SUCCESSFUL_RUN_MISSING
         return None
     return None
 

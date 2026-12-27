@@ -1,6 +1,8 @@
+import { reviewsToShow, type UploadReview } from "@/lib/upload-review";
 import { TRACE_HEADER, getIncomingTraceId, getTraceId } from "@/lib/request-context";
 import { withoutStartLines } from "@/lib/chat-background";
 import { accountHeaders, type OwnAccount } from "@/lib/providers";
+import type { RatingBody } from "@/lib/run-rating";
 
 const DEFAULT_API_URL = "http://localhost:8100";
 
@@ -28,15 +30,77 @@ export const USER_ID_HEADER = "X-Wizard-User-Id";
 /** Says that this user is the installation's admin, as their sign-in named them (lib/admin.ts). */
 export const USER_ADMIN_HEADER = "X-Wizard-User-Admin";
 
-async function currentUserForUpstream(): Promise<{ id: string; admin: boolean } | null> {
+/**
+ * The access token the sign-in proxy forwarded for this user (lib/proxy-auth.ts).
+ * With WIZARD_AUTH_MODE=proxy on it too, wizard_api checks the token itself and
+ * serves only the user it names. Other sign-ins have none to pass on.
+ */
+export const USER_TOKEN_HEADER = "X-Wizard-User-Token";
+
+/** How long a claim stands before it is made again (an operator may have released an account's data). */
+const CLAIM_AGAIN_MS = 10 * 60 * 1000;
+const CLAIM_TIMEOUT_MS = 5000;
+const claims = new Map<string, { at: number; done: Promise<void> }>();
+
+/**
+ * Before the first call for an account: what its address held in wizard_api
+ * (sessions from before accounts owned them, limits an admin gave the address)
+ * moves to the account. The first account to come with an address gets it; a
+ * later one with the same address finds nothing. A failure does not stop the
+ * call, and the next one tries again.
+ */
+function claimForAccount(owner: string, addressOwner: string, userToken?: string): Promise<void> {
+  const key = `${owner} ${addressOwner}`;
+  const known = claims.get(key);
+  if (known && Date.now() - known.at < CLAIM_AGAIN_MS) return known.done;
+  const claim = async () => {
+    const token = process.env.WIZARD_API_TOKEN?.trim();
+    const res = await fetch(`${getWizardApiUrl() ?? DEFAULT_API_URL}/owners/claim-account`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [USER_ID_HEADER]: owner,
+        ...(token ? { [SERVICE_TOKEN_HEADER]: token } : {}),
+        ...(userToken ? { [USER_TOKEN_HEADER]: userToken } : {}),
+      },
+      body: JSON.stringify({ address_owner_id: addressOwner }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`claim-account ${res.status}`);
+  };
+  const done = claim().catch((error: unknown) => {
+    claims.delete(key);
+    console.error("moving an address's sessions to its account failed:", String(error));
+  });
+  claims.set(key, { at: Date.now(), done });
+  return done;
+}
+
+/** Kept out of the user object, which pages hand on: the token goes to wizard_api only. */
+async function userTokenForUpstream(): Promise<string | undefined> {
+  const { ACCESS_TOKEN_HEADER, proxyAuthEnabled } = await import("@/lib/proxy-auth");
+  if (!proxyAuthEnabled()) return undefined;
+  const { headers } = await import("next/headers");
+  return (await headers()).get(ACCESS_TOKEN_HEADER) ?? undefined;
+}
+
+async function currentUserForUpstream(): Promise<{
+  id: string;
+  admin: boolean;
+  token?: string;
+} | null> {
   try {
     // Lazy import: this module is also loaded where no request (and no cookie
     // store) exists — build steps, tests — and must not drag auth in there.
     const { getCurrentUser } = await import("@/lib/current-user");
     const user = await getCurrentUser();
     if (!user?.email) return null;
-    const { ownerId } = await import("@/lib/owner-id");
-    return { id: ownerId(user.email), admin: user.admin === true };
+    const { ownerId, ownerOf } = await import("@/lib/owner-id");
+    const id = ownerOf(user);
+    const token = await userTokenForUpstream();
+    if (user.account) await claimForAccount(id, ownerId(user.email), token);
+    return { id, admin: user.admin === true, token };
   } catch {
     return null;
   }
@@ -59,6 +123,7 @@ export async function outgoingHeaders(): Promise<Record<string, string>> {
   if (user) {
     headers[USER_ID_HEADER] = user.id;
     if (user.admin) headers[USER_ADMIN_HEADER] = "1";
+    if (user.token) headers[USER_TOKEN_HEADER] = user.token;
   }
   return headers;
 }
@@ -121,6 +186,99 @@ export async function getAgentHarnesses({ fresh = false }: { fresh?: boolean } =
   } catch {
     return [];
   }
+}
+
+/** How long the api's content check setting is kept before it is asked again. */
+const CONTENT_CHECK_TTL_MS = 60_000;
+let contentCheckCache: { value: boolean; at: number } | null = null;
+
+/**
+ * Whether wizard_api checks uploaded images and documents for content the
+ * terms of use do not allow (`content_check` in its `/health`). Best-effort and
+ * kept for a minute: false when the api is unset, unreachable or slow, so a page
+ * never waits on it and says nothing it cannot back up.
+ */
+export async function getContentCheckEnabled(): Promise<boolean> {
+  if (contentCheckCache && Date.now() - contentCheckCache.at < CONTENT_CHECK_TTL_MS) {
+    return contentCheckCache.value;
+  }
+  const base = getWizardApiUrl();
+  if (!base) return false;
+  try {
+    const res = await fetch(`${base}/health`, { cache: "no-store", signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { content_check?: unknown };
+    const value = data.content_check === true;
+    contentCheckCache = { value, at: Date.now() };
+    return value;
+  } catch {
+    return false;
+  }
+}
+
+/** For tests: forget the cached setting. */
+export function forgetContentCheckSetting(): void {
+  contentCheckCache = null;
+}
+
+/**
+ * Ask a person to review an upload the content check refused: the note and
+ * the same file, relayed as multipart. Raw Response so the route can relay the
+ * api's refusal (409 already sent, 422 another file, 429 too many today).
+ */
+export async function apiAppealUploadRefusal(id: string, reference: string, form: FormData): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(
+    `${base}/sessions/${encodeURIComponent(id)}/upload-refusals/${encodeURIComponent(reference)}/appeal`,
+    { method: "POST", headers: await outgoingHeaders(), body: form, cache: "no-store" },
+  );
+}
+
+/** The reviews this session's user asked for. Best-effort: none when the api does not answer. */
+export async function getUploadReviews(id: string): Promise<UploadReview[]> {
+  if (!getWizardApiUrl()) return [];
+  try {
+    const { reviews } = await wizardFetch<{ reviews: UploadReview[] }>(
+      `/sessions/${encodeURIComponent(id)}/upload-refusals`,
+      { signal: AbortSignal.timeout(2000) },
+    );
+    return reviewsToShow(reviews, Date.now());
+  } catch {
+    return [];
+  }
+}
+
+/** A refused upload that waits for an admin; its file is read apart (apiReadUploadReview). */
+export type ApiUploadReview = {
+  reference: string;
+  email: string | null;
+  kind: string;
+  size: number;
+  category: string;
+  severity: number;
+  note: string | null;
+  asked_at: string;
+  file_kept: boolean;
+};
+
+export async function apiGetUploadReviews() {
+  return wizardFetch<{ waiting: ApiUploadReview[]; kept_days: number }>("/admin/upload-reviews");
+}
+
+export async function apiDecideUploadReview(reference: string, decision: "allowed" | "upheld") {
+  return wizardFetch<void>(`/admin/upload-reviews/${encodeURIComponent(reference)}`, {
+    method: "POST",
+    body: JSON.stringify({ decision }),
+  });
+}
+
+/** The kept file. Raw Response, so the route can stream it to the admin. */
+export async function apiReadUploadReview(reference: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/admin/upload-reviews/${encodeURIComponent(reference)}/file`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
 }
 
 // --- Agent chat (#29 frontend half) -----------------------------------------
@@ -590,6 +748,15 @@ export async function apiGetPocFile(id: string, path: string): Promise<Response>
   });
 }
 
+/** What differs in the package from the one the latest test run was started on. */
+export async function apiGetPocChanges(id: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/poc/changes`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
 /**
  * One file the deployable package carries beside poc/ (`docs/user_guide.md`,
  * `AI-GENERATED.json`), read only, for the PoC tab's viewer. `path` is the
@@ -770,12 +937,32 @@ export async function apiGetPocZip(id: string): Promise<Response> {
 
 // --- Sandbox PoC runs (#91 / #92 / #94) -------------------------------------
 
-/** Start a sandbox run of the session's generated package. */
-export async function apiCreatePocRun(id: string): Promise<Response> {
+/** The transcription services the session's runs may use, and the one they use. */
+export async function apiGetTranscription(id: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/transcription`, {
+    headers: await outgoingHeaders(),
+    cache: "no-store",
+  });
+}
+
+export async function apiChooseTranscription(id: string, service: string): Promise<Response> {
+  const base = getWizardApiUrl() ?? DEFAULT_API_URL;
+  return fetch(`${base}/sessions/${encodeURIComponent(id)}/transcription`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...(await outgoingHeaders()) },
+    body: JSON.stringify({ service }),
+    cache: "no-store",
+  });
+}
+
+/** Start a sandbox run of the session's generated package, of the version the page showed. */
+export async function apiCreatePocRun(id: string, version: string | null): Promise<Response> {
   const base = getWizardApiUrl() ?? DEFAULT_API_URL;
   return fetch(`${base}/sessions/${encodeURIComponent(id)}/runs`, {
     method: "POST",
-    headers: await outgoingHeaders(),
+    headers: { "Content-Type": "application/json", ...(await outgoingHeaders()) },
+    body: JSON.stringify({ version }),
     cache: "no-store",
   });
 }
@@ -824,6 +1011,29 @@ export async function apiGetPocRun(id: string, runId: string): Promise<Response>
     `${base}/sessions/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`,
     { headers: await outgoingHeaders(), cache: "no-store" },
   );
+}
+
+/**
+ * The user's thumb on one run, with an optional comment (M4, lib/run-rating.ts).
+ * Raw Response: the route tells 201 from the api's refusals (409
+ * `rating_not_asked`, 404, 422, 429).
+ */
+export async function apiRateRun(id: string, runId: string, body: RatingBody): Promise<Response> {
+  return sendJson(
+    sessionPath(id, `runs/${encodeURIComponent(runId)}/rating`),
+    "POST",
+    body,
+  );
+}
+
+/** Takes the user's rating of one run back (204, also when it had none). */
+export async function apiRemoveRating(id: string, runId: string): Promise<Response> {
+  return sendJson(sessionPath(id, `runs/${encodeURIComponent(runId)}/rating`), "DELETE");
+}
+
+/** The session's run ratings, as a list. */
+export async function apiListRatings(id: string): Promise<Response> {
+  return sendJson(sessionPath(id, "ratings"), "GET");
 }
 
 /**
@@ -1039,6 +1249,15 @@ export type ApiSettings = {
   /** The provider a key is stored for; it is not used with another. */
   provider_key_for: string | null;
   keys_can_be_stored: boolean;
+  /** What the installation has set; an api from before it was shown leaves it out. */
+  security?: ApiSecurityState;
+};
+
+export type ApiSecurityState = {
+  agent: "pod" | "container" | "api";
+  agent_network: "listed" | "public" | "shared";
+  malware_scan: boolean;
+  data_encrypted: boolean;
 };
 
 export async function apiGetSettings() {
@@ -1061,6 +1280,57 @@ export async function apiSaveProviderKey(provider: string, key: string) {
 
 export async function apiRemoveProviderKey() {
   return wizardFetch<void>("/admin/settings/provider-key", { method: "DELETE" });
+}
+
+export type ApiTranscriptionServer = {
+  id: string;
+  name: string;
+  address: string;
+  languages: string[];
+  processed: "own" | "external";
+};
+
+export type ApiTranscriptionSettings = {
+  cloud: boolean;
+  default: string | null;
+  servers: ApiTranscriptionServer[];
+  locked: boolean;
+  keys_can_be_stored: boolean;
+};
+
+export async function apiGetTranscriptionSettings() {
+  return wizardFetch<ApiTranscriptionSettings>("/admin/transcription");
+}
+
+export async function apiSaveTranscriptionOptions(cloud: boolean, service: string | null) {
+  return wizardFetch<ApiTranscriptionSettings>("/admin/transcription", {
+    method: "PUT",
+    body: JSON.stringify({ cloud, default: service }),
+  });
+}
+
+/** Add a server (`id` null) or change one; without `key` the saved key stays. */
+export async function apiSaveTranscriptionServer(
+  id: string | null,
+  server: Omit<ApiTranscriptionServer, "id"> & { key?: string },
+) {
+  return wizardFetch<ApiTranscriptionSettings>(
+    `/admin/transcription/servers${id ? `/${encodeURIComponent(id)}` : ""}`,
+    { method: id ? "PUT" : "POST", body: JSON.stringify(server) },
+  );
+}
+
+export async function apiRemoveTranscriptionServer(id: string) {
+  return wizardFetch<void>(`/admin/transcription/servers/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function apiTestTranscriptionServer(id: string) {
+  return wizardFetch<{ result: string }>(
+    `/admin/transcription/servers/${encodeURIComponent(id)}/test`,
+    { method: "POST" },
+  );
 }
 
 export type ApiUsage = {

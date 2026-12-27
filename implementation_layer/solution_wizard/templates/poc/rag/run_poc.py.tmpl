@@ -11,12 +11,19 @@ Usage:
 Without a terminal (the wizard's test run, a case, a pipe) nobody can type a
 question. The run then answers the lines piped to it, else the questions in the
 text files of sample_input/ (.txt or .md, one question per line).
+
+The index records whose documents it holds, and an answer uses only that owner's.
+Here the owner is the package itself (RAG_OWNER, "poc" unless set), and the package fills
+the index: one filled earlier without an owner looks empty and has to be indexed again.
+Before several users share an index of their own documents, give each of them a RAGWorkflow
+with their own id as `owner`; documents meant for everyone need one common owner.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -26,6 +33,8 @@ from dotenv import load_dotenv
 
 # Only the PoC's own .env, never one from a parent folder.
 load_dotenv(Path(__file__).parent / ".env")
+# gaik then refuses an index without an owner, also in code added to this package.
+os.environ["GAIK_RAG_REQUIRE_OWNER"] = "1"
 
 from gaik.software_components.llm import ContentBlockedError  # noqa: E402
 from gaik.software_modules.RAG_workflow import RAGWorkflow  # noqa: E402
@@ -298,6 +307,7 @@ def main() -> None:
         answer_config=get_stage_config(config, "answer"),
         persist=True,
         persist_path=persist_path,
+        owner=os.environ.get("RAG_OWNER", "").strip() or "poc",
         citations=True,
         stream=False,
         conversation_history=False,

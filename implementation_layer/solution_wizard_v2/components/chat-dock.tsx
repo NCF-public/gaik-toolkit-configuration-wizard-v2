@@ -10,6 +10,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import type { UploadReview, UploadReviewStrings } from "@/lib/upload-review";
 import type { ChatMessage, PendingTurn } from "@/lib/mock-sessions";
 import { ChatPanel, type ChatGateAction } from "./chat-panel";
 import type { RecordingChoiceLabels } from "./recording-choice";
@@ -92,6 +93,8 @@ export function ChatDock({
   activityLabels,
   errorLabels,
   attachLabels,
+  uploadReview,
+  uploadReviews,
   questionLabels,
   pendingTurn = null,
   gateAction,
@@ -139,6 +142,9 @@ export function ChatDock({
   errorLabels?: ChatErrorLabels;
   /** Labels for files attached to a message; without them the chat takes no files. */
   attachLabels?: ChatAttachLabels;
+  /** The words for a refused file's review, and the reviews asked for in this session. */
+  uploadReview?: UploadReviewStrings;
+  uploadReviews?: UploadReview[];
   /** Labels for answering a round of questions one by one. */
   questionLabels?: ChatQuestionLabels;
   /** The message the wizard is answering as the page loads (a reload mid-reply). */
@@ -664,6 +670,8 @@ export function ChatDock({
               setOpeningRefused(refused);
               keepRefused(sessionId, refused);
             }}
+            uploadReview={uploadReview}
+            uploadReviews={uploadReviews}
             questionLabels={questionLabels}
             activityLabels={activityLabels}
             hideChatLabel={hideChatLabel}

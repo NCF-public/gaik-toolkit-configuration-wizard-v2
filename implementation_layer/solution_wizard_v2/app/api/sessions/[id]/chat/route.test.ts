@@ -276,6 +276,21 @@ describe("POST /sessions/[id]/chat", () => {
     expect(await (await post()).json()).toEqual({ error: "capacity" });
   });
 
+  it("tells an agent that could not start from a full house", async () => {
+    vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
+    for (const [upstream, error] of [
+      ["agent_unavailable", "agent_unavailable"],
+      ["agent_capacity", "capacity"],
+    ]) {
+      vi.mocked(openAgentChatStream).mockResolvedValue(
+        new Response(JSON.stringify({ detail: { error: upstream, message: "x" } }), { status: 503 }),
+      );
+      const res = await post();
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error });
+    }
+  });
+
   it("answers 409 while the agent is still responding", async () => {
     vi.mocked(wizardAgentChatEnabled).mockReturnValue(true);
     vi.mocked(openAgentChatStream).mockResolvedValue(
@@ -319,7 +334,7 @@ describe("POST /sessions/[id]/chat — the user's own model account", () => {
     await post("hei");
 
     // Opened for the session's owner, as requireOwnedSession found them.
-    expect(readOwnKey).toHaveBeenCalledWith("dev@gaik.local");
+    expect(readOwnKey).toHaveBeenCalledWith({ email: "dev@gaik.local" });
     expect(openAgentChatStream).toHaveBeenCalledWith(
       "s1",
       "hei",

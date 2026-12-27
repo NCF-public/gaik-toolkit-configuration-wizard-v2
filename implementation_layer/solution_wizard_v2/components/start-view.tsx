@@ -175,7 +175,7 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
     const refused: RefusedAttachment[] = [];
     outcomes.forEach((outcome, i) => {
       if ("name" in outcome) names.push(outcome.name);
-      else refused.push({ label: files[i].label, error: outcome.error });
+      else refused.push({ label: files[i].label, ...outcome });
     });
     return { names, refused };
   }

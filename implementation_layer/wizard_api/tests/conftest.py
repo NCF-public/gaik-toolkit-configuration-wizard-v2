@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from helpers import postgres_available
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from transcription_helpers import data_key, runs, whisper  # noqa: F401 - fixtures
 from wizard_api import config
 from wizard_api.config import get_database_url
 from wizard_api.db import get_db
@@ -19,7 +20,12 @@ from wizard_api.main import app
 from wizard_api.models import (
     Base,
     BlueprintVersion,
+    CallTicket,
     OrgSetting,
+    OwnerAccount,
+    RunPackage,
+    UploadAllowance,
+    UploadRefusal,
     UsageTotal,
     WizardSession,
     WizardUser,
@@ -51,9 +57,12 @@ def _service_token_comes_from_this_test_only():
     caches it, so without this a token set by one test would still be in force
     for the next one after monkeypatch has restored the environment.
     """
-    config.forget_consumed_secret("WIZARD_API_TOKEN")
+    names = ("WIZARD_API_TOKEN", *config.OWNER_KEY_ENVS)
+    for name in names:
+        config.forget_consumed_secret(name)
     yield
-    config.forget_consumed_secret("WIZARD_API_TOKEN")
+    for name in names:
+        config.forget_consumed_secret(name)
 
 
 @pytest.fixture(autouse=True)
@@ -75,6 +84,12 @@ def _no_admin_settings_from_another_test():
     org_settings.forget()
     yield
     org_settings.forget()
+
+
+@pytest.fixture(autouse=True)
+def _review_folder_of_this_test_only(monkeypatch, tmp_path):
+    """Appealed uploads are kept in a folder of the test's own (upload_refusals)."""
+    monkeypatch.setenv("WIZARD_UPLOAD_REVIEW_ROOT", str(tmp_path / "upload-review"))
 
 
 @pytest.fixture
@@ -100,10 +115,15 @@ def db_session(db_engine):
         yield session
     finally:
         session.query(BlueprintVersion).delete()
+        session.query(RunPackage).delete()
         session.query(WizardSession).delete()
         session.query(UsageTotal).delete()
         session.query(WizardUser).delete()
         session.query(OrgSetting).delete()
+        session.query(OwnerAccount).delete()
+        session.query(CallTicket).delete()
+        session.query(UploadAllowance).delete()
+        session.query(UploadRefusal).delete()
         session.commit()
         session.close()
 
@@ -160,6 +180,38 @@ def file_spans():
 
     yield recorded
     _FILE_EXPORTER.clear()
+
+
+@pytest.fixture
+def rating_spans(file_spans):
+    """The ``wizard.rating`` spans recorded during the test (services/run_rating), as
+    attribute dicts. On the same exporter as ``file_spans``, cleared with it."""
+    from wizard_api import telemetry
+
+    def recorded() -> list[dict]:
+        return [
+            dict(s.attributes)
+            for s in _FILE_EXPORTER.get_finished_spans()
+            if s.name == telemetry.RATING_SPAN
+        ]
+
+    return recorded
+
+
+@pytest.fixture
+def review_spans(file_spans):
+    """The ``wizard.review`` spans recorded during the test (services/aiops_files), as
+    attribute dicts. On the same exporter as ``file_spans``, cleared with it."""
+    from wizard_api import telemetry
+
+    def recorded() -> list[dict]:
+        return [
+            dict(s.attributes)
+            for s in _FILE_EXPORTER.get_finished_spans()
+            if s.name == telemetry.REVIEW_SPAN
+        ]
+
+    return recorded
 
 
 @pytest.fixture

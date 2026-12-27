@@ -57,6 +57,16 @@ export type TierStrings = {
   };
   org: {
     groups: Record<"gate" | "provider" | "models" | "tiers" | "caps" | "rates" | "security", string>;
+    protections: {
+      title: string;
+      hint: string;
+      agent: string;
+      agentIn: Record<"pod" | "container" | "api", string>;
+      network: string;
+      networkTo: Record<"listed" | "public" | "shared", string>;
+      malware: string;
+      data: string;
+    };
     intro: string;
     fields: Record<string, Field>;
     capResets: Record<"weekly" | "monthly" | "quarterly" | "never", string>;
@@ -237,6 +247,24 @@ const fi: TierStrings = {
       rates: "Käyttörajat",
       security: "Tietoturva",
     },
+    protections: {
+      title: "Asennuksen suojaukset",
+      hint: "Nämä asetetaan asennuksessa, eikä niitä voi muuttaa täällä. Rivi kertoo asetuksen. Se ei todista, että alustan verkko noudattaa sitä.",
+      agent: "Agentin eristys",
+      agentIn: {
+        pod: "Jokaisella sessiolla on oma podi",
+        container: "Sessiot jakavat yhden kontin",
+        api: "Agentti toimii API:n kontissa",
+      },
+      network: "Agentin pääsy verkkoon",
+      networkTo: {
+        listed: "Vain sallitun listan osoitteisiin",
+        public: "Kaikkiin julkisiin osoitteisiin (portti 443)",
+        shared: "Samat yhteydet kuin API:lla",
+      },
+      malware: "Tiedostojen virustarkistus",
+      data: "Tietokannan sisällön salaus",
+    },
     intro: "Tyhjä kenttä palauttaa asennuksen oletuksen.",
     fields: {
       gate_approval: { label: "Kuka hyväksyy gaten" },
@@ -245,7 +273,19 @@ const fi: TierStrings = {
       default_model: { label: "Oletusmalli", hint: "Lite-taso käyttää aina tätä." },
       fallback_model: { label: "Varamalli" },
       agent_effort: { label: "Päättelytason oletus" },
-      own_keys: { label: "Oma API-avain Advanced-tasolla" },
+      own_keys: { label: "Oma API-avain Advanced- ja Normal-tasoilla" },
+      web_search: {
+        label: "Verkkohaku Advanced-tasolla",
+        hint: "Wizard voi hakea verkosta ajantasaista tietoa. Hakulause lähtee mallin tarjoajan hakupalveluun. Ei toimi Amazon Bedrockissa. Asennus sallii haun muuttujalla WIZARD_WEB_SEARCH=1; ilman sitä valinta on lukittu pois päältä.",
+      },
+      content_check: {
+        label: "Ladattujen tiedostojen sisältötarkistus",
+        hint: "Hylkää kuvat ja asiakirjat, joissa on vihaa, seksuaalista sisältöä, väkivaltaa tai itsensä vahingoittamista. Tiedosto lähetetään tarkistuspalveluun. Pois päältä ladattujen tiedostojen sisältöä ei tarkisteta. Asennus nimeää palvelun muuttujalla WIZARD_CONTENT_SAFETY_ENDPOINT; ilman sitä valinta on lukittu pois päältä.",
+      },
+      personal_data_check: {
+        label: "Varoitus henkilötiedoista",
+        hint: "Kertoo käyttäjälle, jos ladatussa tiedostossa näyttää olevan henkilötunnuksia, tilinumeroita, maksukortin numeroita, puhelinnumeroita tai sähköpostiosoitteita. Tiedosto luetaan wizardin omalla palvelimella, eikä sitä hylätä. Nimiä, osoitteita ja kuvien sisältöä ei tunnisteta.",
+      },
       user_cap_usd: { label: "Normal ja Lite, käyttäjä" },
       session_cap_usd: { label: "Normal ja Lite, sessio" },
       advanced_user_cap_usd: { label: "Advanced, käyttäjä" },
@@ -479,6 +519,24 @@ const en: TierStrings = {
       rates: "Usage limits",
       security: "Security",
     },
+    protections: {
+      title: "Protections of the installation",
+      hint: "The installation sets these; they cannot be changed here. A row shows the setting. It does not prove that the platform's network enforces it.",
+      agent: "Agent isolation",
+      agentIn: {
+        pod: "Each session has a pod of its own",
+        container: "The sessions share one container",
+        api: "The agent runs in the API's container",
+      },
+      network: "Agent's network access",
+      networkTo: {
+        listed: "Only the hosts on the allowed list",
+        public: "Every public address (port 443)",
+        shared: "The same connections as the API",
+      },
+      malware: "Malware scan of files",
+      data: "Encryption of the database's contents",
+    },
     intro: "An empty field goes back to the installation's default.",
     fields: {
       gate_approval: { label: "Who approves a gate" },
@@ -487,7 +545,19 @@ const en: TierStrings = {
       default_model: { label: "Default model", hint: "The Lite tier always uses this." },
       fallback_model: { label: "Fallback model" },
       agent_effort: { label: "Default reasoning level" },
-      own_keys: { label: "Own API key on the Advanced tier" },
+      own_keys: { label: "Own API key on the Advanced and Normal tiers" },
+      web_search: {
+        label: "Web search on the Advanced tier",
+        hint: "The wizard can look up current facts on the web. The search query goes to the model provider's search service. Not on Amazon Bedrock. The installation allows search with WIZARD_WEB_SEARCH=1; without it, the choice stays off.",
+      },
+      content_check: {
+        label: "Content check of uploaded files",
+        hint: "Refuses images and documents with hate, sexual content, violence or self-harm. The file is sent to the checking service. While this is off, the content of uploads is not checked. The installation names the service with WIZARD_CONTENT_SAFETY_ENDPOINT; without it, the choice stays off.",
+      },
+      personal_data_check: {
+        label: "Warning about personal data",
+        hint: "Tells the user when an uploaded file seems to contain personal identity codes, bank account numbers, payment card numbers, phone numbers or email addresses. The file is read on the wizard's own server and is not refused. Names, addresses and what images show are not detected.",
+      },
       user_cap_usd: { label: "Normal and Lite, user" },
       session_cap_usd: { label: "Normal and Lite, session" },
       advanced_user_cap_usd: { label: "Advanced, user" },

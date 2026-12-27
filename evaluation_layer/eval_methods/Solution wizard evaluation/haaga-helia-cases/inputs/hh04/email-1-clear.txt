@@ -1,0 +1,10 @@
+From: anna.koski@brightline.example
+Subject: Invoice charged twice
+
+Hello,
+
+Our invoice 88213 for November (EUR 420.00) was charged twice from our company card on 3 November.
+Could you refund the duplicate charge?
+
+Best regards,
+Anna Koski, Brightline Oy

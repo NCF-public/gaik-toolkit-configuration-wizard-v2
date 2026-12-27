@@ -323,7 +323,9 @@ def test_skill_md_and_the_agents_texts_describe_end_the_same_way(tmp_path) -> No
     """
     wizard_dir = agent_service.resolve_wizard_dir()
     assert wizard_dir is not None, "solution_wizard (SKILL.md) is not found"
-    skill = " ".join((wizard_dir / "SKILL.md").read_text(encoding="utf-8").split())
+    # SKILL.md and its phase files: the rule may sit in either.
+    files = [wizard_dir / "SKILL.md", *sorted((wizard_dir / "phases").glob("*.md"))]
+    skill = " ".join(" ".join(f.read_text(encoding="utf-8") for f in files).split())
     prompt = " ".join(agent_service._bootstrap_prompt(tmp_path, "en").split())
     _write(str(tmp_path), _draft([AUTO_APPROVAL_BROKEN]))
     note = sessions_router._process_references_note(_session(str(tmp_path)))

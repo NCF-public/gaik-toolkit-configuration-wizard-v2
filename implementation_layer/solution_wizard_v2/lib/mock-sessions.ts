@@ -156,6 +156,9 @@ export type WizardSession = {
   /** That digest for `lastSuccessfulRun`. Gate 3 is refused while the package
    *  that is there now has another digest (lib/poc-result-state). */
   lastSuccessfulRunPackage?: string | null;
+  /** A reopened gate took the test run away and none has succeeded since:
+   *  Gate 3 waits for a new one. Absent in the mock store. */
+  runTakenBack?: boolean;
   /** How many items of `lastSuccessfulRun` wait for a person's decision. While
    *  any do, Gate 3 takes only an approval that says so. */
   reviewWaiting?: number;
@@ -197,7 +200,7 @@ export type PendingTurn = { userMessage: string; startedAt: string; attachments?
 /** A gate whose approval was taken back for a change; set until it is approved again. */
 export type GateReopened = {
   gate: number;
-  by: "user" | "agent" | "change";
+  by: "user" | "agent" | "change" | "edit";
   reason: string;
   /** When it was reopened: tells one reopening from the next. */
   at?: string;

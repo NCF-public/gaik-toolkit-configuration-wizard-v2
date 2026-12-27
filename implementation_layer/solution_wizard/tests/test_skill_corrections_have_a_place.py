@@ -5,11 +5,9 @@ measurement and a status in the reviewer's own words had no field, and a serial 
 had kept the report from being finished.
 """
 
-from pathlib import Path
+from wizard_instructions import instructions_text
 
-SKILL = " ".join(
-    (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8").split()
-)
+SKILL = " ".join(instructions_text().split())
 
 
 def test_the_output_has_room_for_a_correction() -> None:

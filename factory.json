@@ -2,15 +2,15 @@
   "models": {
     "lead": {
       "model": "claude-fable-5-2",
-      "effort": "medium"
+      "effort": "xhigh"
     },
     "leads": {
       "model": "claude-fable-5-2",
-      "effort": "medium"
+      "effort": "xhigh"
     },
     "tickets": {
-      "model": "claude-opus-5-5",
-      "effort": "medium"
+      "model": "claude-opus-5-6",
+      "effort": "xhigh"
     }
   },
   "git": {
@@ -35,14 +35,15 @@
     "channel": ""
   },
   "reviews": {
-    "reviewModel": "claude-opus-5-5",
+    "reviewModel": "claude-opus-5-6",
     "reviewEffort": "tickets",
-    "reviewAgents": "2",
+    "reviewAgents": "3",
     "reviewCode": true,
     "reviewSecurity": true,
     "reviewTests": false,
     "reviewSpeed": false,
     "reviewAuto": true,
     "reviewComment": false
-  }
+  },
+  "profile": "thorough"
 }

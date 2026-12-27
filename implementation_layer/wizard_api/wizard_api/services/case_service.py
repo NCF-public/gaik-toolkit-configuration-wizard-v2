@@ -704,9 +704,12 @@ def mark_submitted(
     role: str,
     note: str,
     task: str | None = None,
+    blueprint_version: int | None = None,
 ) -> dict[str, Any]:
     """The run exists: the case is running on it. Completes a claim, or submits
-    an editable case outright (the service's own callers and tests)."""
+    an editable case outright (the service's own callers and tests).
+    ``blueprint_version`` is the version the run's package was made from, kept so
+    its answer and review count on that version when the plan moves on (WP5)."""
     with _locked(output_dir, case_id):
         case = get_case(output_dir, case_id)
         if case["status"] == "running" and not case.get("run_id"):
@@ -715,6 +718,8 @@ def mark_submitted(
         else:
             _require_submittable(case)
         case.update(status="running", run_id=run_id, run_message=None, note=note.strip())
+        if blueprint_version is not None:
+            case["blueprint_version"] = blueprint_version
         if task:
             if task not in case["steps_done"]:
                 case["steps_done"].append(task)
@@ -782,7 +787,7 @@ def finish_run(
                 reason = (
                     message or "the run finished but wrote no result matching the output fields"
                     if phase == "succeeded"
-                    else run_failure_message(phase, log, message)
+                    else run_failure_message(phase, log, message, case.get("run_id"))
                 )
             case.update(status="failed", run_message=reason)
             _event(case, "ai", "failed", reason)
@@ -873,6 +878,143 @@ def _changes(before: Any, after: Any) -> str:
         if json.dumps(after.get(k), sort_keys=True) != json.dumps(before.get(k), sort_keys=True)
     ]
     return ", ".join(changed)
+
+
+#: The most row pairs two tables are matched by; larger ones are compared by position.
+_ROW_PAIRS_MAX = 10_000
+
+
+def _same_numbers(node: Any) -> Any:
+    """``node`` with whole floats as integers: a browser sends 5.0 back as 5."""
+    if isinstance(node, dict):
+        return {key: _same_numbers(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_same_numbers(value) for value in node]
+    if isinstance(node, float) and node.is_integer():
+        return int(node)
+    return node
+
+
+def _written(node: Any) -> str:
+    """As JSON, so ``true`` and ``1`` stay apart, which Python's ``==`` does not do."""
+    return json.dumps(node, sort_keys=True)
+
+
+def _leaves(node: Any, at: str) -> list[str]:
+    """The path of each value under ``node`` (``site``, ``records[0].quantity``)."""
+    if isinstance(node, dict) and node:
+        return [p for k, v in node.items() for p in _leaves(v, f"{at}.{k}" if at else str(k))]
+    if isinstance(node, list) and node:
+        return [p for i, v in enumerate(node) for p in _leaves(v, f"{at}[{i}]")]
+    return [at]
+
+
+def _match_rows(before: list[Any], after: list[Any]) -> list[tuple[int | None, int | None]]:
+    """Which row of ``before`` became which of ``after``, in order, so that the fewest
+    fields changed; None on one side for a row taken out or added."""
+    old, new = [_written(row) for row in before], [_written(row) for row in after]
+    start = 0
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    end = 0
+    while end < min(len(old), len(new)) - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    n, m = len(old) - start - end, len(new) - start - end
+    middle: list[tuple[int | None, int | None]] = []
+    if not n or not m or n * m > _ROW_PAIRS_MAX:
+        for k in range(max(n, m)):
+            middle.append((start + k if k < n else None, start + k if k < m else None))
+    else:
+        out = [len(_leaves(before[start + i], "")) for i in range(n)]
+        added = [len(_leaves(after[start + j], "")) for j in range(m)]
+        # cost[i][j]: the fewest changed fields from row i of the one and j of the other on.
+        cost = [[0] * (m + 1) for _ in range(n + 1)]
+        step = [[""] * (m + 1) for _ in range(n + 1)]
+        for i in range(n, -1, -1):
+            for j in range(m, -1, -1):
+                ways = []
+                if i < n and j < m:
+                    pair = 0
+                    if old[start + i] != new[start + j]:
+                        compared = _compare(before[start + i], after[start + j], "row")
+                        pair = sum(changed for _path, changed in compared)
+                    ways.append((pair + cost[i + 1][j + 1], "pair"))
+                if i < n:
+                    ways.append((out[i] + cost[i + 1][j], "out"))
+                if j < m:
+                    ways.append((added[j] + cost[i][j + 1], "added"))
+                if ways:
+                    # The first of equals: rows are paired where that costs no more.
+                    cost[i][j], step[i][j] = min(ways, key=lambda way: way[0])
+        i = j = 0
+        while i < n or j < m:
+            way = step[i][j]
+            middle.append(
+                (start + i if way != "added" else None, start + j if way != "out" else None)
+            )
+            i, j = i + (way != "added"), j + (way != "out")
+    head = [(k, k) for k in range(start)]
+    tail = [(len(old) - k, len(new) - k) for k in range(end, 0, -1)]
+    return [*head, *middle, *tail]
+
+
+def _compare(before: Any, after: Any, at: str = "") -> list[tuple[str, bool]]:
+    """Each field of two records by its path in ``after``, and whether it differs."""
+    if isinstance(before, list) and after is None:
+        after = [] if before else after
+    elif isinstance(after, list) and before is None:
+        before = [] if after else before
+    if isinstance(before, list) and isinstance(after, list) and (before or after):
+        found = []
+        for i, j in _match_rows(before, after):
+            if j is None:
+                found += [(f"{p} (removed)", True) for p in _leaves(before[i], f"{at}[{i}]")]
+            elif i is None:
+                found += [(p, True) for p in _leaves(after[j], f"{at}[{j}]")]
+            else:
+                found += _compare(before[i], after[j], f"{at}[{j}]")
+        return found
+    old = before if isinstance(before, dict) else {} if before is None else None
+    new = after if isinstance(after, dict) else {} if after is None else None
+    if old is not None and new is not None and (old or new):
+        return [
+            field
+            for key in [*old, *(k for k in new if k not in old)]
+            for field in _compare(old.get(key), new.get(key), f"{at}.{key}" if at else str(key))
+        ]
+    if any(isinstance(node, dict | list) and node for node in (before, after)):
+        # A table or a group in place of a single value, or the other way round.
+        return [(path, True) for path in dict.fromkeys(_leaves(before, at) + _leaves(after, at))]
+    if not at and all(node is None or node in ({}, []) for node in (before, after)):
+        return []  # an empty record has no field to get right
+    return [(at, _written(before) != _written(after))]
+
+
+def field_changes(before: Any, after: Any) -> tuple[int, list[str]]:
+    """How many fields two records have between them, and the paths of those whose
+    value differs: the AI's record against the one a reviewer approved.
+
+    Numbers are compared by value. A table's rows are matched to each other, so a row
+    added or taken out counts as changed and the rows after it do not. A field that is
+    empty in one record and absent from the other is the same. The paths come from the
+    records' own keys, one of which a client sent, so they go only where text may.
+    """
+    fields = _compare(_same_numbers(before), _same_numbers(after))
+    return len(fields), [path for path, changed in fields if changed]
+
+
+def approval_changes(ai_record: Any, approved: Any) -> tuple[int, list[str]]:
+    """``field_changes`` of an approval: the AI's record against the approved one,
+    leaving out the ``review_status`` that the approval itself sets (``_mark_approved``),
+    which no reviewer changed."""
+    if (
+        isinstance(ai_record, dict)
+        and isinstance(approved, dict)
+        and "review_status" in ai_record
+        and approved.get("review_status") == "approved"
+    ):
+        ai_record = {**ai_record, "review_status": "approved"}
+    return field_changes(ai_record, approved)
 
 
 _FORMATS = {
@@ -1385,16 +1527,25 @@ def nothing_processed_message(given: int, log: str) -> str:
     return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
 
 
-def run_failure_message(phase: str, log: str | None, message: str | None) -> str:
+def run_failure_message(
+    phase: str, log: str | None, message: str | None, run_id: str | None = None
+) -> str:
     """What to tell about a run that did not succeed.
 
     A stopped run says so in the runner's words (its ten-minute limit); a
     failed one says what its log says, before the Job's own words ("reached
     the specified backoff limit"), which name no cause. Only the end of the
     log is read, and the reason carries no path of the sandbox's own.
+
+    When the last recording of run ``run_id`` was not transcribed, the relay's
+    words come first: the run's log has only an HTTP status and this api's address.
     """
+    from wizard_api.services import transcription_relay
+
     if phase == "timeout" and message:
         return message
+    if run_id and (told := transcription_relay.notes(run_id).get("reason")):
+        return told
     reason = failure_reason(failure_log_tail(log or ""))
     if reason:
         return without_internal_paths(reason)
@@ -1471,6 +1622,9 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
 PENDING_REVIEW_FILE = "pending_review.json"
 REVIEW_TEMPLATE_FILE = "review_decision.template.json"
 _REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, REVIEW_TEMPLATE_FILE})
+#: What the reviewing model changed in a report (the package's poc_output.py), beside the
+#: report and never the report itself.
+REPORT_CHANGES_FILE = "report_changes.md"
 
 
 #: How many of a run's questions and conflicts are kept, and how long each may be.
@@ -1539,6 +1693,91 @@ def _open_points(items: list[dict[str, Any]]) -> list[str]:
     return points[:MAX_OPEN_POINTS] + ([f"and {more} more"] if more > 0 else [])
 
 
+def _result_kind(name: str) -> str | None:
+    """What a result file's name says it is, whichever input it came from.
+
+    ``a_result.json`` and ``b_result.json`` are one kind, and so are ``Q01.json`` and
+    ``Q02.json``. None for a name with no part of its own for an input (``result.json``).
+    """
+    stem = name.rsplit("/", 1)[-1].removesuffix(".json")
+    if re.search(r"\d$", stem):
+        return re.sub(r"\d+$", "#", stem)
+    _, joined, kind = stem.rpartition("_")
+    return f"_{kind}" if joined else None
+
+
+def _all_records(
+    candidates: list[tuple[int, int, Any, str]],
+) -> tuple[Any, list[str]]:
+    """The run's result, and the file each of its records came from when it took several.
+
+    The JSON that shares most keys with the output fields is the result. A run over several
+    inputs writes one such file for each, sometimes with a list of them all beside: taking
+    one file showed the first input's result and said nothing of the others.
+    """
+    overlap, _, record, name = max(candidates, key=lambda c: (c[0], c[1]))
+    if not overlap:
+        return record, []
+    kind = _result_kind(name)
+    alike = [c for c in candidates if kind and _result_kind(c[3]) == kind and 2 * c[0] >= overlap]
+    if len(alike) < 2:
+        return record, []
+    # The sandbox prints the files in name order (Q1, Q10, Q2): the inputs' own order is
+    # the numbers' order.
+    alike.sort(key=lambda c: _in_number_order(c[3]))
+    records: list[Any] = []
+    origins: list[str] = []
+    for _, _, found, origin in alike:
+        several = found if isinstance(found, list) else [found]
+        records += several
+        origins += [origin] * len(several)
+    for _, _, found, _ in candidates:
+        # One file that holds exactly them all is the run's own list, in its own order;
+        # each record still came from its input's file.
+        told = _origins_in(found, records, origins) if isinstance(found, list) else None
+        if told is not None:
+            return found, told
+    return records, origins
+
+
+def _in_number_order(name: str) -> list[Any]:
+    """A sort key that puts ``Q2`` before ``Q10``."""
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+
+
+def _origins_in(found: list[Any], records: list[Any], origins: list[str]) -> list[str] | None:
+    """The file of each of ``found``'s records, or None unless it holds exactly ``records``."""
+    left = list(zip(records, origins, strict=True))
+    told: list[str] = []
+    for item in found:
+        at = next((i for i, (r, _) in enumerate(left) if r == item), None)
+        if at is None:
+            return None
+        told.append(left.pop(at)[1])
+    return None if left else told
+
+
+def _one_check(checks: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
+    """The run's grounding check: of several, what every failed one found, each with its file.
+
+    A run over several inputs writes one check for each. One that failed without naming a
+    value is named by its file alone, unless no check named any: then it is told as it is.
+    """
+    failed = [(name, check) for name, check in checks if not check["passed"]]
+    if len(checks) < 2 or not failed:
+        return checks[0][1] if checks else None
+    flags: list[dict[str, Any]] = []
+    for name, check in failed:
+        told = check.get("hallucination_flags")
+        found = [f for f in told if isinstance(f, dict)] if isinstance(told, list) else []
+        stem = name.rsplit("/", 1)[-1].removesuffix(".json")
+        file = stem.rpartition("_")[0] or stem
+        flags += [{**f, "file": file} for f in found or [{"reason": check.get("judge_error")}]]
+    if not any(f.get("field") or f.get("value") for f in flags):
+        return failed[0][1]
+    return {"passed": False, "hallucination_flags": flags}
+
+
 def parse_run_output(
     log: str,
     spec: dict[str, Any] | None,
@@ -1549,20 +1788,21 @@ def parse_run_output(
 
     The run container prints each top-level json/txt/md file of ``output/``
     between two markers (sandbox-job.yaml). The record is the JSON whose keys
-    are the output fields; a JSON with ``passed`` is the grounding check; a
-    ``*transcript*.txt`` is the transcript. ``output_files`` says which marker
-    lines count (#293); a caller that already read them passes them in.
+    are the output fields, or a list when the run wrote one for each of several
+    inputs (``_all_records``); a JSON with ``passed`` is the grounding check, several
+    read as one (``_one_check``); a ``*transcript*.txt`` is the transcript. ``output_files``
+    says which marker lines count (#293); a caller that already read them passes them in.
     """
     if files is None:
         files = output_files(log, run_id)
     fields = set((normalize_spec(spec) or {}).get("fields") or [])
-    validation = None
+    checks: list[tuple[str, dict[str, Any]]] = []
     transcript = document = ""
-    # (overlap with the output fields, order printed, record) for each JSON that
+    # (overlap with the output fields, order printed, record, file) for each JSON that
     # could be the result. The first JSON with any shared key used to win, so a
     # side file printed earlier (a review note naming one field) became the
     # record and the real one could not be approved.
-    candidates: list[tuple[int, int, Any]] = []
+    candidates: list[tuple[int, int, Any, str]] = []
     truncated: list[str] = []
     pending: list[dict[str, Any]] = []
     printed = sum(len(body.encode("utf-8")) for body in files.values())
@@ -1587,43 +1827,48 @@ def parse_run_output(
                 continue
             if "passed" in first and "passed" not in fields:
                 # A grounding check, never the record, even when it names fields.
-                if validation is None:
-                    validation = first
+                checks.append((name, first))
                 continue
             overlap = len(fields & set(first)) if fields else 0
             if overlap or is_document(first):
                 # Several records (one per question) stay a list; one is the record.
                 many = isinstance(data, list) and len(data) > 1
                 chosen = data if many and all(isinstance(d, dict) for d in data) else first
-                candidates.append((overlap, -len(candidates), chosen))
+                candidates.append((overlap, -len(candidates), chosen, name))
         elif "transcript" in name and name.endswith(".txt"):
             transcript = body
+        elif name.rsplit("/", 1)[-1] == REPORT_CHANGES_FILE:
+            continue
         elif name.endswith(".md") and not document:
             document = body
-    record = max(candidates, key=lambda c: (c[0], c[1]))[2] if candidates else None
+    record, record_files = _all_records(candidates) if candidates else (None, [])
     if record is None and document:
         # A report written only as Markdown is still the result: read as the
         # same sections a JSON report has, so review and approval work as usual.
         record = markdown_document(document)
-    proposed = [
-        item["proposed"]
-        for item in pending
-        if isinstance(item.get("proposed"), dict) and item["proposed"]
+    proposing = [
+        item for item in pending if isinstance(item.get("proposed"), dict) and item["proposed"]
     ]
+    proposed = [item["proposed"] for item in proposing]
     pending_review = record is None and bool(proposed)
     if pending_review:
         # The run stopped for a person's decision: what it proposes is the record the
         # case's own review step approves or corrects.
         record = proposed[0] if len(proposed) == 1 else proposed
+        if len(proposed) > 1:
+            record_files = [str(item.get("item") or "") for item in proposing]
     return {
         "record": record,
+        # The file of each record, when they came from several files; of a proposed
+        # one the item it is about, which is its input file.
+        "record_files": record_files,
         # The record is what a stopped run proposes, not a result a decision was applied to.
         "pending_review": pending_review,
         # How many items the run left waiting, also beside a result for the others.
         "pending_items": len(pending),
         # What the run asked a person and the conflicts it found, for whoever decides.
         "open_points": _open_points(pending),
-        "validation": validation,
+        "validation": _one_check(checks),
         "transcript": transcript,
         "document": document,
         "files": sorted(files),

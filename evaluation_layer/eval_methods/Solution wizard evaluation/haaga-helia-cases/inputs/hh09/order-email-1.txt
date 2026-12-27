@@ -1,0 +1,15 @@
+From: purchasing@aaltobakery.example
+To: orders@millhouse.example
+Subject: Order for week 50
+
+Hello,
+
+Aalto Bakery would like to order:
+- 12 bags of wheat flour 25 kg (FL-25)
+- 6 bags of rye flour 25 kg (RY-25)
+- 4 boxes of butter 5 kg (BU-05)
+
+Please deliver to our bakery at Leipurinkuja 2, 00510 Helsinki on 9 December 2026.
+
+Thank you,
+Ella Aalto, Aalto Bakery Oy

@@ -24,9 +24,15 @@
  */
 
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "./chat-attachments";
+import { isReference } from "./upload-review";
 
 /** A file the session refused, by the name it was picked under, with why. */
-export type RefusedAttachment = { label: string; error: string };
+export type RefusedAttachment = {
+  label: string;
+  error: string;
+  /** A content check refusal's: a review can be asked for by it (lib/upload-review). */
+  reference?: string;
+};
 
 export type FirstMessage = {
   text: string;
@@ -58,8 +64,9 @@ function asRefused(value: unknown): RefusedAttachment[] {
   if (!Array.isArray(value)) return [];
   return value
     .flatMap((item) => {
-      const { label, error } = (item ?? {}) as Record<string, unknown>;
-      return typeof label === "string" && label && typeof error === "string" ? [{ label, error }] : [];
+      const { label, error, reference } = (item ?? {}) as Record<string, unknown>;
+      if (typeof label !== "string" || !label || typeof error !== "string") return [];
+      return [{ label, error, ...(isReference(reference) ? { reference } : {}) }];
     })
     .slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
 }

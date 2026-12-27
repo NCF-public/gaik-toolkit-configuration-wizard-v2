@@ -3,9 +3,9 @@ run writes for it, and that a person's decisions stay on the command line."""
 
 from __future__ import annotations
 
-from pathlib import Path
+from wizard_instructions import instructions_text
 
-SKILL = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+SKILL = instructions_text()
 
 
 def _page_paragraph() -> str:

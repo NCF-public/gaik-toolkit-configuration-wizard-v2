@@ -8,20 +8,20 @@ import {
   ownKeyTail,
   sealOwnKey,
 } from "@/lib/own-key";
-import { ownerId } from "@/lib/owner-id";
+import { ownerOf, type Owner } from "@/lib/owner-id";
 import type { OwnAccount } from "@/lib/providers";
 
 // A made-up key of the right form; never a real one.
 const KEY = "sk-ant-api03-Abc_def-0123456789abcdefghijXYZ9";
-const ALICE = "alice@example.test";
+const ALICE = { email: "alice@example.test" };
 const ACCOUNT: OwnAccount = { provider: "anthropic", key: KEY, harness: "claude-code" };
 
 /** A cookie as the first version sealed it: the Anthropic key alone. */
-function sealedV1(key: string, email: string, secret = "secret-one"): string {
+function sealedV1(key: string, user: Owner, secret = "secret-one"): string {
   const sealing = Buffer.from(hkdfSync("sha256", Buffer.from(secret), Buffer.alloc(0), "gaik-wizard-own-key-v1", 32));
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", sealing, iv);
-  cipher.setAAD(Buffer.from(ownerId(email), "utf8"));
+  cipher.setAAD(Buffer.from(ownerOf(user), "utf8"));
   const body = Buffer.concat([cipher.update(key, "utf8"), cipher.final()]);
   return `v1.${Buffer.concat([iv, body, cipher.getAuthTag()]).toString("base64url")}`;
 }
@@ -50,12 +50,19 @@ describe("the sealed own key", () => {
 
   it("opens a key kept before, as an Anthropic key on Claude Code", () => {
     expect(openOwnKey(sealedV1(KEY, ALICE), ALICE)).toEqual(ACCOUNT);
-    expect(openOwnKey(sealedV1(KEY, "bob@example.test"), ALICE)).toBeNull();
+    expect(openOwnKey(sealedV1(KEY, { email: "bob@example.test" }), ALICE)).toBeNull();
     expect(openOwnKey(sealedV1("sk-proj-" + "x".repeat(30), ALICE), ALICE)).toBeNull();
   });
 
   it("opens for the same account however its address is written", () => {
-    expect(openOwnKey(sealOwnKey(ACCOUNT, ALICE), "  Alice@Example.test ")).toEqual(ACCOUNT);
+    expect(openOwnKey(sealOwnKey(ACCOUNT, ALICE), { email: "  Alice@Example.test " })).toEqual(ACCOUNT);
+  });
+
+  it("does not open for another account that has the same address", () => {
+    const first = { ...ALICE, account: "account-1" };
+    expect(openOwnKey(sealOwnKey(ACCOUNT, first), { ...first })).toEqual(ACCOUNT);
+    expect(openOwnKey(sealOwnKey(ACCOUNT, first), { ...ALICE, account: "account-2" })).toBeNull();
+    expect(openOwnKey(sealOwnKey(ACCOUNT, ALICE), first)).toBeNull();
   });
 
   it("does not contain the key, and differs each time it is sealed", () => {
@@ -66,7 +73,7 @@ describe("the sealed own key", () => {
   });
 
   it("does not open for another account", () => {
-    expect(openOwnKey(sealOwnKey(ACCOUNT, ALICE), "bob@example.test")).toBeNull();
+    expect(openOwnKey(sealOwnKey(ACCOUNT, ALICE), { email: "bob@example.test" })).toBeNull();
   });
 
   it("does not open under another server secret", () => {

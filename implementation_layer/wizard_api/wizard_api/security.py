@@ -1,9 +1,9 @@
 """Service-to-service auth between wizard_v2_web and wizard_api (#132).
 
 The web app's server-side proxy is the only legitimate caller of this API, so
-a single shared secret is the right shape here. This is NOT user auth: a
-caller holding the token can still act as any `user_id`. Real per-user
-authentication is #134.
+a single shared secret is the right shape here. This is NOT user auth: which
+user the call acts for is checked from the user's own token
+(``wizard_api.user_token``), where the installation has that on.
 
 Implemented as middleware rather than a router dependency on purpose — a
 dependency has to be remembered on every new router, and the one that gets
@@ -32,7 +32,17 @@ EXEMPT_PATHS = frozenset({"/health"})
 # An OpenCode agent's guard and tool calls (routers/agent_callbacks.py): the
 # agent holds no service token, and each of these routes takes only a live
 # agent's own token instead.
-EXEMPT_PREFIXES = ("/agent/",)
+# A test run's recording on its way to the organisation's own transcription server
+# (routers/transcription.py): the run holds no service token, and the route takes
+# only a run's ticket instead.
+EXEMPT_PREFIXES = ("/agent/", "/transcription/")
+
+
+def is_exempt(request: Request) -> bool:
+    """Served without the service token: a probe, an agent's or a run's own route,
+    and a CORS preflight, which never carries custom headers."""
+    path = request.url.path
+    return path in EXEMPT_PATHS or path.startswith(EXEMPT_PREFIXES) or request.method == "OPTIONS"
 
 
 class ServiceTokenMiddleware(BaseHTTPMiddleware):
@@ -43,11 +53,7 @@ class ServiceTokenMiddleware(BaseHTTPMiddleware):
         if expected is None:
             return await call_next(request)
 
-        if request.url.path in EXEMPT_PATHS or request.url.path.startswith(EXEMPT_PREFIXES):
-            return await call_next(request)
-
-        # CORS preflight never carries custom headers.
-        if request.method == "OPTIONS":
+        if is_exempt(request):
             return await call_next(request)
 
         presented = request.headers.get(SERVICE_TOKEN_HEADER, "")

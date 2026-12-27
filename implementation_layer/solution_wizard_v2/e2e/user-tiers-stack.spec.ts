@@ -157,6 +157,17 @@ test.describe("usage tiers and approvals (stack)", () => {
       .toBe("Lite · Hyväksyjä");
   });
 
+  test("an admin sees the installation's protections and cannot change them", async ({ browser }) => {
+    const admin = await signedIn(browser, DEV_USERS.primary);
+    await admin.goto("/settings/organisation");
+    const security = admin.getByTestId("security-settings");
+    for (const id of ["agent", "agent_network", "malware_scan", "data_encrypted"]) {
+      const row = security.getByTestId(`protection-${id}`);
+      await expect(row).toBeVisible();
+      await expect(row.locator("input, select, button")).toHaveCount(0);
+    }
+  });
+
   test("an admin reads the documentation, which a user does not see", async ({ browser }) => {
     const admin = await signedIn(browser, DEV_USERS.primary);
     await admin.goto("/settings");
