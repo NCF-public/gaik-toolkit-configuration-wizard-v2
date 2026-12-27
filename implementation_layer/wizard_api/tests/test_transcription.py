@@ -25,7 +25,7 @@ from transcription_helpers import (
     ready,
 )
 from wizard_api import config
-from wizard_api.services import transcription
+from wizard_api.services import artifact_sync, poc_service, transcription
 from wizard_api.services.org_settings import SettingError
 
 # --- the address ---------------------------------------------------------------------
@@ -343,6 +343,59 @@ def test_the_wizards_own_templates_are_read_right(tmp_path, template):
     if template == "_generic":  # it only imports the options
         code += "\nTranscriber(audio, **local_transcriber_options(config, audio))\n"
     assert transcription.package(str(package(tmp_path, code=code))).takes_own
+
+
+requires_scaffolder = pytest.mark.skipif(
+    not poc_service.solution_wizard_available(), reason="solution_wizard is not installed"
+)
+
+
+def _generated(tmp_path, module, kind):
+    """A whole package as the wizard writes it, with the files every package gets."""
+    draft = {
+        "use_case": {"id": "uc", "name": "Notes", "description": "Notes.", "domain": "service"},
+        "technical_spec": {"input_types": [kind]},
+        "target_output_spec": {
+            "schema_name": "Notes",
+            "fields": ["topic"],
+            "field_types": {"topic": "str"},
+        },
+        "components": {
+            "selected_modules": [{"id": module, "name": module}],
+            "selected_building_blocks": [],
+        },
+        "models": {"provider": "azure", "extraction_model": "chat", "transcription_model": "audio"},
+    }
+    path = artifact_sync.artifact_path(str(tmp_path), artifact_sync.DRAFT_BLUEPRINT_FILE)
+    Path(path).write_text(json.dumps(draft), encoding="utf-8")
+    poc_service.generate_poc(
+        {"use_case": {"title": "Notes"}}, session_id="notes", output_dir=str(tmp_path)
+    )
+    assert (tmp_path / "poc" / "poc_output.py").is_file()
+    return str(tmp_path / "poc")
+
+
+@requires_scaffolder
+def test_a_package_the_wizard_writes_can_use_an_own_server(tmp_path):
+    made = transcription.package(_generated(tmp_path, "audio_to_structured_data", "audio"))
+    assert made.transcribes and made.takes_own
+
+
+@requires_scaffolder
+def test_a_package_without_audio_does_not_transcribe(tmp_path):
+    poc = _generated(tmp_path, "documents_to_structured_data", "pdf")
+    assert not transcription.package(poc).transcribes
+
+
+def test_a_component_named_only_in_a_comment_or_a_docstring_does_not_count(tmp_path):
+    note = '"""Not for ReportWriter."""\n# Nor MultiSourceReportGenerator.\n'
+    helper = note + "def shown():\n    " + '"""SourceNormalizer, ParallelTranscriber."""\n'
+    assert transcription.package(str(package(tmp_path, code=helper + RUN_POC))).takes_own
+    assert not transcription.package(str(package(tmp_path, code=helper))).transcribes
+    # Used by its name in a string, or in code that does not parse, it does.
+    for code in ('getattr(gaik, "ReportWriter")(config)', "ReportWriter(config"):
+        made = transcription.package(str(package(tmp_path, code=RUN_POC + code)))
+        assert made.transcribes and not made.takes_own
 
 
 def test_every_part_of_gaik_that_transcribes_is_recognised(tmp_path):
