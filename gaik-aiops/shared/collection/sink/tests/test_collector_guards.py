@@ -77,6 +77,11 @@ def test_the_shared_way_in_takes_nothing_under_the_wizard_apis_name():
     for own, shared in (("logs/ingress", "logs"), ("traces/in-ingress", "traces/in"), ("metrics/ingress", "metrics")):
         assert pipelines[own]["processors"][3:] == CONFIG["service"]["pipelines"][shared]["processors"][1:]
         assert pipelines[own]["exporters"] == CONFIG["service"]["pipelines"][shared]["exporters"]
+    # MLflow takes a root span's traceTag attributes over the resource's.
+    naming = INGRESS["processors"]["transform/ingress"]
+    assert naming["trace_statements"][1:] == [
+        {"context": "span", "statements": [r'delete_matching_keys(span.attributes, "^mlflow\\.traceTag\\.")']}]
+    assert naming["trace_statements"][0] == naming["log_statements"][0] == naming["metric_statements"][0]
     dropped = 'resource.attributes["service.name"] == "wizard-v2-api"'
     refused = INGRESS["processors"]["filter/ingress"]
     assert refused["logs"]["log_record"] == refused["traces"]["span"] == [dropped]

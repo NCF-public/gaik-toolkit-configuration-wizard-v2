@@ -27,19 +27,21 @@ processors:
   # dropped data shows it: move every wizard API to its own way in before rolling this out.
   transform/ingress:
     error_mode: propagate
-    log_statements: &name
-      - context: resource
+    log_statements:
+      - &name
+        context: resource
         statements:
           - set(resource.cache["sender"], resource.attributes["service.name"]) where resource.attributes["service.name"] != nil
           - delete_matching_keys(resource.attributes, "^service[^A-Za-z0-9]+name$$")
           - set(resource.attributes["service.name"], resource.cache["sender"]) where resource.cache["sender"] != nil
-    trace_statements: *name
+    trace_statements:
+      - *name
+      # MLflow makes these the trace's tags, over the resource's: the service's name is one of them.
+      - context: span
+        statements:
+          - delete_matching_keys(span.attributes, "^mlflow\\.traceTag\\.")
     metric_statements:
-      - context: resource
-        statements:
-          - set(resource.cache["sender"], resource.attributes["service.name"]) where resource.attributes["service.name"] != nil
-          - delete_matching_keys(resource.attributes, "^service[^A-Za-z0-9]+name$$")
-          - set(resource.attributes["service.name"], resource.cache["sender"]) where resource.cache["sender"] != nil
+      - *name
       - context: datapoint
         statements:
           - delete_matching_keys(datapoint.attributes, "^service[^A-Za-z0-9]+name$$")
