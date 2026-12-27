@@ -297,11 +297,14 @@ test.describe("a session starts from the first message", () => {
     await page.reload();
     await hydrated(page);
     await expect(send(page)).toBeVisible();
-    // Taken once and dropped: not sent and not left for the next load. The
-    // words are in the field, for the user to send or not.
-    await expect.poll(() => page.evaluate((name) => window.sessionStorage.getItem(name), key)).toBeNull();
-    await expect(page.getByTestId("chat-message")).toHaveCount(before);
+    // Not sent: the words are in the field, for the user to send or not.
     await expect(field(page)).toHaveValue(leftOver);
+    await expect(page.getByTestId("chat-message")).toHaveCount(before);
+    // Taken once: the next load does not bring them back.
+    await page.reload();
+    await hydrated(page);
+    await expect.poll(() => page.evaluate((name) => window.sessionStorage.getItem(name), key)).toBeNull();
+    await expect(field(page)).toHaveValue("");
     expect(sent()).toEqual([]);
   });
 

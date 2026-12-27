@@ -108,6 +108,8 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
       const link = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>("a[href]") : null;
       // One that opens in another tab leaves this view where it is.
       if (!link || link.target === "_blank" || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      // So does a download (a session's ZIP).
+      if (link.pathname.startsWith("/api/")) return;
       here.current = link.pathname === window.location.pathname;
     };
     document.addEventListener("click", onClick, true);
@@ -250,8 +252,14 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
       }
       return;
     }
-    // The user signed out while the session was being created: nothing of theirs is kept.
-    if (firstMessageSignOuts() !== signOuts) return;
+    // The user signed out while the session was being created: nothing of
+    // theirs is kept, and the view is free again.
+    if (firstMessageSignOuts() !== signOuts) {
+      sending.current = false;
+      setPending(false);
+      setLeaving(false);
+      return;
+    }
     // The field is not emptied: this view is left as it is for the session's
     // page, where the message appears as the conversation's first and the
     // chat's field starts from where this one stands.

@@ -402,7 +402,9 @@ export function ChatDock({
         if (refused.length > 0) setOpeningRefused(refused);
         setOpeningWaits(true);
         // Theirs to send or not now: it does not come back on the next load.
-        if (begun) dropFirstMessage(sessionId);
+        // Kept until then, since its files are read from it if the session
+        // does not list them (firstMessageFiles).
+        if (begun) markFirstMessageSent(sessionId);
         return false;
       }
       queuedCount.current += 1;

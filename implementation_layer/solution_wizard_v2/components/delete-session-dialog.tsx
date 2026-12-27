@@ -20,6 +20,10 @@ export type DeleteSessionLabels = {
 
 const INITIAL: RemoveSessionState = { error: null };
 
+/** How Next.js hands a server action's redirect to the page that called it. */
+const isRedirect = (err: unknown) =>
+  err instanceof Error && "digest" in err && String(err.digest).startsWith("NEXT_REDIRECT");
+
 /**
  * Asks for a session's name before deleting it. The sidebar renders one for
  * the row whose menu asked, and it opens as it mounts: a dialog inside the
@@ -41,7 +45,19 @@ export function DeleteSessionDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [typed, setTyped] = useState("");
-  const [state, action, pending] = useActionState(removeSession, INITIAL);
+  // The first message kept in this browser (lib/first-message) goes with the
+  // session, once it is deleted: a refused deletion leaves both.
+  const [state, action, pending] = useActionState(async (previous: RemoveSessionState, form: FormData) => {
+    try {
+      const next = await removeSession(previous, form);
+      if (next.deleted) dropFirstMessage(sessionId);
+      return next;
+    } catch (err) {
+      // The session open on the page was deleted: the answer is a redirect.
+      if (isRedirect(err)) dropFirstMessage(sessionId);
+      throw err;
+    }
+  }, INITIAL);
   const error = state.error ? labels[state.error] : null;
 
   useEffect(() => {
@@ -62,13 +78,10 @@ export function DeleteSessionDialog({
     >
       <form
         action={action}
-        // A Blueprint form draft and a first message kept in this browser go
-        // with the session (lib/unsent-blueprint, lib/first-message); the name
-        // typed is what the server checks.
+        // A Blueprint form draft kept in this browser goes with the session
+        // (lib/unsent-blueprint); the name typed is what the server checks.
         onSubmit={() => {
-          if (typed.trim() !== title.trim()) return;
-          discardUnsentBlueprint(sessionId);
-          dropFirstMessage(sessionId);
+          if (typed.trim() === title.trim()) discardUnsentBlueprint(sessionId);
         }}
         className="space-y-3"
       >

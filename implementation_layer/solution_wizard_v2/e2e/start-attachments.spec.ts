@@ -499,6 +499,34 @@ test.describe("files attached on the start view", () => {
     expect(await keptInTab(page)).not.toContain("reklamaatiot");
   });
 
+  test("a sign-out in another tab while the session is being created leaves the start view free", async ({
+    page,
+    context,
+  }) => {
+    let create = () => {};
+    const held = new Promise<void>((resolve) => (create = resolve));
+    let actions = 0;
+    await page.route("**/*", async (route) => {
+      const request = route.request();
+      if (request.method() !== "POST" || !request.headers()["next-action"]) return route.fallback();
+      if (actions++ === 0) await held;
+      await route.continue().catch(() => {});
+    });
+    await startField(page).fill("Luokittele saapuvat reklamaatiot.");
+    await startField(page).press("Enter");
+    await expect.poll(() => actions).toBe(1);
+    await expect(startField(page)).not.toBeEditable();
+
+    const other = await context.newPage();
+    await other.goto("/");
+    await hydrated(other);
+    await signOutDev(other);
+    await loginAsDev(other, DEV_USERS.secondary);
+    create();
+    await expect(startField(page)).toBeEditable(AFTER_ACTION);
+    expect(await keptInTab(page)).not.toContain("reklamaatiot");
+  });
+
   test("a sign-out in another tab opens the field of a session that waited for its file", async ({ page, context }) => {
     const uploads = await holdUploads(page);
     await picker(page).setInputFiles([file("reklamaatiot.xlsx")]);
@@ -543,6 +571,87 @@ test.describe("files attached on the start view", () => {
     expect(await keptInTab(page)).not.toContain("reklamaatiot");
   });
 
+  test("a deletion the server refuses leaves the message of the session as it was", async ({ page, context }) => {
+    await fakeDrafts(page, [{ name: "reklamaatiot.xlsx", bytes: 19 }]);
+    const uploads = await holdUploads(page);
+    await picker(page).setInputFiles([file("reklamaatiot.xlsx")]);
+    await startField(page).fill("Luokittele saapuvat reklamaatiot.");
+    await startField(page).press("Enter");
+    await uploads.onTheirWay;
+
+    // Renamed in another tab: the name this tab asks for is no longer right.
+    const other = await context.newPage();
+    await other.goto("/");
+    await hydrated(other);
+    await other.getByTestId("session-actions").first().click();
+    await other.getByTestId("rename-session").first().click();
+    await other.getByTestId("rename-session-input").fill("Uusi nimi");
+    await other.getByTestId("rename-session-input").press("Enter");
+    await expect(other.getByTestId("session-card").first()).toContainText("Uusi nimi");
+
+    await page.getByTestId("session-actions").first().click();
+    await page.getByTestId("delete-session-open").first().click();
+    const name = await page.locator("dialog[open] p").nth(1).innerText();
+    await page.getByTestId("delete-session-confirmation").fill(name);
+    await page.getByTestId("delete-session-confirm").click();
+    await expect(page.locator("dialog[open]").getByRole("alert")).toBeVisible();
+    expect(await keptInTab(page)).toContain("reklamaatiot");
+    await page.keyboard.press("Escape");
+
+    uploads.arrive();
+    await page.waitForURL(/\/sessions\/[^/]+$/, AFTER_ACTION);
+    await expect(saidByUser(page).first()).toContainText("Luokittele saapuvat reklamaatiot.");
+  });
+
+  test("the message of the open session goes from the browser as the session is deleted", async ({ page }) => {
+    await picker(page).setInputFiles([file("ohjelma.exe")]);
+    await startField(page).fill("Luokittele saapuvat reklamaatiot.");
+    await startField(page).press("Enter");
+    await page.waitForURL(/\/sessions\/[^/]+$/, AFTER_ACTION);
+    await answerRecordingChoice(page);
+    await expect(field(page)).toHaveValue("Luokittele saapuvat reklamaatiot.");
+    expect(await keptInTab(page)).toContain("reklamaatiot");
+
+    await page.getByTestId("session-actions").first().click();
+    await page.getByTestId("delete-session-open").first().click();
+    const name = await page.locator("dialog[open] p").nth(1).innerText();
+    await page.getByTestId("delete-session-confirmation").fill(name);
+    await page.getByTestId("delete-session-confirm").click();
+    await page.waitForURL("/", AFTER_ACTION);
+    await expect(start(page)).toBeVisible();
+    expect(await keptInTab(page)).not.toContain("reklamaatiot");
+  });
+
+  test("a ZIP downloaded during the upload does not keep the new session from opening", async ({ page }) => {
+    await createSession(page, "Toinen sessio");
+    await page.goto("/");
+    await hydrated(page);
+    const uploads = await holdUploads(page);
+    await picker(page).setInputFiles([file("reklamaatiot.xlsx")]);
+    await startField(page).fill("Luokittele saapuvat reklamaatiot.");
+    await startField(page).press("Enter");
+    await uploads.onTheirWay;
+
+    const other = page.getByTestId("session-card").filter({ hasText: "Toinen sessio" });
+    const id = (await other.getAttribute("href"))!.split("/").pop();
+    await page.route(`**/api/sessions/${id}/export*`, (route) =>
+      route.fulfill({
+        status: 200,
+        headers: { "content-type": "application/zip", "content-disposition": 'attachment; filename="sessio.zip"' },
+        body: "PK",
+      }),
+    );
+    const downloaded = page.waitForEvent("download");
+    await page.locator("li, div").filter({ has: other }).last().getByTestId("session-actions").click();
+    await page.locator(`a[href="/api/sessions/${id}/export"]`).click();
+    await downloaded;
+
+    uploads.arrive();
+    await page.waitForURL(/\/sessions\/[^/]+$/, AFTER_ACTION);
+    expect(page.url()).not.toContain(id);
+    await expect(saidByUser(page).first()).toContainText("Luokittele saapuvat reklamaatiot.");
+  });
+
   test("a user who has chosen another session, still loading as the upload ends, gets that one", async ({ page }) => {
     const chosen = `/sessions/${await createSession(page, "Toinen sessio")}`;
     await page.goto("/");
@@ -575,41 +684,47 @@ test.describe("files attached on the start view", () => {
     expect(opened).toEqual([chosen]);
   });
 
-  test("a message whose conversation began in another tab during the upload waits in the field with its file", async ({
-    page,
-    context,
-  }) => {
-    const sent = await fakeChat(page);
-    await fakeDrafts(page, [{ name: "reklamaatiot.xlsx", bytes: 19 }]);
-    const uploads = await holdUploads(page);
-    await picker(page).setInputFiles([file("reklamaatiot.xlsx")]);
-    await startField(page).fill("Luokittele saapuvat reklamaatiot.");
-    await startField(page).press("Enter");
-    await uploads.onTheirWay;
-    const session = await page.getByTestId("session-card").first().getAttribute("href");
+  for (const listing of ["lists", "cannot list"]) {
+    test(`a message whose conversation began in another tab during the upload waits in the field with its file: the session ${listing} it`, async ({
+      page,
+      context,
+    }) => {
+      const sent = await fakeChat(page);
+      if (listing === "lists") await fakeDrafts(page, [{ name: "reklamaatiot.xlsx", bytes: 19 }]);
+      else
+        await page.route("**/api/sessions/*/attachments", (route) =>
+          route.request().method() === "GET" ? route.abort() : route.fallback(),
+        );
+      const uploads = await holdUploads(page);
+      await picker(page).setInputFiles([file("reklamaatiot.xlsx")]);
+      await startField(page).fill("Luokittele saapuvat reklamaatiot.");
+      await startField(page).press("Enter");
+      await uploads.onTheirWay;
+      const session = await page.getByTestId("session-card").first().getAttribute("href");
 
-    const other = await context.newPage();
-    await other.goto(session!);
-    await hydrated(other);
-    await answerRecordingChoice(other);
-    await field(other).fill("Hei, aloitetaan.");
-    await field(other).press("Enter");
-    // The reply is whole: the button that stops it is the one that sends again.
-    await expect(other.locator('[data-testid="chat-message"][data-role="assistant"]').last()).toContainText(
-      /\w{5,}/,
-      AFTER_ACTION,
-    );
-    await expect
-      .poll(async () => ((await (await other.request.get(session!)).text()).match(/Hei, aloitetaan\./g) ?? []).length, AFTER_ACTION)
-      .toBeGreaterThan(0);
+      const other = await context.newPage();
+      await other.goto(session!);
+      await hydrated(other);
+      await answerRecordingChoice(other);
+      await field(other).fill("Hei, aloitetaan.");
+      await field(other).press("Enter");
+      // The reply is whole: the button that stops it is the one that sends again.
+      await expect(other.locator('[data-testid="chat-message"][data-role="assistant"]').last()).toContainText(
+        /\w{5,}/,
+        AFTER_ACTION,
+      );
+      await expect
+        .poll(async () => ((await (await other.request.get(session!)).text()).match(/Hei, aloitetaan\./g) ?? []).length, AFTER_ACTION)
+        .toBeGreaterThan(0);
 
-    uploads.arrive();
-    await page.waitForURL(`**${session}`, AFTER_ACTION);
-    await expect(saidByUser(page).first()).toContainText("Hei, aloitetaan.");
-    await expect(field(page)).toHaveValue("Luokittele saapuvat reklamaatiot.");
-    await expect(chips(page)).toContainText("reklamaatiot.xlsx");
-    expect(sent).toHaveLength(0);
-  });
+      uploads.arrive();
+      await page.waitForURL(`**${session}`, AFTER_ACTION);
+      await expect(saidByUser(page).first()).toContainText("Hei, aloitetaan.");
+      await expect(field(page)).toHaveValue("Luokittele saapuvat reklamaatiot.");
+      await expect(chips(page)).toContainText("reklamaatiot.xlsx");
+      expect(sent).toHaveLength(0);
+    });
+  }
 
   test("a message waiting in the field cannot be sent before the session has listed its files", async ({ page }) => {
     const sent = await fakeChat(page);
@@ -643,6 +758,63 @@ test.describe("files attached on the start view", () => {
     await field(page).press("Enter");
     await expect.poll(() => sent.length).toBe(1);
     expect(sent[0].attachments).toEqual(["asiakkaat.csv"]);
+  });
+
+  test("a message waiting in a session opened during the upload is not sent before its files are listed", async ({
+    page,
+  }) => {
+    const sent = await fakeChat(page);
+    const personal_data = { found: { email: 2 } };
+    let arrive = () => {};
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    let list = () => {};
+    const listed = new Promise<void>((resolve) => (list = resolve));
+    let there = false;
+    await page.route("**/api/sessions/*/attachments", async (route) => {
+      if (route.request().method() === "POST") {
+        await arrived;
+        there = true;
+        return route.fulfill({ status: 201, json: { name: "asiakkaat.csv", bytes: 19, personal_data } });
+      }
+      // Asked as the session opens, there is nothing to list yet.
+      if (!there) return route.fulfill({ status: 200, json: { files: [] } });
+      await listed;
+      await route
+        .fulfill({ status: 200, json: { files: [{ name: "asiakkaat.csv", bytes: 19, personal_data }] } })
+        .catch(() => {});
+    });
+    await picker(page).setInputFiles([file("asiakkaat.csv")]);
+    await startField(page).fill("Ryhmittele asiakkaat.");
+    await startField(page).press("Enter");
+    const opened = draftsListed(page);
+    await page.getByTestId("session-card").first().click(AFTER_ACTION);
+    await page.waitForURL(/\/sessions\/[^/]+$/, AFTER_ACTION);
+    await answerRecordingChoice(page);
+    await draftsShown(page, opened);
+
+    arrive();
+    await expect(field(page)).toHaveValue("Ryhmittele asiakkaat.");
+    await expect(field(page)).toBeEditable();
+    await expect(page.getByRole("button", { name: "Lähetä" })).toBeDisabled();
+    await field(page).press("Enter");
+    expect(sent).toHaveLength(0);
+
+    list();
+    await expect(page.getByTestId("chat-attachment-personal-data")).toContainText("asiakkaat.csv");
+    await field(page).press("Enter");
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0].attachments).toEqual(["asiakkaat.csv"]);
+  });
+
+  test("a draft file shows in an ordinary session also when its listing is slow", async ({ page }) => {
+    await page.route("**/api/sessions/*/attachments", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      // Longer than a waiting first message waits.
+      await new Promise((resolve) => setTimeout(resolve, 5_500));
+      await route.fulfill({ status: 200, json: { files: [{ name: "luonnos.pdf", bytes: 19 }] } }).catch(() => {});
+    });
+    await createSession(page, "Tavallinen sessio");
+    await expect(chips(page)).toContainText("luonnos.pdf", { timeout: 15_000 });
   });
 
   test("a session that never lists the files of a waiting message does not hold it for long", async ({ page }) => {

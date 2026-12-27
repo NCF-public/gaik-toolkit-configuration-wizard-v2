@@ -7,7 +7,7 @@ import { SessionChatDock } from "@/components/session-chat-dock";
 import { Icon } from "@/components/icons";
 import { WorkspacePanel } from "@/components/workspace-panel";
 import { UPLOAD_REVIEW_STRINGS } from "@/lib/upload-review";
-import { getProfile } from "@/lib/profile";
+import { getProfileInTime } from "@/lib/profile";
 import { getContentCheckEnabled, getUploadReviews } from "@/lib/wizard-api-client";
 import { GateTimeline, type TimelineGuide } from "@/components/gate-timeline";
 import { SessionBar } from "@/components/session-bar";
@@ -59,7 +59,7 @@ export default async function SessionPage({
   const [contentCheck, uploadReviews, profile] = await Promise.all([
     getContentCheckEnabled(),
     getUploadReviews(id),
-    getProfile(),
+    getProfileInTime(),
   ]);
 
   // Gate 1–4 on a gate step, 0 elsewhere.

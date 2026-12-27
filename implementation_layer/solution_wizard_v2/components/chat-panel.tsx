@@ -810,10 +810,20 @@ export function ChatPanel({
       ];
     });
   }, [sessionId]);
+  // Only a message that waits in the field waits for the listing, so only its
+  // listing has a time limit. A listing asked for before the message was there
+  // (this panel's first render) does not count as that message's.
   const [openingListed, setOpeningListed] = useState(false);
   useEffect(() => {
-    if (canAttach && !firstUploading) void restoreAttachments(true).finally(() => setOpeningListed(true));
-  }, [canAttach, firstUploading, restoreAttachments]);
+    if (!canAttach || firstUploading) return;
+    let asked = true;
+    void restoreAttachments(openingWaits).finally(() => {
+      if (asked && openingWaits) setOpeningListed(true);
+    });
+    return () => {
+      asked = false;
+    };
+  }, [canAttach, firstUploading, openingWaits, restoreAttachments]);
   const openingFilesDue = canAttach && openingWaits && !openingListed;
 
   async function uploadAttachment(file: File, key: number, labels: ChatAttachLabels, together: number) {
