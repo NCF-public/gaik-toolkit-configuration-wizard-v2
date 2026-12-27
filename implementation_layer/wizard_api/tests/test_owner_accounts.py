@@ -250,9 +250,9 @@ def test_release_does_not_guess_between_two_accounts_of_one_address(client, caps
     _claim(client, alone, owner_id.owner_id("bob@example.test", KEY))
     with pytest.raises(SystemExit, match="several accounts"):
         session_admin.main(["release-account", EMAIL, "--apply"])
-    monkeypatch.delenv("WIZARD_PSEUDONYM_KEY")  # the stopped web app has the key
-    session_admin.main(["release-account", "--all", "--apply"])
-    monkeypatch.setenv("WIZARD_PSEUDONYM_KEY", KEY)
+    with monkeypatch.context() as stopped:  # the web app, which has the key, is stopped
+        stopped.setattr(owner_id, "owner_key", lambda: None)
+        session_admin.main(["release-account", "--all", "--apply"])
     out = capsys.readouterr().out
     assert f"{FIRST}  left out" in out and f"{SECOND}  left out" in out
     assert f"{alone}  0 session(s) released" in out
