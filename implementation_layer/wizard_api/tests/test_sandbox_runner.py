@@ -9,7 +9,7 @@ and that a run cut off at the deadline is not reported as a plain failure.
 import json
 import re
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -173,6 +173,61 @@ def test_a_deadline_is_reported_as_a_timeout_not_a_failure():
 
     assert status.phase == "timeout"
     assert "ten-minute" in status.message
+
+
+def _stopped_at_the_limit(ended_at=None):
+    ended = SimpleNamespace(
+        type="Failed", reason="DeadlineExceeded", message="…", last_transition_time=ended_at
+    )
+    return _job(failed=1, conditions=[ended])
+
+
+@pytest.fixture
+def last_seen(monkeypatch):
+    seen: dict = {}
+    monkeypatch.setattr(sandbox_runner, "_last_seen", seen)
+    return seen
+
+
+def test_a_run_that_waited_until_its_limit_is_told_as_never_started(last_seen):
+    core = FakeCore([], pods=[_pod(started=False, phase="Pending")])
+    assert _runner(core=core).status("run-1").phase == "pending"
+
+    status = status_from_job("run-1", _stopped_at_the_limit(datetime.now(UTC)))
+
+    assert status.phase == "timeout"
+    assert "never started" in status.message
+
+
+def test_a_run_that_started_is_told_as_stopped_at_its_limit(last_seen):
+    core = FakeCore([], pods=[_pod(started=False, phase="Pending"), _pod()])
+    runner = _runner(core=core)
+    assert [runner.status("run-1").phase for _ in range(3)] == ["pending", "running", "running"]
+    assert core.pod_reads == 2  # not asked again once it has started
+
+    message = status_from_job("run-1", _stopped_at_the_limit(datetime.now(UTC))).message
+
+    assert "passed its ten-minute limit" in message
+
+
+@pytest.mark.parametrize("seen_waiting", [False, True])
+def test_a_run_not_seen_near_its_end_is_not_said_to_have_never_started(last_seen, seen_waiting):
+    now = datetime.now(UTC)
+    if seen_waiting:
+        last_seen["run-1"] = (False, (now - timedelta(minutes=5)).timestamp())
+
+    message = status_from_job("run-1", _stopped_at_the_limit(now)).message
+
+    assert "never" not in message
+    assert "includes the time it waited" in message
+
+
+def test_a_pod_that_cannot_be_read_leaves_the_jobs_own_word(last_seen):
+    core = FakeCore([])
+    core.read_namespaced_pod = lambda name, namespace: 1 / 0
+
+    assert _runner(core=core).status("run-1").phase == "running"
+    assert last_seen == {}
 
 
 def test_a_real_failure_keeps_its_message():

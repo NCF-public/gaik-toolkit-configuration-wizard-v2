@@ -78,6 +78,7 @@ import {
   getPackageDigest,
   getSession,
   listSessions,
+  lookUpSession,
   patchSessionBlueprint,
   postMessage,
   recordRequirementAnswer,
@@ -87,6 +88,7 @@ import {
   saveBlueprintAfterBpmnSync,
 } from "@/lib/sessions";
 import { ownerId } from "@/lib/owner-id";
+import { WizardApiError } from "@/lib/wizard-api-client";
 
 const ADDRESS = "alice@example.test";
 
@@ -207,6 +209,17 @@ describe("sessions.ts — mock mode (WIZARD_API_URL unset)", () => {
 describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
   beforeEach(() => {
     wizardApiState.enabled = true;
+  });
+
+  it.each([
+    ["the API cannot be reached", new TypeError("fetch failed"), "unavailable"],
+    ["the API answers 503", new WizardApiError(503, "/sessions/s1", ""), "unavailable"],
+    ["there is no such session", new WizardApiError(404, "/sessions/s1", ""), undefined],
+    ["the caller may not read it", new WizardApiError(403, "/sessions/s1", ""), undefined],
+  ])("lookUpSession when %s", async (_, error, found) => {
+    apiFns.apiGetSession.mockRejectedValue(error);
+    expect(await lookUpSession("s1")).toBe(found);
+    expect(await getSession("s1")).toBeUndefined();
   });
 
   it("listSessions maps API summaries to WizardSession shape", async () => {

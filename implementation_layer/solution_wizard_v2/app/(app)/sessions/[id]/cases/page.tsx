@@ -2,7 +2,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/current-user";
 import { LOCALES, dictionary, getI18n } from "@/lib/i18n";
-import { getSessionForUser } from "@/lib/session-access";
+import { SessionUnavailable } from "@/components/session-unavailable";
+import { openSessionForUser } from "@/lib/session-access";
 import { shownSessionTitle } from "@/lib/session-title";
 import { CASE_STRINGS } from "@/lib/case-strings";
 import { UPLOAD_REVIEW_STRINGS } from "@/lib/upload-review";
@@ -16,7 +17,10 @@ export default async function CasesPage({ params }: { params: Promise<{ id: stri
   const { id } = await params;
   const user = await getCurrentUser();
   const { locale, t } = await getI18n();
-  const session = user ? await getSessionForUser(id, user.email) : undefined;
+  const session = user ? await openSessionForUser(id, user.email) : undefined;
+  if (session === "unavailable") {
+    return <SessionUnavailable title={t.sessionUnavailable} hint={t.sessionUnavailableHint} />;
+  }
   if (!session) notFound();
   const s = CASE_STRINGS[locale];
   const [contentCheck, uploadReviews] = await Promise.all([getContentCheckEnabled(), getUploadReviews(id)]);

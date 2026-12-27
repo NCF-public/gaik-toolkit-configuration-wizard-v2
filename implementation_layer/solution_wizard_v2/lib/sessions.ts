@@ -276,11 +276,26 @@ export async function listSessions(email: string): Promise<WizardSession[]> {
 }
 
 export async function getSession(id: string): Promise<WizardSession | undefined> {
+  const found = await lookUpSession(id);
+  return found === "unavailable" ? undefined : found;
+}
+
+/**
+ * The session, undefined when there is none for the caller, or "unavailable" when
+ * wizard_api did not say: it could not be reached, or it answered with an error of
+ * its own (5xx).
+ */
+export async function lookUpSession(id: string): Promise<WizardSession | undefined | "unavailable"> {
   if (!wizardApiEnabled()) {
     return mock.getSession(id);
   }
+  let detail: ApiSessionDetail;
   try {
-    const detail = await apiGetSession(id);
+    detail = await apiGetSession(id);
+  } catch (error) {
+    return error instanceof WizardApiError && error.status < 500 ? undefined : "unavailable";
+  }
+  try {
     return detailToWizardSession(detail);
   } catch {
     return undefined;

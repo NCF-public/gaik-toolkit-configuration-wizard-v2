@@ -677,7 +677,14 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 - The API updates its database by itself when it starts. An older version may not work with
   the updated database, so going back means restoring the backup.
 - Compare the manifests of the two versions
-  (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed.
+  (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed:
+  settings, volumes, permissions and network rules. The commands above change only the images.
+- If the web app has no `WIZARD_PSEUDONYM_KEY` yet, set it before you update, to the value
+  `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` has now. With any other value every user's sessions
+  disappear from their list ([ENCRYPTION.md](ENCRYPTION.md)). Never replace a key already set.
+- If you also change how users sign in, do it as a change of its own: update first with the
+  sign-in you have, check that users see their sessions, take a new backup, and only then
+  change the sign-in.
 - If the API has no volume for files that wait for a review, add it
   ([CONTENT-CHECK.md](openshift/CONTENT-CHECK.md#deploy)).
 - A Whisper server of your own is now added in the interface, under Settings, and its users
