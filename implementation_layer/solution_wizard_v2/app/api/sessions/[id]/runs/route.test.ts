@@ -22,10 +22,11 @@ import { apiCreatePocRun, wizardAgentChatEnabled } from "@/lib/wizard-api-client
 const TRACE = "trace-runs-0001";
 const generic = dictionary("en").errorGeneric.replace("{trace}", TRACE);
 
-function post() {
+function post(body?: unknown) {
   const req = new NextRequest("http://localhost/api/sessions/s1/runs", {
     method: "POST",
     headers: { "x-trace-id": TRACE },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   return POST(req, { params: Promise.resolve({ id: "s1" }) });
 }
@@ -43,6 +44,18 @@ describe("PoC run relay", () => {
     const res = await post();
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({ run_id: "r1", phase: "pending" });
+  });
+
+  it("sends the version the page showed, and says when the package is another one", async () => {
+    const detail = { error: "package_moved_on", message: "the package has changed since it was shown", trace_id: TRACE };
+    vi.mocked(apiCreatePocRun).mockResolvedValue(Response.json({ detail }, { status: 409 }));
+    const res = await post({ version: "v2" });
+    expect(apiCreatePocRun).toHaveBeenLastCalledWith("s1", "v2");
+    expect(res.status).toBe(409);
+    expect((await res.json()).detail).toEqual(detail);
+
+    await post();
+    expect(apiCreatePocRun).toHaveBeenLastCalledWith("s1", null);
   });
 
   it("keeps sandbox_busy, its message and when to try again", async () => {

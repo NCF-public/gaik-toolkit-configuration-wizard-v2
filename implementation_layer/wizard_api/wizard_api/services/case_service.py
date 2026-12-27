@@ -1622,6 +1622,9 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
 PENDING_REVIEW_FILE = "pending_review.json"
 REVIEW_TEMPLATE_FILE = "review_decision.template.json"
 _REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, REVIEW_TEMPLATE_FILE})
+#: What the reviewing model changed in a report (the package's poc_output.py), beside the
+#: report and never the report itself.
+REPORT_CHANGES_FILE = "report_changes.md"
 
 
 #: How many of a run's questions and conflicts are kept, and how long each may be.
@@ -1834,6 +1837,8 @@ def parse_run_output(
                 candidates.append((overlap, -len(candidates), chosen, name))
         elif "transcript" in name and name.endswith(".txt"):
             transcript = body
+        elif name.rsplit("/", 1)[-1] == REPORT_CHANGES_FILE:
+            continue
         elif name.endswith(".md") and not document:
             document = body
     record, record_files = _all_records(candidates) if candidates else (None, [])

@@ -31,6 +31,7 @@ from wizard_api.services import (
     content_safety,
     input_content,
     malware_scan,
+    personal_data,
     poc_service,
     session_service,
     upload_refusals,
@@ -522,7 +523,14 @@ async def upload_case_input(
         data,
         case_id=case_id,
     )
-    return {"name": name, "bytes": len(data), "task": task, "metadata_removed": list(removed)}
+    return {
+        "name": name,
+        "bytes": len(data),
+        "task": task,
+        "metadata_removed": list(removed),
+        # Advice for the person who added the file, never a refusal.
+        "personal_data": await personal_data.report_in_pool(db, kind, data, name),
+    }
 
 
 @router.post("/{session_id}/cases/{case_id}/inputs/from-poc", status_code=201)

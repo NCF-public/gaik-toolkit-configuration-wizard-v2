@@ -23,7 +23,7 @@ Before the first user:
 - [ ] [Network](#3-network): only the web app and the sign-in service are public
 - [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): a pod for each agent, the list of hosts it may reach, limits, a key of their own
 - [ ] [Uploaded files](#5-uploaded-files): malware scan and content check on
-- [ ] [Costs and the model provider](#6-costs-and-the-model-provider): caps and agreements
+- [ ] [Costs and the model provider](#6-costs-and-the-model-provider): caps, agreements, the provider's filters
 - [ ] [Personal data](#7-personal-data): retention, deletion, what users are told
 - [ ] [Checks](#9-check-the-result) passed
 
@@ -241,6 +241,32 @@ the maker approves their own work. `second` asks for another person at every gat
 `poc` only at Gate 3, the test run. With `poc` the maker still approves the last one,
 Gate 4 (the handover), alone.
 
+A language model reads the text of the files it is given, and wording in a file can affect
+its result. The solutions pass file text to the model as data, which lowers this risk but
+does not remove it:
+
+- A person checks a result against its sources before it is used: answers from documents,
+  collected facts, reports and the assessments a model makes of them.
+- Before a solution goes to production, assess this again with its real files, its model
+  and what its result decides. Record who accepts the risk that is left.
+
+A solution that answers from documents keeps them in an index, and gaik's `owner` setting says
+whose documents each search may use. Before several people use the same index:
+
+- **Documents of one user:** give each user an owner id of their own. Take it from the sign-in,
+  never from what the user sends. A `RAGWorkflow` that remembers the conversation needs an object
+  of its own for each user too.
+- **Documents for everyone**, such as common instructions: keep them in an index of their own with
+  one common owner. A search with a user's own id does not find them.
+- Set `GAIK_RAG_REQUIRE_OWNER=1` where the solution runs: gaik then refuses an index without an
+  owner. This works from gaik 0.17. In an older package the setting does nothing: raise gaik's
+  version in its `requirements.txt`, install again and test it.
+- An index filled without an owner looks empty when it is opened with one. Index it again.
+
+The owner is a filter inside gaik, not access control. Limit who can reach the database or the
+folder of the index separately. The packages the wizard makes use one owner for the whole package,
+which is enough for a test run.
+
 ## 5. Uploaded files
 
 The API always checks a file's type from its content and refuses documents with
@@ -274,6 +300,19 @@ content, violence or self-harm before they are stored
 - Name the admins who review refused files, and agree on what they do if a file may be
   [illegal](openshift/CONTENT-CHECK.md#suspected-illegal-content).
 
+The user is told when a file seems to contain personal data: Finnish personal identity
+codes, bank account and payment card numbers, phone numbers and email addresses.
+
+- The API reads the file itself, so nothing is sent to another service, and only the
+  number of each kind is shown. The file is not refused: the user decides whether to
+  remove it. In the chat the warning comes before the message is sent.
+- **Names, street addresses, health data and what images, scanned pages and recordings
+  contain are not detected.** Say in the terms of use what personal data may be uploaded.
+- In the PoC tab the first test run waits until the user has removed such a file or starts the
+  run. The browser tab remembers this over a reload; another tab does not.
+- It is on unless `WIZARD_PERSONAL_DATA_CHECK=0`. An admin can turn it off in the
+  settings; add `personal_data_check` to `WIZARD_LOCKED_SETTINGS` to prevent that.
+
 ## 6. Costs and the model provider
 
 - Set the caps for a session, a user and the whole installation
@@ -294,6 +333,52 @@ content, violence or self-harm before they are stored
   sent, and that it is not used for training. Agree on the same for each external
   transcription service. Everything a user writes and the agent
   reads goes to it.
+
+### The provider's own filters
+
+A model provider can check what is sent to a model and what it answers. These filters are
+settings of the provider, not of the wizard, so check them for each model that the
+installation uses, and again when a model or its deployment changes.
+
+**Models that Azure sells (Azure OpenAI)**, which the test runs and the schema generation use.
+Azure gives a new deployment its default guardrail, `Microsoft.DefaultV2`. It blocks hate,
+sexual content, violence and self-harm from medium severity up, in the question and in the
+answer, and user messages that try to get round the model's rules (*User prompt attack*).
+
+1. List the deployments and their guardrails:
+
+   ```bash
+   az cognitiveservices account deployment list -g <resource group> -n <resource> -o table \
+     --query "[].{deployment:name, model:properties.model.name, guardrail:properties.raiPolicyName}"
+   ```
+
+2. Every deployment should have `Microsoft.DefaultV2` or a stricter guardrail of your own. In
+   your own one, keep the four categories at medium or stricter and *User prompt attack* on,
+   with the action that blocks, not the one that only annotates.
+3. *Document attack*, which looks for instructions hidden in documents, is off by default. It
+   reads only text that a request puts between `<documents>` tags, which the toolkit does not
+   do, so it adds nothing to the wizard's test runs. A person checks their result.
+4. Audio transcription models are not covered by the guardrails.
+
+**Claude in Microsoft Foundry**, which the agent uses. Foundry has no content filter of its own
+for Claude, so there is nothing to turn on there. Claude has Anthropic's safeguards. What
+protects the agent in this installation is [the content check of uploads](#5-uploaded-files) and
+[the limits on what the agent can do](#4-the-agent-and-the-test-runs). What users write in the
+chat does not go through the content check.
+
+**Another provider or a model server of your own.** Find out from the provider which filters
+there are and which are on. A model that you run yourself has none unless you add one.
+
+- A filter can miss content and stop ordinary content. Microsoft develops the ones for prompts
+  mainly in English, so try them with harmless examples in the languages your users write.
+- A stopped request ends the reply or the test run with an error. The monitoring has an alert
+  for repeated ones, `WizardProviderBlocks`. Do not loosen a filter for one case before you
+  know what it stopped.
+- Write down each model's filters, the date you checked them and who did it.
+
+Microsoft's instructions: [the default guardrails](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/default-safety-policies),
+[your own guardrail](https://learn.microsoft.com/en-us/azure/foundry/guardrails/how-to-create-guardrails) and
+[Claude in Foundry](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models).
 
 ## 7. Personal data
 
@@ -346,8 +431,9 @@ content, violence or self-harm before they are stored
 - **Rights.** Go through the admins, the approvers and who can administer the
   platform every few months, and when someone leaves.
 - **Secrets.** Change the service token, database passwords and provider keys once a
-  year and when someone who has seen them leaves. How, and which keys are not changed
-  this way: [below](#changing-keys-and-passwords).
+  year and when someone who has seen them leaves. A model provider's key usually does not
+  expire by itself, so put the next change in a calendar and name who does it. How, and
+  which keys are not changed this way: [below](#changing-keys-and-passwords).
 - **Incidents.** Write down who is called, how the service is closed
   (`WIZARD_MAINTENANCE=on` on the web app) and who informs users and authorities.
   Report a weakness in the software as [SECURITY.md](../../SECURITY.md) says.
@@ -439,6 +525,7 @@ Run the checks from outside the installation, unless the table says otherwise.
 | In an agent's pod, open `https://example.com` through the proxy, and connect to it directly ([the commands](INSTALL.md)) | Refused by the proxy (403); no connection |
 | With the content check on, upload a text the check refuses ([Evaluation](openshift/CONTENT-CHECK.md#evaluation-before-a-rollout)), and ask for a review | Refused; the file waits in the settings under Refused files |
 | Stop the scanner and upload any file | Refused; start the scanner again |
+| List the Azure deployments' guardrails ([the command](#the-providers-own-filters)) | `Microsoft.DefaultV2` or your own stricter one on each |
 | `python -m wizard_api.session_admin purge`, in the API's container | A list, no error |
 | [The encryption checks](ENCRYPTION.md#6-check-the-result) | As described there |
 

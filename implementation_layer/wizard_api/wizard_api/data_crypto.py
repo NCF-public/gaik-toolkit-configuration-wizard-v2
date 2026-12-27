@@ -276,6 +276,7 @@ def _columns() -> list[tuple[Any, Any, Any]]:
     """(table, primary key column, encrypted column) for each encrypted column."""
     from wizard_api.models.blueprint_version import BlueprintVersion  # noqa: PLC0415
     from wizard_api.models.org_setting import OrgSetting  # noqa: PLC0415
+    from wizard_api.models.run_package import RunPackage  # noqa: PLC0415
     from wizard_api.models.upload_refusal import UploadRefusal  # noqa: PLC0415
     from wizard_api.models.wizard_session import WizardSession  # noqa: PLC0415
     from wizard_api.models.wizard_user import WizardUser  # noqa: PLC0415
@@ -285,6 +286,7 @@ def _columns() -> list[tuple[Any, Any, Any]]:
     sessions = WizardSession.__table__
     versions = BlueprintVersion.__table__
     refusals = UploadRefusal.__table__
+    runs = RunPackage.__table__
     return [
         (sessions, sessions.c.id, sessions.c.metadata),
         (versions, versions.c.id, versions.c.content),
@@ -292,6 +294,7 @@ def _columns() -> list[tuple[Any, Any, Any]]:
         (users, users.c.owner_id, users.c.email),
         (settings, settings.c.name, settings.c.secret),
         (refusals, refusals.c.id, refusals.c.appeal_note),
+        (runs, runs.c.session_id, runs.c.content),
     ]
 
 

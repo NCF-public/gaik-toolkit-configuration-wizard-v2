@@ -1,4 +1,4 @@
-"""Reads one uploaded file for the content check, in a process of its own.
+"""Reads one uploaded file for the upload checks, in a process of its own.
 
 ``services/content_safety`` runs this file with the upload on stdin, one process
 for each file, and stops it when its time runs out: opening a picture, a PDF or
@@ -12,11 +12,16 @@ The answer on stdout is one line of JSON and then the parts it gives the sizes
 of: ``{"status": "ok", "sizes": [...]}`` with the document's text as one part, or
 a picture as the PNG and JPEG images to analyse; ``too_much`` for more text than
 can be checked; ``unreadable`` with a reason for a file that cannot be read.
+
+With ``"whole": true`` a document's text comes as written, its numbers too, for the
+search for personal data (``services/personal_data``); of a longer one only the first
+``Limits.text_chars``.
 """
 
 from __future__ import annotations
 
 import codecs
+import contextlib
 import html
 import io
 import json
@@ -239,6 +244,9 @@ class Text:
         if self.waiting >= self.TAKE_EVERY:
             self._take()
 
+    #: Whether every element of an office file but a run of text ends a word.
+    apart = False
+
     def space(self) -> None:
         """A word ends here; nothing is added after whitespace already."""
         if self.parts and not self.parts[-1][-1:].isspace():
@@ -271,6 +279,29 @@ class Text:
     def value(self) -> str:
         self._take(last=True)
         return " ".join(self.kept)
+
+
+class WholeText(Text):
+    """The text as written, numbers too; ``TooMuchTextError`` once it is full."""
+
+    # The numbers that place a picture are elements of their own, not one number.
+    apart = True
+
+    def add(self, text: str) -> None:
+        room = self.limit - self.size
+        self.size += len(text)
+        if text and room > 0:
+            self.parts.append(text[:room])
+        if self.size > self.limit:
+            raise TooMuchTextError
+
+    def space(self) -> None:
+        # A bar, so that the numbers of two cells are not read as one.
+        if self.parts and self.parts[-1] != " | ":
+            self.parts.append(" | ")
+
+    def value(self) -> str:
+        return "".join(self.parts).strip(" |")
 
 
 _DECODE_BYTES = 1024 * 1024
@@ -428,9 +459,12 @@ def _xml_text(source, out: Text, attributes: _Attributes) -> None:
             stack.pop()
             # The text is complete once the element has closed; its children were
             # read (and removed) already, so only the element's own text is left.
+            alone = out.apart and bool(node.text) and _local(node.tag) != "t"
+            if alone:
+                out.space()
             if node.text:
                 out.add(node.text)
-            if _BREAKS.search(node.tag):
+            if alone or _BREAKS.search(node.tag):
                 out.space()
             if any(_local(name) in _SHOWN or _local(name) == "val" for name in node.attrib):
                 shown.append(ElementTree.Element(node.tag, dict(node.attrib)))
@@ -599,6 +633,14 @@ def read(kind: str, data: bytes, limits: Limits) -> list[bytes]:
     return [document_text(kind, data, limits).encode("utf-8", "replace")]
 
 
+def read_whole(kind: str, data: bytes, limits: Limits) -> list[bytes]:
+    """The document's text as written; of a longer one the first ``Limits.text_chars``."""
+    out = WholeText(limits.text_chars)
+    with contextlib.suppress(TooMuchTextError):
+        document_text(kind, data, limits, out)
+    return [out.value().encode("utf-8", "replace")]
+
+
 def main(argument: str) -> None:
     asked = json.loads(argument)
     limits = Limits(**asked["limits"])
@@ -610,7 +652,8 @@ def main(argument: str) -> None:
     os.dup2(2, 1)
     parts: list[bytes] = []
     try:
-        parts = read(asked["kind"], sys.stdin.buffer.read(), limits)
+        reader = read_whole if asked.get("whole") else read
+        parts = reader(asked["kind"], sys.stdin.buffer.read(), limits)
         said = {"status": "ok", "sizes": [len(p) for p in parts]}
     except TooMuchTextError:
         said = {"status": "too_much"}

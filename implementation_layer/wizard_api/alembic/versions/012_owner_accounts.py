@@ -1,7 +1,7 @@
 """owner_accounts: the sign-in accounts that own sessions, and their addresses' owner ids
 
 Revision ID: 012
-Revises: 010
+Revises: 011
 Create Date: 2026-12-26
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "012"
-down_revision: str | None = "010"
+down_revision: str | None = "011"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

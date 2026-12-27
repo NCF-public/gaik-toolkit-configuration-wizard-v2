@@ -1205,6 +1205,15 @@ def _version_files(poc_dir: str) -> list[str]:
     return sorted(names)
 
 
+def version_files(poc_dir: str) -> list[str]:
+    """The files of the package that are there and decide what a run does."""
+    return [
+        name
+        for name in _version_files(poc_dir)
+        if regular_file(os.path.join(poc_dir, name), poc_dir)
+    ]
+
+
 def package_version(poc_dir: str) -> str:
     """A short digest of the files that decide what a run does; changes when any of them does."""
     digest = hashlib.sha256()

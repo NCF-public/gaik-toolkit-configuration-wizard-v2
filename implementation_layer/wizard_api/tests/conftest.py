@@ -23,6 +23,7 @@ from wizard_api.models import (
     CallTicket,
     OrgSetting,
     OwnerAccount,
+    RunPackage,
     UploadAllowance,
     UploadRefusal,
     UsageTotal,
@@ -114,6 +115,7 @@ def db_session(db_engine):
         yield session
     finally:
         session.query(BlueprintVersion).delete()
+        session.query(RunPackage).delete()
         session.query(WizardSession).delete()
         session.query(UsageTotal).delete()
         session.query(WizardUser).delete()
