@@ -7,6 +7,7 @@ other commands are refused with a reason the agent can act on.
 
 import asyncio
 import json
+import os
 
 import pytest
 from wizard_api.services import agent_tool_guard
@@ -294,6 +295,15 @@ def test_scaffolding_follows_the_blueprints_output_dir(guard) -> None:
     assert guard.check("Bash", {"command": ok}) is None
 
 
+def test_scaffolding_among_the_users_attachments_is_refused(guard) -> None:
+    bp = guard.session / "use_case.blueprint.json"
+    data = json.loads(_blueprint(bp).read_text())
+    data["package"] = {"output_dir": str(guard.session / "attachments")}
+    bp.write_text(json.dumps(data))
+
+    assert guard.check("Bash", {"command": f"python scripts/scaffold_poc.py --blueprint {bp}"})
+
+
 def test_a_call_the_guard_cannot_decide_is_refused(guard, monkeypatch) -> None:
     def broken(*_args):
         raise TypeError("unexpected input")
@@ -391,6 +401,33 @@ def test_nothing_is_written_where_programs_load_settings_hooks_or_code(guard, to
     reason = guard.check(tool, {"file_path": str(guard.session / where)})
 
     assert reason and "Nothing is written in" in reason
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["poc/a\\b.txt", "poc/data./rows.csv", "poc/data /rows.csv", "poc/x."],
+)
+@pytest.mark.parametrize("tool", ["Write", "Edit"])
+def test_a_name_that_is_another_path_on_windows_is_not_written(guard, tool, where):
+    """Packages are opened on Windows too, so a name must be the same there."""
+    reason = guard.check(tool, {"file_path": str(guard.session / where)})
+
+    assert reason and "Nothing is written in" in reason
+
+
+def test_the_resolved_path_is_judged(guard) -> None:
+    """The file that would be opened, whichever way the path to it is written."""
+    hidden = guard.session / ".git"
+    hidden.mkdir()
+    (guard.session / "docs").mkdir(exist_ok=True)
+    (guard.session / "docs" / "link").symlink_to(hidden, target_is_directory=True)
+    for path in (
+        f"{guard.session}/poc/../.git/x",
+        os.path.relpath(hidden / "x", guard.cwd),
+        str(guard.session / "docs" / "link" / "x"),
+    ):
+        reason = guard.check("Write", {"file_path": path})
+        assert reason and "Nothing is written in .git" in reason, path
 
 
 def test_nothing_is_written_in_a_python_environment(guard) -> None:

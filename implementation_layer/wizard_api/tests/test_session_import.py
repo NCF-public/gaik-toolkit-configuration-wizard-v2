@@ -98,6 +98,20 @@ def test_an_attached_document_can_still_be_read_in_the_copy(client, db_session, 
 
 
 @requires_postgres
+def test_a_name_that_is_another_path_on_windows_does_not_stop_the_import(
+    db_session, exported
+) -> None:
+    path, original = exported
+    (Path(original["output_dir"]) / "docs\\notes.txt").write_text("text", encoding="utf-8")
+    row = db_session.get(WizardSession, uuid.UUID(original["id"]))
+    with open(path, "wb") as out:
+        session_export.write_archive(row, out)
+
+    assert not [name for name in zipfile.ZipFile(path).namelist() if "notes.txt" in name]
+    assert session_import.import_archive(db_session, path, "bob@example.com")
+
+
+@requires_postgres
 def test_the_copy_is_a_new_session_at_the_same_phase(client, db_session, exported) -> None:
     path, original = exported
     copy = session_import.import_archive(db_session, path, "bob@example.com")

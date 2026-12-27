@@ -370,6 +370,12 @@ def _is_environment(folder: Path) -> bool:
     return (folder / "pyvenv.cfg").is_file() or (folder / "conda-meta").is_dir()
 
 
+def _other_on_windows(part: str) -> bool:
+    """A name that is another path on Windows, where packages are opened too: a
+    backslash separates folders there, and a dot or space at the end is dropped."""
+    return "\\" in part or part.endswith((".", " "))
+
+
 def reserved_part(path: Path, root: Path, *, is_folder: bool) -> str | None:
     """The first name in ``path`` below ``root`` that programs load settings, hooks
     or code from: a hidden folder (``.git``, ``.vscode``, ``.claude``, a
@@ -381,11 +387,18 @@ def reserved_part(path: Path, root: Path, *, is_folder: bool) -> str | None:
     a script writes in fixed folders below the one it is given, which are
     then judged by their names alone.
 
+    Nor a name that Windows reads as another path (``_other_on_windows``): it
+    would be judged here as one name and be another where it is opened. The
+    names of uploaded files never have that form.
+
     ``path`` is inside ``root``, and only the part below ``root`` is judged: the
     folders above it are the server's to choose. With ``is_folder`` the last
     name of ``path`` is a folder too.
     """
     parts = path.parts[len(root.parts) :]
+    for part in parts:
+        if _other_on_windows(part):
+            return part
     folder = root
     for part in parts if is_folder else parts[:-1]:
         folder = folder / part
@@ -397,6 +410,11 @@ def reserved_part(path: Path, root: Path, *, is_folder: bool) -> str | None:
 
 
 def _reserved_reason(part: str) -> str:
+    if _other_on_windows(part):
+        return (
+            f"Nothing is written in {part!r}: Windows reads a backslash as a folder separator "
+            "and drops a dot or space at the end of a name. Use a name without them."
+        )
     return (
         f"Nothing is written in {part}: programs load settings, hooks or code from hidden "
         "folders (.git, .vscode, .claude, .venv), package folders (site-packages, "

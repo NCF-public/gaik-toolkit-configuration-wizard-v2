@@ -564,6 +564,8 @@ def test_a_failed_comparison_takes_nothing_back_for_a_file_outside_the_digest(
         "venv/bin/activate",
         "pyvenv.cfg",
         "data/conda-meta/history",
+        "docs\\notes.txt",
+        "data./rows.csv",
         "__pycache__/run_poc.cpython-312.pyc",
         "helpers/dates.pyc",
     ],

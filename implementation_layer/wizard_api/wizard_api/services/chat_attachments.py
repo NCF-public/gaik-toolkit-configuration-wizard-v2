@@ -406,7 +406,7 @@ def is_attachment_text(relative: str) -> bool:
 
     Its folder is hidden, but only this module writes there: the agent may not
     write under ``ATTACHMENTS_DIR``. A copy of the session needs the text, since
-    ``find`` refuses a document without it.
+    ``resolve`` refuses a document without it.
     """
     parts = PurePosixPath(relative.replace(os.sep, "/")).parts
     return (
