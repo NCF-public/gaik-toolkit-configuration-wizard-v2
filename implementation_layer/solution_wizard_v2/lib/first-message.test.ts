@@ -3,6 +3,7 @@ import {
   dropFirstMessage,
   dropFirstMessages,
   firstMessageFiles,
+  firstMessageSignOuts,
   keepFirstMessage,
   keepRefused,
   markFirstMessageSent,
@@ -339,5 +340,30 @@ describe("the first message kept for the session page", () => {
     updateFirstMessage(SESSION, { text: "Luokittele laskut", attachments: ["a.pdf"] });
     expect([...store.keys()]).toEqual(["another-key"]);
     expect(pendingFirstMessage(SESSION)).toBeNull();
+  });
+
+  it("tells every chat that shows it waiting when it goes with a sign-out or its session", () => {
+    const seen: string[] = [];
+    const kept = (id: string) => () => seen.push(`${id}: ${pendingFirstMessage(id, { hold: true })?.text ?? "gone"}`);
+    keepFirstMessage(SESSION, { text: "Luokittele laskut", uploading: ["a.pdf"] });
+    keepFirstMessage("another-session", { text: "Tiivistä muistiot", uploading: ["b.pdf"] });
+    const stop = [SESSION, "another-session"].map((id) => onFirstMessageUpdate(id, kept(id)));
+
+    dropFirstMessage("another-session");
+    expect(seen).toEqual(["another-session: gone"]);
+    dropFirstMessages();
+    expect(seen.slice(1).sort()).toEqual(["another-session: gone", `${SESSION}: gone`].sort());
+
+    stop.forEach((unsubscribe) => unsubscribe());
+    dropFirstMessages();
+    expect(seen).toHaveLength(3);
+  });
+
+  it("lets a view that was creating a session see that the user signed out meanwhile", () => {
+    const before = firstMessageSignOuts();
+    dropFirstMessage(SESSION);
+    expect(firstMessageSignOuts()).toBe(before);
+    dropFirstMessages();
+    expect(firstMessageSignOuts()).not.toBe(before);
   });
 });

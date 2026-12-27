@@ -19,13 +19,14 @@ import type { ChatPanelLabels } from "@/lib/chat-activity";
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   attachmentSizeProblem,
+  bytesTogether,
   postAttachment,
   type ChatAttachLabels,
   type UploadOutcome,
 } from "@/lib/chat-attachments";
 import { START_LINES_ROOM, withStartLines } from "@/lib/chat-background";
 import { MAX_CHAT_MESSAGE_CHARS } from "@/lib/chat-limits";
-import { keepFirstMessage, updateFirstMessage, withUploads } from "@/lib/first-message";
+import { firstMessageSignOuts, keepFirstMessage, updateFirstMessage, withUploads } from "@/lib/first-message";
 import type { PersonalDataStrings } from "@/lib/personal-data";
 import { FOCUS_START_EVENT } from "@/lib/shell";
 
@@ -98,11 +99,20 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
   const box = useRef<HTMLDivElement>(null);
   // Also in a ref: a second Enter arrives before the first has re-rendered.
   const sending = useRef(false);
-  // False once the user has left this view, with files still on their way.
+  // False once the user has left this view, or chosen a page that is still
+  // loading, with files still on their way.
   const here = useRef(false);
   useEffect(() => {
     here.current = true;
+    const onClick = (e: MouseEvent) => {
+      const link = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>("a[href]") : null;
+      // One that opens in another tab leaves this view where it is.
+      if (!link || link.target === "_blank" || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      here.current = link.pathname === window.location.pathname;
+    };
+    document.addEventListener("click", onClick, true);
     return () => {
+      document.removeEventListener("click", onClick, true);
       here.current = false;
     };
   }, []);
@@ -184,13 +194,14 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
   async function uploadTo(sessionId: string, text: string, files: StartAttachment[], labels: ChatAttachLabels) {
     const names = files.map((a) => a.label);
     const outcomes = files.map((): UploadOutcome | null => null);
+    const together = bytesTogether(files.map((a) => a.file));
     const show = (key: number, patch: Partial<StartAttachment>) =>
       setAttached((prev) => prev.map((a) => (a.key === key ? { ...a, ...patch } : a)));
     keepFirstMessage(sessionId, withUploads(text, names, outcomes));
     await Promise.all(
       files.map(async ({ key, file }, i) => {
         show(key, { state: "uploading" });
-        const outcome = await postAttachment(sessionId, file, labels.failed);
+        const outcome = await postAttachment(sessionId, file, labels.failed, together);
         outcomes[i] = outcome;
         show(key, { ...outcome, state: "error" in outcome ? "failed" : "ready" });
         updateFirstMessage(sessionId, {
@@ -216,6 +227,7 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
       text,
       startLines(panel, { background: choices?.alwaysNonTechnical ? "nonTechnical" : background, pace }),
     );
+    const signOuts = firstMessageSignOuts();
     const result = await startSessionFromMessage(
       message,
       choices && choices.models.length > 0 ? { model: model === choices.defaultModel ? "" : model, effort: takesEffort ? effort : "" } : undefined,
@@ -238,13 +250,15 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
       }
       return;
     }
+    // The user signed out while the session was being created: nothing of theirs is kept.
+    if (firstMessageSignOuts() !== signOuts) return;
     // The field is not emptied: this view is left as it is for the session's
     // page, where the message appears as the conversation's first and the
     // chat's field starts from where this one stands.
     if (attach && files.length) {
       // The files go to the session before it opens, so the message can name them.
       await uploadTo(result.id, message, files, attach);
-      // The user went on to another page: the message waits in its session.
+      // The user went on to another page, or is on the way: the message waits in its session.
       if (!here.current) return;
     } else keepFirstMessage(result.id, { text: message, fieldTop: box.current?.getBoundingClientRect().top });
     router.push(`/sessions/${result.id}`);

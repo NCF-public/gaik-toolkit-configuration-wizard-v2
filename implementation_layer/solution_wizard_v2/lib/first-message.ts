@@ -74,6 +74,8 @@ const inMemory = new Map<string, Kept>();
 /** The sessions this page is uploading the first message's files to. */
 const uploadingHere = new Set<string>();
 const listeners = new Map<string, Set<() => void>>();
+const tell = (sessionId: string) => [...(listeners.get(sessionId) ?? [])].forEach((changed) => changed());
+let signOuts = 0;
 
 function asNames(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -180,10 +182,10 @@ export function withUploads(text: string, labels: string[], outcomes: (UploadOut
 export function updateFirstMessage(sessionId: string, message: FirstMessage): void {
   if (!uploadingHere.has(sessionId)) return;
   keepFirstMessage(sessionId, message);
-  listeners.get(sessionId)?.forEach((changed) => changed());
+  tell(sessionId);
 }
 
-/** Calls `changed` when an upload of the session's first message ends. Returns the unsubscribe. */
+/** Calls `changed` when an upload of the session's first message ends, or the message is gone. Returns the unsubscribe. */
 export function onFirstMessageUpdate(sessionId: string, changed: () => void): () => void {
   const own = listeners.get(sessionId) ?? new Set();
   listeners.set(sessionId, own.add(changed));
@@ -281,7 +283,7 @@ export function markFirstMessageSent(sessionId: string): void {
   }
 }
 
-/** The wizard has started on a turn of this session: nothing is left to hand over. */
+/** The wizard has started on a turn of this session, or the session is deleted: nothing is left to hand over. */
 export function dropFirstMessage(sessionId: string): void {
   inMemory.delete(sessionId);
   uploadingHere.delete(sessionId);
@@ -290,10 +292,12 @@ export function dropFirstMessage(sessionId: string): void {
   } catch {
     // Storage blocked: there was only the copy in memory.
   }
+  tell(sessionId);
 }
 
 /** As the user signs out: no first message of theirs stays in this tab. */
 export function dropFirstMessages(): void {
+  signOuts += 1;
   inMemory.clear();
   uploadingHere.clear();
   try {
@@ -303,4 +307,8 @@ export function dropFirstMessages(): void {
   } catch {
     // Storage blocked: there were only the copies in memory.
   }
+  [...listeners.keys()].forEach(tell);
 }
+
+/** Grows as the user signs out: a message whose session was still being created then is not kept. */
+export const firstMessageSignOuts = () => signOuts;

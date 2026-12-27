@@ -22,9 +22,9 @@ import {
   type ChatActivityLabels,
   type TurnStep,
 } from "@/lib/chat-activity";
-import { START_LINES_ROOM, withStartLines, withoutStartLines } from "@/lib/chat-background";
+import { START_LINES_ROOM, savedPace, withStartLines, withoutStartLines } from "@/lib/chat-background";
 import { MAX_CHAT_MESSAGE_CHARS, chatRefusalLabel, type ChatErrorLabels } from "@/lib/chat-limits";
-import type { RefusedUpload, UploadReview, UploadReviewStrings } from "@/lib/upload-review";
+import { notYetReviewed, type RefusedUpload, type UploadReview, type UploadReviewStrings } from "@/lib/upload-review";
 import { dropFirstMessage, firstMessageFiles, type RefusedAttachment } from "@/lib/first-message";
 import {
   CHAT_REPLYING_EVENT,
@@ -42,6 +42,7 @@ import { STARTING_AFTER_MS, startingLineDelay } from "@/lib/wizard-start";
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   attachmentSizeProblem,
+  bytesTogether,
   draftsToRestore,
   parseDrafts,
   postAttachment,
@@ -268,6 +269,8 @@ const NO_REFUSED: RefusedAttachment[] = [];
 // server's copy of the messages (with new ids) does not lose them; a page
 // reload clears them, and only the newest MAX_FINISHED_STEPS replies are kept.
 const MAX_FINISHED_STEPS = 200;
+/** How long the start view's message waits in the field for the session's list of its files. */
+const OPENING_FILES_MS = 5_000;
 const finishedSteps = new Map<string, string[]>();
 
 /** Each assistant reply's key in `finishedSteps`, by message id. */
@@ -362,10 +365,12 @@ export function ChatPanel({
   recordingAnswered = false,
   onRecordingAnswered,
   attachLabels,
+  openingWaits = false,
   openingRefused = NO_REFUSED,
   onOpeningRefusedChange,
   uploadReview,
   uploadReviews = [],
+  alwaysNonTechnical = false,
 }: {
   id: string;
   sessionId: string;
@@ -437,6 +442,9 @@ export function ChatPanel({
   /** Files can be attached to a message: the labels for it. Without them the
    *  chat has no attach button (no wizard_api to keep the files). */
   attachLabels?: ChatAttachLabels;
+  /** The start view's message waits in the field (lib/first-message): it can
+   *  be sent once its files, and what was found in them, are beside it. */
+  openingWaits?: boolean;
   /** Files the start view's message took that the session refused
    *  (lib/first-message): they are in the field as refused chips, with why. */
   openingRefused?: RefusedAttachment[];
@@ -445,6 +453,8 @@ export function ChatPanel({
   /** The words for a refused file's review, and the reviews asked for in this session. */
   uploadReview?: UploadReviewStrings;
   uploadReviews?: UploadReview[];
+  /** The Lite tier: the wizard is always told that the user is not technical. */
+  alwaysNonTechnical?: boolean;
 }) {
   const panel = activityLabels?.panel;
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -780,16 +790,15 @@ export function ChatPanel({
 
   const canAttach = Boolean(attachLabels);
   const restoreAttachments = useCallback(async (opening = false) => {
-    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { cache: "no-store" }).catch(
-      () => null,
-    );
+    const listing: unknown = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
+      cache: "no-store",
+      ...(opening ? { signal: AbortSignal.timeout(OPENING_FILES_MS) } : {}),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null);
     // Not answered: the field stays as it is and the files wait in the session,
     // but those of a first message that waits in the field are known without it.
-    const drafts = res?.ok
-      ? parseDrafts(await res.json().catch(() => null))
-      : opening
-        ? firstMessageFiles(sessionId)
-        : [];
+    const drafts = listing ? parseDrafts(listing) : opening ? firstMessageFiles(sessionId) : [];
     if (!drafts.length || openingUploads.current) return;
     setAttached((prev) => {
       const shown = new Set([...prev.flatMap((a) => (a.name ? [a.name] : [])), ...openingFiles.current]);
@@ -801,17 +810,19 @@ export function ChatPanel({
       ];
     });
   }, [sessionId]);
+  const [openingListed, setOpeningListed] = useState(false);
   useEffect(() => {
-    if (canAttach && !firstUploading) void restoreAttachments(true);
+    if (canAttach && !firstUploading) void restoreAttachments(true).finally(() => setOpeningListed(true));
   }, [canAttach, firstUploading, restoreAttachments]);
+  const openingFilesDue = canAttach && openingWaits && !openingListed;
 
-  async function uploadAttachment(file: File, key: number, labels: ChatAttachLabels) {
+  async function uploadAttachment(file: File, key: number, labels: ChatAttachLabels, together: number) {
     const tooLarge = attachmentSizeProblem(file.size, labels.tooLarge);
     if (tooLarge) {
       markAttachment(key, { state: "failed", error: tooLarge });
       return;
     }
-    const outcome = await postAttachment(sessionId, file, labels.failed);
+    const outcome = await postAttachment(sessionId, file, labels.failed, together);
     const name = "name" in outcome ? outcome.name : null;
     if (droppedUploads.current.delete(key)) {
       if (name) void takeOff({ key, label: file.name, state: "ready" }, name);
@@ -845,7 +856,8 @@ export function ChatPanel({
     );
     const added = taken.map((file) => ({ key: ++attachmentKey.current, label: file.name, state: "uploading" as const }));
     setAttached((prev) => [...prev, ...added]);
-    added.forEach((a, i) => void uploadAttachment(taken[i], a.key, attachLabels));
+    const together = bytesTogether(taken);
+    added.forEach((a, i) => void uploadAttachment(taken[i], a.key, attachLabels, together));
   }
 
   // Files the start view's message took that the session refused: refused
@@ -857,10 +869,13 @@ export function ChatPanel({
 
   // The refused files a review can be asked for. One from the start view is
   // attached again for it: only its name and reference came along.
-  const appealable = [
-    ...openingRefused.flatMap((r): RefusedUpload[] => (r.reference ? [{ reference: r.reference, name: r.label }] : [])),
-    ...refusedFiles,
-  ];
+  const appealable = notYetReviewed(
+    [
+      ...openingRefused.flatMap((r): RefusedUpload[] => (r.reference ? [{ reference: r.reference, name: r.label }] : [])),
+      ...refusedFiles,
+    ],
+    uploadReviews,
+  );
 
   function removeAttachment(item: PendingAttachment) {
     if (item.key < 0) {
@@ -995,7 +1010,7 @@ export function ChatPanel({
 
   async function send(e?: React.FormEvent<HTMLFormElement>) {
     e?.preventDefault();
-    if (streaming || needsAnswer || firstUploading || attaching) return;
+    if (streaming || needsAnswer || firstUploading || openingFilesDue || attaching) return;
     // The files that arrived go with the message and leave the field; one the
     // message never reached the wizard with comes back, unless the session no
     // longer holds it.
@@ -1137,7 +1152,8 @@ export function ChatPanel({
     // What the user chose (who they are, how much to ask) goes ahead of their
     // first message, as it is sent: the field never held it, and the message
     // is shown without it.
-    const text = first && !userHeard.current ? withStartLines(said, startLines(panel)) : said;
+    const chosen = alwaysNonTechnical ? ({ background: "nonTechnical", pace: savedPace() } as const) : undefined;
+    const text = first && !userHeard.current ? withStartLines(said, startLines(panel, chosen)) : said;
 
     const ts = new Date().toISOString();
     const userId = newMessageId();
@@ -1898,7 +1914,9 @@ export function ChatPanel({
           tools={
             empty && panel && queue.length === 0 ? (
               <>
-                <BackgroundChoice labels={panel} chosen={background} onChoose={chooseBackground} />
+                {!alwaysNonTechnical && (
+                  <BackgroundChoice labels={panel} chosen={background} onChoose={chooseBackground} />
+                )}
                 <PaceChoice labels={panel} chosen={pace} onChoose={choosePace} />
               </>
             ) : null
@@ -1914,7 +1932,7 @@ export function ChatPanel({
             ) : undefined
           }
           sendLabel={sendLabel}
-          sendDisabled={streaming || needsAnswer || firstUploading || attaching}
+          sendDisabled={streaming || needsAnswer || firstUploading || openingFilesDue || attaching}
           // Files alone are a message too (send): the button fills for them.
           sendReady={attached.some((a) => a.state === "ready" && a.name)}
           // While a reply is being written, the button stops it.

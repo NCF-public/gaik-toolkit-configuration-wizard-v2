@@ -89,22 +89,33 @@ export type UploadOutcome =
 /**
  * How long an upload may take before it counts as failed: the api's checks of
  * the file (a malware scan of up to a minute and a content check of a minute
- * and a half), and the file itself over a line of 1 Mbit/s.
+ * and a half), and `bytes` over a line of 1 Mbit/s. Files sent together share
+ * the line, so each gets the time of them all (`bytesTogether`).
  */
 export const uploadTimeoutMs = (bytes: number) => 180_000 + Math.ceil(bytes / 125);
+
+/** The bytes that leave when these files are sent at once: one that is too large stays. */
+export const bytesTogether = (files: { size: number }[]) =>
+  files.reduce((sum, { size }) => sum + (size > MAX_ATTACHMENT_BYTES ? 0 : size), 0);
 
 /**
  * Uploads one file to the session's attachments. `failed`: the words for a
  * failure the route did not explain, an upload that stalled included.
+ * `together`: the bytes of all the files sent at once with it.
  */
-export async function postAttachment(sessionId: string, file: File, failed: string): Promise<UploadOutcome> {
+export async function postAttachment(
+  sessionId: string,
+  file: File,
+  failed: string,
+  together: number,
+): Promise<UploadOutcome> {
   const form = new FormData();
   form.append("file", file, file.name);
   try {
     const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
       method: "POST",
       body: form,
-      signal: AbortSignal.timeout(uploadTimeoutMs(file.size)),
+      signal: AbortSignal.timeout(uploadTimeoutMs(together)),
     });
     const body = (await res.json().catch(() => null)) as {
       name?: unknown;

@@ -96,6 +96,7 @@ export function ChatDock({
   attachLabels,
   uploadReview,
   uploadReviews,
+  alwaysNonTechnical,
   questionLabels,
   pendingTurn = null,
   gateAction,
@@ -146,6 +147,8 @@ export function ChatDock({
   /** The words for a refused file's review, and the reviews asked for in this session. */
   uploadReview?: UploadReviewStrings;
   uploadReviews?: UploadReview[];
+  /** The Lite tier: the wizard is always told that the user is not technical. */
+  alwaysNonTechnical?: boolean;
   /** Labels for answering a round of questions one by one. */
   questionLabels?: ChatQuestionLabels;
   /** The message the wizard is answering as the page loads (a reload mid-reply). */
@@ -224,6 +227,8 @@ export function ChatDock({
   // Kept here (not in ChatPanel) so a half-typed message survives hide/show —
   // ChatPanel unmounts when the dock collapses to the rail.
   const [chatInput, setChatInput] = useState("");
+  // That message waits in the field, to be sent once the user has seen its files.
+  const [openingWaits, setOpeningWaits] = useState(false);
   const panelId = useId();
   const asideRef = useRef<HTMLDivElement>(null);
   // Focus follows the panel: opening puts it in the message field, closing
@@ -374,6 +379,7 @@ export function ChatDock({
   // Puts the start view's message where it belongs as its files stand now:
   // true when it is in the queue, false when it waits in the field.
   const cutOffText = attachLabels?.failed ?? "";
+  const begun = initialMessages.length > 0 || Boolean(pendingTurn);
   const takeFirst = useCallback(
     (first: PendingFirstMessage): boolean => {
       const refused = [
@@ -382,17 +388,21 @@ export function ChatDock({
         ...(first.cutOff ?? []).map((label) => ({ label, error: cutOffText })),
       ];
       if (first.cutOff) keepRefused(sessionId, refused);
-      if (!first.uploading && (refused.length > 0 || first.found || first.sentBefore)) {
+      if (!first.uploading && (refused.length > 0 || first.found || first.sentBefore || begun)) {
         // The session refused a file the message was to take, or found what
         // looks like personal data in one: the message waits in the field, with
         // the files that arrived (the session's drafts) and the refused ones
         // saying why, to be sent once the user has seen them. Also after a
         // reload: it is kept until the wizard starts on a turn. So does a
         // message that went out before this page was loaded again: its turn was
-        // refused, and it is to send again.
+        // refused, and it is to send again. And one whose conversation began in
+        // another tab during the uploads: it was not written for that.
         setQueue((q) => q.filter((m) => !m.restoreOnFail));
         setChatInput((current) => (current.trim() ? current : withoutStartLines(first.text)));
         if (refused.length > 0) setOpeningRefused(refused);
+        setOpeningWaits(true);
+        // Theirs to send or not now: it does not come back on the next load.
+        if (begun) dropFirstMessage(sessionId);
         return false;
       }
       queuedCount.current += 1;
@@ -407,7 +417,7 @@ export function ChatDock({
       setQueue((q) => [message, ...q.filter((m) => !m.restoreOnFail)]);
       return true;
     },
-    [sessionId, cutOffText],
+    [sessionId, cutOffText, begun],
   );
 
   // A session started from the start view arrives with its first message
@@ -426,9 +436,8 @@ export function ChatDock({
     const first = pendingFirstMessage(sessionId, { hold: asksRecording });
     handedOver.current = first;
     if (!first) return;
-    // Only into a conversation that has not begun: a session that already has
-    // messages, or a reply on its way, is not what the message was written for.
-    if (initialMessages.length > 0 || pendingTurn) {
+    // It went out, and the conversation has begun: nothing is left to send.
+    if (begun && first.sentBefore) {
       dropFirstMessage(sessionId);
       return;
     }
@@ -705,6 +714,7 @@ export function ChatDock({
             busyLabel={busyLabel}
             errorLabels={errorLabels}
             attachLabels={attachLabels}
+            openingWaits={openingWaits}
             openingRefused={openingRefused}
             onOpeningRefusedChange={(refused) => {
               setOpeningRefused(refused);
@@ -712,6 +722,7 @@ export function ChatDock({
             }}
             uploadReview={uploadReview}
             uploadReviews={uploadReviews}
+            alwaysNonTechnical={alwaysNonTechnical}
             questionLabels={questionLabels}
             activityLabels={activityLabels}
             hideChatLabel={hideChatLabel}

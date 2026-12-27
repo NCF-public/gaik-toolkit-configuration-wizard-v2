@@ -2,6 +2,7 @@
 
 import { useActionState, useEffect, useRef, useState } from "react";
 import { removeSession, type RemoveSessionState } from "@/app/actions";
+import { dropFirstMessage } from "@/lib/first-message";
 import { discardUnsentBlueprint } from "@/lib/unsent-blueprint";
 
 export type DeleteSessionLabels = {
@@ -61,10 +62,13 @@ export function DeleteSessionDialog({
     >
       <form
         action={action}
-        // A Blueprint form draft kept in this browser goes with the session
-        // (lib/unsent-blueprint); the name typed is what the server checks.
+        // A Blueprint form draft and a first message kept in this browser go
+        // with the session (lib/unsent-blueprint, lib/first-message); the name
+        // typed is what the server checks.
         onSubmit={() => {
-          if (typed.trim() === title.trim()) discardUnsentBlueprint(sessionId);
+          if (typed.trim() !== title.trim()) return;
+          discardUnsentBlueprint(sessionId);
+          dropFirstMessage(sessionId);
         }}
         className="space-y-3"
       >
