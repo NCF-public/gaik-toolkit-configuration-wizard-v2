@@ -21,6 +21,7 @@ from wizard_api.models import (
     Base,
     BlueprintVersion,
     OrgSetting,
+    OwnerAccount,
     RunPackage,
     UploadAllowance,
     UploadRefusal,
@@ -115,6 +116,7 @@ def db_session(db_engine):
         session.query(UsageTotal).delete()
         session.query(WizardUser).delete()
         session.query(OrgSetting).delete()
+        session.query(OwnerAccount).delete()
         session.query(UploadAllowance).delete()
         session.query(UploadRefusal).delete()
         session.commit()

@@ -138,7 +138,11 @@ def invite_user(
 ) -> dict[str, Any]:
     """Give a person their tier before they first sign in. The sign-in service lets them in."""
     org_settings.refresh(db)
-    if user_tiers.user_row(db, payload.owner_id) is not None:
+    # A user who has signed in may be listed under their account's owner id.
+    listed = payload.owner_id in (rows := user_tiers.all_rows(db)) or any(
+        row.email == payload.email for row in rows.values()
+    )
+    if listed:
         raise api_error(409, "user_exists", "That user is already in the list.")
     row = user_tiers.ensure_row(db, payload.owner_id)
     row.email = payload.email

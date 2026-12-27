@@ -1,18 +1,18 @@
 import { getCurrentUser } from "@/lib/current-user";
 import { claimLegacySessions, getSession, lookUpSession, sessionOwnerFor, type WizardSession } from "@/lib/sessions";
 import { audit } from "@/lib/audit";
+import type { Owner } from "@/lib/owner-id";
 import { wizardApiEnabled } from "@/lib/wizard-api-client";
 
 /**
  * Load a session only if it belongs to the signed-in user (US-S1-01 isolation).
- * `email` is the signed-in user's address; wizard_api keeps sessions under its owner
- * id (`lib/owner-id.ts`). Returns undefined when missing or owned by another user.
+ * wizard_api keeps sessions under the user's owner id (`lib/owner-id.ts`). Returns undefined when missing or owned by another user.
  */
 export async function getSessionForUser(
   sessionId: string,
-  email: string,
+  user: Owner,
 ): Promise<WizardSession | undefined> {
-  const session = await openSessionForUser(sessionId, email);
+  const session = await openSessionForUser(sessionId, user);
   return session === "unavailable" ? undefined : session;
 }
 
@@ -22,18 +22,18 @@ export async function getSessionForUser(
  */
 export async function openSessionForUser(
   sessionId: string,
-  email: string,
+  user: Owner,
 ): Promise<WizardSession | undefined | "unavailable"> {
-  await claimLegacySessions(email);
+  await claimLegacySessions(user);
   const session = await lookUpSession(sessionId);
   if (!session || session === "unavailable") return session;
-  if (session.userId !== sessionOwnerFor(email)) {
+  if (session.userId !== sessionOwnerFor(user)) {
     // The meaningful security case: an authenticated user reaching for a
     // session that isn't theirs, not just "not logged in" (see
     // requireOwnedSession, which doesn't audit that path — it's the default
     // anonymous-visitor case, not an access-control violation).
     audit("auth.denied", {
-      actor: email,
+      actor: user.email,
       resource: { type: "session", id: sessionId },
       outcome: "denied",
       reason: "not_owner",
@@ -51,24 +51,24 @@ export async function openSessionForUser(
  */
 export async function requireReadableSession(
   sessionId: string,
-): Promise<{ user: { email: string }; session: WizardSession } | null> {
+): Promise<{ user: Owner; session: WizardSession } | null> {
   if (!wizardApiEnabled()) return requireOwnedSession(sessionId);
   const user = await getCurrentUser();
   const session = user ? await getSession(sessionId) : undefined;
   if (!user || !session) return null;
   // Besides wizard_api's own check: another user's session is here only while a
   // gate of it awaits an approval.
-  if (session.userId !== sessionOwnerFor(user.email) && !session.approval?.request) return null;
+  if (session.userId !== sessionOwnerFor(user) && !session.approval?.request) return null;
   return { user, session };
 }
 
 /** Current user + owned session, or null if denied. */
 export async function requireOwnedSession(
   sessionId: string,
-): Promise<{ user: { email: string }; session: WizardSession } | null> {
+): Promise<{ user: Owner; session: WizardSession } | null> {
   const user = await getCurrentUser();
   if (!user) return null;
-  const session = await getSessionForUser(sessionId, user.email);
+  const session = await getSessionForUser(sessionId, user);
   if (!session) return null;
   return { user, session };
 }

@@ -92,7 +92,7 @@ export const POST = withLogging("chat.post", async (
   if (wizardAgentChatEnabled()) {
     const json = { "Content-Type": "application/json" };
     try {
-      const ownKey = await readOwnKey(owned.user.email);
+      const ownKey = await readOwnKey(owned.user);
       if (ownKey && (await getProfile())?.own_key.allowed === false) {
         // Kept from before the user's usage tier lost its own key: wizard_api
         // would refuse the message (own_key_not_allowed). The user removes the key.

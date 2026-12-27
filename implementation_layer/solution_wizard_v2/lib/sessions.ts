@@ -2,7 +2,7 @@
  * Session store — wizard_api when WIZARD_API_URL is set, else in-memory mock.
  */
 
-import { ownerId } from "@/lib/owner-id";
+import { ownerOf, type Owner } from "@/lib/owner-id";
 import {
   apiAnswerRecording,
   apiClaimLegacySessions,
@@ -240,12 +240,12 @@ const claimedOwners = new Set<string>();
  * user's to their owner id before anything looks them up. A failure is left for
  * the next request to retry and does not stop this one.
  */
-export async function claimLegacySessions(email: string): Promise<void> {
+export async function claimLegacySessions(user: Owner): Promise<void> {
   if (!wizardApiEnabled()) return;
-  const owner = ownerId(email);
+  const owner = ownerOf(user);
   if (claimedOwners.has(owner)) return;
   try {
-    await apiClaimLegacySessions(email);
+    await apiClaimLegacySessions(user.email);
     claimedOwners.add(owner);
   } catch {
     // The API is down or older than this app; the next request tries again.
@@ -258,20 +258,20 @@ export function resetClaimedOwnersForTests(): void {
 }
 
 /**
- * The owner `email`'s sessions are saved under: its owner id in wizard_api, the
+ * The owner `user`'s sessions are saved under: its owner id in wizard_api, the
  * address itself in the in-memory mock store, which never leaves the process.
  */
-export function sessionOwnerFor(email: string): string {
-  return wizardApiEnabled() ? ownerId(email) : email;
+export function sessionOwnerFor(user: Owner): string {
+  return wizardApiEnabled() ? ownerOf(user) : user.email;
 }
 
-/** The signed-in user's sessions; `email` is their address, the owner id is derived. */
-export async function listSessions(email: string): Promise<WizardSession[]> {
+/** The signed-in user's sessions; the owner id is derived. */
+export async function listSessions(user: Owner): Promise<WizardSession[]> {
   if (!wizardApiEnabled()) {
-    return mock.listSessions(email);
+    return mock.listSessions(user.email);
   }
-  await claimLegacySessions(email);
-  const summaries = await apiListSessions(ownerId(email));
+  await claimLegacySessions(user);
+  const summaries = await apiListSessions(ownerOf(user));
   return summaries.map(summaryToWizardSession);
 }
 
@@ -313,18 +313,18 @@ export type CreateSessionOptions = {
   choice?: AgentChoice;
 };
 
-/** A new session owned by the signed-in user; `email` is their address. */
+/** A new session owned by the signed-in user. */
 export async function createSession(
-  email: string,
+  user: Owner,
   title: string,
   options?: CreateSessionOptions,
 ): Promise<WizardSession> {
   if (!wizardApiEnabled()) {
-    return options ? mock.createSession(email, title, options) : mock.createSession(email, title);
+    return options ? mock.createSession(user.email, title, options) : mock.createSession(user.email, title);
   }
   const detail = await (options?.choice
-    ? apiCreateSession(ownerId(email), title, options.choice)
-    : apiCreateSession(ownerId(email), title));
+    ? apiCreateSession(ownerOf(user), title, options.choice)
+    : apiCreateSession(ownerOf(user), title));
   return detailToWizardSession(detail);
 }
 

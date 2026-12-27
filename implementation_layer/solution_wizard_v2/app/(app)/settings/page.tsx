@@ -21,7 +21,7 @@ export default async function MySettingsPage() {
   const usage = await apiMyUsage();
   // The page gets only the end of the user's own key, never the key.
   const user = await getCurrentUser();
-  const ownKey = user ? await readOwnKey(user.email) : null;
+  const ownKey = user ? await readOwnKey(user) : null;
   const harnesses = await getAgentHarnesses();
   const eur = (usd: number) => formatEur(usdToEur(usd, profile.usd_eur_rate), locale);
   const cap = (usd: number | null) => (usd === null ? s.mine.noCap : eur(usd));

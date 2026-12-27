@@ -48,7 +48,7 @@ export default async function SessionPage({
   const { wake, notice, tab } = await searchParams;
   const user = await getCurrentUser();
   const { locale, t } = await getI18n();
-  const session = user ? await openSessionForUser(id, user.email) : undefined;
+  const session = user ? await openSessionForUser(id, user) : undefined;
 
   if (session === "unavailable") {
     return <SessionUnavailable title={t.sessionUnavailable} hint={t.sessionUnavailableHint} />;

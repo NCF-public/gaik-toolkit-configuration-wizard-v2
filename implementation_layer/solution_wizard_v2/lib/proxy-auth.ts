@@ -135,7 +135,7 @@ function decodeJson(part: string): Record<string, unknown> | null {
   }
 }
 
-export type ProxyUser = { email: string; groups: string[]; admin: boolean };
+export type ProxyUser = { email: string; account: string; groups: string[]; admin: boolean };
 
 /**
  * The user a forwarded access token stands for, or null when the token is
@@ -190,11 +190,20 @@ export async function verifyAccessToken(
   // An address the identity provider has not confirmed is only a claim.
   if (!email || claims.email_verified !== true) return null;
 
+  // The account's own id, which owns the user's sessions (lib/owner-id.ts). A
+  // token without it signs nobody in: the address alone does not say which
+  // account this is. Keycloak's client scope `basic` puts it in the token.
+  const account = typeof claims.sub === "string" ? claims.sub.trim() : "";
+  if (!account) {
+    console.error("sign-in refused: the access token has no sub claim (Keycloak client scope basic)");
+    return null;
+  }
+
   const groups = Array.isArray(claims.groups)
     ? claims.groups.filter((g): g is string => typeof g === "string").map((g) => g.replace(/^\//, ""))
     : [];
   if (!groups.includes(config.group)) return null;
-  return { email, groups, admin: isAdminByClaims(claims) };
+  return { email, account, groups, admin: isAdminByClaims(claims) };
 }
 
 /**

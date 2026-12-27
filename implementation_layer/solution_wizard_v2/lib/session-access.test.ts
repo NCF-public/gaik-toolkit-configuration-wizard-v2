@@ -10,7 +10,7 @@ const sessionsMock = vi.hoisted(() => ({
   getSession: vi.fn(),
   lookUpSession: vi.fn(),
   claimLegacySessions: vi.fn(),
-  sessionOwnerFor: (email: string) => `owner:${email}`,
+  sessionOwnerFor: (user: { email: string }) => `owner:${user.email}`,
 }));
 vi.mock("@/lib/sessions", () => sessionsMock);
 
@@ -28,33 +28,33 @@ beforeEach(() => {
 describe("getSessionForUser", () => {
   it("returns undefined when the session does not exist", async () => {
     sessionsMock.lookUpSession.mockResolvedValue(undefined);
-    expect(await getSessionForUser("s1", "owner@gaik.local")).toBeUndefined();
+    expect(await getSessionForUser("s1", { email: "owner@gaik.local" })).toBeUndefined();
   });
 
   it("returns undefined when the session belongs to someone else", async () => {
     sessionsMock.lookUpSession.mockResolvedValue(session);
-    expect(await getSessionForUser("s1", "someone-else@gaik.local")).toBeUndefined();
+    expect(await getSessionForUser("s1", { email: "someone-else@gaik.local" })).toBeUndefined();
   });
 
   it("returns the session when the caller owns it, after moving their old sessions", async () => {
     sessionsMock.lookUpSession.mockResolvedValue(session);
-    expect(await getSessionForUser("s1", "owner@gaik.local")).toBe(session);
-    expect(sessionsMock.claimLegacySessions).toHaveBeenCalledWith("owner@gaik.local");
+    expect(await getSessionForUser("s1", { email: "owner@gaik.local" })).toBe(session);
+    expect(sessionsMock.claimLegacySessions).toHaveBeenCalledWith({ email: "owner@gaik.local" });
   });
 });
 
 describe("openSessionForUser", () => {
   it("tells a session that could not be read apart from one that is not there", async () => {
     sessionsMock.lookUpSession.mockResolvedValue("unavailable");
-    expect(await openSessionForUser("s1", "owner@gaik.local")).toBe("unavailable");
-    expect(await getSessionForUser("s1", "owner@gaik.local")).toBeUndefined();
+    expect(await openSessionForUser("s1", { email: "owner@gaik.local" })).toBe("unavailable");
+    expect(await getSessionForUser("s1", { email: "owner@gaik.local" })).toBeUndefined();
     sessionsMock.lookUpSession.mockResolvedValue(undefined);
-    expect(await openSessionForUser("s1", "owner@gaik.local")).toBeUndefined();
+    expect(await openSessionForUser("s1", { email: "owner@gaik.local" })).toBeUndefined();
   });
 
   it("does not open another user's session", async () => {
     sessionsMock.lookUpSession.mockResolvedValue(session);
-    expect(await openSessionForUser("s1", "someone-else@gaik.local")).toBeUndefined();
+    expect(await openSessionForUser("s1", { email: "someone-else@gaik.local" })).toBeUndefined();
   });
 });
 

@@ -30,6 +30,45 @@ export const USER_ID_HEADER = "X-Wizard-User-Id";
 /** Says that this user is the installation's admin, as their sign-in named them (lib/admin.ts). */
 export const USER_ADMIN_HEADER = "X-Wizard-User-Admin";
 
+/** How long a claim stands before it is made again (an operator may have released an account's data). */
+const CLAIM_AGAIN_MS = 10 * 60 * 1000;
+const CLAIM_TIMEOUT_MS = 5000;
+const claims = new Map<string, { at: number; done: Promise<void> }>();
+
+/**
+ * Before the first call for an account: what its address held in wizard_api
+ * (sessions from before accounts owned them, limits an admin gave the address)
+ * moves to the account. The first account to come with an address gets it; a
+ * later one with the same address finds nothing. A failure does not stop the
+ * call, and the next one tries again.
+ */
+function claimForAccount(owner: string, addressOwner: string): Promise<void> {
+  const key = `${owner} ${addressOwner}`;
+  const known = claims.get(key);
+  if (known && Date.now() - known.at < CLAIM_AGAIN_MS) return known.done;
+  const claim = async () => {
+    const token = process.env.WIZARD_API_TOKEN?.trim();
+    const res = await fetch(`${getWizardApiUrl() ?? DEFAULT_API_URL}/owners/claim-account`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [USER_ID_HEADER]: owner,
+        ...(token ? { [SERVICE_TOKEN_HEADER]: token } : {}),
+      },
+      body: JSON.stringify({ address_owner_id: addressOwner }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`claim-account ${res.status}`);
+  };
+  const done = claim().catch((error: unknown) => {
+    claims.delete(key);
+    console.error("moving an address's sessions to its account failed:", String(error));
+  });
+  claims.set(key, { at: Date.now(), done });
+  return done;
+}
+
 async function currentUserForUpstream(): Promise<{ id: string; admin: boolean } | null> {
   try {
     // Lazy import: this module is also loaded where no request (and no cookie
@@ -37,8 +76,10 @@ async function currentUserForUpstream(): Promise<{ id: string; admin: boolean } 
     const { getCurrentUser } = await import("@/lib/current-user");
     const user = await getCurrentUser();
     if (!user?.email) return null;
-    const { ownerId } = await import("@/lib/owner-id");
-    return { id: ownerId(user.email), admin: user.admin === true };
+    const { ownerId, ownerOf } = await import("@/lib/owner-id");
+    const id = ownerOf(user);
+    if (user.account) await claimForAccount(id, ownerId(user.email));
+    return { id, admin: user.admin === true };
   } catch {
     return null;
   }

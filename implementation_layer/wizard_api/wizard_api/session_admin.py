@@ -9,6 +9,8 @@
     python -m wizard_api.session_admin prune-runs [--keep <n>] [--apply]
     python -m wizard_api.session_admin owner-id <e-mail>
     python -m wizard_api.session_admin move-owners [--apply]
+    python -m wizard_api.session_admin release-account <owner id or e-mail> [--apply]
+    python -m wizard_api.session_admin release-account --all [--apply]
 
 Sessions are owned by an owner id (``wizard_api.owner_id``), not the e-mail
 address. ``list`` and ``export`` take either: given an address, they look under
@@ -20,6 +22,17 @@ and, with ``--apply``, moves each to its owner id; it needs the key, since an id
 made with another key would hide the sessions from their owner. The web app
 also moves a user's sessions on their first request, so this is for the ones
 whose owners have not been back.
+
+With Keycloak or Supabase the sessions belong to the account, under an owner id
+of its own (``services/owner_accounts``); ``list`` and ``export`` find it from
+the address too. An address can have been two people's: ``list`` then shows the
+sessions owner by owner, and ``export`` writes nothing until one owner id is
+named. ``release-account`` puts an account's sessions, limits and rights back
+under its address, and the next account that signs in with the address gets
+them. It is for a person whose account was made again, and with ``--all`` for a
+change of sign-in service, or for going back to a version that knows addresses
+only; ``--all`` leaves out an address that several accounts have used. Never
+use it for an address that has been given to someone else.
 
 ``import`` makes a new session from a zip that ``export`` wrote, at the step
 and gates the exported one had, for trying a later phase without walking the
@@ -58,6 +71,7 @@ import urllib.request
 import uuid
 import zipfile
 import zlib
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -69,6 +83,7 @@ from wizard_api.ownership import USER_HEADER
 from wizard_api.schemas.session import SessionUpdate
 from wizard_api.security import SERVICE_TOKEN_HEADER
 from wizard_api.services import (
+    owner_accounts,
     run_context,
     session_export,
     session_import,
@@ -112,34 +127,63 @@ def _key_or_exit() -> str:
     return key
 
 
-def owners_for(user: str) -> list[str]:
-    """The user ids to look under: an owner id as given; for an address, its
-    owner id (when the key is set) and the address itself (not yet moved)."""
+def owners_for(db, user: str) -> list[str]:
+    """The user ids to look under: an owner id as given; for an address, the accounts
+    that signed in with it and its own owner id (when the key is set), and the
+    address itself (not yet moved)."""
     if not owner_id.is_address(user):
         return [user]
     key = owner_id.owner_key()
     if not key:
         print("no key set: only sessions not yet moved to an owner id are shown", file=sys.stderr)
         return [user]
-    return [owner_id.owner_id(user, key), user]
+    address_owner = owner_id.owner_id(user, key)
+    return [*owner_accounts.accounts_of(db, address_owner), address_owner, user]
 
 
-def _sessions_of(db, user: str) -> list[WizardSession]:
-    found: list[WizardSession] = []
-    for owner in owners_for(user):
-        found.extend(session_service.list_sessions(db, owner))
+def _sessions_by_owner(db, user: str) -> list[tuple[str, list[WizardSession]]]:
+    """Each owner found for ``user`` with its sessions: every account, and what still
+    waits under the address when there is any. More than one can be more than one person."""
+    owners = owners_for(db, user)
+    if not owner_id.is_address(user):
+        return [(user, session_service.list_sessions(db, user))]
+    key = owner_id.owner_key()
+    address_owner = owner_id.owner_id(user, key) if key else user
+    found = [
+        (owner, session_service.list_sessions(db, owner))
+        for owner in owners
+        if owner not in (address_owner, user)
+    ]
+    waiting = [
+        session
+        for owner in dict.fromkeys([address_owner, user])
+        for session in session_service.list_sessions(db, owner)
+    ]
+    if waiting or not found:
+        found.append((address_owner, waiting))
     return found
+
+
+def _owner_line(db, owner: str, count: int) -> str:
+    since = owner_accounts.known_since(db, owner)
+    what = f"account since {since.date().isoformat()}" if since else "waiting under the address"
+    return f"{owner}  {what}  {count} session(s)"
 
 
 def list_sessions(user_id: str) -> None:
     with SessionLocal() as db:
-        sessions = _sessions_of(db, user_id)
-        for session in sessions:
-            kept = " protected" if session_removal.is_protected(session) else ""
-            updated = session.updated_at.date().isoformat()
-            title = session.session_metadata.get("title", "")
-            print(f"{session.id}  {updated}{kept}  {title}")
-        print(f"{len(sessions)} session(s)")
+        found = _sessions_by_owner(db, user_id)
+        for owner, sessions in found:
+            if len(found) > 1:
+                print(_owner_line(db, owner, len(sessions)))
+            for session in sessions:
+                kept = " protected" if session_removal.is_protected(session) else ""
+                updated = session.updated_at.date().isoformat()
+                title = session.session_metadata.get("title", "")
+                print(f"{session.id}  {updated}{kept}  {title}")
+        if len(found) > 1:
+            print("several owners: they can be different people")
+        print(f"{sum(len(sessions) for _, sessions in found)} session(s)")
 
 
 def _send_delete(session_id: str, owner: str, reason: str) -> str | None:
@@ -212,9 +256,17 @@ def protect(session_id: str, on: bool) -> None:
 
 def export(user_id: str, out: str) -> None:
     """One zip per session of the user, for a request to see their data."""
-    os.makedirs(out, exist_ok=True)
     with SessionLocal() as db:
-        sessions = _sessions_of(db, user_id)
+        found = _sessions_by_owner(db, user_id)
+        if len(found) > 1:
+            for owner, sessions in found:
+                print(_owner_line(db, owner, len(sessions)))
+            sys.exit(
+                "nothing exported: that address has several owners, who can be different "
+                "people. Name one by its owner id"
+            )
+        sessions = found[0][1]
+        os.makedirs(out, exist_ok=True)
         for session in sessions:
             with open(os.path.join(out, f"session-{session.id}.zip"), "wb") as target:
                 session_export.write_archive(session, target)
@@ -236,6 +288,9 @@ def import_session(path: str, user: str, title: str | None) -> None:
                 file=sys.stderr,
             )
     with SessionLocal() as db:
+        # The account that signs in with the address, where there is exactly one.
+        accounts = owner_accounts.accounts_of(db, owner)
+        owner = accounts[0] if len(accounts) == 1 else owner
         try:
             session = session_import.import_archive(db, path, owner, title=title)
         # A malformed archive can also fail while it is written (a file and a
@@ -283,6 +338,38 @@ def move_owners(apply: bool) -> None:
             moved += count
     done = "moved" if apply else "to move (nothing moved without --apply)"
     print(f"{moved} session(s) of {len(legacy)} user(s) {done}")
+
+
+def release_accounts(user: str | None, apply: bool) -> None:
+    with SessionLocal() as db:
+        if user is None:
+            known = owner_accounts.all_accounts(db)
+            uses = Counter(address for _, address in known)
+            accounts = [account for account, address in known if uses[address] == 1]
+            for account, address in known:
+                if uses[address] > 1:
+                    print(f"{account}  left out: several accounts have used its address")
+        elif owner_id.is_address(user):
+            accounts = owner_accounts.accounts_of(db, owner_id.owner_id(user, _key_or_exit()))
+            if len(accounts) > 1:
+                # Two people may have had the address: which one is for the operator to say.
+                for account in accounts:
+                    print(
+                        f"{account}  {len(session_service.list_sessions(db, account))} session(s)"
+                    )
+                sys.exit("several accounts have used that address: name one by its owner id")
+        else:
+            accounts = [a for a, _ in owner_accounts.all_accounts(db) if a == user]
+        if user is not None and not accounts:
+            sys.exit("no account is known for that user")
+        for account in accounts:
+            if apply:
+                count = owner_accounts.release(db, account)
+            else:
+                count = len(session_service.list_sessions(db, account))
+            print(f"{account}  {count or 0} session(s) {'released' if apply else 'to release'}")
+    if not apply:
+        print("nothing changed without --apply")
 
 
 def _size(path: str) -> int:
@@ -355,6 +442,11 @@ def main(argv: list[str] | None = None) -> None:
     prune_args.add_argument("--apply", action="store_true")
     commands.add_parser("owner-id").add_argument("email")
     commands.add_parser("move-owners").add_argument("--apply", action="store_true")
+    release_args = commands.add_parser("release-account")
+    release_who = release_args.add_mutually_exclusive_group(required=True)
+    release_who.add_argument("user_id", nargs="?")
+    release_who.add_argument("--all", action="store_true")
+    release_args.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     # Each command leaves an audit record of the operator's act: which command,
     # whether it changed anything, and a delete's reason; never a session, an
@@ -388,6 +480,9 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         return
     if args.command == "move-owners":
         move_owners(args.apply)
+        return
+    if args.command == "release-account":
+        release_accounts(None if args.all else args.user_id, args.apply)
         return
     if args.command == "list":
         list_sessions(args.user_id)
