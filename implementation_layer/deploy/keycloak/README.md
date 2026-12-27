@@ -85,8 +85,8 @@ Credentials → delete OTP), and the next sign-in sets up a new one.
 The master admin (the first admin) has no second factor: the scripts sign in with
 it by password grant. It has a long random password, and brute-force detection is
 on in realm master. People who maintain Keycloak use accounts of their own in realm
-master, with the role `admin`: `setup` makes every new account there set up an
-authenticator app at its first sign-in.
+master, with the role `admin`: `setup` makes every account there but the first admin
+set up an authenticator app at its next sign-in, if it has none.
 
 Where the console has an address of its own (`KC_HOSTNAME_ADMIN` on the deployment),
 `setup` also moves realm master's sign-in to that address. The public address then

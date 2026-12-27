@@ -9,8 +9,10 @@ These tests render the files the way the scripts apply them.
 """
 
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -548,6 +550,100 @@ def test_keycloaks_maintainers_sign_in_at_the_consoles_own_address() -> None:
     assert '"attributes.frontendUrl=${KC_HOSTNAME_ADMIN:-}"' in script
 
 
+# Stands in for oc: answers the script's kcadm reads and writes down every call. A list
+# comes in two parts with a pause between them, as it can from a real pod.
+FAKE_OC = """#!{python}
+import json, os, sys, time
+args = sys.argv[1:]
+if "exec" in args and "-i" in args or args[:1] == ["apply"]:
+    sys.stdin.read()
+if "printenv" in args:
+    print("Admin")
+if "kcadm" not in args or "-i" in args:
+    sys.exit()
+call = args[args.index("kcadm") + 1 :]
+with open(os.environ["CALLS"], "a") as log:
+    log.write(json.dumps(call) + "\\n")
+realm = call[call.index("-r") + 1] if "-r" in call else ""
+if call[0] != "get":
+    sys.exit()
+def two_parts(first, rest):
+    print(first, flush=True)
+    time.sleep(0.2)
+    print(rest, flush=True)
+def user(name, *actions):
+    return {{"id": "id-" + name, "username": name, "requiredActions": list(actions)}}
+if call[1] == "client-scopes":
+    two_parts("groups", "email")
+elif call[1] == "clients":
+    print("id-client")
+elif call[1] == "users/profile":
+    print("{{}}")
+elif call[1].endswith("/credentials"):
+    two_parts("otp" if "with-app" in call[1] else "password", "password")
+elif call[1] == "groups":
+    print("id-group," + call[call.index("-q") + 1].split("=")[1])
+elif call[1] == "users" and "max=10000" in call:
+    print(json.dumps([
+        user("admin"), user(realm + "-without"), user(realm + "-with-app"),
+        user(realm + "-asked", "CONFIGURE_TOTP"), user("service-account-x"),
+    ]))
+elif call[1] == "users":
+    print("id-service-account")
+"""
+
+
+def keycloak_calls(tmp_path: Path, *command: str) -> list[list[str]]:
+    """What ``deploy.sh <command>`` asks of a Keycloak that is set up already."""
+    fake = tmp_path / "oc"
+    fake.write_text(FAKE_OC.format(python=sys.executable))
+    fake.chmod(0o755)
+    log = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(KEYCLOAK_DIR / "deploy.sh"), *command],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "PROJECT": PROJECT,
+            "CALLS": str(log),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_setup_runs_again_without_creating_what_is_there(tmp_path: Path) -> None:
+    calls = keycloak_calls(tmp_path, "setup")
+    assert [call for call in calls if call[0] == "create"] == []
+
+
+def test_setup_asks_existing_accounts_for_a_second_factor_but_not_the_first_admin(
+    tmp_path: Path,
+) -> None:
+    calls = keycloak_calls(tmp_path, "setup")
+    asked = {
+        (call[call.index("-r") + 1], call[1])
+        for call in calls
+        if call[0] == "update" and call[-1] == 'requiredActions=["CONFIGURE_TOTP"]'
+    }
+    # Another realm's account named admin is a person like any other.
+    assert asked == {
+        ("gaik", "users/id-admin"),
+        ("gaik", "users/id-gaik-without"),
+        ("master", "users/id-master-without"),
+    }
+
+
+def test_the_keycloak_script_reads_a_list_before_it_looks_for_a_line() -> None:
+    # With pipefail, grep -q at the end of a pipeline can miss a line that is there.
+    script = (KEYCLOAK_DIR / "deploy.sh").read_text()
+    code = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
+    assert [line for line in code if re.search(r"\|\s*grep -\w*q", line)] == []
+
+
 def test_the_guide_publishes_only_the_wizards_realm() -> None:
     guide = (DEPLOY_DIR / "INSTALL.md").read_text()
     step = guide.split("## 5. Start Keycloak", 1)[1].split("\n## ", 1)[0]
@@ -556,6 +652,9 @@ def test_the_guide_publishes_only_the_wizards_realm() -> None:
     assert paths == ["/realms/gaik/", "/resources/"]
     # setup reads the console's address from the deployment, so it is set first.
     assert step.index("KC_HOSTNAME_ADMIN=") < step.index("deploy.sh setup")
+    # The same order on OpenShift, where the address is set by hand after the scripts.
+    openshift = guide.split("## On OpenShift, after the scripts", 1)[1].split("\n## ", 1)[0]
+    assert openshift.index("KC_HOSTNAME_ADMIN") < openshift.index("deploy.sh setup")
 
 
 def test_the_keycloak_script_signs_in_once_and_keeps_the_scripts_stdin() -> None:
