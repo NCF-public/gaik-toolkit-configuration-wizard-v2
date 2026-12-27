@@ -3,6 +3,7 @@ import { getI18n } from "@/lib/i18n";
 import { modelName } from "@/lib/model-name";
 import { getProfile } from "@/lib/profile";
 import { TIER_STRINGS } from "@/lib/tier-strings";
+import { UPLOAD_REVIEW_STRINGS } from "@/lib/upload-review";
 
 /**
  * The start: one field. A session is created by the first message sent from
@@ -54,6 +55,7 @@ export default async function StartPage() {
           failed: t.startFailed,
           sessionLimit: t.sessionLimit,
           attach: t.chatAttach,
+          personalData: UPLOAD_REVIEW_STRINGS[locale].personalData,
         }}
       />
     </main>

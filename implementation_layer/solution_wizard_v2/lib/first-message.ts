@@ -17,13 +17,23 @@
  * the field instead of out again.
  *
  * Files attached on the start view are uploaded to the new session before it
- * opens, and travel here by the names the session keeps them under. A file the
- * session refused travels by its own name and the reason: the message then
- * waits in the field with the files that arrived, so nothing goes out without
- * a file the user meant it to take.
+ * opens. The message is kept before the first of them leaves, with the files
+ * still on their way (`uploading`), and again as each upload ends: the session
+ * is in the sidebar already, and its chat shows the message waiting for its
+ * files when it is opened meanwhile. An upload ends with the page that was
+ * sending it, so a file still on its way after a reload was cut off.
+ *
+ * An uploaded file travels by the name the session keeps it under, a refused
+ * one by its own name and the reason. A message with a refused file, or with a
+ * file that seems to contain personal data, waits in the field: nothing goes
+ * out without a file the user meant it to take, or before they have seen the
+ * warning a file attached in the chat gets.
+ *
+ * The message is the user's content: sign-out clears it (dropFirstMessages).
  */
 
-import { MAX_ATTACHMENTS_PER_MESSAGE } from "./chat-attachments";
+import { MAX_ATTACHMENTS_PER_MESSAGE, type DraftAttachment, type UploadOutcome } from "./chat-attachments";
+import { personalDataFound, type PersonalDataFound } from "./personal-data";
 import { isReference } from "./upload-review";
 
 /** A file the session refused, by the name it was picked under, with why. */
@@ -38,8 +48,12 @@ export type FirstMessage = {
   text: string;
   /** Where the start view's field stood in the window, in px from its top. */
   fieldTop?: number;
+  /** Files on their way to the session, by the names they were picked under: nothing goes out before they are there. */
+  uploading?: string[];
   /** Files the session holds that go with the message, by the names their upload gave them. */
   attachments?: string[];
+  /** What the api found in them that looks like personal data, by name: the message waits in the field. */
+  found?: Record<string, PersonalDataFound>;
   /** Files the session refused: the message waits in the field instead of going out. */
   refused?: RefusedAttachment[];
 };
@@ -48,12 +62,18 @@ export type FirstMessage = {
 export type PendingFirstMessage = FirstMessage & {
   /** An earlier reading already sent it (this page before a reload, say): it is not sent again. */
   sentBefore: boolean;
+  /** Files whose upload ended with the page that was sending them. */
+  cutOff?: string[];
 };
 
 type Kept = FirstMessage & { sent?: boolean };
 
-const pendingKey = (sessionId: string) => `gaik-wizard:pending-first-message:${sessionId}`;
+const PREFIX = "gaik-wizard:pending-first-message:";
+const pendingKey = (sessionId: string) => `${PREFIX}${sessionId}`;
 const inMemory = new Map<string, Kept>();
+/** The sessions this page is uploading the first message's files to. */
+const uploadingHere = new Set<string>();
+const listeners = new Map<string, Set<() => void>>();
 
 function asNames(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -71,12 +91,29 @@ function asRefused(value: unknown): RefusedAttachment[] {
     .slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
 }
 
+/** The findings of the message's own files. */
+function asFound(value: unknown, names: string[]): Record<string, PersonalDataFound> {
+  if (!value || typeof value !== "object") return {};
+  return Object.fromEntries(
+    names.flatMap((name) => {
+      const found = Object.hasOwn(value, name)
+        ? personalDataFound({ personal_data: { found: (value as Record<string, unknown>)[name] } })
+        : null;
+      return found ? [[name, found]] : [];
+    }),
+  );
+}
+
 /** The message's files, as the kept message carries them: none is no field. */
-function filesOf(message: FirstMessage): Pick<FirstMessage, "attachments" | "refused"> {
+function filesOf(message: FirstMessage): Pick<FirstMessage, "uploading" | "attachments" | "found" | "refused"> {
+  const uploading = asNames(message.uploading);
   const attachments = asNames(message.attachments);
+  const found = asFound(message.found, attachments);
   const refused = asRefused(message.refused);
   return {
+    ...(uploading.length ? { uploading } : {}),
     ...(attachments.length ? { attachments } : {}),
+    ...(Object.keys(found).length ? { found } : {}),
     ...(refused.length ? { refused } : {}),
   };
 }
@@ -104,17 +141,73 @@ function store(sessionId: string, kept: Kept): void {
 
 /** Keeps the message for the session page's chat. */
 export function keepFirstMessage(sessionId: string, message: FirstMessage): void {
+  const files = filesOf(message);
+  if (files.uploading) uploadingHere.add(sessionId);
+  else uploadingHere.delete(sessionId);
   store(sessionId, {
     text: message.text,
     ...(message.fieldTop === undefined ? {} : { fieldTop: message.fieldTop }),
-    ...filesOf(message),
+    ...files,
   });
+}
+
+/**
+ * The message as its uploads stand: `outcomes` goes with `labels`, the names
+ * the files were picked under, and is null for one still on its way.
+ */
+export function withUploads(text: string, labels: string[], outcomes: (UploadOutcome | null)[]): FirstMessage {
+  const uploading: string[] = [];
+  const attachments: string[] = [];
+  const found: Record<string, PersonalDataFound> = {};
+  const refused: RefusedAttachment[] = [];
+  labels.forEach((label, i) => {
+    const outcome = outcomes[i];
+    if (!outcome) uploading.push(label);
+    else if ("error" in outcome) refused.push({ label, ...outcome });
+    else {
+      attachments.push(outcome.name);
+      if (outcome.personalData) found[outcome.name] = outcome.personalData;
+    }
+  });
+  return { text, uploading, attachments, found, refused };
+}
+
+/**
+ * An upload of the message's files ended: keeps it as it stands now, and tells
+ * the session's chat if it is open. Nothing is kept again once the message is
+ * gone (the user signed out while a file was on its way).
+ */
+export function updateFirstMessage(sessionId: string, message: FirstMessage): void {
+  if (!uploadingHere.has(sessionId)) return;
+  keepFirstMessage(sessionId, message);
+  listeners.get(sessionId)?.forEach((changed) => changed());
+}
+
+/** Calls `changed` when an upload of the session's first message ends. Returns the unsubscribe. */
+export function onFirstMessageUpdate(sessionId: string, changed: () => void): () => void {
+  const own = listeners.get(sessionId) ?? new Set();
+  listeners.set(sessionId, own.add(changed));
+  return () => {
+    own.delete(changed);
+    if (!own.size && listeners.get(sessionId) === own) listeners.delete(sessionId);
+  };
+}
+
+/** The files the kept message knows the session holds, for a chat that could not ask the session. */
+export function firstMessageFiles(sessionId: string): DraftAttachment[] {
+  const { attachments = [], found = {} } = readKept(sessionId) ?? {};
+  return attachments.map((name) => ({
+    name,
+    bytes: 0,
+    ...(found[name] ? { personal_data: { found: found[name] } } : {}),
+  }));
 }
 
 /**
  * The kept message, or null when there is none. It stays kept, marked as read:
  * the first reading is the one that sends it (`sentBefore` false), every later
- * one finds it already sent. Content that is not a message is removed.
+ * one finds it already sent. Content that is not a message is removed. While
+ * its files are on their way no reading sends it.
  *
  * With `hold`, the reading does not count as the sending: the chat keeps the
  * message waiting (for the recording answer) and says when it goes out
@@ -128,12 +221,20 @@ export function pendingFirstMessage(
   const kept = readKept(sessionId);
   if (!kept) return null;
   const sentBefore = kept.sent === true;
-  if (!sentBefore && !hold) store(sessionId, { ...kept, sent: true });
+  const onTheirWay = Boolean(kept.uploading) && uploadingHere.has(sessionId);
+  if (!sentBefore && !hold && !onTheirWay) store(sessionId, { ...kept, sent: true });
   // Held back: it waits unsent, but where the start view's field stood is for
   // this reading only. A page loaded again has no start view to arrive from.
   if (!sentBefore && hold && kept.fieldTop !== undefined) store(sessionId, { text: kept.text, ...filesOf(kept) });
   const { text, fieldTop } = kept;
-  return { text, ...(fieldTop === undefined ? {} : { fieldTop }), ...filesOf(kept), sentBefore };
+  const { uploading, ...files } = filesOf(kept);
+  return {
+    text,
+    ...(fieldTop === undefined ? {} : { fieldTop }),
+    ...(uploading ? (onTheirWay ? { uploading } : { cutOff: uploading }) : {}),
+    ...files,
+    sentBefore,
+  };
 }
 
 /**
@@ -143,7 +244,7 @@ export function pendingFirstMessage(
  */
 export function keepRefused(sessionId: string, refused: RefusedAttachment[]): void {
   const kept = readKept(sessionId);
-  if (kept) store(sessionId, { ...kept, refused, sent: true });
+  if (kept) store(sessionId, { ...kept, uploading: undefined, refused, sent: true });
 }
 
 /** The kept message as storage (or, where storage is blocked, memory) has it. */
@@ -183,9 +284,23 @@ export function markFirstMessageSent(sessionId: string): void {
 /** The wizard has started on a turn of this session: nothing is left to hand over. */
 export function dropFirstMessage(sessionId: string): void {
   inMemory.delete(sessionId);
+  uploadingHere.delete(sessionId);
   try {
     window.sessionStorage.removeItem(pendingKey(sessionId));
   } catch {
     // Storage blocked: there was only the copy in memory.
+  }
+}
+
+/** As the user signs out: no first message of theirs stays in this tab. */
+export function dropFirstMessages(): void {
+  inMemory.clear();
+  uploadingHere.clear();
+  try {
+    const store = window.sessionStorage;
+    const names = Array.from({ length: store.length }, (_, i) => store.key(i));
+    for (const name of names) if (name?.startsWith(PREFIX)) store.removeItem(name);
+  } catch {
+    // Storage blocked: there were only the copies in memory.
   }
 }

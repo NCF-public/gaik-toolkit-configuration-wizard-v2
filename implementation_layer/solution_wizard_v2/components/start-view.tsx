@@ -21,10 +21,12 @@ import {
   attachmentSizeProblem,
   postAttachment,
   type ChatAttachLabels,
+  type UploadOutcome,
 } from "@/lib/chat-attachments";
 import { START_LINES_ROOM, withStartLines } from "@/lib/chat-background";
 import { MAX_CHAT_MESSAGE_CHARS } from "@/lib/chat-limits";
-import { keepFirstMessage, type RefusedAttachment } from "@/lib/first-message";
+import { keepFirstMessage, updateFirstMessage, withUploads } from "@/lib/first-message";
+import type { PersonalDataStrings } from "@/lib/personal-data";
 import { FOCUS_START_EVENT } from "@/lib/shell";
 
 export type StartViewLabels = {
@@ -39,6 +41,8 @@ export type StartViewLabels = {
   sessionLimit: string;
   /** Files can go with the first message: the session chat's own words for it. */
   attach?: ChatAttachLabels;
+  /** The words for a file that seems to contain personal data. */
+  personalData?: PersonalDataStrings;
 };
 
 /** A file picked on the start view: held here until the session exists. */
@@ -70,9 +74,10 @@ export type StartChoices = {
  * to keep them before the send, so they wait in this page: once the message
  * has created the session they are uploaded to it, through the same checks as
  * a file attached in the session's chat, and the message takes them by the
- * names the session gave them. When the session refuses one, the message is
- * not sent: it waits in the session's field with the files that arrived and
- * the refused one saying why (lib/first-message).
+ * names the session gave them. When the session refuses one, or finds what
+ * looks like personal data in one, the message is not sent: it waits in the
+ * session's field with the files that arrived and the refused one saying why
+ * (lib/first-message).
  */
 export function StartView({ labels, choices }: { labels: StartViewLabels; choices: StartChoices | null }) {
   const { panel } = labels;
@@ -93,6 +98,14 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
   const box = useRef<HTMLDivElement>(null);
   // Also in a ref: a second Enter arrives before the first has re-rendered.
   const sending = useRef(false);
+  // False once the user has left this view, with files still on their way.
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   const attach = labels.attach;
   const [attached, setAttached] = useState<StartAttachment[]>([]);
   const [attachNote, setAttachNote] = useState<string | null>(null);
@@ -165,19 +178,27 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
   }
 
   /**
-   * The picked files, uploaded to the session the message created: the names
-   * the session keeps the arrived ones under, and the refused ones with why.
+   * Uploads the picked files to the session the message created, with the kept
+   * message following: the session can be opened from the sidebar meanwhile.
    */
-  async function uploadTo(sessionId: string, files: StartAttachment[], labels: ChatAttachLabels) {
-    setAttached((prev) => prev.map((a) => (files.includes(a) ? { ...a, state: "uploading" } : a)));
-    const outcomes = await Promise.all(files.map((a) => postAttachment(sessionId, a.file, labels.failed)));
-    const names: string[] = [];
-    const refused: RefusedAttachment[] = [];
-    outcomes.forEach((outcome, i) => {
-      if ("name" in outcome) names.push(outcome.name);
-      else refused.push({ label: files[i].label, ...outcome });
-    });
-    return { names, refused };
+  async function uploadTo(sessionId: string, text: string, files: StartAttachment[], labels: ChatAttachLabels) {
+    const names = files.map((a) => a.label);
+    const outcomes = files.map((): UploadOutcome | null => null);
+    const show = (key: number, patch: Partial<StartAttachment>) =>
+      setAttached((prev) => prev.map((a) => (a.key === key ? { ...a, ...patch } : a)));
+    keepFirstMessage(sessionId, withUploads(text, names, outcomes));
+    await Promise.all(
+      files.map(async ({ key, file }, i) => {
+        show(key, { state: "uploading" });
+        const outcome = await postAttachment(sessionId, file, labels.failed);
+        outcomes[i] = outcome;
+        show(key, { ...outcome, state: "error" in outcome ? "failed" : "ready" });
+        updateFirstMessage(sessionId, {
+          ...withUploads(text, names, outcomes),
+          fieldTop: box.current?.getBoundingClientRect().top,
+        });
+      }),
+    );
   }
 
   async function send() {
@@ -217,17 +238,15 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
       }
       return;
     }
-    // The files go to the session before it opens, so the message can name them.
-    const { names, refused } = attach && files.length ? await uploadTo(result.id, files, attach) : { names: [], refused: [] };
     // The field is not emptied: this view is left as it is for the session's
     // page, where the message appears as the conversation's first and the
     // chat's field starts from where this one stands.
-    keepFirstMessage(result.id, {
-      text: message,
-      fieldTop: box.current?.getBoundingClientRect().top,
-      attachments: names,
-      refused,
-    });
+    if (attach && files.length) {
+      // The files go to the session before it opens, so the message can name them.
+      await uploadTo(result.id, message, files, attach);
+      // The user went on to another page: the message waits in its session.
+      if (!here.current) return;
+    } else keepFirstMessage(result.id, { text: message, fieldTop: box.current?.getBoundingClientRect().top });
     router.push(`/sessions/${result.id}`);
   }
 
@@ -283,6 +302,7 @@ export function StartView({ labels, choices }: { labels: StartViewLabels; choice
               labels={attach}
               attached={attached}
               note={attachNote}
+              personalData={labels.personalData}
               onRemove={removeAttachment}
               locked={pending}
             />

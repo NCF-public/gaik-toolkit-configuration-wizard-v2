@@ -86,12 +86,26 @@ export type UploadOutcome =
       reference?: string;
     };
 
-/** Uploads one file to the session's attachments. `failed`: the words for a failure the route did not explain. */
+/**
+ * How long an upload may take before it counts as failed: the api's checks of
+ * the file (a malware scan of up to a minute and a content check of a minute
+ * and a half), and the file itself over a line of 1 Mbit/s.
+ */
+export const uploadTimeoutMs = (bytes: number) => 180_000 + Math.ceil(bytes / 125);
+
+/**
+ * Uploads one file to the session's attachments. `failed`: the words for a
+ * failure the route did not explain, an upload that stalled included.
+ */
 export async function postAttachment(sessionId: string, file: File, failed: string): Promise<UploadOutcome> {
   const form = new FormData();
   form.append("file", file, file.name);
   try {
-    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { method: "POST", body: form });
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(uploadTimeoutMs(file.size)),
+    });
     const body = (await res.json().catch(() => null)) as {
       name?: unknown;
       message?: unknown;
