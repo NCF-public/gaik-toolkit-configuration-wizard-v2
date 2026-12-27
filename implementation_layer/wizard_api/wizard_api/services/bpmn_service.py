@@ -39,6 +39,7 @@ def generate_bpmn_xml(
     agent_draft: dict[str, Any] | None = None,
     include_data_objects: bool = True,
     extra_lane_ids: frozenset[str] = frozenset(),
+    model: str | None = None,
 ) -> str:
     return generate_bpmn_view(
         v2_blueprint,
@@ -46,6 +47,7 @@ def generate_bpmn_xml(
         agent_draft=agent_draft,
         include_data_objects=include_data_objects,
         extra_lane_ids=extra_lane_ids,
+        model=model,
     )[0]
 
 
@@ -56,6 +58,7 @@ def generate_bpmn_view(
     agent_draft: dict[str, Any] | None = None,
     include_data_objects: bool = True,
     extra_lane_ids: frozenset[str] = frozenset(),
+    model: str | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The BPMN the UI shows, the element → blueprint mapping the generator
     records for it, and the V1 blueprint the mapping's paths point into.
@@ -68,11 +71,12 @@ def generate_bpmn_view(
     failing the diagram. Without data objects (``include_data_objects=False``)
     the diagram is drawn compact. ``extra_lane_ids``: the lanes the user
     added (``artifact_sync.user_lanes``), drawn also while empty, last.
+    ``model``: the models the AI marker names (``ai_marking.model``).
     """
     if not _SOLUTION_WIZARD_AVAILABLE:
         raise BpmnGenerationError("solution_wizard package is not installed")
     if agent_draft:
-        drawn = _render_draft(agent_draft, include_data_objects, extra_lane_ids)
+        drawn = _render_draft(agent_draft, include_data_objects, extra_lane_ids, model)
         if drawn is not None:
             return drawn
     v1 = v2_to_v1_dict(v2_blueprint, session_id=session_id)
@@ -82,10 +86,11 @@ def generate_bpmn_view(
                 with_agent_process(v1, v2_blueprint, agent_draft),
                 include_data_objects,
                 extra_lane_ids,
+                model,
             )
         except Exception:  # noqa: BLE001 - a draft that does not fit falls back
             pass
-    return _render(v1, include_data_objects, extra_lane_ids)
+    return _render(v1, include_data_objects, extra_lane_ids, model)
 
 
 #: The mapping path of each lane the generator derives, and the participant id
@@ -242,6 +247,7 @@ def _render(
     v1: dict[str, Any],
     include_data_objects: bool = True,
     extra_lane_ids: frozenset[str] = frozenset(),
+    model: str | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     blueprint = Blueprint.model_validate(v1)
     # Marked here, so the file the session keeps and the diagram the API serves
@@ -249,7 +255,8 @@ def _render(
     xml = ai_marking.mark_xml(
         generate_bpmn(
             blueprint, include_data_objects=include_data_objects, extra_lane_ids=extra_lane_ids
-        )
+        ),
+        model,
     )
     mapping = dict(blueprint.visualizations.get("bpmn_mapping") or {})
     return xml, mapping, v1
@@ -259,6 +266,7 @@ def _render_draft(
     draft: dict[str, Any],
     include_data_objects: bool,
     extra_lane_ids: frozenset[str] = frozenset(),
+    model: str | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
     """The diagram of the draft itself, or None when it is no blueprint with steps."""
     workflow = draft.get("workflow")
@@ -283,7 +291,8 @@ def _render_draft(
     xml = ai_marking.mark_xml(
         generate_bpmn(
             blueprint, include_data_objects=include_data_objects, extra_lane_ids=extra_lane_ids
-        )
+        ),
+        model,
     )
     mapping = dict(blueprint.visualizations.get("bpmn_mapping") or {})
     return xml, mapping, draft
@@ -334,7 +343,11 @@ def _blueprint_field_names() -> frozenset[str]:
 
 
 def with_session_layout(
-    xml: str, session_metadata: dict[str, Any] | None, *, include_data_objects: bool = True
+    xml: str,
+    session_metadata: dict[str, Any] | None,
+    *,
+    include_data_objects: bool = True,
+    model: str | None = None,
 ) -> str:
     """``xml`` with the layout the user gave this drawing mode laid over it.
 
@@ -349,7 +362,7 @@ def with_session_layout(
     if not layout:
         return xml
     try:
-        return ai_marking.mark_xml(bpmn_layout.apply_layout(xml, layout))
+        return ai_marking.mark_xml(bpmn_layout.apply_layout(xml, layout), model)
     except Exception:  # noqa: BLE001 - the drawing without the layout beats none
         logger.warning("the stored diagram layout could not be applied", exc_info=True)
         return xml

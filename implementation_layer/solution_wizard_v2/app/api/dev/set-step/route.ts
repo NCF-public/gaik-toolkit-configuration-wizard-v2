@@ -7,7 +7,7 @@
 import { NextRequest } from "next/server";
 import { proxyAuthEnabled } from "@/lib/proxy-auth";
 import { devAuthActive } from "@/lib/supabase-auth";
-import { wizardApiEnabled } from "@/lib/wizard-api-client";
+import { wizardApiEnabled, type ApiApproval } from "@/lib/wizard-api-client";
 import { rejectGate, setSessionStep } from "@/lib/mock-sessions";
 import { withLogging } from "@/lib/with-logging";
 
@@ -33,6 +33,12 @@ export const POST = withLogging("dev.set-step", async (req: NextRequest) => {
     packageDigest?: string | null;
     /** The session's latest run, whatever its outcome, for a PoC tab that opens on it; null clears it. */
     latestRun?: string | null;
+    /** How many items the successful run left waiting for a person's decision. */
+    reviewWaiting?: number;
+    /** How many of them have a saved decision that the next run applies. */
+    reviewDecided?: number;
+    /** The session's approvals by a second person, as wizard_api gives them. */
+    approval?: ApiApproval;
   } | null;
   if (!body?.id || typeof body.step !== "number") {
     return new Response("id and step are required", { status: 400 });
@@ -44,6 +50,9 @@ export const POST = withLogging("dev.set-step", async (req: NextRequest) => {
     testedPackage: digest(body.testedPackage),
     packageDigest: digest(body.packageDigest),
     latestRun: digest(body.latestRun),
+    reviewDecided: typeof body.reviewDecided === "number" ? body.reviewDecided : undefined,
+    reviewWaiting: typeof body.reviewWaiting === "number" ? body.reviewWaiting : undefined,
+    approval: body.approval,
   });
   if (!session) {
     return new Response("Session not found", { status: 404 });

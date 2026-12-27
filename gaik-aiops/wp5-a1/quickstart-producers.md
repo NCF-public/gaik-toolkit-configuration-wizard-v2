@@ -71,8 +71,9 @@ So producers send the identity as it is and keep content off by default; the col
 line of defence, not the only one.
 
 One producer is excepted from one rule: `mlflow.spanInputs` and `mlflow.spanOutputs` pass from
-`wizard-v2-api`, on its chat turn span and its chat request span only. The wizard API sends them, the text of a chat message and its reply, only for a
-session whose user allowed storing that text. Its `gen_ai.*` content attributes are dropped like
+`wizard-v2-api`, on its chat turn span, its chat request span and its `wizard.thinking` spans only. The
+wizard API sends them, the text of a chat message and its reply and summaries of the model's
+reasoning, only for a session whose user allowed storing that text. Its `gen_ai.*` content attributes are dropped like
 everyone's.
 
 The collector does not take a producer's word for being the wizard API: `service.name` is whatever
@@ -181,7 +182,7 @@ model, reasoning level and environment:
 |---|---|---|
 | `service.version` | resource attribute (the wizard's `APP_VERSION`) | ``tags.`service.version` = 'wizard-v2-0.5.2'`` |
 | `deployment.environment.name` | resource attribute | ``tags.`deployment.environment.name` = 's4'`` |
-| `gaik.agent.model` | root span attribute | ``tags.`gaik.agent.model` = 'claude-sonnet-4-5'`` |
+| `gaik.agent.model` | root span attribute | ``tags.`gaik.agent.model` = 'claude-sonnet-5-5'`` |
 | `gaik.agent.reasoning` | root span attribute (`default` when the agent was given no level) | ``tags.`gaik.agent.reasoning` = 'high'`` |
 
 The version is what the deploy script's `git describe` gives: the release tag on a release build

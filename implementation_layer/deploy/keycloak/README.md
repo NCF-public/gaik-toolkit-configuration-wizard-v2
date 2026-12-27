@@ -35,9 +35,14 @@ browser ──> Route ──> oauth2-proxy (<stack>-signin) ──> web app ─�
   at Keycloak, so they can try another account.
 
 Groups: `pending` (waiting for approval), `wizard-user` (Solution Wizard),
+`wizard-admin` (its admin, who is in `wizard-user` too: usage tiers, settings and
+usage in the wizard itself),
 `demo-user` (reserved for the demo app), `admin` (approvers), `aiops-admin` and
 `aiops-viewer` (the AIOps stack's Grafana and MLflow, in project `gaik-aiops`;
 the maintainers' Rahti deployment guide for the AIOps stack says what each gets).
+
+Encrypting Keycloak's database, connections and backups:
+[ENCRYPTION.md](../ENCRYPTION.md).
 
 ## Bringing it up
 
@@ -50,9 +55,9 @@ PROJECT=gaik ./deploy.sh setup    # groups, second factor, events, approvers, ni
 Keycloak is then at `https://gaik-keycloak-<project>.2.rahtiapp.fi`. The master
 admin's console is `/admin` (realm master: no GAIK account works there; approvers
 use `/admin/gaik/console/`); the first admin's password is in the Secret
-`gaik-keycloak-admin` (`oc extract secret/gaik-keycloak-admin --to=-`). Sign in
-once and change it (and then keep the Secret in step, or `setup`, `add-*` and
-`approve` cannot sign in).
+`gaik-keycloak-admin` (`oc extract secret/gaik-keycloak-admin --to=-`). Keep
+that password: `setup`, `add-*` and `approve` sign in with it from the Secret. For
+your own work make yourself an account ([below](#second-factor-and-sign-in-events)).
 
 ## Putting a wizard stack behind it
 
@@ -77,9 +82,16 @@ flow after it (`gaik post broker otp`) asks for the app as well. Someone who
 loses their phone: an approver removes the app in the console (Users → the user →
 Credentials → delete OTP), and the next sign-in sets up a new one.
 
-The master admin has no second factor: the scripts sign in with it by password
-grant. It has a long random password, and brute-force detection is on in realm
-master.
+The master admin (the first admin) has no second factor: the scripts sign in with
+it by password grant. It has a long random password, and brute-force detection is
+on in realm master. People who maintain Keycloak use accounts of their own in realm
+master, with the role `admin`: `setup` makes every account there but the first admin
+set up an authenticator app at its next sign-in, if it has none.
+
+Where the console has an address of its own (`KC_HOSTNAME_ADMIN` on the deployment),
+`setup` also moves realm master's sign-in to that address. The public address then
+needs only `/realms/gaik` and `/resources`. Run `setup` again after changing the
+address.
 
 Sign-ins, failed sign-ins and second-factor changes are kept 30 days (Realm
 settings → Events → User events), admin changes 90 days.
@@ -157,45 +169,19 @@ at once.
 ## Backups
 
 Every night at 02:45 (Helsinki) the CronJob `gaik-keycloak-backup`
-(`keycloak-backup.yaml`) dumps the database (`pg_dump -Fc`) to the volume
-`gaik-keycloak-backup`. A dump counts only after `pg_restore --list` reads it,
-and before each run, dumps 14 days old or older are deleted, except the 3
-newest. The dumps hold e-mail addresses, password hashes and the users'
-second-factor secrets, so a dump is as sensitive as the database itself: it
-stays in this project, not on a laptop.
+(`keycloak-backup.yaml`) dumps the database, checks the dump and keeps it on the
+volume `gaik-keycloak-backup` encrypted for the GAIK team's public key (Secret
+`gaik-keycloak-backup-key`), as `keycloak-<date>.dump.gpg`. Dumps 14 days old or
+older are deleted, except the 3 newest.
 
 ```bash
-PROJECT=gaik ./deploy.sh backup    # install the CronJob and take a backup now
-PROJECT=gaik ./deploy.sh backups   # the latest run and the dumps kept
+PROJECT=gaik ./deploy.sh backup-key backup-public.asc   # set or replace the public key
+PROJECT=gaik ./deploy.sh backup                         # install the CronJob and take a backup now
+PROJECT=gaik ./deploy.sh backups                        # the latest run and the dumps kept
 ```
 
-The volume is in the same project as the database, so a backup covers a broken
-database or a wrong command, not the loss of the whole project.
-
-### Restoring
-
-Restoring replaces every account and setting with the dump's, so sign-ins and
-approvals made after it are lost. The dump holds second-factor secrets too:
-copy it nowhere else while restoring, and delete any copy made from it. Stop Keycloak first so nothing writes
-meanwhile:
-
-```bash
-oc scale -n gaik deployment/gaik-keycloak --replicas=0
-oc run kc-restore -n gaik -it --rm --restart=Never --image=docker.io/pgvector/pgvector:pg17-trixie \
-  --overrides='{"spec":{"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"gaik-keycloak-backup"}}],
-    "containers":[{"name":"kc-restore","image":"docker.io/pgvector/pgvector:pg17-trixie","stdin":true,"tty":true,
-    "command":["bash"],"volumeMounts":[{"name":"b","mountPath":"/backup"}],
-    "env":[{"name":"PGUSER","valueFrom":{"secretKeyRef":{"name":"gaik-keycloak-db","key":"database-user"}}},
-           {"name":"PGPASSWORD","valueFrom":{"secretKeyRef":{"name":"gaik-keycloak-db","key":"database-password"}}}]}]}}'
-# in that shell:
-ls -l /backup
-pg_restore --clean --if-exists --no-owner -h gaik-keycloak-db -d keycloak /backup/keycloak-<date>.dump
-exit
-oc scale -n gaik deployment/gaik-keycloak --replicas=1
-```
-
-While a backup Job runs it holds the volume, so start the restore pod when no
-`gaik-keycloak-backup-*` pod is running.
+The key belongs to the GAIK team; making it, changing it and restoring a dump
+are in the operations guide the team was given.
 
 ## Sign in with Google
 
@@ -241,10 +227,12 @@ the maintainers' Rahti deployment guide for the AIOps stack (Signing in).
    the issuer, `azp` = the client id, the expiry and the group
    (`solution_wizard_v2/lib/proxy-auth.ts` does this in about 150 lines, no
    dependencies). Take the user from the signed token, not from
-   `X-Forwarded-Email`.
+   `X-Forwarded-Email`. Tie a user's data to `sub`, the account's own id: an
+   address can later belong to someone else.
 
 ## Next steps
 
-- Serve the admin console on its own hostname (`KC_HOSTNAME_ADMIN`) before the
-  realm holds real users.
+- Serve the admin console on its own hostname (`KC_HOSTNAME_ADMIN`), run `setup`, and
+  publish only `/realms/gaik` and `/resources` on the public address, before the realm
+  holds real users.
 - Decide who owns and updates Keycloak after the hand-over.

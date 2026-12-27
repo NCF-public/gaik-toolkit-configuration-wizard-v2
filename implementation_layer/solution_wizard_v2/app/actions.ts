@@ -10,7 +10,7 @@ import { getIncomingTraceId } from "@/lib/request-context";
 import { dictionary, getI18n, LOCALES } from "@/lib/i18n";
 import { chatMessageTooLong } from "@/lib/chat-limits";
 import { requireOwnedSession } from "@/lib/session-access";
-import { WizardApiError } from "@/lib/wizard-api-client";
+import { WizardApiError, type AgentChoice } from "@/lib/wizard-api-client";
 import { sessionTitleFrom, titleExampleIn, type TitleSource } from "@/lib/session-title";
 
 /** The longest name a session can be given by hand. */
@@ -32,7 +32,7 @@ export async function removeSession(
   const id = String(formData.get("sessionId") ?? "");
   const typed = String(formData.get("confirmation") ?? "").trim();
   // Only a session on this user's own list, confirmed by its name.
-  const session = (await listSessions(user.email)).find((s) => s.id === id);
+  const session = (await listSessions(user)).find((s) => s.id === id);
   if (!session || typed !== session.title.trim()) return { error: "mismatch" };
 
   const result = await deleteSession(id);
@@ -53,7 +53,7 @@ export async function removeSession(
 
 export type StartResult =
   | { id: string }
-  | { error: "empty" | "too_long" | "session_limit" | "failed" };
+  | { error: "empty" | "too_long" | "session_limit" | "choice_not_allowed" | "failed" };
 
 /** What names a session in `locale`: the start view's examples. */
 function titleSource(locale: (typeof LOCALES)[number], fallback: string): TitleSource {
@@ -65,7 +65,11 @@ function titleSource(locale: (typeof LOCALES)[number], fallback: string): TitleS
  * here: it names the session, and the session's chat sends it as its first
  * turn (lib/first-message), so a message reaches the wizard by one path only.
  */
-export async function startSessionFromMessage(message: string): Promise<StartResult> {
+export async function startSessionFromMessage(
+  message: string,
+  /** The model and the reasoning level; wizard_api checks them against the user's tier. */
+  choice?: AgentChoice,
+): Promise<StartResult> {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
 
@@ -86,12 +90,18 @@ export async function startSessionFromMessage(message: string): Promise<StartRes
   const traceId = await getIncomingTraceId();
   let id: string;
   try {
-    id = (await createSession(user.email, title, { chatLed: true })).id;
+    id = (await createSession(user, title, { chatLed: true, ...(choice ? { choice } : {}) })).id;
   } catch (err) {
     if (err instanceof WizardApiError && err.code === "session_limit") {
       // The account has started as many sessions as it may: a refusal, not a failure.
       audit("session.create", { actor: user.email, outcome: "denied", traceId });
       return { error: "session_limit" };
+    }
+    if (err instanceof WizardApiError && err.code === "choice_not_allowed") {
+      // An admin changed the tier or the models while the page was open.
+      audit("session.create", { actor: user.email, outcome: "denied", traceId });
+      revalidatePath("/", "layout");
+      return { error: "choice_not_allowed" };
     }
     logger.error({ traceId, err }, "session.create failed");
     audit("session.create", { actor: user.email, outcome: "error", traceId });

@@ -151,8 +151,8 @@ items:
                 # theme, so a theme change would otherwise reach browsers a month late.
                 - name: KC_SPI_THEME__STATIC_MAX_AGE
                   value: "3600"
-                # The first admin; deploy.sh made the Secret. Change the password
-                # in the console after the first sign-in.
+                # The first admin; deploy.sh made the Secret. It is for that
+                # script: people get accounts of their own (README).
                 - name: KC_BOOTSTRAP_ADMIN_USERNAME
                   valueFrom:
                     secretKeyRef: { name: gaik-keycloak-admin, key: username }

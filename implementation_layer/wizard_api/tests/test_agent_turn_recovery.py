@@ -272,7 +272,7 @@ def test_a_failed_resume_ends_the_client_it_started(tmp_path, monkeypatch) -> No
         return client
 
     monkeypatch.setattr(svc, "ClaudeSDKClient", factory)
-    monkeypatch.setattr(svc, "transcript_exists", lambda resume_id: True)
+    monkeypatch.setattr(svc, "transcript_exists", lambda *_: True)
 
     asyncio.run(
         svc.get_or_create_session(

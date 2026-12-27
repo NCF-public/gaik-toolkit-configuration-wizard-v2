@@ -41,6 +41,10 @@ except ImportError:  # pragma: no cover - the common case in unit tests
 
 import yaml
 
+from wizard_api import user_token
+from wizard_api.services import call_tickets
+from wizard_api.telemetry import run_ref
+
 _HERE = Path(__file__).resolve()
 _MANIFEST_RELATIVE = Path("deploy") / "openshift" / "sandbox-job.yaml"
 
@@ -140,8 +144,19 @@ logger = logging.getLogger(__name__)
 _CREATE_LOCK = threading.RLock()
 
 
+#: What the person is told of a run that ended before its package was started.
+RUN_NOT_STARTED = (
+    "The sandbox did not start the run, so the package was not tested. "
+    "Run the test again; if it happens again, tell the administrator."
+)
+
+
 class SandboxNotConfiguredError(RuntimeError):
     """Raised when the cluster client or the runner image is missing."""
+
+
+class RunNotStartedError(SandboxNotConfiguredError):
+    """A step before the run container (the package fetch, the network check) failed."""
 
 
 class RunLimitError(RuntimeError):
@@ -338,14 +353,13 @@ def sandbox_namespace() -> str | None:
 CREATE_TIMEOUT_S = 30
 
 
-def new_run_id(session_id: str, now: datetime | None = None) -> str:
-    """A DNS-1123-safe run id, of the same shape as submit-sandbox-job.sh makes.
+def new_run_id(now: datetime | None = None) -> str:
+    """A DNS-1123-safe run id, matching submit-sandbox-job.sh: the start time and
+    eight random hex digits.
 
-    The time it was made and eight random characters; nothing of the session's
-    id. A run's id is stored in the monitoring stack (on the session's trace and
-    on the run's own spans), where the session is known only by a pseudonym: the
-    last characters of the real id, which this used to end in, would have told
-    the two apart. Which session a run belongs to is in the Job's session label.
+    Nothing of the session id is in it: a run id leaves the pod on spans and in
+    log lines, where the session id may only appear pseudonymised. The Job's
+    labels tie it to its session.
     """
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%d%H%M%S")
     return f"{stamp}-{secrets.token_hex(4)}"
@@ -402,6 +416,7 @@ def render_job_manifest(
     version: str | None = None,
     monitored: bool = False,
     blueprint_version: str | None = None,
+    transcription_server: str | None = None,
 ) -> dict[str, Any]:
     """The Job for one run, rendered from the manifest the reviewer approved.
 
@@ -411,6 +426,9 @@ def render_job_manifest(
     ``monitored`` sends gaik's spans of the run to the toolkit's way in, when
     one is configured: for a session whose user allowed storing its data. A
     preflight calls no model and is never monitored.
+
+    ``transcription_server`` is the ``ref`` of the organisation's own server that
+    transcribes the run's recordings (``_use_own_transcription``).
     """
     path = template or resolve_manifest()
     if path is None or not path.is_file():
@@ -449,9 +467,59 @@ def render_job_manifest(
     if user_id:
         _set_user(manifest, user_id)
     _use_runner_secret(manifest, runner_secret())
+    if transcription_server and kind != CHECK_KIND:
+        _use_own_transcription(manifest, run_id, transcription_server)
     if monitored and kind != CHECK_KIND:
         _send_spans(manifest, run_id, blueprint_version)
     return manifest
+
+
+def api_host() -> str:
+    """This stack's api, as a run's pod reaches it."""
+    return f"{instance_name()}-api"
+
+
+def _use_own_transcription(manifest: dict[str, Any], run_id: str, server_ref: str) -> None:
+    """Have the run send its recordings through this api to the organisation's server.
+
+    The run container gets this api's address and a ticket for this run, in the
+    variables gaik's transcriber options are read from; the server's address and
+    key stay in the api (``services/transcription_relay``). The package it fetches has
+    its transcription stage set to match (``?transcription=own``).
+    """
+    from wizard_api.services import transcription_relay
+
+    spec = manifest["spec"]["template"]["spec"]
+    rewritten = 0
+    for container in spec.get("initContainers") or []:
+        command = container.get("command") or []
+        for i, part in enumerate(command):
+            if isinstance(part, str):
+                command[i], count = re.subn(
+                    r'/poc(\?case=[0-9a-f-]{36})?"',
+                    lambda m: f'/poc{m[1] + "&" if m[1] else "?"}transcription=own"',
+                    part,
+                )
+                rewritten += count
+    run = next((c for c in spec.get("containers") or [] if c.get("name") == RUN_CONTAINER), None)
+    if rewritten != 1 or run is None:
+        # Never a run on another service than the one the user chose.
+        raise SandboxNotConfiguredError(
+            "the sandbox manifest's package fetch was not found; the run cannot use "
+            "the chosen transcription service"
+        )
+    added = [
+        {
+            "name": "LOCAL_TRANSCRIBER_API_BASE",
+            "value": f"http://{api_host()}:8100/transcription",
+        },
+        {
+            "name": "LOCAL_TRANSCRIBER_API_KEY",
+            "value": transcription_relay.ticket(run_id, server_ref),
+        },
+    ]
+    names = {entry["name"] for entry in added}
+    run["env"] = [e for e in run.get("env") or [] if e.get("name") not in names] + added
 
 
 def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | None) -> None:
@@ -505,7 +573,9 @@ def _send_spans(manifest: dict[str, Any], run_id: str, blueprint_version: str | 
         # With one process namespace the run could read the relay's environment.
         logger.warning("run %s starts unmonitored: its pod shares a process namespace", run_id)
         return
-    attributes = [f"gaik.run.id={run_id}"]
+    # The digest the wizard's own spans name the run by (``gaik.sandbox.run_id``),
+    # so the two are matched; the run's id itself stays in the cluster.
+    attributes = [f"gaik.run.id={run_ref(run_id)}"]
     if blueprint_version and _OTLP_WORD.match(blueprint_version):
         attributes.append(f"gaik.config.blueprint_version={blueprint_version}")
     environment = deployment_environment()
@@ -595,8 +665,9 @@ def _unfinished(job: Any) -> bool:
     return not status_from_job("", job).finished
 
 
-def _set_user(manifest: dict[str, Any], user_id: str) -> None:
-    """Tell the package fetch which user it acts for (``X-Wizard-User-Id``).
+def _set_user(manifest: dict[str, Any], user_id: str, ticket: str | None = None) -> None:
+    """Tell the package fetch which user it acts for (``X-Wizard-User-Id``), and
+    give it its ``ticket`` for the fetch where the api checks users' tokens.
 
     Set on the parsed manifest as an environment variable, never pasted into its
     text: the id then reaches the shell only as the value of ``$WIZARD_USER_ID``
@@ -606,8 +677,11 @@ def _set_user(manifest: dict[str, Any], user_id: str) -> None:
         raise ValueError("not a user id")
     for container in manifest["spec"]["template"]["spec"].get("initContainers") or []:
         if container.get("name") == "fetch-poc":
-            env = [e for e in container.setdefault("env", []) if e.get("name") != "WIZARD_USER_ID"]
+            ours = ("WIZARD_USER_ID", "WIZARD_CALL_TICKET")
+            env = [e for e in container.setdefault("env", []) if e.get("name") not in ours]
             env.append({"name": "WIZARD_USER_ID", "value": user_id})
+            if ticket:
+                env.append({"name": "WIZARD_CALL_TICKET", "value": ticket})
             container["env"] = env
 
 
@@ -687,6 +761,41 @@ class RunStatus:
         return self.phase in {"succeeded", "failed", "timeout"}
 
 
+#: Whether each run's container was last seen started, and when it was looked at.
+#: In memory: at its deadline the cluster removes the run's pod, and with it the only
+#: sign that the package never ran. Bounded; a run not in it was not followed here.
+_last_seen: dict[str, tuple[bool, float]] = {}
+_LAST_SEEN_MAX = 1000
+#: How long before its end a run must have been seen waiting to be told as never started.
+_SEEN_WAITING_WITHIN_S = 60.0
+
+
+def _note_seen(run_id: str, started: bool) -> None:
+    if _last_seen.get(run_id, (False, 0.0))[0]:
+        return  # once started, it stays so
+    _last_seen.pop(run_id, None)
+    while len(_last_seen) >= _LAST_SEEN_MAX:
+        _last_seen.pop(next(iter(_last_seen)), None)
+    _last_seen[run_id] = (started, time.time())
+
+
+def _timeout_message(run_id: str, ended_at: Any) -> str:
+    """Why a run ended at its limit, which also counts the time it waited to start."""
+    started, seen_at = _last_seen.get(run_id, (None, 0.0))
+    if started:
+        return "the run passed its ten-minute limit and was stopped"
+    if (
+        started is False
+        and isinstance(ended_at, datetime)
+        and ended_at.timestamp() - seen_at <= _SEEN_WAITING_WITHIN_S
+    ):
+        return (
+            "the run never started: it waited in the queue for its whole ten-minute limit, "
+            "so the package was not tested. Run the test again later."
+        )
+    return "the run was stopped at its ten-minute limit, which includes the time it waited to start"
+
+
 def status_from_job(run_id: str, job: Any) -> RunStatus:
     """Read a Job's status the way the user needs to hear it.
 
@@ -699,14 +808,16 @@ def status_from_job(run_id: str, job: Any) -> RunStatus:
         return RunStatus(run_id, "unknown")
 
     for condition in getattr(status, "conditions", None) or []:
-        if getattr(condition, "type", None) == "Failed":
-            reason = getattr(condition, "reason", "") or ""
-            if reason == "DeadlineExceeded":
-                return RunStatus(
-                    run_id,
-                    "timeout",
-                    message="the run passed its ten-minute limit and was stopped",
-                )
+        kind = getattr(condition, "type", None)
+        reason = getattr(condition, "reason", "") or ""
+        # At its limit the Job says FailureTarget first, and Failed once the pod is gone.
+        if kind in ("Failed", "FailureTarget") and reason == "DeadlineExceeded":
+            return RunStatus(
+                run_id,
+                "timeout",
+                message=_timeout_message(run_id, getattr(condition, "last_transition_time", None)),
+            )
+        if kind == "Failed":
             return RunStatus(run_id, "failed", message=getattr(condition, "message", None))
 
     if getattr(status, "succeeded", None):
@@ -716,6 +827,16 @@ def status_from_job(run_id: str, job: Any) -> RunStatus:
     if getattr(status, "active", None):
         return RunStatus(run_id, "running")
     return RunStatus(run_id, "pending")
+
+
+def _failed_steps(pod: Any) -> str:
+    """The init containers that ended in an error, for the api's log."""
+    names = []
+    for container in getattr(getattr(pod, "status", None), "init_container_statuses", None) or []:
+        ended = getattr(getattr(container, "state", None), "terminated", None)
+        if getattr(ended, "exit_code", 0):
+            names.append(str(getattr(container, "name", "?")))
+    return ", ".join(names) or "a step before it"
 
 
 def _run_container_state(pod: Any) -> str:
@@ -886,20 +1007,22 @@ class SandboxRunner:
         version: str | None = None,
         monitored: bool = False,
         blueprint_version: str | None = None,
+        transcription_server: str | None = None,
     ) -> str:
         """Submit one run and return its id. The Job fetches the package itself.
 
         ``kind="check"`` submits the preflight instead of a run of the package;
         ``case_id`` runs the package on that case's inputs; ``version`` labels a
         preflight with the package version it checks. ``monitored`` sends the
-        run's gaik spans to the toolkit's way in (``render_job_manifest``).
+        run's gaik spans to the toolkit's way in, and ``transcription_server`` its
+        recordings to an own transcription server (``render_job_manifest``).
 
         Raises ``RunLimitError`` when this stack or this user already has
         ``max_active_runs`` / ``max_active_runs_per_user`` runs unfinished.
         """
         self._require_config()
         self._load_clients()
-        rid = run_id or new_run_id(session_id)
+        rid = run_id or new_run_id()
         if kind == CHECK_KIND and not rid.endswith("-chk"):
             rid = f"{rid}-chk"
 
@@ -915,6 +1038,7 @@ class SandboxRunner:
                 version=version,
                 monitored=monitored,
                 blueprint_version=blueprint_version,
+                transcription_server=transcription_server,
             )
 
         manifest = render(monitored)
@@ -933,6 +1057,10 @@ class SandboxRunner:
         # either Job existed would both get one (8 of 8 did in a test).
         with _CREATE_LOCK:
             self._check_capacity(user_id, session_id=session_id, kind=kind)
+            if user_id and user_token.enabled():
+                path = f"/sessions/{session_id}/poc"
+                minutes = call_tickets.RUN_MINUTES
+                _set_user(manifest, user_id, call_tickets.issue(user_id, "GET", path, minutes))
             # Bounded well under case_service.CLAIM_MAX_AGE: a case's claim may only
             # go stale once the request that took it has given up on its Job.
             self._batch.create_namespaced_job(
@@ -1084,7 +1212,27 @@ class SandboxRunner:
         job = self._read_job(run_id)
         if session_id is not None:
             self._require_run_of(job, run_id, session_id)
-        return status_from_job(run_id, job)
+        status = status_from_job(run_id, job)
+        if status.phase == "running" and not self._has_started(run_id):
+            # The Job counts a pod that waits for a place as active too.
+            return RunStatus(run_id, "pending")
+        return status
+
+    def _has_started(self, run_id: str) -> bool:
+        """Whether the run container has started; True also when that cannot be read."""
+        if _last_seen.get(run_id, (False, 0.0))[0]:
+            return True
+        try:
+            pod = self._run_pod(run_id)
+            started = pod is not None and (
+                _run_container_state(self._core.read_namespaced_pod(pod, self.namespace))
+                == "started"
+            )
+        except Exception:  # noqa: BLE001 - the Job's own word stands then
+            logger.debug("a run's pod could not be read", exc_info=True)
+            return True
+        _note_seen(run_id, started)
+        return started
 
     def final_status(
         self, run_id: str, *, wait_seconds: float = 30.0, poll_seconds: float = 1.0
@@ -1201,18 +1349,33 @@ class SandboxRunner:
         learned it. The wait belongs to the stream, like the wait for the pod.
         """
         while True:
-            state = _run_container_state(self._core.read_namespaced_pod(pod, self.namespace))
+            found = self._core.read_namespaced_pod(pod, self.namespace)
+            state = _run_container_state(found)
+            if state != "never":
+                _note_seen(run_id, state == "started")
             if state == "started":
                 return
             if state == "never":
-                raise SandboxNotConfiguredError(
-                    f"run {run_id} did not start: its package fetch step failed"
+                raise RunNotStartedError(
+                    f"run {run_id} did not start: {_failed_steps(found)} failed"
                 )
             if time.monotonic() >= deadline:
                 raise SandboxNotConfiguredError(
                     f"the run container of {run_id} did not start in time"
                 )
             time.sleep(poll_seconds)
+
+    def why_not_started(self, run_id: str) -> str | None:
+        """For the api's log: why a run ended before its package was started; None if it started."""
+        self._require_config()
+        self._load_clients()
+        name = self._run_pod(run_id)
+        if name is None:
+            return None
+        pod = self._core.read_namespaced_pod(name, self.namespace)
+        if _run_container_state(pod) != "never":
+            return None
+        return f"run {run_id} did not start: {_failed_steps(pod)} failed"
 
     def relay_notes(self, run_id: str) -> list[str] | None:
         """What a monitored run's relay said about its deliveries; empty when all went well.

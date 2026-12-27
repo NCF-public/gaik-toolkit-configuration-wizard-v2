@@ -6,6 +6,8 @@ import { useParams, usePathname } from "next/navigation";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AccountMenu } from "@/components/account-menu";
 import { DeleteSessionDialog } from "@/components/delete-session-dialog";
+import { OwnKeyDialog, type OwnKeyLabels } from "@/components/own-key-dialog";
+import type { OwnKeySummary } from "@/lib/providers";
 import { Icon } from "@/components/icons";
 import {
   SidebarSessions,
@@ -27,6 +29,9 @@ export type SidebarLabels = {
   privacy: string;
   help: string;
   demos: string;
+  ownKey: OwnKeyLabels;
+  settings: string;
+  approvals: string;
   sessions: SessionListLabels;
 };
 
@@ -46,6 +51,11 @@ export function Sidebar({
   defaultCollapsed,
   loadFailed,
   demoUrl,
+  ownKey,
+  openCode,
+  ownKeyAllowed,
+  tier,
+  approvals,
   localeSwitcher,
   signOut,
 }: {
@@ -58,6 +68,16 @@ export function Sidebar({
   loadFailed: boolean;
   /** The GAIK demos the account menu links back to; null leaves the link out. */
   demoUrl: string | null;
+  /** The user's own model account in use, without its key; null when none is. */
+  ownKey: OwnKeySummary | null;
+  /** Whether wizard_api runs OpenCode, which a key off Anthropic needs. */
+  openCode: boolean;
+  /** The own key is offered: the user's tier has one, or one is kept (lib/own-key-offer.ts). */
+  ownKeyAllowed: boolean;
+  /** "Advanced · Admin"; null where wizard_api gives no tier. */
+  tier: string | null;
+  /** How many other users' sessions await this user's approval. */
+  approvals: number;
   localeSwitcher: ReactNode;
   signOut: ReactNode;
 }) {
@@ -184,6 +204,24 @@ export function Sidebar({
     privacy: labels.privacy,
     help: labels.help,
     demos: labels.demos,
+    ownKey: labels.ownKey.menu,
+    ownKeyInUse: labels.ownKey.inUse,
+    settings: labels.settings,
+  };
+  // --- The own Anthropic API key, asked from the account menu.
+  // The dialog is drawn over the drawer too, which stays open behind it. Its
+  // menu item went with the menu, so the account's own button takes the focus
+  // back when the dialog closes.
+  const [askingKey, setAskingKey] = useState(false);
+  const keyAnswered = () => {
+    setAskingKey(false);
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const shown = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="account-menu"]'),
+      ).find((button) => button.getClientRects().length > 0);
+      shown?.focus();
+    });
   };
 
   return (
@@ -285,6 +323,17 @@ export function Sidebar({
               <Icon name="squarePen" size={16} />
               {labels.newSession}
             </Link>
+            {approvals > 0 && (
+              <Link
+                href="/approvals"
+                data-testid="approvals-link"
+                className="mt-2 flex min-h-9 items-center gap-2 rounded-md px-3 text-[13px] font-medium text-text transition-colors hover:bg-surface-muted pointer-coarse:min-h-11"
+              >
+                <Icon name="userCheck" size={16} className="text-text-muted" />
+                <span className="min-w-0 flex-1 truncate">{labels.approvals}</span>
+                <span className="text-xs tabular-nums text-text-muted">{approvals}</span>
+              </Link>
+            )}
           </div>
 
           <SidebarSessions
@@ -305,6 +354,9 @@ export function Sidebar({
               variant="row"
               labels={accountLabels}
               demoUrl={demoUrl}
+              ownKey={ownKey}
+              onOwnKey={ownKeyAllowed ? () => setAskingKey(true) : null}
+              tier={tier}
               localeSwitcher={localeSwitcher}
               signOut={signOut}
             />
@@ -349,6 +401,9 @@ export function Sidebar({
               variant="rail"
               labels={accountLabels}
               demoUrl={demoUrl}
+              ownKey={ownKey}
+              onOwnKey={ownKeyAllowed ? () => setAskingKey(true) : null}
+              tier={tier}
               localeSwitcher={localeSwitcher}
               signOut={signOut}
             />
@@ -365,6 +420,14 @@ export function Sidebar({
           labels={labels.sessions.remove}
           // Cancel and Esc: the browser puts the focus back on the row's button.
           onClose={() => setDeleting(null)}
+        />
+      )}
+      {askingKey && (
+        <OwnKeyDialog
+          current={ownKey}
+          openCode={openCode}
+          labels={labels.ownKey}
+          onClose={keyAnswered}
         />
       )}
     </>

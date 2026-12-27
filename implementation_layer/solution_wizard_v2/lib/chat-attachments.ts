@@ -9,6 +9,7 @@
 
 import type { CaseStrings } from "@/lib/case-strings";
 import { caseErrorText, type AcceptedInput } from "@/lib/case-error";
+import { personalDataFound, type PersonalDataFound } from "@/lib/personal-data";
 
 /** wizard_api `chat_attachments.MAX_BYTES`, `MAX_PER_MESSAGE`, `MAX_FILES`, `MAX_TOTAL_BYTES`. */
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -70,7 +71,7 @@ export function attachmentSizeProblem(size: number, tooLarge: string): string | 
 }
 
 /** A file the session holds that no message took yet (GET .../attachments). */
-export type DraftAttachment = { name: string; bytes: number };
+export type DraftAttachment = { name: string; bytes: number; personal_data?: { found: PersonalDataFound } };
 
 /** The files of a drafts listing; anything malformed is left out. */
 export function parseDrafts(body: unknown): DraftAttachment[] {
@@ -78,7 +79,9 @@ export function parseDrafts(body: unknown): DraftAttachment[] {
   if (!Array.isArray(files)) return [];
   return files.flatMap((f) => {
     const { name, bytes } = (f ?? {}) as { name?: unknown; bytes?: unknown };
-    return typeof name === "string" && name ? [{ name, bytes: typeof bytes === "number" ? bytes : 0 }] : [];
+    if (typeof name !== "string" || !name) return [];
+    const found = personalDataFound(f);
+    return [{ name, bytes: typeof bytes === "number" ? bytes : 0, ...(found ? { personal_data: { found } } : {}) }];
   });
 }
 
@@ -124,7 +127,10 @@ export function attachmentRefusalText(
   if (
     fields.error === "input_type_not_accepted" ||
     fields.error === "input_unsafe" ||
-    fields.error === "scanner_unavailable"
+    fields.error === "scanner_unavailable" ||
+    fields.error === "content_refused" ||
+    fields.error === "content_check_unavailable" ||
+    fields.error === "upload_rate_limited"
   ) {
     return caseErrorText(status, body, s, labels.failed, CHAT_ATTACHMENT_TYPES);
   }

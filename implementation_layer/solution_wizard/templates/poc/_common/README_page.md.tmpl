@@ -10,14 +10,16 @@ in a temporary folder of its own; nothing in this package is written to. Add you
 input file on the page; a run without one uses the files of a `sample_input` folder, if
 there is one.
 The page also shows the solution's steps and hands out its source code as a zip.
-The page shows results only: a decision that waits for a person is answered with the
-command-line run, as "Running the PoC" above says.
+The page takes no decisions. Where a run stops for a person's decision, it writes
+`output/review_decision.template.json`: fill it in, save it as
+`sample_input/review_decision.json` and run again.
 
 Käynnistä `python app.py` ja avaa http://127.0.0.1:8000. Sivu ottaa vastaan ratkaisun
 syötteet, ajaa `run_poc.py`:n ja näyttää tuloksen, tulostiedostot ja ajon lokin.
 Sivu näyttää myös ratkaisun vaiheet, ja siltä saa lähdekoodin zip-tiedostona.
-Sivu näyttää vain tulokset: ihmisen päätökseen vastataan komentoriviltä ajettaessa, kuten
-kohta "Running the PoC" kertoo.
+Sivulla ei tehdä päätöksiä. Jos ajo pysähtyy odottamaan ihmisen päätöstä, se kirjoittaa
+tiedoston `output/review_decision.template.json`: täytä se, tallenna nimellä
+`sample_input/review_decision.json` ja aja uudelleen.
 
 The page has no sign-in and listens on this computer only. It needs nothing beyond
 `requirements.txt`; `python app.py --port 8080` picks another port.

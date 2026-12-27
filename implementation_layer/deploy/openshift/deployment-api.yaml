@@ -78,6 +78,16 @@ spec:
                 secretKeyRef:
                   name: NAME_PLACEHOLDER-token
                   key: WIZARD_API_TOKEN
+            # Encryption at rest of the conversations and blueprints in the
+            # database (wizard_api/data_crypto.py; README "Encryption at rest").
+            # The api container and the retention job (it reads the same rows);
+            # never the agent container or a sandbox run.
+            - name: WIZARD_DATA_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: NAME_PLACEHOLDER-data-key
+                  key: WIZARD_DATA_KEYS
+                  optional: true
             # --- Live agent auth: Claude Agent SDK via Azure Foundry ----------
             # Project-wide Secret shared with the demo app and every instance.
             # optional:true so the pod still starts before the secret is filled;
@@ -164,6 +174,11 @@ spec:
               mountPath: /data/sessions
             - name: agent-socket
               mountPath: /run/wizard-agent
+            # Files sent for a person's review after the content check refused
+            # them (services/upload_refusals.py). This container only: the agent
+            # container mounts the whole sessions volume, so they are not on it.
+            - name: upload-review
+              mountPath: /data/upload-review
             # Where the Kubernetes client looks for the in-cluster credentials.
             - name: cluster-token
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
@@ -282,6 +297,10 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
+        # Kept for at most 14 days and removed on a decision (pvc-upload-review.yaml).
+        - name: upload-review
+          persistentVolumeClaim:
+            claimName: NAME_PLACEHOLDER-upload-review
         # The ServiceAccount token, CA and namespace, for the api container only.
         - name: cluster-token
           projected:

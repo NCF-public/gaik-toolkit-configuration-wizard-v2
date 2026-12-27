@@ -17,8 +17,10 @@ The ``gaik.*`` attribute names are a draft until the WP5 event schema v1.
 """
 
 import asyncio
+import contextlib
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -177,6 +179,35 @@ def session_in_path(path: str) -> tuple[str, str] | None:
     return session_id, path[: match.start(1)] + SESSION_ID_IN_PATH + path[match.end(1) :]
 
 
+UNMATCHED_PATH = "{unmatched}"
+
+
+def route_template(scope: Any) -> str:
+    """The template of the route a request's path matches, never the path itself.
+
+    The route the router chose; for a request answered before routing, the app's
+    route that matches it; for a path no route matches, a fixed placeholder after
+    the session's part, as the path's own segments can be a file's name."""
+    route = getattr(scope.get("route"), "path_format", None)
+    if route:
+        return str(route)
+    from starlette.routing import Match
+
+    for candidate in getattr(scope.get("app"), "routes", None) or ():
+        try:
+            match, _ = candidate.matches(scope)
+        except Exception:  # noqa: BLE001 - a route that cannot say is not this one
+            continue
+        if match == Match.FULL and getattr(candidate, "path_format", None):
+            return str(candidate.path_format)
+    found = session_in_path(str(scope.get("path") or ""))
+    if found:
+        _, without_id = found
+        head = without_id[: without_id.index(SESSION_ID_IN_PATH) + len(SESSION_ID_IN_PATH)]
+        return f"{head}/{UNMATCHED_PATH}"
+    return f"/{UNMATCHED_PATH}"
+
+
 def query_names_only(query_string: bytes | str) -> str:
     """A query string with its values taken out: ``path=&user_id=``.
 
@@ -197,9 +228,11 @@ class SessionPathMiddleware:
     anywhere else. Paths and queries also carry file names (``/poc/input/{filename}``,
     ``?path=``), which the privacy notice does not promise to send.
 
-    So ``url.path`` becomes the matched route's template (``http.route``), and a
-    path that matched no route keeps its shape with ``{session_id}`` where the
-    id was. ``url.query`` keeps its parameter names only. The recording guard is
+    So ``url.path`` becomes the matched route's template (``http.route``), also
+    for a request another middleware answered before it was routed. A path that
+    matches no route becomes ``/sessions/{session_id}/{unmatched}`` when it names
+    a session and ``/{unmatched}`` otherwise: its own segments can be a file's
+    name. ``url.query`` keeps its parameter names only. The recording guard is
     told which session the request names, so it still keeps a session that is
     not stored in the pod (``Recording.name_in_path``).
 
@@ -227,9 +260,8 @@ class SessionPathMiddleware:
             # ends the span when the response's last body is sent: set the path
             # when the response starts.
             def name_route() -> None:
-                route = getattr(scope.get("route"), "path_format", None)
-                if route and span.is_recording():
-                    span.set_attribute("url.path", str(route))
+                if span.is_recording():
+                    span.set_attribute("url.path", route_template(scope))
 
             async def send_with_route(message: Any) -> None:
                 if message.get("type") == "http.response.start":
@@ -417,19 +449,40 @@ _UUID = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+#: A sandbox run id: its start time and a tail (``sandbox_runner.new_run_id``).
+#: Runs started before the tail was random end in the last characters of their
+#: session's id, and they stay in the sessions that have them.
+_RUN_ID = re.compile(r"\b\d{14}-[a-z0-9]{1,8}(?:-chk)?\b")
+
+
+def run_ref(run_id: str) -> str:
+    """What a span says of a sandbox run: a digest of its id.
+
+    The same run gives the same value on every span, so a run's start and its
+    result still match up, and no run id leaves the pod, also not one of a run
+    whose id still carries part of its session's id.
+    """
+    return "run-" + hashlib.sha256(run_id.encode()).hexdigest()[:16]
+
+
+def case_ref(case_id: str) -> str:
+    """What a span says of a case (``case_service``): a digest of its id, as
+    ``run_ref`` gives for a run, so a case's input, answer and review match up."""
+    return "case-" + hashlib.sha256(case_id.encode()).hexdigest()[:16]
 
 
 def exportable_record(record: logging.LogRecord) -> logging.LogRecord:
     """A copy of ``record`` fit to leave the pod.
 
     The collector pseudonymises session ids in attributes, not inside a message,
-    so ids (session, run, case: all UUIDs) and any e-mail address in the text are
-    replaced. The record keeps its trace id, which leads to the pseudonymised
-    session. A traceback stays in the pod's own log: it can hold paths and
-    values; the exported record names only the exception type.
+    so ids (session and case UUIDs, and sandbox run ids) and any e-mail address in
+    the text are replaced. The record keeps its trace id, which leads to the
+    pseudonymised session. A traceback stays in the pod's own log: it can hold
+    paths and values; the exported record names only the exception type.
     """
     copy = logging.makeLogRecord(record.__dict__)
-    text = _ADDRESS.sub("<address>", _UUID.sub("<id>", record.getMessage()))
+    text = _UUID.sub("<id>", record.getMessage())
+    text = _ADDRESS.sub("<address>", _RUN_ID.sub("<run>", text))
     if record.exc_info and record.exc_info[0] is not None:
         text = f"{text} ({record.exc_info[0].__name__})"
     copy.msg, copy.args = text, None
@@ -703,8 +756,11 @@ def name_blueprint_version(version: Any, span: Span | None = None) -> None:
     span.set_attribute(BLUEPRINT_VERSION, int(version))
 
 
-#: The model the deployment's agent is set to and how hard it reasons (WP5:
-#: sessions are compared by them). The model that answered a query is
+#: The model the session's agent runs on and how hard it reasons (WP5: sessions
+#: are compared by them). Every request of a session names its choice
+#: (``name_agent``); a chat message names the model its agent was started with
+#: (``name_agent_model``), which on the user's own account is that account's. The
+#: model that answered each query, a fallback model included, is
 #: ``gen_ai.response.model`` on its ``chat`` span.
 AGENT_MODEL = "gaik.agent.model"
 AGENT_REASONING = "gaik.agent.reasoning"
@@ -720,6 +776,27 @@ def name_agent(model: str, effort: str | None, span: Span | None = None) -> None
     if not span.is_recording():
         return
     span.set_attributes({AGENT_MODEL: model, AGENT_REASONING: effort or DEFAULT_REASONING})
+
+
+def name_agent_model(model: str, span: Span | None = None) -> None:
+    """Put the model a chat message's agent runs on on ``span`` (by default the
+    request's own span), over the session's choice ``name_agent`` put there: on
+    the user's own account the agent runs on that account's model
+    (``agent_service.model_run``), and runs are compared by it."""
+    span = span or request_span()
+    if not span.is_recording():
+        return
+    span.set_attribute(AGENT_MODEL, model)
+
+
+def name_agent_reasoning(level: str | None, span: Span | None = None) -> None:
+    """Put the level an agent on OpenCode runs at on ``span`` (by default the
+    request's own span), over the session's choice ``name_agent`` put there: it
+    can differ (``opencode_agent.reasoning_level``), and runs are compared by it."""
+    span = span or request_span()
+    if not span.is_recording():
+        return
+    span.set_attribute(AGENT_REASONING, level or DEFAULT_REASONING)
 
 
 #: What the user wrote and what the wizard answered in a chat turn, under MLflow's
@@ -773,6 +850,58 @@ def reply_attributes(text: str) -> dict:
     return _text_attributes(REPLY_TEXT, "assistant", text, REPLY_TRUNCATED)
 
 
+#: One summary of the agent's reasoning, one span each under the turn's
+#: (``services/agent_thinking``). The collector keeps its text from the wizard
+#: API's own way in, on this span as on the turn's.
+THINKING_SPAN = "wizard.thinking"
+THINKING_TRUNCATED = "gaik.content.thinking.truncated"
+#: On the turn's span: how many summaries it has, and whether some were left out.
+THINKING_COUNT = "gaik.turn.thinking.count"
+THINKING_DROPPED = "gaik.turn.thinking.dropped"
+
+
+def thinking_recorded(aiops_recording: str, notice_version: int) -> bool:
+    """Whether summaries of the agent's reasoning are recorded for a session: the
+    deployment switched it on, beside the text, and the session's user allowed
+    storing under the notice that names them."""
+    from wizard_api import config
+    from wizard_api.session_state import thinking_may_be_stored
+
+    return (
+        config.trace_thinking_enabled()
+        and text_recorded(aiops_recording, notice_version)
+        and thinking_may_be_stored(aiops_recording, notice_version)
+    )
+
+
+def record_thinking(turn: Span, thinking: Any) -> None:
+    """Add one ``wizard.thinking`` span under ``turn`` for each summary that
+    ``thinking`` (``agent_thinking.TurnThinking``) read, at the time it was written.
+
+    Nothing without the turn's session: the recording guard goes by it."""
+    session = (getattr(turn, "attributes", None) or {}).get("gaik.session.id")
+    if thinking is None or not session:
+        return
+    count = 0
+    for text, truncated, started, ended in thinking.cleaned():
+        span = tracer.start_span(
+            THINKING_SPAN, context=trace.set_span_in_context(turn), start_time=started
+        )
+        span.set_attributes(
+            {
+                "gaik.session.id": session,
+                **_text_attributes(REPLY_TEXT, "assistant", text, THINKING_TRUNCATED),
+            }
+        )
+        if truncated:
+            span.set_attribute(THINKING_TRUNCATED, True)
+        span.end(end_time=ended)
+        count += 1
+    turn.set_attribute(THINKING_COUNT, count)
+    if thinking.dropped:
+        turn.set_attribute(THINKING_DROPPED, True)
+
+
 def record_on_request(attributes: dict) -> None:
     """Set ``attributes`` on the request's own span, which is where MLflow reads
     a trace's request and response. A request that has already ended (a turn
@@ -784,6 +913,49 @@ def record_on_request(attributes: dict) -> None:
     span = _request_span.get()
     if span is not None and span.is_recording():
         span.set_attributes(attributes)
+
+
+#: One of a session's files, one span each (``services/aiops_files``): the
+#: approved blueprint, a test file, a test run's log or output file, or a file
+#: of the package. Its kind, size and hash always; its name and text only where
+#: ``aiops_files`` allows them. The collector keeps the text from the wizard API's
+#: own way in, on this span alone.
+FILE_SPAN = "wizard.file"
+FILE_KIND = "gaik.file.kind"
+FILE_NAME = "gaik.file.name"
+FILE_SIZE = "gaik.file.size"
+FILE_SHA256 = "gaik.file.sha256"
+FILE_IS_TEXT = "gaik.file.is_text"
+FILE_CONTENT = "gaik.file.content"
+FILE_CONTENT_TRUNCATED = "gaik.file.content.truncated"
+
+#: A user's thumbs up or down on a test run's result, one span per rating
+#: (``services/run_rating``), only for a session whose user allowed storing. Its
+#: value and its run (``run_ref``) always, with the session and the blueprint
+#: version it was given on; its comment, cleaned of contact details, only where the
+#: session's text may be recorded (``text_recorded``).
+RATING_SPAN = "wizard.rating"
+RATING_VALUE = "gaik.rating.value"
+RATING_RUN_ID = "gaik.rating.run_id"
+RATING_COMMENT = "gaik.rating.comment"
+#: The value of a ``wizard.rating`` span whose user took their rating back: the run
+#: has no rating from then on.
+RATING_REMOVED = "removed"
+
+#: The case a file or a review belongs to (``case_ref``): a run started from
+#: "try the solution on your own cases" rather than from the PoC tab.
+CASE_ID = "gaik.case.id"
+
+#: A reviewer's decision on a case's result, one span per decision
+#: (``services/aiops_files.record_review``), only for a session whose user allowed
+#: storing. Numbers only: the action, and on an approval how many of the record's
+#: fields the AI filled and how many of them the reviewer changed. Which fields and
+#: what to go with the reviewed record, on a ``wizard.file`` span of kind ``review``,
+#: whose text goes only where a file's text may.
+REVIEW_SPAN = "wizard.review"
+REVIEW_ACTION = "gaik.review.action"
+REVIEW_FIELDS_TOTAL = "gaik.review.fields_total"
+REVIEW_FIELDS_CHANGED = "gaik.review.fields_changed"
 
 
 #: A short fixed name for what a request did ("Test file uploaded"), on the
@@ -817,8 +989,11 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("PATCH", _SESSION): "Session details saved",
     ("DELETE", _SESSION): "Session deleted",
     ("POST", _SESSION + "/recording"): "Storing choice answered",
+    ("GET", _SESSION + "/transcription"): "Transcription services read",
+    ("PUT", _SESSION + "/transcription"): "Transcription service chosen",
     ("GET", _SESSION + "/export"): "Session export downloaded",
     ("POST", _SESSION + "/gates/{gate}/reopen"): "Approved step reopened",
+    ("POST", _SESSION + "/gates/{gate}/request-approval"): "Step sent for approval",
     ("POST", _SESSION + "/messages"): "Messages added to the transcript",
     ("POST", _SESSION + "/chat"): "Chat message",
     ("POST", _SESSION + "/chat/stop"): "Reply stopped",
@@ -838,6 +1013,7 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _SESSION + "/poc"): "Package downloaded",
     ("GET", _SESSION + "/poc/deployable"): "Deployable package downloaded",
     ("GET", _SESSION + "/poc/files"): "Package files listed",
+    ("GET", _SESSION + "/poc/changes"): "Package changes read",
     ("GET", _SESSION + "/poc/file"): "Package file opened",
     ("PUT", _SESSION + "/poc/file"): "Package file edited",
     ("GET", _SESSION + "/solution/file"): "Solution file opened",
@@ -848,6 +1024,11 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("POST", _SESSION + "/attachments"): "File attached to the chat",
     ("GET", _SESSION + "/attachments"): "Chat attachments listed",
     ("DELETE", _SESSION + "/attachments"): "Chat attachment removed",
+    (
+        "POST",
+        _SESSION + "/upload-refusals/{reference}/appeal",
+    ): "Review of a refused file requested",
+    ("GET", _SESSION + "/upload-refusals"): "Reviews of refused files listed",
     ("POST", _SESSION + "/poc/check"): "Package check started",
     ("POST", _SESSION + "/runs"): "Test run started",
     ("GET", _RUN): "Test run status read",
@@ -856,6 +1037,9 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _RUN + "/files/{name}"): "Test run file downloaded",
     ("POST", _RUN + "/feedback"): "Feedback on a test run given",
     ("GET", _SESSION + "/refinements"): "Refinements listed",
+    ("POST", _RUN + "/rating"): "Test run rated",
+    ("DELETE", _RUN + "/rating"): "Test run rating removed",
+    ("GET", _SESSION + "/ratings"): "Test run ratings listed",
     ("GET", _SESSION + "/cases/model"): "Case form read",
     ("GET", _SESSION + "/cases"): "Cases listed",
     ("POST", _SESSION + "/cases"): "Case created",
@@ -940,7 +1124,7 @@ def sandbox_start_span(kind: str):
                     record_failure(span, exc)
                     raise
                 if isinstance(started, dict) and started.get("run_id"):
-                    span.set_attribute("gaik.sandbox.run_id", started["run_id"])
+                    span.set_attribute("gaik.sandbox.run_id", run_ref(started["run_id"]))
                 return started
 
         return traced
@@ -1062,7 +1246,8 @@ def record_turn_usage(
     attributes = {
         "gaik.event.class": "llm_call",
         "gen_ai.operation.name": "chat",
-        "gen_ai.system": "anthropic",
+        # An agent on OpenCode names its model "<provider>/<model>".
+        "gen_ai.system": model.split("/", 1)[0] if "/" in model else "anthropic",
         "gen_ai.request.model": model,
         "gen_ai.response.model": _response_model(result),
         "gen_ai.usage.input_tokens": sum(parts) if parts else None,
@@ -1093,6 +1278,7 @@ async def traced_turn(
     is_error: Callable[[str], bool],
     is_stopped: Callable[[str], bool] | None = None,
     on_cost: Callable[[float], None] | None = None,
+    thinking: Any = None,
 ) -> AsyncIterator[str]:
     """Pass a chat turn's SSE ``frames`` through, inside one ``wizard.turn`` span.
 
@@ -1110,6 +1296,8 @@ async def traced_turn(
     given the turn's whole cost in USD, when the queries reported one, for the
     usage caps (services/usage_caps.py). ``attributes`` is set when the turn
     starts and again when it ends, so the caller can update a value meanwhile.
+    ``thinking`` holds the summaries of the agent's reasoning, for a session whose
+    turn records them (``record_thinking``).
     """
     from wizard_api import ops_metrics
 
@@ -1128,6 +1316,9 @@ async def traced_turn(
             failed = failed or is_error(frame)
             stopped = stopped or (is_stopped is not None and is_stopped(frame))
             yield frame
+        if thinking is not None:
+            with contextlib.suppress(Exception):  # tried again, and logged, below
+                await asyncio.to_thread(thinking.cleaned)
     except (asyncio.CancelledError, GeneratorExit):
         turn.set_attribute("gaik.turn.aborted", True)
         outcome = "aborted"
@@ -1167,4 +1358,8 @@ async def traced_turn(
         # Read again: a value the turn itself changed (the blueprint version the
         # agent's draft became) is recorded as the turn left it.
         turn.set_attributes(attributes)
+        try:
+            record_thinking(turn, thinking)
+        except Exception:  # noqa: BLE001 - never break the reply; no text in the log
+            logger.warning("the reasoning summaries of a turn could not be recorded")
         turn.end()

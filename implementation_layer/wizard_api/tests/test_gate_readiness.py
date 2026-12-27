@@ -112,6 +112,8 @@ def test_gate_3_waits_for_a_successful_run_when_the_sandbox_is_configured(
     )
     assert refused.status_code == 409
     assert refused.json()["detail"]["missing"] == "a successful sandbox run"
+    assert refused.json()["detail"]["reason"] == "run_missing"
+    assert "Run the test" in refused.json()["detail"]["message"]
 
 
 @requires_postgres

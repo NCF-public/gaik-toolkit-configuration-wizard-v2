@@ -6,13 +6,18 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from wizard_api import config, errors, telemetry
+from wizard_api import config, errors, telemetry, user_token
+from wizard_api.routers.admin import router as admin_router
+from wizard_api.routers.agent_callbacks import router as agent_callbacks_router
+from wizard_api.routers.approvals import router as approvals_router
 from wizard_api.routers.blueprint_edit import router as blueprint_edit_router
 from wizard_api.routers.cases import router as cases_router
+from wizard_api.routers.me import router as me_router
 from wizard_api.routers.owners import router as owners_router
 from wizard_api.routers.sessions import router as sessions_router
+from wizard_api.routers.transcription import router as transcription_router
 from wizard_api.security import ServiceTokenMiddleware
-from wizard_api.services import agent_service
+from wizard_api.services import agent_service, opencode_agent
 from wizard_api.services.blueprint_service import InvalidBlueprintContentError
 from wizard_api.services.case_service import CaseNotFoundError
 
@@ -31,13 +36,23 @@ async def lifespan(app: FastAPI):
             "Any caller able to reach this API can read and modify any user's "
             "sessions. Set WIZARD_API_TOKEN in any deployed environment (#132)."
         )
+    user_token.start()
     telemetry.setup()
+    # What OpenCode agents of an earlier process left: their conversations.
+    await asyncio.to_thread(opencode_agent.clear_state_root)
+    # Kept copies of appealed uploads past their time, or decided meanwhile,
+    # and refusal records past the session retention: now and then hourly.
+    from wizard_api.services import upload_refusals
+
+    await asyncio.to_thread(upload_refusals.run_purge)
+    review_purge = asyncio.create_task(upload_refusals.purge_periodically())
     # Reap idle live wizard-agent clients so subprocesses don't accumulate.
     reaper = asyncio.create_task(agent_service.cleanup_idle_sessions())
     try:
         yield
     finally:
         reaper.cancel()
+        review_purge.cancel()
         telemetry.shutdown()
 
 
@@ -56,6 +71,8 @@ app = FastAPI(
 # The request's own span for the code that names its session and blueprint
 # version (telemetry.RequestSpanMiddleware).
 app.add_middleware(telemetry.RequestSpanMiddleware)
+# Inside the service token's check: who the call acts for, from their own token.
+app.add_middleware(user_token.UserTokenMiddleware)
 app.add_middleware(ServiceTokenMiddleware)
 # Outside the token check: a refused token gets a trace id too.
 app.add_middleware(errors.TraceIdMiddleware)
@@ -91,6 +108,11 @@ app.include_router(sessions_router)
 app.include_router(blueprint_edit_router)
 app.include_router(cases_router)
 app.include_router(owners_router)
+app.include_router(me_router)
+app.include_router(admin_router)
+app.include_router(approvals_router)
+app.include_router(agent_callbacks_router)
+app.include_router(transcription_router)
 
 if os.getenv("WIZARD_TEST_HOOKS") == "1":
     from wizard_api.routers.test_hooks import router as test_hooks_router
@@ -99,5 +121,17 @@ if os.getenv("WIZARD_TEST_HOOKS") == "1":
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "version": APP_VERSION}
+def health() -> dict[str, object]:
+    # The harnesses a user's own key can run the agent on: the web app offers
+    # other providers than Anthropic only where OpenCode is listed.
+    from wizard_api.services import content_safety
+
+    harnesses = ["claude-code", *(["opencode"] if opencode_agent.available() else [])]
+    return {
+        "status": "ok",
+        "version": APP_VERSION,
+        "agent_harnesses": harnesses,
+        # Whether uploads pass the content check, so the web app can say so where
+        # files are added. A setting, not a secret: the endpoint is named nowhere.
+        "content_check": content_safety.enabled(),
+    }

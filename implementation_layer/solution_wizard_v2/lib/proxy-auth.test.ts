@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   proxyAuthConfig,
   proxyAuthEnabled,
@@ -48,6 +48,7 @@ async function sign(privateKey: CryptoKey, claims: Record<string, unknown>, kid 
 function claims(overrides: Record<string, unknown> = {}) {
   return {
     iss: ISSUER,
+    sub: "account-ada",
     azp: "wizard-v2",
     aud: "account",
     exp: NOW_S + 300,
@@ -81,8 +82,19 @@ describe("verifyAccessToken", () => {
     const token = await sign(pair.privateKey, claims());
     expect(await verifyAccessToken(token, CONFIG, { fetcher, nowMs: NOW_MS })).toEqual({
       email: "ada@example.test",
+      account: "account-ada",
       groups: ["wizard-user"],
+      admin: false,
     });
+  });
+
+  it.each([undefined, "", "  ", 7])("refuses a token that does not name the account (sub %j)", async (sub) => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetcher = await jwksFetcher(pair.publicKey);
+    const token = await sign(pair.privateKey, claims({ sub }));
+    expect(await verifyAccessToken(token, CONFIG, { fetcher, nowMs: NOW_MS })).toBeNull();
+    expect(said).toHaveBeenCalledWith(expect.stringContaining("sub"));
+    said.mockRestore();
   });
 
   it("refuses a token signed with another key", async () => {

@@ -9,7 +9,7 @@ and that a run cut off at the deadline is not reported as a plain failure.
 import json
 import re
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +25,7 @@ from wizard_api.services.sandbox_runner import (
     RUN_KIND_LABEL,
     SESSION_LABEL,
     RunNotFoundError,
+    RunNotStartedError,
     SandboxNotConfiguredError,
     SandboxRunner,
     job_name,
@@ -33,6 +34,7 @@ from wizard_api.services.sandbox_runner import (
     runs_use_shared_key,
     status_from_job,
 )
+from wizard_api.telemetry import run_ref
 
 IMAGE = "registry.example/gaik/wizard-v2-poc-runner:latest"
 SESSION = "0b5b7b2b-a9ce-4896-b224-8d73614a9bb7"
@@ -46,7 +48,7 @@ SESSION = "0b5b7b2b-a9ce-4896-b224-8d73614a9bb7"
 def test_a_run_id_holds_nothing_of_the_sessions_id():
     """The id is stored in the monitoring stack, which knows the session by a pseudonym only."""
     letters = SESSION.replace("-", "")
-    ids = [new_run_id(SESSION) for _ in range(50)]
+    ids = [new_run_id() for _ in range(50)]
 
     for rid in ids:
         tail = rid.split("-", 1)[1]
@@ -70,7 +72,7 @@ def test_a_monitored_run_sends_the_stack_no_piece_of_the_sessions_id(toolkit_way
 
 
 def test_the_run_id_is_a_legal_job_name_component():
-    rid = new_run_id(SESSION, now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
+    rid = new_run_id(now=datetime(2026, 9, 29, 8, 30, 0, tzinfo=UTC))
 
     assert re.fullmatch(r"20260929083000-[0-9a-f]{8}", rid)
     assert job_name(rid).startswith(JOB_NAME_PREFIX)
@@ -171,6 +173,77 @@ def test_a_deadline_is_reported_as_a_timeout_not_a_failure():
 
     assert status.phase == "timeout"
     assert "ten-minute" in status.message
+
+
+def _stopped_at_the_limit(ended_at=None, condition="Failed"):
+    ended = SimpleNamespace(
+        type=condition, reason="DeadlineExceeded", message="…", last_transition_time=ended_at
+    )
+    return _job(failed=1, conditions=[ended])
+
+
+@pytest.fixture
+def last_seen(monkeypatch):
+    seen: dict = {}
+    monkeypatch.setattr(sandbox_runner, "_last_seen", seen)
+    return seen
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_the_limit_is_known_while_the_pod_is_still_being_stopped(last_seen, started):
+    """The Job says ``FailureTarget`` first, and ``Failed`` once its pod is gone. A run
+    someone follows is read in between, and that answer is saved as its last."""
+    last_seen["run-1"] = (started, datetime.now(UTC).timestamp())
+    batch = FakeBatch()
+    batch.read_namespaced_job_status = lambda name, namespace: _stopped_at_the_limit(
+        datetime.now(UTC), condition="FailureTarget"
+    )
+
+    status = _runner(batch, FakeCore([])).final_status("run-1")
+
+    assert status.phase == "timeout"
+    assert ("passed its ten-minute limit" if started else "never started") in status.message
+
+
+def test_a_run_that_waited_until_its_limit_is_told_as_never_started(last_seen):
+    core = FakeCore([], pods=[_pod(started=False, phase="Pending")])
+    assert _runner(core=core).status("run-1").phase == "pending"
+
+    status = status_from_job("run-1", _stopped_at_the_limit(datetime.now(UTC)))
+
+    assert status.phase == "timeout"
+    assert "never started" in status.message
+
+
+def test_a_run_that_started_is_told_as_stopped_at_its_limit(last_seen):
+    core = FakeCore([], pods=[_pod(started=False, phase="Pending"), _pod()])
+    runner = _runner(core=core)
+    assert [runner.status("run-1").phase for _ in range(3)] == ["pending", "running", "running"]
+    assert core.pod_reads == 2  # not asked again once it has started
+
+    message = status_from_job("run-1", _stopped_at_the_limit(datetime.now(UTC))).message
+
+    assert "passed its ten-minute limit" in message
+
+
+@pytest.mark.parametrize("seen_waiting", [False, True])
+def test_a_run_not_seen_near_its_end_is_not_said_to_have_never_started(last_seen, seen_waiting):
+    now = datetime.now(UTC)
+    if seen_waiting:
+        last_seen["run-1"] = (False, (now - timedelta(minutes=5)).timestamp())
+
+    message = status_from_job("run-1", _stopped_at_the_limit(now)).message
+
+    assert "never" not in message
+    assert "includes the time it waited" in message
+
+
+def test_a_pod_that_cannot_be_read_leaves_the_jobs_own_word(last_seen):
+    core = FakeCore([])
+    core.read_namespaced_pod = lambda name, namespace: 1 / 0
+
+    assert _runner(core=core).status("run-1").phase == "running"
+    assert last_seen == {}
 
 
 def test_a_real_failure_keeps_its_message():
@@ -444,9 +517,22 @@ def test_a_run_that_already_finished_can_still_be_followed():
 def test_a_pod_that_failed_before_the_run_container_started_is_named():
     core = FakeCore([], pods=[_pod(started=False, phase="Failed")])
 
-    with pytest.raises(SandboxNotConfiguredError, match="package fetch"):
+    with pytest.raises(RunNotStartedError, match="run-1 did not start"):
         list(_runner(core=core).stream_logs("run-1", poll_seconds=0))
     assert core.log_args == {}
+
+
+def test_the_step_that_kept_a_run_from_starting_is_named():
+    def step(name, exit_code):
+        ended = SimpleNamespace(exit_code=exit_code)
+        return SimpleNamespace(name=name, state=SimpleNamespace(terminated=ended))
+
+    pod = _pod(started=False, phase="Failed")
+    pod.status.init_container_statuses = [step("fetch-poc", 0), step("check-network", 1)]
+
+    why = _runner(core=FakeCore([], pods=[pod])).why_not_started("run-1")
+    assert why == "run run-1 did not start: check-network failed"
+    assert _runner(core=FakeCore([], pods=[_pod()])).why_not_started("run-1") is None
 
 
 class _SettlingBatch(FakeBatch):
@@ -1233,7 +1319,7 @@ def test_a_monitored_run_sends_gaiks_spans_to_the_relay_in_its_pod(toolkit_way_i
     assert env["OTEL_EXPORTER_OTLP_ENDPOINT"]["value"] == "http://127.0.0.1:4318"
     assert env["OTEL_SERVICE_NAME"]["value"] == "wizard-poc-run"
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
-        "gaik.run.id=r1,gaik.config.blueprint_version=3,deployment.environment.name=s4"
+        f"gaik.run.id={run_ref('r1')},gaik.config.blueprint_version=3,deployment.environment.name=s4"
     )
 
 
@@ -1274,7 +1360,7 @@ def test_the_relay_is_given_the_runs_labels_to_set_itself(toolkit_way_in):
     env = {e["name"]: e for e in _relay(manifest)["env"]}
 
     assert env["SPAN_RELAY_LABELS"]["value"] == (
-        "service.name=wizard-poc-run,gaik.run.id=r1,"
+        f"service.name=wizard-poc-run,gaik.run.id={run_ref('r1')},"
         "gaik.config.blueprint_version=3,deployment.environment.name=s4"
     )
 
@@ -1307,9 +1393,10 @@ def test_the_relay_is_a_sidecar_of_the_runs_pod_with_the_sandboxs_limits(toolkit
     spec = manifest["spec"]["template"]["spec"]
     relay = _relay(manifest)
 
-    # After the package fetch, and restarting: up before the run, stopped with it,
-    # and its exit never decides the pod's.
-    assert [c["name"] for c in spec["initContainers"]] == ["fetch-poc", RELAY_CONTAINER]
+    # After the package fetch and the network check, and restarting: up before the
+    # run, stopped with it, and its exit never decides the pod's.
+    names = [c["name"] for c in spec["initContainers"]]
+    assert names == ["fetch-poc", "check-network", RELAY_CONTAINER]
     assert relay["restartPolicy"] == "Always"
     assert relay["image"] == _run_container(manifest)["image"] == IMAGE
     assert relay["command"][:2] == ["python", "-c"]
@@ -1482,7 +1569,7 @@ def test_a_case_run_is_monitored_like_a_run(toolkit_way_in):
     case = "6f1c1f0e-3b5a-4c47-9a39-1c2b8f7e9d10"
     env = _run_env(render_job_manifest(SESSION, "r1", IMAGE, case_id=case, monitored=True))
 
-    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith("gaik.run.id=r1")
+    assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith(f"gaik.run.id={run_ref('r1')}")
 
 
 @pytest.mark.parametrize("version", ["v 3,x=y", ".3", "-3"])
@@ -1492,7 +1579,7 @@ def test_a_blueprint_version_of_another_shape_is_left_out(toolkit_way_in, versio
     )
 
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"] == (
-        "gaik.run.id=r1,deployment.environment.name=s4"
+        f"gaik.run.id={run_ref('r1')},deployment.environment.name=s4"
     )
 
 
@@ -1510,7 +1597,7 @@ def test_creating_a_monitored_run_submits_a_job_that_sends_its_spans(toolkit_way
 
     env = _run_env(batch.created[0]["body"])
     assert env["OTEL_RESOURCE_ATTRIBUTES"]["value"].startswith(
-        f"gaik.run.id={run_id},gaik.config.blueprint_version=2"
+        f"gaik.run.id={run_ref(run_id)},gaik.config.blueprint_version=2"
     )
 
 

@@ -40,6 +40,10 @@ export type Dict = {
   nowGate3Run: string;
   /** Gate 3 when the package changed after the run that succeeded: a new run comes first. */
   nowGate3Changed: string;
+  /** Gate 3 while the run's items wait for the user's decision. */
+  nowGate3Waiting: string;
+  /** Gate 3 is with the second person who approves it. */
+  nowGate3Sent: string;
   /** The last step once Gate 4 is approved, and the same before any test run has succeeded. */
   nowDone: string;
   nowDoneNoRun: string;
@@ -85,10 +89,31 @@ export type Dict = {
   gateReopenedByWizard: string;
   /** The server reopened it: a chat turn changed what the gate had approved. */
   gateReopenedByChange: string;
+  /** The user changed the package in the PoC tab's editor. */
+  gateReopenedByEdit: string;
   /** Shown in the decision bar while the gate stands rejected. */
   gateRejected: string;
   /** Why Gate 3 cannot be approved now: the result on the PoC tab is an earlier package's. */
   gateStaleResult: string;
+  /** Gate 3 while items of the test run wait for the user's decision. {n}: how many. */
+  gateReviewWaiting: {
+    one: string;
+    many: string;
+    steps: string;
+    /** A decision on {d} of the {n} items is saved: only the run is missing. */
+    saved: string;
+    savedSteps: string;
+    /** Sent to a second person with {n} items left undecided. */
+    sent: string;
+    running: string;
+    runningSteps: string;
+    answer: string;
+    chip: string;
+    prefix: string;
+    rerun: string;
+    leave: string;
+    leaveCheck: string;
+  };
   /** Beside the approval under the wizard's reply: points at the decision bar. */
   gateShowMe: string;
   gateShowMeName: string;
@@ -477,6 +502,15 @@ export type Dict = {
   recordingChoice: {
     title: string;
     body: string;
+    /** Version 4's wording, asked where the API does not store message text. */
+    titleWithoutText: string;
+    bodyWithoutText: string;
+    /** Version 5's wording, asked where the API stores the model's reasoning too. */
+    bodyWithThinking: string;
+    /** Versions 6 and 7, asked where the API stores the content of the session's files too. */
+    titleWithFiles: string;
+    bodyWithFiles: string;
+    bodyWithThinkingAndFiles: string;
     allow: string;
     decline: string;
     failed: string;
@@ -485,11 +519,19 @@ export type Dict = {
     inForceStored: string;
     /** It stands, and was given to a wording that says message text is stored too. */
     inForceStoredText: string;
+    /** It stands, and was given to a wording that names the model's reasoning too. */
+    inForceStoredThinking: string;
+    /** It stands, and was given to a wording that names the files' content too. */
+    inForceStoredFiles: string;
+    /** It stands, and was given to a wording that names both. */
+    inForceStoredThinkingAndFiles: string;
     /** It stands, and was given to a wording this app does not know: nothing is said of the text. */
     inForceStoredUnknown: string;
     inForceNotStored: string;
   };
   sessionNotFound: string;
+  sessionUnavailable: string;
+  sessionUnavailableHint: string;
   done: string;
   step: string;
   /** The name a session gets when it is started without one. */
@@ -699,6 +741,11 @@ export type Dict = {
   pocPhaseTimeout: string;
   pocRunError: string;
   pocRunInterrupted: string;
+  /** A run failed because the model provider's content rules declined one of its model calls (#438's case for the PoC run). */
+  pocRunProviderRefused: string;
+  /** A run that processed none of its {n} inputs: it ended without an error and tested nothing. */
+  pocRunNothingProcessed: string;
+  pocRunNothingProcessedNext: string;
   pocRunBusy: string;
   pocRunAgain: string;
   pocRefineHint: string;
@@ -716,6 +763,25 @@ export type Dict = {
   pocAutoRunNeedsOwnInput: string;
   /** Some expected input modalities are still missing ({missing}). */
   pocAutoRunMissingSlots: string;
+  /** What changed in the package since the latest run, shown before the next one. */
+  pocChanges: {
+    /** The run step, while the next run waits for the user. */
+    waits: string;
+    /** After it, the test material the package still needs ({missing}). */
+    missing: string;
+    /** The changes could not be read. */
+    unread: string;
+    /** The package changed after the page read it, so the run did not start. */
+    movedOn: string;
+    /** "{n}" files changed. */
+    title: string;
+    titleOne: string;
+    status: { added: string; removed: string; changed: string };
+    /** A file whose lines cannot be shown. */
+    notShown: string;
+    /** The file's changes go on past what is shown. */
+    cut: string;
+  };
   /** Plain-language progress stages shown near the PoC result during a run (#252). */
   pocProgress: {
     queued: string;
@@ -734,6 +800,8 @@ export type Dict = {
   /** The run step, while a run the tab started waits for room in the sandbox. */
   pocAutoRunBusy: string;
   pocAutoRunHeld: string;
+  /** An added file seems to hold personal data, so the run waits for the user ({files}). */
+  pocAutoRunPersonalData: string;
   /** Under the result's title: the test material it is of ({files}). */
   pocResultFrom: string;
   /** Where the result's values come from, when the PoC traced them. */
@@ -933,12 +1001,40 @@ export type Dict = {
   pocCheckFailed: string;
   pocCheckUnfinished: string;
   pocCheckAgain: string;
+  /** The thumbs under a test run's result (M4), shown only where the user allowed storing. */
+  runRating: {
+    /** Names the two thumbs for a screen reader, and stands beside them. */
+    question: string;
+    up: string;
+    down: string;
+    commentLabel: string;
+    /** Under the comment box: what is taken out of the comment before it is kept. */
+    commentHint: string;
+    /** Characters used of the limit: {n} and {max}. */
+    counter: string;
+    send: string;
+    /** Closes the comment box: the thumb is saved already, on its click. */
+    close: string;
+    thanks: string;
+    /** Beside the thanks: a click on the marked thumb takes the rating back. */
+    removeHint: string;
+    /** The marked thumb's tooltip. */
+    remove: string;
+    removed: string;
+    /** Opens the comment box again after it was closed. */
+    addComment: string;
+    editComment: string;
+    failed: string;
+    limited: string;
+  };
   pocResultTitle: string;
   pocResultNone: string;
   /** The grounding check passed. */
   pocResultChecksOk: string;
   /** The grounding check failed. */
   pocResultChecksBad: string;
+  /** The grounding check gave no verdict: its judge's answer could not be read. */
+  pocResultChecksNotRead: string;
   /** What to do, under the values the check names. */
   pocResultChecksThese: string;
   /** What to do when the check names no values. */
@@ -963,8 +1059,11 @@ export type Dict = {
   noticeAgentBusy: string;
   noticeGateNotReady: string;
   noticeGateMoved: string;
+  noticeSecondApprover: string;
   /** Gate 3 was refused: the package changed after the test run that passed. */
   noticePackageChanged: string;
+  noticeRunMissing: string;
+  noticeReviewWaiting: string;
   /** The button in that notice: opens the PoC tab at its run button. */
   noticePackageChangedAction: string;
   bcTitle: string;
@@ -1150,13 +1249,67 @@ export type Dict = {
   chatErrors: {
     tooLong: string;
     capacity: string;
+    unavailable: string;
     agentBusy: string;
     rateLimited: string;
     turnLimit: string;
+    /** The model provider's safeguard declined the message (an error frame with code provider_refused). */
+    providerRefused: string;
     /** A usage cap is reached (402 usage_cap): this session's, the account's or the month's. */
     usageSession: string;
     usageUser: string;
     usageDeployment: string;
+    /** The provider refused the user's own API key or model mid-turn (error frame own_key_refused). */
+    ownKeyRefused: string;
+    /** The user's own key needs OpenCode, which this wizard does not run now (own_key_unavailable). */
+    ownKeyUnavailable: string;
+    /** An OpenCode agent's context filled up and it was ended (error frame context_full). */
+    contextFull: string;
+  };
+  /** The user's own model account, set in the account menu (components/own-key-dialog.tsx).
+   *  "{provider}": the provider's name (lib/providers.ts). */
+  ownKey: {
+    menu: string;
+    /** Beside the account row while a key is in use. */
+    inUse: string;
+    title: string;
+    body: string;
+    provider: string;
+    /** "{tail}": the key's last four characters. */
+    current: string;
+    label: string;
+    replaceLabel: string;
+    getKey: string;
+    model: string;
+    /** An Azure OpenAI model is named by its deployment. */
+    deployment: string;
+    resource: string;
+    resourcePlaceholder: string;
+    harness: string;
+    /** On a provider tile that only OpenCode could run, when the api has none. */
+    needsOpenCode: string;
+    /** On a provider tile while Claude Code is chosen: choosing it chooses OpenCode. */
+    onOpenCode: string;
+    /** Beside the model the wizard is made and tested on. */
+    recommended: string;
+    /** Under a provider other than Anthropic: the wizard was made on Claude. */
+    otherModels: string;
+    save: string;
+    checking: string;
+    remove: string;
+    cancel: string;
+    errors: Record<
+      | "format"
+      | "model"
+      | "resource"
+      | "harness"
+      | "refused"
+      | "unreachable"
+      | "throttled"
+      | "unavailable"
+      | "signedOut",
+      string
+    >;
   };
 
   phases: string[];
@@ -1190,6 +1343,8 @@ const fi: Dict = {
   ],
   nowGate3Run: "Testi onnistui. Tarkista tulos {poc}-välilehdellä ja valitse sitten {approve} tai {request}.",
   nowGate3Changed: "PoC-paketti muuttui onnistuneen testiajon jälkeen. Aja testi uudelleen {poc}-välilehdellä, niin testiajon voi hyväksyä.",
+  nowGate3Waiting: "Testiajo pysähtyi odottamaan päätöstäsi. Sivun alareunan laatikko kertoo, mitä tehdä seuraavaksi.",
+  nowGate3Sent: "Testiajo on toisen henkilön tarkistettavana.",
   nowDone: "Kaikki gatet on hyväksytty. Lataa käyttöönottopaketti tai kokeile ratkaisua omilla tapauksillasi.",
   nowDoneNoRun: "Kaikki gatet on hyväksytty. Aja vielä testi {poc}-välilehdellä, niin käyttöönottopaketin voi ladata.",
   nowGateApproved: "Gate {n} on jo hyväksytty. Jatka seuraavaan vaiheeseen.",
@@ -1247,8 +1402,26 @@ const fi: Dict = {
     "Wizard avasi Gate {n}:n ({topic}) uudelleen pyytämääsi muutosta varten. Tarkista muutos ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
   gateReopenedByChange:
     "Gate {n} ({topic}) avattiin uudelleen, koska sen hyväksymä sisältö muuttui chatissa pyytämäsi muutoksen myötä. Tarkista muutos ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
+  gateReopenedByEdit:
+    "Gate {n} ({topic}) avattiin uudelleen, koska muokkasit pakettia hyväksynnän jälkeen. Aja testi uudelleen ja hyväksy gate. Hyväksyt sen jälkeen uudelleen myös sitä seuraavat gatet.",
   gateRejected: "Tämä gate on hylätty. Pyydä muutoksia tai hyväksy, kun korjaukset on tehty.",
   gateStaleResult: "Tulos on aiemmasta paketista. Hyväksy, kun nykyisen paketin ajo on onnistunut.",
+  gateReviewWaiting: {
+    one: "1 kohta odottaa päätöstäsi, joten testiajoa ei voi vielä hyväksyä.",
+    many: "{n} kohtaa odottaa päätöstäsi, joten testiajoa ei voi vielä hyväksyä.",
+    steps: "1. Kerro chatissa, hyväksytkö ehdotetut arvot vai mitä pitää korjata. 2. Aja testi uudelleen.",
+    saved: "Päätös on tallennettu ({d}/{n} kohtaa).",
+    savedSteps: "Aja testi vielä kerran, niin päätös otetaan käyttöön. Sen jälkeen voit hyväksyä testiajon.",
+    sent: "Päättämättä jätettyjä testiajon kohtia: {n}.",
+    running: "Testi on käynnissä.",
+    runningSteps: "Odota, että se valmistuu. Tämä laatikko kertoo sitten, mitä tehdä seuraavaksi.",
+    answer: "Kerro päätöksesi",
+    chip: "Päätös testiajon kohdista",
+    prefix: "Päätökseni testiajon odottavista kohdista:",
+    rerun: "Aja testi uudelleen",
+    leave: "Hyväksy ilman päätöstä",
+    leaveCheck: "Hyväksyntä ilman päätöstä: kohdat jäävät testaamatta loppuun.",
+  },
   gateShowMe: "Näytä sivulla",
   gateShowMeName: "Näytä hyväksyntä sivulla",
   gatePanelDismiss: "Piilota hyväksyntäpaneeli",
@@ -1557,17 +1730,34 @@ const fi: Dict = {
     "Tunnuksellasi on jo niin monta keskeneräistä sessiota kuin se sallii. Vie yksi loppuun (hyväksy sen viimeinen gate) tai poista sessio, jota et enää tarvitse.",
   recordingChoice: {
     title: "Saako tämän session tiedot ja viestit tallentaa?",
-    body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
+    titleWithoutText: "Saako tämän session käyttötiedot tallentaa?",
+    bodyWithoutText:
+      "Käyttötiedoilla seurataan ja kehitetään wizardia: kestot, token-määrät, kustannukset ja vaiheiden tilat. Viestiesi tai wizardin vastausten tekstiä ei tallenneta. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
+    body: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
+    bodyWithThinking: "Jos sallit, tallennetaan wizardin seurantaa ja kehittämistä varten kestot, token-määrät, kustannukset ja vaiheiden tilat sekä viestiesi ja wizardin vastausten teksti ja tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä. Vastausta ei voi muuttaa myöhemmin.",
+    titleWithFiles: "Saako tämän session tiedot, viestit ja tiedostot tallentaa?",
+    bodyWithFiles:
+      "Jos sallit, wizardin seurantaa ja kehittämistä varten tallennetaan viestiesi ja wizardin vastausten teksti, session tiedostojen nimet ja niiden sisältö (lataamasi tekstitiedostot, blueprint, paketti, testiajojen lokit ja tulokset, PoC:n vastaukset sekä tarkastajan päätökset ja kommentit) sekä kestot, token-määrät, kustannukset ja vaiheiden tilat. Teksteissä ja tiedostoissa voi olla nimiä ja muita henkilötietoja. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä tai tiedostojen sisältöä. Vastausta ei voi muuttaa myöhemmin.",
+    bodyWithThinkingAndFiles:
+      "Jos sallit, wizardin seurantaa ja kehittämistä varten tallennetaan viestiesi ja wizardin vastausten teksti, session tiedostojen nimet ja niiden sisältö (lataamasi tekstitiedostot, blueprint, paketti, testiajojen lokit ja tulokset, PoC:n vastaukset sekä tarkastajan päätökset ja kommentit), tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi, sekä kestot, token-määrät, kustannukset ja vaiheiden tilat. Teksteissä ja tiedostoissa voi olla nimiä ja muita henkilötietoja. Vastauksestasi riippumatta kerätään palvelun yleiset mittarit ja virhelokit sekä audit-tapahtumat siitä, kuka teki mitä missäkin sessiossa, myös kunkin viestin kustannus, ilman viestien tekstiä tai tiedostojen sisältöä. Vastausta ei voi muuttaa myöhemmin.",
     allow: "Saa tallentaa",
     decline: "Älä tallenna",
     failed: "Vastauksen tallennus ei onnistunut. Yritä uudelleen.",
     waiting: "Vastaa ensin yllä olevaan kysymykseen",
     inForceStored: "Tähän sessioon on jo vastattu: käyttötiedot tallennetaan, viestien tekstiä ei. Vastausta ei voi muuttaa.",
     inForceStoredText: "Tähän sessioon on jo vastattu: tiedot ja viestien teksti tallennetaan. Vastausta ei voi muuttaa.",
+    inForceStoredThinking:
+      "Tähän sessioon on jo vastattu: tiedot, viestien teksti ja tekoälymallin päättelyn tiivistelmät tallennetaan. Vastausta ei voi muuttaa.",
+    inForceStoredFiles:
+      "Tähän sessioon on jo vastattu: tiedot, viestien teksti sekä tiedostojen nimet ja sisältö tallennetaan. Vastausta ei voi muuttaa.",
+    inForceStoredThinkingAndFiles:
+      "Tähän sessioon on jo vastattu: tiedot, viestien teksti, tekoälymallin päättelyn tiivistelmät sekä tiedostojen nimet ja sisältö tallennetaan. Vastausta ei voi muuttaa.",
     inForceStoredUnknown: "Tähän sessioon on jo vastattu: tallennus on sallittu. Vastausta ei voi muuttaa.",
-    inForceNotStored: "Tähän sessioon on jo vastattu: tietoja ja viestejä ei tallenneta. Vastausta ei voi muuttaa.",
+    inForceNotStored: "Tähän sessioon on jo vastattu: tietoja, viestejä ja tiedostoja ei tallenneta seurantaa varten. Vastausta ei voi muuttaa.",
   },
   sessionNotFound: "Sessiota ei löytynyt.",
+  sessionUnavailable: "Sessiota ei voitu avata juuri nyt.",
+  sessionUnavailableHint: "Palvelu ei vastaa. Sivu yrittää itse uudelleen muutaman sekunnin välein.",
   done: "Valmis",
   step: "Vaihe",
   untitledSession: "Nimetön sessio",
@@ -1688,7 +1878,7 @@ const fi: Dict = {
   wsFormSettingAdd: "Lisää asetus",
   wsFormSettingRemove: "Poista asetus",
   wsFormSettingKeyPlaceholder: "avain (esim. model)",
-  wsFormSettingValuePlaceholder: "arvo (esim. gpt-4o)",
+  wsFormSettingValuePlaceholder: "arvo (esim. gpt-6-luna)",
   planComponentLabel: "Komponentti",
   planSettingsLabel: "Asetukset",
   planHiddenSettingsOne: "1 tekninen asetus piilotettu",
@@ -1772,6 +1962,12 @@ const fi: Dict = {
   pocPhaseTimeout: "Ajo keskeytettiin 10 minuutin rajaan",
   pocRunError: "Ajoa ei voitu käynnistää",
   pocRunInterrupted: "Ajon seuranta keskeytyi",
+  pocRunNothingProcessed:
+    "Testi ei käsitellyt yhtään tiedostoa ({n} jäi käsittelemättä), joten mitään ei testattu eikä tätä lasketa onnistuneeksi testiksi.",
+  pocRunNothingProcessedNext:
+    "Aja testi uudelleen. Jos sama toistuu, kerro siitä wizardille chatissa.",
+  pocRunProviderRefused:
+    "Mallipalvelun sisältösäännöt hylkäsivät yhden ajon mallikutsuista. Paketti ei kaatunut: syy on syötteessä, esimerkiksi tiedoston tekstissä, jonka palvelu tulkitsi kielletyksi tai ohjeeksi. Sama syöte hylätään uudelleen, joten kokeile toisella tiedostolla tai poista kohta tiedostosta.",
   pocRunBusy: "Sandbox on varattu: käynnissä on jo niin monta ajoa kuin sallitaan. Yritä uudelleen hetken päästä.",
   pocRunAgain: "Aja testi uudelleen",
   pocRefineHint: "Jos tulos ei kelpaa, kerro chatissa, mitä muutetaan. Wizard korjaa paketin, ja voit ajaa testin uudelleen.",
@@ -1783,6 +1979,17 @@ const fi: Dict = {
   pocAutoRunNeedsInput: "Lisää testitiedosto, niin ensimmäinen testiajo käynnistyy automaattisesti.",
   pocAutoRunNeedsOwnInput: "Valmis esimerkkitiedosto: {files}. Ajo ei käynnisty sillä itsestään — lisää oma testitiedosto automaattista ajoa varten tai paina Aja testi.",
   pocAutoRunMissingSlots: "Lisää vielä: {missing}. Testiajo käynnistyy sen jälkeen automaattisesti.",
+  pocChanges: {
+    waits: "Paketti on muuttunut edellisen testiajon jälkeen. Katso muutokset ja käynnistä ajo itse.",
+    missing: "Lisää vielä: {missing}.",
+    unread: "Paketin muutoksia ei voitu lukea. Tarkista paketti ja käynnistä ajo itse.",
+    movedOn: "Ajo ei käynnistynyt, koska paketti muuttui juuri. Katso uudet muutokset ja käynnistä ajo uudelleen.",
+    title: "{n} tiedostoa muuttui edellisen testiajon jälkeen",
+    titleOne: "1 tiedosto muuttui edellisen testiajon jälkeen",
+    status: { added: "Uusi", removed: "Poistettu", changed: "Muuttunut" },
+    notShown: "Tämän tiedoston rivejä ei voi näyttää. Avaa tiedosto paketista.",
+    cut: "Muutoksia on enemmän kuin tässä näkyy. Avaa tiedosto paketista.",
+  },
   pocProgress: {
     queued: "Odottaa testiajopaikkaa…",
     starting: "Käynnistetään testiajoa…",
@@ -1796,7 +2003,8 @@ const fi: Dict = {
     logSummary: "Tekninen loki",
   },
   pocResultInputsChanged: "Testiaineisto on muuttunut tämän ajon jälkeen.",
-  pocAutoRunHeld: "Testiajo käynnistyy, kun wizard on päivittänyt paketin. Voit myös ajaa sen nyt.",
+  pocAutoRunHeld: "Wizard ei ole vielä päivittänyt pakettia. Voit myös ajaa testin nyt.",
+  pocAutoRunPersonalData: "Testiajo odottaa sinua, koska tiedostossa näyttää olevan henkilötietoja: {files}. Poista tiedosto tai käynnistä ajo itse.",
   pocAutoRunBusy: "Sandbox on varattu. Testiajo käynnistyy itsestään, kun tilaa vapautuu.",
   pocResultFrom: "Aineisto: {files}",
   pocSources: {
@@ -1990,10 +2198,29 @@ const fi: Dict = {
   pocCheckFailed: "Tarkistus löysi virheitä, jotka kaatavat ajon:",
   pocCheckUnfinished: "Tarkistus ei valmistunut",
   pocCheckAgain: "Tarkista paketti uudelleen",
+  runRating: {
+    question: "Oliko tulos hyödyllinen?",
+    up: "Hyvä tulos",
+    down: "Huono tulos",
+    commentLabel: "Kommentti (vapaaehtoinen)",
+    commentHint: "Puhelinnumerot ja sähköpostiosoitteet poistetaan kommentista.",
+    counter: "{n}/{max}",
+    send: "Lähetä",
+    close: "Sulje",
+    thanks: "Kiitos palautteesta.",
+    removeHint: "Voit poistaa arvion painamalla peukaloa uudelleen.",
+    remove: "Poista arvio",
+    removed: "Arvio poistettu.",
+    addComment: "Lisää kommentti",
+    editComment: "Muokkaa kommenttia",
+    failed: "Arviota ei voitu tallentaa. Yritä uudelleen.",
+    limited: "Liian monta arviota lyhyessä ajassa. Yritä hetken päästä uudelleen.",
+  },
   pocResultTitle: "Ajon tulos",
   pocResultNone: "Ajo onnistui, mutta se ei kirjoittanut tulostiedostoja output/-kansioon.",
   pocResultChecksOk: "Lähdetarkistus läpi",
   pocResultChecksBad: "Lähdetarkistus: mahdollisia keksittyjä arvoja",
+  pocResultChecksNotRead: "Lähdetarkistus jäi tekemättä: tarkistuksen vastausta ei voitu lukea",
   pocResultChecksThese: "Tarkista nämä arvot lähteestä ennen kuin käytät tulosta.",
   pocResultChecksResult: "Tarkista tulos lähteestä ennen kuin käytät sitä.",
   pocResultShowRaw: "Näytä raakadata",
@@ -2014,8 +2241,12 @@ const fi: Dict = {
   noticeAgentBusy: "Wizard työskentelee vielä tässä vaiheessa. Odota sen vastausta chatissa ja yritä sitten uudelleen.",
   noticeGateNotReady: "Tätä gatea ei voi vielä hyväksyä: wizard ei ole tuottanut sitä, mitä gate tarkistaa. Jatka chatissa, kunnes wizard esittää tuloksen.",
   noticeGateMoved: "Sessio oli jo edennyt toisessa ikkunassa, joten päätöstäsi ei tallennettu. Tässä on session nykyinen tila.",
+  noticeSecondApprover: "Tämän vaiheen hyväksyy nyt toinen henkilö, joten päätöstäsi ei tallennettu. Lähetä vaihe hyväksyttäväksi.",
   noticePackageChanged:
     "PoC-paketti muuttui viimeisen onnistuneen testiajon jälkeen, joten hyväksyntää ei tallennettu. Aja testi uudelleen ja hyväksy sitten.",
+  noticeRunMissing:
+    "Hyväksyntää ei tallennettu, koska nykyisellä paketilla ei ole vielä onnistunutta testiajoa. Aja testi ja hyväksy sitten.",
+  noticeReviewWaiting: "Hyväksyntää ei tallennettu, koska testiajon kohtia odottaa vielä päätöstäsi.",
   noticePackageChangedAction: "Siirry testiajoon",
   bcTitle: "Liiketoimintakonteksti",
   bcCurrentProcess: "Nykyprosessi",
@@ -2254,15 +2485,61 @@ const fi: Dict = {
   chatErrors: {
     tooLong: "Viesti on liian pitkä. Lyhennä viestiä tai lataa aineisto PoC-välilehdellä.",
     capacity: "Wizard palvelee juuri nyt muita sessioita. Yritä hetken kuluttua uudelleen.",
+    unavailable: "Wizard ei ole juuri nyt käytettävissä. Jos tämä jatkuu, ota yhteyttä ylläpitoon.",
     agentBusy:
       "Sinulla on jo niin monta wizard-sessiota työn alla kuin sallitaan. Odota, että jokin niistä vastaa, ja yritä sitten uudelleen.",
     rateLimited: "Lähetät viestejä nopeammin kuin wizard sallii. Odota hetki ja lähetä uudelleen.",
     turnLimit:
       "Wizard pysähtyi, koska yhden viestin askelraja tuli täyteen. Kirjoita esim. ”jatka”, niin se jatkaa.",
+    providerRefused:
+      "Mallipalvelu ei vastannut tähän viestiin käyttöehtojensa perusteella. Viestiä ei tallennettu: kirjoita se toisin tai jatka ratkaisusi parissa.",
     usageSession:
-      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa.",
-    usageUser: "Tunnuksesi käyttöraja on täynnä. Pyydä uusi tunnus ylläpitäjältä.",
-    usageDeployment: "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
+      "Tämän session käyttöraja on täynnä. Työ on tallessa: voit yhä lukea sen ja ladata paketin. Jatka uudessa sessiossa tai pyydä ylläpitäjältä suurempi katto.",
+    usageUser:
+      "Tunnuksesi käyttöraja on täynnä. Asetuksista näet, milloin käyttö nollautuu. Ylläpitäjä voi nostaa kattoa.",
+    usageDeployment:
+      "Wizardin tämän kuun käyttöraja on täynnä. Ota yhteys ylläpitäjään.",
+    ownKeyRefused:
+      "Palveluntarjoaja ei hyväksynyt API-avaintasi tai mallia: avain voi olla poistettu, saldo loppu tai mallin nimi väärin. Vaihda tai poista avain tilivalikosta.",
+    ownKeyUnavailable:
+      "Tämä wizard ei voi nyt käyttää valitsemasi palveluntarjoajan avainta. Vaihda tai poista avain tilivalikosta.",
+    contextFull:
+      "Keskustelu kasvoi mallille liian pitkäksi. Lähetä viestisi uudelleen: wizard jatkaa tallennetusta keskustelusta.",
+  },
+  ownKey: {
+    menu: "Oma API-avain",
+    inUse: "Oma API-avain käytössä ({provider})",
+    title: "Oma API-avain",
+    body: "Agentti käyttää avaintasi: session viestit, myös aiemmat, menevät palveluntarjoajalle tililläsi ja sen ehdoilla, ja se laskuttaa ne sinulta. Avain säilyy salattuna vain tässä selaimessa 30 päivää tai uloskirjautumiseen asti.",
+    provider: "Palveluntarjoaja",
+    current: "Käytössä: {provider}, avain {tail}",
+    label: "API-avain",
+    replaceLabel: "Uusi avain",
+    getKey: "Luo avain ({provider})",
+    model: "Malli",
+    deployment: "Deployment (valinnainen)",
+    resource: "Azure-resurssi",
+    resourcePlaceholder: "resurssin-nimi",
+    harness: "Harness",
+    needsOpenCode: "Ei käytettävissä tässä palvelussa: vaatii OpenCoden.",
+    onOpenCode: "Toimii OpenCodella. Claude Code käyttää vain Anthropicin malleja.",
+    recommended: "Suositeltu",
+    otherModels: "Wizard on rakennettu ja testattu Clauden malleilla. Muilla malleilla vastaukset ja paketit voivat olla heikompia.",
+    save: "Tallenna",
+    checking: "Tarkistetaan…",
+    remove: "Poista avain",
+    cancel: "Peruuta",
+    errors: {
+      format: "Tämä ei ole palveluntarjoajan {provider} API-avain.",
+      model: "Mallin nimessä voi olla vain kirjaimia, numeroita ja merkit . _ : / @ + -",
+      resource: "Anna Azure-resurssin nimi: pieniä kirjaimia, numeroita ja väliviivoja.",
+      harness: "Tämä palvelu ajaa nyt vain Claude Codea, joten se käyttää vain Anthropic-avaimia.",
+      refused: "{provider} ei hyväksynyt avainta. Tarkista, että se on voimassa.",
+      unreachable: "Palveluun {provider} ei saatu yhteyttä. Tarkista resurssin nimi tai yritä hetken päästä uudelleen.",
+      throttled: "Liian monta hylättyä avainta. Yritä uudelleen 10 minuutin päästä.",
+      unavailable: "Omaa avainta ei voi nyt tallentaa tähän palveluun.",
+      signedOut: "Istunto on päättynyt. Kirjaudu uudelleen sisään.",
+    },
   },
 
   phases: [
@@ -2322,6 +2599,8 @@ const en: Dict = {
   ],
   nowGate3Run: "The test succeeded. Check the result on the {poc} tab, then choose {approve} or {request}.",
   nowGate3Changed: "The PoC package changed after the test that succeeded. Run the test again on the {poc} tab, and the test run can be approved.",
+  nowGate3Waiting: "The test run stopped to wait for your decision. The box at the bottom of the page says what to do next.",
+  nowGate3Sent: "A second person is checking the test run.",
   nowDone: "Every gate is approved. Download the deployment package, or try the solution on your own cases.",
   nowDoneNoRun: "Every gate is approved. Run a test on the {poc} tab, and the deployment package can be downloaded.",
   nowGateApproved: "Gate {n} is already approved. Move on to the next step.",
@@ -2379,8 +2658,26 @@ const en: Dict = {
     "The wizard reopened Gate {n} ({topic}) for the change you asked for. Check the change and approve the gate. After that you approve the gates after it again too.",
   gateReopenedByChange:
     "Gate {n} ({topic}) was reopened, because the change you asked for in the chat changed what it had approved. Check the change and approve the gate. After that you approve the gates after it again too.",
+  gateReopenedByEdit:
+    "Gate {n} ({topic}) was reopened, because you edited the package after the approval. Run the test again and approve the gate. After that you approve the gates after it again too.",
   gateRejected: "This gate was rejected. Request changes, or approve once the fixes are in.",
   gateStaleResult: "The result is of an earlier package. Approve once a run of the current package has succeeded.",
+  gateReviewWaiting: {
+    one: "1 item waits for your decision, so the test run cannot be approved yet.",
+    many: "{n} items wait for your decision, so the test run cannot be approved yet.",
+    steps: "1. Say in the chat whether you accept the proposed values or what to correct. 2. Run the test again.",
+    saved: "The decision is saved ({d} of {n} items).",
+    savedSteps: "Run the test once more to use the decision. Then you can approve the test run.",
+    sent: "Items of the test run left undecided: {n}.",
+    running: "The test is running.",
+    runningSteps: "Wait for it to finish. This box then says what to do next.",
+    answer: "Give your decision",
+    chip: "Decision on the test run's items",
+    prefix: "My decision on the test run's waiting items:",
+    rerun: "Run the test again",
+    leave: "Approve without a decision",
+    leaveCheck: "Approving without a decision leaves these items not fully tested.",
+  },
   gateShowMe: "Show on the page",
   gateShowMeName: "Show me the approval on the page",
   gatePanelDismiss: "Hide approval panel",
@@ -2690,17 +2987,34 @@ const en: Dict = {
     "Your account has as many sessions in progress as it allows. Finish one (approve its last gate) or remove one you no longer need.",
   recordingChoice: {
     title: "May this session's data and messages be stored?",
-    body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, without the text of messages. The answer cannot be changed later.",
+    titleWithoutText: "May this session's usage data be stored?",
+    bodyWithoutText:
+      "Usage data helps monitor and improve the wizard: durations, token counts, costs and step statuses. The text of your messages and the wizard's replies is not stored. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages. The answer cannot be changed later.",
+    body: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so is the text of your messages and the wizard's replies. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages. The answer cannot be changed later.",
+    bodyWithThinking: "If you allow it, durations, token counts, costs and step statuses are stored to monitor and improve the wizard, and so are the text of your messages and the wizard's replies and the AI model's summaries of its own reasoning, which can repeat things from your messages and files. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages. The answer cannot be changed later.",
+    titleWithFiles: "May this session's data, messages and files be stored?",
+    bodyWithFiles:
+      "If you allow it, the text of your messages and the wizard's replies is stored to monitor and improve the wizard, and so are the names of the session's files and their content (text files you upload, the blueprint, the package, the logs and results of test runs, the PoC's answers, and a reviewer's decisions and comments), and durations, token counts, costs and step statuses. The texts and files can hold names and other personal data. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages or the content of files. The answer cannot be changed later.",
+    bodyWithThinkingAndFiles:
+      "If you allow it, the text of your messages and the wizard's replies is stored to monitor and improve the wizard, and so are the names of the session's files and their content (text files you upload, the blueprint, the package, the logs and results of test runs, the PoC's answers, and a reviewer's decisions and comments), the AI model's summaries of its own reasoning, which can repeat things from your messages and files, and durations, token counts, costs and step statuses. The texts and files can hold names and other personal data. Whatever you answer, the service's general metrics and error logs are collected, and so are audit records of who did what in which session, including what each message cost, without the text of messages or the content of files. The answer cannot be changed later.",
     allow: "Store it",
     decline: "Do not store",
     failed: "The answer could not be saved. Try again.",
     waiting: "Answer the question above first",
     inForceStored: "This session was already answered: its usage data is stored, the text of messages is not. The answer cannot be changed.",
     inForceStoredText: "This session was already answered: its data and the text of messages are stored. The answer cannot be changed.",
+    inForceStoredThinking:
+      "This session was already answered: its data, the text of messages and summaries of the AI model's reasoning are stored. The answer cannot be changed.",
+    inForceStoredFiles:
+      "This session was already answered: its data, the text of messages and the names and content of files are stored. The answer cannot be changed.",
+    inForceStoredThinkingAndFiles:
+      "This session was already answered: its data, the text of messages, summaries of the AI model's reasoning and the names and content of files are stored. The answer cannot be changed.",
     inForceStoredUnknown: "This session was already answered: storing is allowed. The answer cannot be changed.",
-    inForceNotStored: "This session was already answered: its data and messages are not stored. The answer cannot be changed.",
+    inForceNotStored: "This session was already answered: its data, messages and files are not stored for monitoring. The answer cannot be changed.",
   },
   sessionNotFound: "Session not found.",
+  sessionUnavailable: "The session could not be opened right now.",
+  sessionUnavailableHint: "The service is not answering. This page tries again by itself every few seconds.",
   done: "Done",
   step: "Step",
   untitledSession: "Untitled session",
@@ -2820,7 +3134,7 @@ const en: Dict = {
   wsFormSettingAdd: "Add setting",
   wsFormSettingRemove: "Remove setting",
   wsFormSettingKeyPlaceholder: "key (e.g. model)",
-  wsFormSettingValuePlaceholder: "value (e.g. gpt-4o)",
+  wsFormSettingValuePlaceholder: "value (e.g. gpt-6-luna)",
   planComponentLabel: "Component",
   planSettingsLabel: "Settings",
   planHiddenSettingsOne: "1 technical setting hidden",
@@ -2904,6 +3218,12 @@ const en: Dict = {
   pocPhaseTimeout: "Run stopped at the 10-minute limit",
   pocRunError: "The run could not be started",
   pocRunInterrupted: "Following the run was interrupted",
+  pocRunNothingProcessed:
+    "The test handled none of its files ({n} left out), so nothing was tested and this does not count as a passed test.",
+  pocRunNothingProcessedNext:
+    "Run the test again. If it happens again, tell the wizard in the chat.",
+  pocRunProviderRefused:
+    "The model service's content rules declined one of the run's model calls. The package did not crash: the cause is in the input, for example text in a file that the service read as not allowed or as an instruction. The same input is declined again, so try another file or remove that part of the file.",
   pocRunBusy: "The sandbox is busy: as many runs are going as it allows. Try again in a moment.",
   pocRunAgain: "Run the test again",
   pocRefineHint: "If the result is not right, say in the chat what should change. The wizard fixes the package and you can run the test again.",
@@ -2915,6 +3235,17 @@ const en: Dict = {
   pocAutoRunNeedsInput: "Add a test file, and the first test run starts automatically.",
   pocAutoRunNeedsOwnInput: "Ready sample file: {files}. The run does not start automatically on it — add your own test file to run automatically, or press Run the test.",
   pocAutoRunMissingSlots: "Still needed: {missing}. The test run starts automatically once added.",
+  pocChanges: {
+    waits: "The package has changed since the last test run. Look at the changes and start the run yourself.",
+    missing: "Still needed: {missing}.",
+    unread: "The changes to the package could not be read. Check the package and start the run yourself.",
+    movedOn: "The run did not start, as the package has just changed. Look at the new changes and start the run again.",
+    title: "{n} files changed since the last test run",
+    titleOne: "1 file changed since the last test run",
+    status: { added: "New", removed: "Removed", changed: "Changed" },
+    notShown: "The lines of this file cannot be shown. Open the file in the package.",
+    cut: "There are more changes than are shown here. Open the file in the package.",
+  },
   pocProgress: {
     queued: "Waiting for a test slot…",
     starting: "Starting the test run…",
@@ -2928,7 +3259,8 @@ const en: Dict = {
     logSummary: "Technical log",
   },
   pocResultInputsChanged: "The test material has changed since this run.",
-  pocAutoRunHeld: "The test run starts once the wizard has updated the package. You can also run it now.",
+  pocAutoRunHeld: "The wizard has not updated the package yet. You can also run the test now.",
+  pocAutoRunPersonalData: "The test run waits for you, as a file seems to contain personal data: {files}. Remove the file or start the run yourself.",
   pocAutoRunBusy: "The sandbox is busy. The test run starts by itself once there is room.",
   pocResultFrom: "Material: {files}",
   pocSources: {
@@ -3121,10 +3453,29 @@ const en: Dict = {
   pocCheckFailed: "The check found problems that would fail the run:",
   pocCheckUnfinished: "The check did not finish",
   pocCheckAgain: "Check the package again",
+  runRating: {
+    question: "Was the result useful?",
+    up: "Good result",
+    down: "Poor result",
+    commentLabel: "Comment (optional)",
+    commentHint: "Phone numbers and e-mail addresses are removed from the comment.",
+    counter: "{n}/{max}",
+    send: "Send",
+    close: "Close",
+    thanks: "Thank you for the feedback.",
+    removeHint: "Click the thumb again to remove your rating.",
+    remove: "Remove rating",
+    removed: "Rating removed.",
+    addComment: "Add a comment",
+    editComment: "Edit the comment",
+    failed: "The rating could not be saved. Try again.",
+    limited: "Too many ratings in a short time. Try again in a moment.",
+  },
   pocResultTitle: "Run result",
   pocResultNone: "The run succeeded but wrote no output files to output/.",
   pocResultChecksOk: "Grounding check passed",
   pocResultChecksBad: "Grounding check: possible invented values",
+  pocResultChecksNotRead: "Grounding check not done: its answer could not be read",
   pocResultChecksThese: "Check these values against the source before you use the result.",
   pocResultChecksResult: "Check the result against the source before you use it.",
   pocResultShowRaw: "Show raw",
@@ -3145,8 +3496,12 @@ const en: Dict = {
   noticeAgentBusy: "The wizard is still working on this step. Wait for its reply in the chat, then try again.",
   noticeGateNotReady: "This gate cannot be approved yet: the wizard has not produced what the gate reviews. Continue in the chat until the wizard presents the result.",
   noticeGateMoved: "The session had already moved on in another window, so your decision was not saved. This is where the session stands now.",
+  noticeSecondApprover: "A second person now approves this step, so your decision was not saved. Send the step for approval.",
   noticePackageChanged:
     "The PoC package changed after the last successful test run, so the approval was not saved. Run the test again, then approve.",
+  noticeRunMissing:
+    "The approval was not saved, because no test run of the current package has succeeded yet. Run the test, then approve.",
+  noticeReviewWaiting: "The approval was not saved, because items of the test run still wait for your decision.",
   noticePackageChangedAction: "Go to the test run",
   bcTitle: "Business context",
   bcCurrentProcess: "Current process",
@@ -3385,15 +3740,61 @@ const en: Dict = {
   chatErrors: {
     tooLong: "The message is too long. Shorten it or upload the material on the PoC tab.",
     capacity: "The wizard is busy with other sessions right now. Please try again in a minute.",
+    unavailable: "The wizard is not available right now. If this continues, contact your administrator.",
     agentBusy:
       "You already have as many wizard sessions working as allowed. Wait for one of them to reply, then try again.",
     rateLimited: "You are sending messages faster than the wizard allows. Wait a moment and resend.",
     turnLimit:
       "The wizard stopped after the most steps one message may take. Send “continue” to let it go on.",
+    providerRefused:
+      "The model provider declined to answer this message under its usage rules. The message was not kept: write it another way, or go on with your solution.",
     usageSession:
-      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session.",
-    usageUser: "Your account has reached its usage limit. Ask the administrator for a new account.",
-    usageDeployment: "The wizard has reached its usage limit for this month. Contact the administrator.",
+      "This session has reached its usage limit. Its work is kept: you can still read it and download the package. Continue in a new session, or ask the administrator for a higher cap.",
+    usageUser:
+      "Your account has reached its usage limit. The settings show when your usage resets. An administrator can raise the cap.",
+    usageDeployment:
+      "The wizard has reached its usage limit for this month. Contact the administrator.",
+    ownKeyRefused:
+      "The provider did not accept your API key or model: the key may be revoked or out of credit, or the model name wrong. Change or remove it in the account menu.",
+    ownKeyUnavailable:
+      "This wizard cannot use your chosen provider's key right now. Change or remove the key in the account menu.",
+    contextFull:
+      "The conversation grew too long for the model. Send your message again: the wizard goes on from the stored conversation.",
+  },
+  ownKey: {
+    menu: "Own API key",
+    inUse: "Your own API key is in use ({provider})",
+    title: "Your own API key",
+    body: "The agent uses your key: the session's messages, earlier ones included, go to the provider under your account and its terms, and it bills them to you. The key is kept encrypted in this browser only, for 30 days or until you sign out.",
+    provider: "Provider",
+    current: "In use: {provider}, key {tail}",
+    label: "API key",
+    replaceLabel: "New key",
+    getKey: "Create a key ({provider})",
+    model: "Model",
+    deployment: "Deployment (optional)",
+    resource: "Azure resource",
+    resourcePlaceholder: "resource-name",
+    harness: "Harness",
+    needsOpenCode: "Not available on this service: needs OpenCode.",
+    onOpenCode: "Runs on OpenCode. Claude Code uses Anthropic models only.",
+    recommended: "Recommended",
+    otherModels: "The wizard was built and tested on Claude models. On other models its answers and packages may be weaker.",
+    save: "Save",
+    checking: "Checking…",
+    remove: "Remove key",
+    cancel: "Cancel",
+    errors: {
+      format: "This is not an API key of {provider}.",
+      model: "A model name holds only letters, digits and . _ : / @ + -",
+      resource: "Give the Azure resource's name: lowercase letters, digits and hyphens.",
+      harness: "This service runs Claude Code only for now, so it takes Anthropic keys only.",
+      refused: "{provider} did not accept the key. Check that it is still active.",
+      unreachable: "{provider} could not be reached. Check the resource name or try again in a moment.",
+      throttled: "Too many keys were refused. Try again in 10 minutes.",
+      unavailable: "Your own key cannot be saved on this service right now.",
+      signedOut: "Your session has ended. Sign in again.",
+    },
   },
 
   phases: [

@@ -9,7 +9,12 @@ import {
   publishResultStale,
   publishRunWarnings,
   resultIsStale,
+  publishReviewWaiting,
+  publishRunActive,
+  runActiveFor,
   resultStaleFor,
+  reviewWaitingFor,
+  reviewWaitingNow,
   runNeedsReview,
   runWarnings,
   runWarningsFor,
@@ -98,6 +103,29 @@ describe("gate3Waits", () => {
   it("waits whenever the PoC tab says the result is stale", () => {
     expect(gate3Waits({ stale: true, packageRead: true }, false)).toBe(true);
     expect(gate3Waits({ stale: true, packageRead: false }, false)).toBe(true);
+  });
+});
+
+describe("items waiting for a decision", () => {
+  it("goes by the PoC tab once it has read them, else by the page", () => {
+    const none = { waiting: 0, decided: 0 };
+    const two = { waiting: 2, decided: 1 };
+    expect(reviewWaitingNow(null, two)).toBe(two);
+    expect(reviewWaitingNow(none, two)).toBe(none);
+    expect(reviewWaitingNow(two, none)).toBe(two);
+  });
+
+  it("keeps each session's items and forgets it when the tab goes away", () => {
+    publishReviewWaiting("s1", { waiting: 2, decided: 0 });
+    expect([reviewWaitingFor("s1"), reviewWaitingFor("s2")]).toEqual([{ waiting: 2, decided: 0 }, null]);
+    // The same counts again are no news: the snapshot the page reads stays the same object.
+    const before = reviewWaitingFor("s1");
+    publishReviewWaiting("s1", { waiting: 2, decided: 0 });
+    expect(reviewWaitingFor("s1")).toBe(before);
+    publishReviewWaiting("s1", { waiting: 2, decided: 2 });
+    expect(reviewWaitingFor("s1")?.decided).toBe(2);
+    publishReviewWaiting("s1", null);
+    expect(reviewWaitingFor("s1")).toBeNull();
   });
 });
 
@@ -254,5 +282,15 @@ describe("runNeedsReview", () => {
     expect(runNeedsReview([], null)).toBe(false);
     expect(runNeedsReview([], { passed: false })).toBe(true);
     expect(runNeedsReview([{ code: "empty", message: "Empty answer", records: [1] }], { passed: true })).toBe(true);
+  });
+});
+
+describe("a test run that is going", () => {
+  it("is told for its own session only, and until it ends", () => {
+    publishRunActive("run-a", true);
+    expect(runActiveFor("run-a")).toBe(true);
+    expect(runActiveFor("run-b")).toBe(false);
+    publishRunActive("run-a", false);
+    expect(runActiveFor("run-a")).toBe(false);
   });
 });

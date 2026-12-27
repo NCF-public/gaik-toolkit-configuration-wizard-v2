@@ -57,6 +57,51 @@ def test_a_package_carries_the_marker_and_headers(client, package, path, content
     assert marker["session_id"] == package
 
 
+@requires_postgres
+def test_a_package_made_on_an_own_key_names_that_model(client, package, db_session) -> None:
+    row = db_session.get(WizardSession, uuid.UUID(package))
+    reply = {"role": "assistant", "content": "a", "model": "openai/gpt-6.2-sol"}
+    row.session_metadata = {**row.session_metadata, "messages": [reply]}
+    db_session.commit()
+    res = client.get(f"/sessions/{package}/poc")
+    assert res.status_code == 200
+    assert res.headers["X-AI-Model"] == "openai/gpt-6.2-sol"
+    assert _marker(res.content)["model"] == "openai/gpt-6.2-sol"
+
+
+def test_the_marker_names_the_models_that_wrote_the_replies(monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_MODEL", "test-model")
+    replies = [
+        {"role": "user", "content": "q"},
+        # Stored before replies named their model: the deployment's.
+        {"role": "assistant", "content": "older"},
+        {"role": "assistant", "content": "a", "model": "openai/gpt-6.2-sol"},
+        {"role": "assistant", "content": "b", "model": "openai/gpt-6.2-sol"},
+        # Written by a caller of the API, not by a model.
+        {"role": "assistant", "content": "c", "fromClient": True},
+    ]
+    session = SimpleNamespace(
+        id=uuid.uuid4(), active_version=1, session_metadata={"messages": replies}
+    )
+    both = "test-model, openai/gpt-6.2-sol"
+    assert ai_marking.model(session) == both
+    assert ai_marking.marker(session, "poc-package")["model"] == both
+    assert ai_marking.headers(session)["X-AI-Model"] == both
+    assert ai_marking.model(SimpleNamespace(session_metadata={"messages": replies[2:3]})) == (
+        "openai/gpt-6.2-sol"
+    )
+    # No reply yet, or no session: the deployment's model.
+    assert ai_marking.model(SimpleNamespace(session_metadata={})) == "test-model"
+    assert ai_marking.model() == "test-model"
+
+
+def test_a_model_name_cannot_end_the_diagrams_comment() -> None:
+    marked = ai_marking.mark_xml("<a/>", "my--deployment")
+    comment = marked.split("<!--", 1)[1].split("-->", 1)[0]
+    assert "--" not in comment
+    assert marked.endswith("<a/>")
+
+
 def test_the_marker_names_its_source_and_time() -> None:
     session = SimpleNamespace(id=uuid.uuid4(), active_version=3)
     now = datetime(2026, 11, 7, 12, tzinfo=UTC)

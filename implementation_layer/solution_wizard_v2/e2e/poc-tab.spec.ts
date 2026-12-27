@@ -4,6 +4,7 @@ import { setMockSessionStep } from "./helpers/dev-step";
 import { resetMockSessions } from "./helpers/mock";
 import { openBlueprintEditor, setChatOpen } from "./helpers/workspace";
 import { CHAT_REPLYING_EVENT } from "../lib/chat-events";
+import { WORKSPACE_SHOW_EVENT } from "../lib/chat-events";
 
 /**
  * The PoC tab after Gate 2: a checked package folds to one status line with
@@ -401,6 +402,53 @@ test.describe("PoC tab", () => {
     await expect(page.getByTestId("poc-run-sandbox")).toHaveText("Aja testi");
     await page.waitForTimeout(1_000);
     expect(fake.runs).toBe(0);
+  });
+
+  test("a transcription service is used only once it is confirmed", async ({ page }) => {
+    const fake = await fakePoc(page, { inputs: false });
+    await page.route(`${API}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "call.wav", bytes: 128, uploaded: true }] } }),
+    );
+    const service = (id: string, name: string | null, processed: string) => ({
+      id, name, processed, languages: [], reason: null,
+    });
+    const view = {
+      transcribes: true,
+      services: [
+        service("a1", "Own Whisper", "own"),
+        service("cloud", null, "external"),
+        service("b2", "Second Whisper", "own"),
+      ],
+      chosen: null as string | null,
+      language: "fi",
+      text_may_leave: false,
+    };
+    const stored: string[] = [];
+    await page.route(`${API}/transcription`, (route) => {
+      if (route.request().method() === "PUT") {
+        view.chosen = route.request().postDataJSON().service;
+        stored.push(view.chosen as string);
+      }
+      return route.fulfill({ json: view });
+    });
+    await openCheckedPoc(page);
+
+    // The arrow keys pass the cloud model: its warning is shown, and nothing is sent.
+    const choice = page.getByTestId("transcription-choice");
+    await choice.getByRole("radio", { name: /Own Whisper/ }).focus();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("ArrowDown");
+    await expect(choice.getByText(/Äänite lähetetään ulkoiseen palveluun/)).toBeVisible();
+    await expect(page.getByTestId("poc-run-sandbox")).toBeDisabled();
+    await page.keyboard.press("ArrowDown");
+    await expect(choice.getByRole("radio", { name: /Second Whisper/ })).toBeChecked();
+    await page.waitForTimeout(1_000);
+    expect(stored).toEqual([]);
+    expect(fake.runs).toBe(0);
+
+    await choice.getByRole("button", { name: "Käytä tätä palvelua" }).click();
+    await expect.poll(() => fake.runs, { timeout: 20_000 }).toBe(1);
+    expect(stored).toEqual(["b2"]);
   });
 
   test("the first run waits for both required inputs and starts when the document example is added", async ({ page }) => {
@@ -1451,6 +1499,153 @@ test.describe("PoC tab", () => {
     await expect(page.getByTestId("poc-setup-summary")).toHaveCount(0);
     await expect(page.getByTestId("poc-inputs")).toBeVisible();
     expect(fake.runs).toBe(1);
+  });
+
+  test("a package changed since the run shows its changes and waits for the user's own press", async ({ page }) => {
+    const fake = await fakePoc(page);
+    const files = [
+      {
+        path: "run_poc.py",
+        status: "changed",
+        code: true,
+        added: 2,
+        removed: 1,
+        diff: '@@ -11,4 +11,5 @@\n def total(rows):\n-    return sum(row["amount"] for row in rows)\n+    amounts = [row["amount"] or 0 for row in rows]\n+    return round(sum(amounts), 2)\n \n',
+        cut: false,
+      },
+      { path: "prompts/extract.md", status: "added", code: false, added: null, removed: null, diff: null, cut: false },
+    ];
+    let ranVersion: string | null = null;
+    await page.route(`${API}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "invoice_001.pdf", bytes: 184320, uploaded: true }] } }),
+    );
+    await page.route(`${API}/runs`, (route) => {
+      ranVersion = fake.version;
+      return route.fallback();
+    });
+    await page.route(`${API}/poc/changes`, (route) =>
+      route.fulfill({
+        json: {
+          compared: ranVersion !== null,
+          version: fake.version,
+          files: ranVersion !== null && ranVersion !== fake.version ? files : [],
+        },
+      }),
+    );
+    await openCheckedPoc(page);
+    await expect(page.getByTestId("poc-setup-summary")).toContainText("Ajo onnistui", { timeout: 20_000 });
+    await expect(page.getByTestId("poc-changes")).toHaveCount(0);
+    expect(fake.runs).toBe(1);
+
+    fake.version = "v2";
+    const changes = page.getByTestId("poc-changes");
+    await expect(changes).toContainText("2 tiedostoa muuttui edellisen testiajon jälkeen", { timeout: 30_000 });
+    await expect(changes).toContainText("return round(sum(amounts), 2)");
+    await expect(changes).toContainText("Tämän tiedoston rivejä ei voi näyttää.");
+    await expect(checkPassed(page)).toBeVisible();
+    await expect(page.getByTestId("poc-auto-run")).toContainText("Katso muutokset ja käynnistä ajo itse.");
+
+    // "Run the test again" pressed elsewhere on the page leads to the changes, not past them.
+    await page.evaluate(
+      (event) => window.dispatchEvent(new CustomEvent(event, { detail: "run-test" })),
+      WORKSPACE_SHOW_EVENT,
+    );
+    await page.waitForTimeout(1_000);
+    expect(fake.runs).toBe(1);
+
+    await page.getByTestId("poc-run-sandbox").click();
+    await expect(page.getByTestId("poc-setup-summary")).toContainText("Ajo onnistui", { timeout: 20_000 });
+    expect(fake.runs).toBe(2);
+    await expect(changes).toHaveCount(0);
+  });
+
+  test("a reopened Gate 3 with a changed package asks to look at the changes, not to wait for the wizard", async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    await setMockSessionStep(request, baseURL as string, SESSION, 11, "run-1");
+    await fakePoc(page, { inputs: false });
+    await page.route(`${API}/poc/changes`, (route) =>
+      route.fulfill({
+        json: {
+          compared: true,
+          version: "v1",
+          files: [
+            { path: "run_poc.py", status: "changed", code: true, added: 1, removed: 0, diff: "@@ -1 +1,2 @@\n a\n+b\n", cut: false },
+          ],
+        },
+      }),
+    );
+    await loginAsDev(page);
+    await page.goto(`/sessions/${SESSION}`);
+    await page.getByTestId("gate3-actions").getByRole("button", { name: "Hyväksy testiajo" }).click();
+    await expect(page.getByTestId("gate4-actions")).toBeVisible({ timeout: 20_000 });
+    const stage = page.getByTestId("timeline-stage-3");
+    if ((await stage.count()) > 0 && (await stage.getAttribute("aria-expanded")) === "false") await stage.click();
+    await page.getByTestId("gate-change-3").click();
+    await page.getByTestId("gate-reopen-confirm-3").click();
+    await expect(page.getByTestId("gate-reopened")).toBeVisible({ timeout: 20_000 });
+    await page.goto(`/sessions/${SESSION}?tab=poc`);
+
+    await expect(page.getByTestId("poc-changes")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("poc-auto-run")).toContainText("Katso muutokset ja käynnistä ajo itse.");
+  });
+
+  test("a package that changes under the page is not run before its changes are shown", async ({ page }) => {
+    const fake = await fakePoc(page, { recordRun: true });
+    const change = (path: string) => ({ path, status: "added", code: true, added: 1, removed: 0, diff: "@@ -0,0 +1 @@\n+x = 1\n", cut: false });
+    const sent: unknown[] = [];
+    let ran: string | null = null;
+    await page.route(`${API}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "invoice_001.pdf", bytes: 184320, uploaded: true }] } }),
+    );
+    await page.route(`${API}/poc/changes`, (route) =>
+      route.fulfill({
+        json: {
+          compared: ran !== null,
+          version: fake.version,
+          files: ran === null || ran === fake.version ? [] : fake.version === "v2" ? [change("a.py")] : [change("a.py"), change("extra.py")],
+        },
+      }),
+    );
+    await page.route(`${API}/runs`, (route) => {
+      const { version } = route.request().postDataJSON() as { version: string };
+      sent.push(version);
+      if (version !== fake.version) {
+        return route.fulfill({ status: 409, json: { detail: { error: "package_moved_on", message: "x" } } });
+      }
+      ran = version;
+      return route.fallback();
+    });
+    await openCheckedPoc(page);
+    await expect(page.getByTestId("poc-setup-summary")).toContainText("Ajo onnistui", { timeout: 20_000 });
+    fake.version = "v2";
+    await expect(page.getByTestId("poc-changes")).toContainText("a.py", { timeout: 30_000 });
+    await expect(checkPassed(page)).toBeVisible();
+
+    fake.version = "v3";
+    await page.getByTestId("poc-run-sandbox").click();
+    await expect(page.getByText("Ajo ei käynnistynyt, koska paketti muuttui juuri.")).toBeVisible();
+    await expect(page.getByTestId("poc-changes")).toContainText("extra.py");
+    expect(sent).toEqual(["v1", "v2"]);
+    expect(fake.runs).toBe(1);
+
+    await page.getByTestId("poc-run-sandbox").click();
+    await expect.poll(() => fake.runs).toBe(2);
+    expect(sent).toEqual(["v1", "v2", "v3"]);
+  });
+
+  test("changes that cannot be read hold the run too", async ({ page }) => {
+    const fake = await fakePoc(page, { inputs: false });
+    await page.route(`${API}/poc/input`, (route) =>
+      route.fulfill({ json: { files: [{ name: "invoice_001.pdf", bytes: 184320, uploaded: true }] } }),
+    );
+    await page.route(`${API}/poc/changes`, (route) => route.fulfill({ status: 503, json: {} }));
+    await openCheckedPoc(page);
+    await expect(page.getByTestId("poc-auto-run")).toContainText("Paketin muutoksia ei voitu lukea.");
+    await expect(page.getByTestId("poc-run-sandbox")).toBeEnabled();
+    expect(fake.runs).toBe(0);
   });
 
   test("a single record keeps its field list", async ({ page }) => {

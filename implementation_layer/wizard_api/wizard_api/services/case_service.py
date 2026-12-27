@@ -26,11 +26,13 @@ import re
 import shutil
 import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from wizard_api import config
 from wizard_api.services import poc_service
 
 CASES_DIR = "cases"
@@ -201,7 +203,9 @@ def max_cases_per_session() -> int:
 
 
 def max_session_input_bytes() -> int:
-    return _limit("WIZARD_MAX_SESSION_INPUT_MB", MAX_SESSION_INPUT_BYTES, 1024 * 1024)
+    bound = _limit("WIZARD_MAX_SESSION_INPUT_MB", MAX_SESSION_INPUT_BYTES, 1024 * 1024)
+    chosen = config.override("session_input_mb")
+    return bound if chosen is None else min(bound, int(chosen * 1024 * 1024))
 
 
 def _open_case_dirs(output_dir: str) -> list[Path]:
@@ -341,6 +345,8 @@ def create_case(output_dir: str, *, created_by: str) -> dict[str, Any]:
         "return_to": None,
         # Whether it came back to its input to be run again (review "rerun").
         "rerun": False,
+        # The required fields the reviewer said nobody has a value for.
+        "unavailable": [],
     }
     return _write(output_dir, case)
 
@@ -357,6 +363,7 @@ def get_case(output_dir: str, case_id: str) -> dict[str, Any]:
         ("notes", {}),
         ("return_to", None),
         ("rerun", False),
+        ("unavailable", []),
     ):
         case.setdefault(key, default)
     case["inputs"] = [
@@ -697,9 +704,12 @@ def mark_submitted(
     role: str,
     note: str,
     task: str | None = None,
+    blueprint_version: int | None = None,
 ) -> dict[str, Any]:
     """The run exists: the case is running on it. Completes a claim, or submits
-    an editable case outright (the service's own callers and tests)."""
+    an editable case outright (the service's own callers and tests).
+    ``blueprint_version`` is the version the run's package was made from, kept so
+    its answer and review count on that version when the plan moves on (WP5)."""
     with _locked(output_dir, case_id):
         case = get_case(output_dir, case_id)
         if case["status"] == "running" and not case.get("run_id"):
@@ -708,6 +718,8 @@ def mark_submitted(
         else:
             _require_submittable(case)
         case.update(status="running", run_id=run_id, run_message=None, note=note.strip())
+        if blueprint_version is not None:
+            case["blueprint_version"] = blueprint_version
         if task:
             if task not in case["steps_done"]:
                 case["steps_done"].append(task)
@@ -740,16 +752,32 @@ def finish_run(
             if phase == "succeeded"
             else None
         )
-        if result and result.get("record") is not None:
+        waiting = int((result or {}).get("pending_items") or 0)
+        if result and result.get("record") is not None and (review_needed or not waiting):
             case.update(
                 status="review" if review_needed else "completed",
                 result=result,
                 record=result["record"],
                 run_message=None,
+                # What the run asked a person, for the review screen to show.
+                open_points=result.get("open_points") or [],
             )
             _event(case, "ai", "result")
         else:
-            if phase == "succeeded" and result and result.get("truncated"):
+            if phase == "succeeded" and waiting:
+                # The run's own review step waits for a person. With no reviewer in the
+                # process nobody could answer it from the case (#296), so say so.
+                asked = "; ".join((result or {}).get("open_points") or [])
+                reason = (
+                    f"the run stopped with {waiting} item(s) waiting for a person's decision"
+                    + (
+                        ", and this process has no review step to give it in"
+                        if result and result.get("record") is not None
+                        else ", and proposed no values to review"
+                    )
+                    + (f": {asked}" if asked else "")
+                )
+            elif phase == "succeeded" and result and result.get("truncated"):
                 cut = ", ".join(f"output/{n}" for n in result["truncated"])
                 reason = (
                     f"the result {cut} is larger than the {OUTPUT_FILE_LIMIT // 1024} KB the run "
@@ -759,7 +787,7 @@ def finish_run(
                 reason = (
                     message or "the run finished but wrote no result matching the output fields"
                     if phase == "succeeded"
-                    else run_failure_message(phase, log, message)
+                    else run_failure_message(phase, log, message, case.get("run_id"))
                 )
             case.update(status="failed", run_message=reason)
             _event(case, "ai", "failed", reason)
@@ -776,6 +804,7 @@ def review(
     comment: str,
     spec: dict[str, Any] | None,
     return_to: str | None = None,
+    unavailable: list[str] | None = None,
 ) -> dict[str, Any]:
     with _locked(output_dir, case_id):
         case = get_case(output_dir, case_id)
@@ -784,12 +813,17 @@ def review(
         comment = comment.strip()
         if action == "approve":
             record = record if record is not None else case["record"]
-            problems = record_problems(record, spec)
+            waived: list[str] = []
+            problems = record_problems(record, spec, frozenset(unavailable or ()), waived)
             if problems:
                 raise CaseStateError("; ".join(problems))
             record = _mark_approved(record, spec)
-            case.update(status="approved", record=record)
-            _event(case, role, "approve", _changes(case["result"]["record"], record))
+            case.update(status="approved", record=record, unavailable=waived)
+            detail = _changes(case["result"]["record"], record)
+            if waived:
+                told = f"not available: {', '.join(waived)}"
+                detail = f"{detail}; {told}" if detail else told
+            _event(case, role, "approve", detail)
         elif action in ("return", "rerun"):
             # "return" is the reviewer sending the case back, and says why.
             # "rerun" is the person trying the solution choosing to run it
@@ -846,6 +880,143 @@ def _changes(before: Any, after: Any) -> str:
     return ", ".join(changed)
 
 
+#: The most row pairs two tables are matched by; larger ones are compared by position.
+_ROW_PAIRS_MAX = 10_000
+
+
+def _same_numbers(node: Any) -> Any:
+    """``node`` with whole floats as integers: a browser sends 5.0 back as 5."""
+    if isinstance(node, dict):
+        return {key: _same_numbers(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_same_numbers(value) for value in node]
+    if isinstance(node, float) and node.is_integer():
+        return int(node)
+    return node
+
+
+def _written(node: Any) -> str:
+    """As JSON, so ``true`` and ``1`` stay apart, which Python's ``==`` does not do."""
+    return json.dumps(node, sort_keys=True)
+
+
+def _leaves(node: Any, at: str) -> list[str]:
+    """The path of each value under ``node`` (``site``, ``records[0].quantity``)."""
+    if isinstance(node, dict) and node:
+        return [p for k, v in node.items() for p in _leaves(v, f"{at}.{k}" if at else str(k))]
+    if isinstance(node, list) and node:
+        return [p for i, v in enumerate(node) for p in _leaves(v, f"{at}[{i}]")]
+    return [at]
+
+
+def _match_rows(before: list[Any], after: list[Any]) -> list[tuple[int | None, int | None]]:
+    """Which row of ``before`` became which of ``after``, in order, so that the fewest
+    fields changed; None on one side for a row taken out or added."""
+    old, new = [_written(row) for row in before], [_written(row) for row in after]
+    start = 0
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    end = 0
+    while end < min(len(old), len(new)) - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    n, m = len(old) - start - end, len(new) - start - end
+    middle: list[tuple[int | None, int | None]] = []
+    if not n or not m or n * m > _ROW_PAIRS_MAX:
+        for k in range(max(n, m)):
+            middle.append((start + k if k < n else None, start + k if k < m else None))
+    else:
+        out = [len(_leaves(before[start + i], "")) for i in range(n)]
+        added = [len(_leaves(after[start + j], "")) for j in range(m)]
+        # cost[i][j]: the fewest changed fields from row i of the one and j of the other on.
+        cost = [[0] * (m + 1) for _ in range(n + 1)]
+        step = [[""] * (m + 1) for _ in range(n + 1)]
+        for i in range(n, -1, -1):
+            for j in range(m, -1, -1):
+                ways = []
+                if i < n and j < m:
+                    pair = 0
+                    if old[start + i] != new[start + j]:
+                        compared = _compare(before[start + i], after[start + j], "row")
+                        pair = sum(changed for _path, changed in compared)
+                    ways.append((pair + cost[i + 1][j + 1], "pair"))
+                if i < n:
+                    ways.append((out[i] + cost[i + 1][j], "out"))
+                if j < m:
+                    ways.append((added[j] + cost[i][j + 1], "added"))
+                if ways:
+                    # The first of equals: rows are paired where that costs no more.
+                    cost[i][j], step[i][j] = min(ways, key=lambda way: way[0])
+        i = j = 0
+        while i < n or j < m:
+            way = step[i][j]
+            middle.append(
+                (start + i if way != "added" else None, start + j if way != "out" else None)
+            )
+            i, j = i + (way != "added"), j + (way != "out")
+    head = [(k, k) for k in range(start)]
+    tail = [(len(old) - k, len(new) - k) for k in range(end, 0, -1)]
+    return [*head, *middle, *tail]
+
+
+def _compare(before: Any, after: Any, at: str = "") -> list[tuple[str, bool]]:
+    """Each field of two records by its path in ``after``, and whether it differs."""
+    if isinstance(before, list) and after is None:
+        after = [] if before else after
+    elif isinstance(after, list) and before is None:
+        before = [] if after else before
+    if isinstance(before, list) and isinstance(after, list) and (before or after):
+        found = []
+        for i, j in _match_rows(before, after):
+            if j is None:
+                found += [(f"{p} (removed)", True) for p in _leaves(before[i], f"{at}[{i}]")]
+            elif i is None:
+                found += [(p, True) for p in _leaves(after[j], f"{at}[{j}]")]
+            else:
+                found += _compare(before[i], after[j], f"{at}[{j}]")
+        return found
+    old = before if isinstance(before, dict) else {} if before is None else None
+    new = after if isinstance(after, dict) else {} if after is None else None
+    if old is not None and new is not None and (old or new):
+        return [
+            field
+            for key in [*old, *(k for k in new if k not in old)]
+            for field in _compare(old.get(key), new.get(key), f"{at}.{key}" if at else str(key))
+        ]
+    if any(isinstance(node, dict | list) and node for node in (before, after)):
+        # A table or a group in place of a single value, or the other way round.
+        return [(path, True) for path in dict.fromkeys(_leaves(before, at) + _leaves(after, at))]
+    if not at and all(node is None or node in ({}, []) for node in (before, after)):
+        return []  # an empty record has no field to get right
+    return [(at, _written(before) != _written(after))]
+
+
+def field_changes(before: Any, after: Any) -> tuple[int, list[str]]:
+    """How many fields two records have between them, and the paths of those whose
+    value differs: the AI's record against the one a reviewer approved.
+
+    Numbers are compared by value. A table's rows are matched to each other, so a row
+    added or taken out counts as changed and the rows after it do not. A field that is
+    empty in one record and absent from the other is the same. The paths come from the
+    records' own keys, one of which a client sent, so they go only where text may.
+    """
+    fields = _compare(_same_numbers(before), _same_numbers(after))
+    return len(fields), [path for path, changed in fields if changed]
+
+
+def approval_changes(ai_record: Any, approved: Any) -> tuple[int, list[str]]:
+    """``field_changes`` of an approval: the AI's record against the approved one,
+    leaving out the ``review_status`` that the approval itself sets (``_mark_approved``),
+    which no reviewer changed."""
+    if (
+        isinstance(ai_record, dict)
+        and isinstance(approved, dict)
+        and "review_status" in ai_record
+        and approved.get("review_status") == "approved"
+    ):
+        ai_record = {**ai_record, "review_status": "approved"}
+    return field_changes(ai_record, approved)
+
+
 _FORMATS = {
     "DD/MM/YYYY": r"(0[1-9]|[12]\d|3[01])/(0[1-9]|1[0-2])/\d{4}",
     "YYYY-MM-DD": r"\d{4}-\d{2}-\d{2}",
@@ -885,14 +1056,26 @@ def is_document(record: Any) -> bool:
     )
 
 
-def record_problems(record: Any, spec: dict[str, Any] | None) -> list[str]:
-    """What stops a reviewed record from being approved: the same checks the form makes."""
+def record_problems(
+    record: Any,
+    spec: dict[str, Any] | None,
+    unavailable: frozenset[str] = frozenset(),
+    waived: list[str] | None = None,
+    at: str = "",
+) -> list[str]:
+    """What stops a reviewed record from being approved: the same checks the form makes.
+
+    ``unavailable`` names the required fields the reviewer said nobody has a value for,
+    by path (``site``, ``line_items[1].serial``, ``[0].site`` in a list of records,
+    counting from 0). Such a field may stay empty; it is added to ``waived``. A value
+    that is there is checked as ever.
+    """
     if isinstance(record, list):
         # One record per item (answers to several questions): each is checked.
         return [
             f"#{i + 1}: {problem}"
             for i, item in enumerate(record)
-            for problem in record_problems(item, spec)
+            for problem in record_problems(item, spec, unavailable, waived, f"[{i}].")
         ]
     if not isinstance(record, dict):
         return ["the record is not an object"]
@@ -906,21 +1089,30 @@ def record_problems(record: Any, spec: dict[str, Any] | None) -> list[str]:
     if not spec:
         return []
     problems = []
+
+    def excused(problem: str, path: str) -> bool:
+        if problem != _REQUIRED or path not in unavailable:
+            return False
+        if waived is not None:
+            waived.append(path)
+        return True
+
     for field in spec.get("fields") or []:
         if "." in field:
             continue  # a column of a table field, checked per row below
         problem = _value_problem(spec, field, record.get(field))
-        if problem:
+        if problem and not excused(problem, f"{at}{field}"):
             problems.append(f"{field} {problem}")
     for field in spec.get("fields") or []:
         if "." not in field:
             continue
         table, column = field.split(".", 1)
-        rows = record.get(_table_of(spec, table, record))
+        name = _table_of(spec, table, record)
+        rows = record.get(name)
         for i, row in enumerate(rows if isinstance(rows, list) else []):
             if isinstance(row, dict):
                 problem = _value_problem(spec, field, row.get(column))
-                if problem:
+                if problem and not excused(problem, f"{at}{name}[{i}].{column}"):
                     problems.append(f"{table} {i + 1}: {column} {problem}")
     return problems
 
@@ -933,12 +1125,16 @@ def _table_of(spec: dict[str, Any], prefix: str, record: dict[str, Any]) -> str:
     return prefix
 
 
+#: What an empty required field is told with; the reviewer may say nobody has the value.
+_REQUIRED = "is required"
+
+
 def _value_problem(spec: dict[str, Any], field: str, value: Any) -> str | None:
     # An empty list is a value given ("no citations" for a refused answer);
     # missing is null or blank text.
     empty = value is None or (isinstance(value, str) and not value.strip())
     if field in (spec.get("required_fields") or []) and empty:
-        return "is required"
+        return _REQUIRED
     if empty or not isinstance(value, str):
         return None
     allowed = (spec.get("allowed_values") or {}).get(field)
@@ -1182,6 +1378,24 @@ def failure_reason(log: str) -> str | None:
     return None
 
 
+def is_failure_line(line: str) -> bool:
+    """True for an exception line or an ``ERROR:`` line, as ``failure_reason`` reads them."""
+    line = line.rstrip()
+    return bool(line.strip()) and bool(_EXCEPTION_LINE.match(line) or _ERROR_LINE.match(line))
+
+
+def failure_lines(log: str, limit: int = 50) -> list[str]:
+    """The last ``limit`` exception and ``ERROR:`` lines before the output markers, uncut.
+
+    What a run said about its failure, without its output or the rest of its
+    log, for counting a provider block (ops_metrics.provider_block_in). Uncut,
+    unlike ``failure_reason``: a provider's error can name itself late in a long
+    line.
+    """
+    body = log.split(OUTPUT_BEGIN, 1)[0]
+    return [line.strip() for line in body.splitlines() if is_failure_line(line)][-limit:]
+
+
 def _shorten(line: str) -> str:
     line = line.strip()
     return line if len(line) <= _REASON_CHARS else line[: _REASON_CHARS - 1].rstrip() + "…"
@@ -1222,16 +1436,116 @@ def without_internal_paths(text: str) -> str:
     return _ABSOLUTE_PATH.sub(lambda m: m.group(1) or "/", text)
 
 
-def run_failure_message(phase: str, log: str | None, message: str | None) -> str:
+#: What a package prints near its end (SKILL.md Phase 10), one line a run.
+_INPUTS_LINE = re.compile(r"^INPUTS: processed (\d+) of (\d+)\b", re.MULTILINE)
+
+
+def inputs_not_processed(log: str) -> int:
+    """How many inputs a run was given when it processed none of them, else 0.
+
+    A package skips an input it cannot process and goes on, so a run whose every
+    model call failed ends with exit code 0 and an empty result. Seen in 2 of the
+    273 runs of the maintainers' nine cases (14 Dec 2026: "INPUTS: processed 0 of
+    4", each blocked by the provider): the run was recorded as passed and opened
+    Gate 3. The last such line before the output counts; a package that prints
+    none, as the fixed ones do, is never judged by this, and neither is a run whose
+    reviewer only rejected: it left nothing on purpose, unless an input failed too.
+    """
+    found = _INPUTS_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    if not found:
+        return 0
+    processed, given = int(found[-1][0]), int(found[-1][1])
+    return given if processed == 0 and not _only_rejected(log) else 0
+
+
+#: A line a package prints for an input, or a question in one, it could not handle.
+_GAVE_UP_LINE = re.compile(r"^(?:ERROR|SKIPPED)\b", re.MULTILINE)
+_REVIEW_APPLIED_LINE = re.compile(
+    r"^REVIEW APPLIED: (\d+) approved, (\d+) corrected, (\d+) rejected", re.MULTILINE
+)
+
+
+def _decisions_applied(log: str) -> tuple[int, int, int]:
+    """How many items the run says it approved, corrected and rejected."""
+    applied = _REVIEW_APPLIED_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    if not applied:
+        return 0, 0, 0
+    approved, corrected, rejected = (int(n) for n in applied[-1])
+    return approved, corrected, rejected
+
+
+#: How a package tells an input left out because its item was rejected.
+_REJECTED_LINE = re.compile(r"^SKIPPED [^:(]+[:(][^:]*\breject", re.IGNORECASE)
+#: Such a line on an input file (``SKIPPED a.pdf: ...``, ``ERROR on b.txt:2: ...``), not
+#: on an optional service the run went on without (``SKIPPED Tavily web search: ...``).
+_INPUT_FAILED_LINE = re.compile(r"^(?:SKIPPED|ERROR)\b(?: on)? [^:(]*\.\w{1,5}\b(?::\d+)?\s*[:(]")
+
+
+def _failures(log: str) -> list[str]:
+    """The lines on inputs the run could not handle; a rejected item's line is none."""
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    return [ln for ln in said if _INPUT_FAILED_LINE.match(ln) and not _REJECTED_LINE.match(ln)]
+
+
+def _only_rejected(log: str) -> bool:
+    """Whether rejected items are all that kept the run from a result: no input failed."""
+    approved, corrected, rejected = _decisions_applied(log)
+    return rejected > 0 and not approved and not corrected and not _failures(log)
+
+
+def left_no_result(log: str, files: dict[str, str], names: Iterable[str]) -> int:
+    """How many inputs a run read when it left no result for any of them, else 0.
+
+    A package can read every file and fail on every question in them: it counted
+    "INPUTS: processed 5 of 5", answered 0 of 4 questions and left only a decision
+    template with no items, and Gate 3 opened (16 Dec 2026, the HR policy case).
+    Only such a run counts: its log says what it gave up on, and the empty template
+    is all it wrote. One whose reviewer rejected every item left nothing on purpose.
+    ``files`` are the texts the run printed, ``names`` every file it wrote.
+    """
+    if set(names) != {REVIEW_TEMPLATE_FILE}:
+        return 0
+    try:
+        template = json.loads(files.get(REVIEW_TEMPLATE_FILE, ""))
+    except ValueError:
+        return 0
+    if not isinstance(template, dict) or template.get("items") != []:
+        return 0
+    said = log.split(OUTPUT_BEGIN, 1)[0]
+    if not _GAVE_UP_LINE.search(said) or any(_decisions_applied(log)):
+        return 0
+    found = _INPUTS_LINE.findall(said)
+    return max(1, int(found[-1][1])) if found else 1
+
+
+def nothing_processed_message(given: int, log: str) -> str:
+    """Why a run that processed none of its inputs is told as failed."""
+    said = log.split(OUTPUT_BEGIN, 1)[0].splitlines()
+    gave_up = [ln for ln in said if ln.startswith(("SKIPPED ", "ERROR "))]
+    skipped = next(iter(_failures(log) or gave_up), "")
+    why = f" {without_internal_paths(_shorten(skipped))}" if skipped else ""
+    return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
+
+
+def run_failure_message(
+    phase: str, log: str | None, message: str | None, run_id: str | None = None
+) -> str:
     """What to tell about a run that did not succeed.
 
     A stopped run says so in the runner's words (its ten-minute limit); a
     failed one says what its log says, before the Job's own words ("reached
     the specified backoff limit"), which name no cause. Only the end of the
     log is read, and the reason carries no path of the sandbox's own.
+
+    When the last recording of run ``run_id`` was not transcribed, the relay's
+    words come first: the run's log has only an HTTP status and this api's address.
     """
+    from wizard_api.services import transcription_relay
+
     if phase == "timeout" and message:
         return message
+    if run_id and (told := transcription_relay.notes(run_id).get("reason")):
+        return told
     reason = failure_reason(failure_log_tail(log or ""))
     if reason:
         return without_internal_paths(reason)
@@ -1304,6 +1618,166 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
     return files, skipped
 
 
+#: What a PoC's own review step writes (SKILL.md Phase 10); never the result itself.
+PENDING_REVIEW_FILE = "pending_review.json"
+REVIEW_TEMPLATE_FILE = "review_decision.template.json"
+_REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, REVIEW_TEMPLATE_FILE})
+#: What the reviewing model changed in a report (the package's poc_output.py), beside the
+#: report and never the report itself.
+REPORT_CHANGES_FILE = "report_changes.md"
+
+
+#: How many of a run's questions and conflicts are kept, and how long each may be.
+MAX_OPEN_POINTS = 20
+MAX_OPEN_POINT_CHARS = 300
+
+
+def _pending_items(data: Any) -> list[dict[str, Any]]:
+    """The items a run left waiting for a person's decision."""
+    items = data.get("items") if isinstance(data, dict) else None
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+#: What a run says it left waiting (SKILL.md Phase 10); the last one counts.
+_PENDING_LINE = re.compile(r"^PENDING REVIEW: (\d+)\b", re.MULTILINE)
+
+
+def items_left_waiting(
+    log: str, files: dict[str, str], downloads: dict[str, bytes], names: Iterable[str]
+) -> int:
+    """How many items a run left for a person to decide, 0 when it left no review file.
+
+    ``files`` are the texts the run printed, which are cut at OUTPUT_FILE_LIMIT: a
+    review of some sixty invoices did not parse any more and counted as none, which
+    opened Gate 3. So the whole file (``downloads``) is read first, and where neither
+    can be read the run's own line says how many. So it does for a file that holds its
+    items in another shape than the agreed one (a bare list, another key), which counted
+    as none too; without the line such a file counts as one item. ``names`` is every
+    file it wrote.
+    """
+    if PENDING_REVIEW_FILE not in names:
+        return 0
+    told = _PENDING_LINE.findall(log.split(OUTPUT_BEGIN, 1)[0])
+    whole = downloads.get(PENDING_REVIEW_FILE, b"").decode("utf-8-sig", "replace")
+    for text in (whole, files.get(PENDING_REVIEW_FILE, "")):
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        if items := _pending_items(data):
+            return len(items)
+        if told:
+            return int(told[-1])
+        # Whatever it calls its lists, with nothing in any of them nothing waits.
+        held = (
+            [v for v in data.values() if isinstance(v, list | dict)]
+            if isinstance(data, dict)
+            else []
+        )
+        return 0 if not data or (held and not any(held)) else 1
+    return max(1, int(told[-1])) if told else 1
+
+
+def _open_points(items: list[dict[str, Any]]) -> list[str]:
+    """Each question and conflict the run left for a person, with the item it is about."""
+    points: list[str] = []
+    for item in items:
+        name = " ".join(str(item.get("item") or "").split())[:80]
+        for kind in ("questions", "conflicts"):
+            told = item.get(kind)
+            for text in told if isinstance(told, list) else []:
+                text = " ".join(text.split()) if isinstance(text, str) else ""
+                if text:
+                    points.append((f"{name}: {text}" if name else text)[:MAX_OPEN_POINT_CHARS])
+    more = len(points) - MAX_OPEN_POINTS
+    return points[:MAX_OPEN_POINTS] + ([f"and {more} more"] if more > 0 else [])
+
+
+def _result_kind(name: str) -> str | None:
+    """What a result file's name says it is, whichever input it came from.
+
+    ``a_result.json`` and ``b_result.json`` are one kind, and so are ``Q01.json`` and
+    ``Q02.json``. None for a name with no part of its own for an input (``result.json``).
+    """
+    stem = name.rsplit("/", 1)[-1].removesuffix(".json")
+    if re.search(r"\d$", stem):
+        return re.sub(r"\d+$", "#", stem)
+    _, joined, kind = stem.rpartition("_")
+    return f"_{kind}" if joined else None
+
+
+def _all_records(
+    candidates: list[tuple[int, int, Any, str]],
+) -> tuple[Any, list[str]]:
+    """The run's result, and the file each of its records came from when it took several.
+
+    The JSON that shares most keys with the output fields is the result. A run over several
+    inputs writes one such file for each, sometimes with a list of them all beside: taking
+    one file showed the first input's result and said nothing of the others.
+    """
+    overlap, _, record, name = max(candidates, key=lambda c: (c[0], c[1]))
+    if not overlap:
+        return record, []
+    kind = _result_kind(name)
+    alike = [c for c in candidates if kind and _result_kind(c[3]) == kind and 2 * c[0] >= overlap]
+    if len(alike) < 2:
+        return record, []
+    # The sandbox prints the files in name order (Q1, Q10, Q2): the inputs' own order is
+    # the numbers' order.
+    alike.sort(key=lambda c: _in_number_order(c[3]))
+    records: list[Any] = []
+    origins: list[str] = []
+    for _, _, found, origin in alike:
+        several = found if isinstance(found, list) else [found]
+        records += several
+        origins += [origin] * len(several)
+    for _, _, found, _ in candidates:
+        # One file that holds exactly them all is the run's own list, in its own order;
+        # each record still came from its input's file.
+        told = _origins_in(found, records, origins) if isinstance(found, list) else None
+        if told is not None:
+            return found, told
+    return records, origins
+
+
+def _in_number_order(name: str) -> list[Any]:
+    """A sort key that puts ``Q2`` before ``Q10``."""
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+
+
+def _origins_in(found: list[Any], records: list[Any], origins: list[str]) -> list[str] | None:
+    """The file of each of ``found``'s records, or None unless it holds exactly ``records``."""
+    left = list(zip(records, origins, strict=True))
+    told: list[str] = []
+    for item in found:
+        at = next((i for i, (r, _) in enumerate(left) if r == item), None)
+        if at is None:
+            return None
+        told.append(left.pop(at)[1])
+    return None if left else told
+
+
+def _one_check(checks: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
+    """The run's grounding check: of several, what every failed one found, each with its file.
+
+    A run over several inputs writes one check for each. One that failed without naming a
+    value is named by its file alone, unless no check named any: then it is told as it is.
+    """
+    failed = [(name, check) for name, check in checks if not check["passed"]]
+    if len(checks) < 2 or not failed:
+        return checks[0][1] if checks else None
+    flags: list[dict[str, Any]] = []
+    for name, check in failed:
+        told = check.get("hallucination_flags")
+        found = [f for f in told if isinstance(f, dict)] if isinstance(told, list) else []
+        stem = name.rsplit("/", 1)[-1].removesuffix(".json")
+        file = stem.rpartition("_")[0] or stem
+        flags += [{**f, "file": file} for f in found or [{"reason": check.get("judge_error")}]]
+    if not any(f.get("field") or f.get("value") for f in flags):
+        return failed[0][1]
+    return {"passed": False, "hallucination_flags": flags}
+
+
 def parse_run_output(
     log: str,
     spec: dict[str, Any] | None,
@@ -1314,21 +1788,23 @@ def parse_run_output(
 
     The run container prints each top-level json/txt/md file of ``output/``
     between two markers (sandbox-job.yaml). The record is the JSON whose keys
-    are the output fields; a JSON with ``passed`` is the grounding check; a
-    ``*transcript*.txt`` is the transcript. ``output_files`` says which marker
-    lines count (#293); a caller that already read them passes them in.
+    are the output fields, or a list when the run wrote one for each of several
+    inputs (``_all_records``); a JSON with ``passed`` is the grounding check, several
+    read as one (``_one_check``); a ``*transcript*.txt`` is the transcript. ``output_files``
+    says which marker lines count (#293); a caller that already read them passes them in.
     """
     if files is None:
         files = output_files(log, run_id)
     fields = set((normalize_spec(spec) or {}).get("fields") or [])
-    validation = None
+    checks: list[tuple[str, dict[str, Any]]] = []
     transcript = document = ""
-    # (overlap with the output fields, order printed, record) for each JSON that
+    # (overlap with the output fields, order printed, record, file) for each JSON that
     # could be the result. The first JSON with any shared key used to win, so a
     # side file printed earlier (a review note naming one field) became the
     # record and the real one could not be approved.
-    candidates: list[tuple[int, int, Any]] = []
+    candidates: list[tuple[int, int, Any, str]] = []
     truncated: list[str] = []
+    pending: list[dict[str, Any]] = []
     printed = sum(len(body.encode("utf-8")) for body in files.values())
     for name, body in files.items():
         body = body.strip()
@@ -1342,32 +1818,57 @@ def parse_run_output(
                 if size >= OUTPUT_FILE_LIMIT or printed >= OUTPUT_TOTAL_LIMIT:
                     truncated.append(name)
                 continue
+            if name.rsplit("/", 1)[-1] in _REVIEW_FILES:
+                if name.rsplit("/", 1)[-1] == PENDING_REVIEW_FILE:
+                    pending = _pending_items(data)
+                continue
             first = data[0] if isinstance(data, list) and data else data
             if not isinstance(first, dict):
                 continue
             if "passed" in first and "passed" not in fields:
                 # A grounding check, never the record, even when it names fields.
-                if validation is None:
-                    validation = first
+                checks.append((name, first))
                 continue
             overlap = len(fields & set(first)) if fields else 0
             if overlap or is_document(first):
                 # Several records (one per question) stay a list; one is the record.
                 many = isinstance(data, list) and len(data) > 1
                 chosen = data if many and all(isinstance(d, dict) for d in data) else first
-                candidates.append((overlap, -len(candidates), chosen))
+                candidates.append((overlap, -len(candidates), chosen, name))
         elif "transcript" in name and name.endswith(".txt"):
             transcript = body
+        elif name.rsplit("/", 1)[-1] == REPORT_CHANGES_FILE:
+            continue
         elif name.endswith(".md") and not document:
             document = body
-    record = max(candidates, key=lambda c: (c[0], c[1]))[2] if candidates else None
+    record, record_files = _all_records(candidates) if candidates else (None, [])
     if record is None and document:
         # A report written only as Markdown is still the result: read as the
         # same sections a JSON report has, so review and approval work as usual.
         record = markdown_document(document)
+    proposing = [
+        item for item in pending if isinstance(item.get("proposed"), dict) and item["proposed"]
+    ]
+    proposed = [item["proposed"] for item in proposing]
+    pending_review = record is None and bool(proposed)
+    if pending_review:
+        # The run stopped for a person's decision: what it proposes is the record the
+        # case's own review step approves or corrects.
+        record = proposed[0] if len(proposed) == 1 else proposed
+        if len(proposed) > 1:
+            record_files = [str(item.get("item") or "") for item in proposing]
     return {
         "record": record,
-        "validation": validation,
+        # The file of each record, when they came from several files; of a proposed
+        # one the item it is about, which is its input file.
+        "record_files": record_files,
+        # The record is what a stopped run proposes, not a result a decision was applied to.
+        "pending_review": pending_review,
+        # How many items the run left waiting, also beside a result for the others.
+        "pending_items": len(pending),
+        # What the run asked a person and the conflicts it found, for whoever decides.
+        "open_points": _open_points(pending),
+        "validation": _one_check(checks),
         "transcript": transcript,
         "document": document,
         "files": sorted(files),
@@ -1579,6 +2080,9 @@ def output_warnings(
       model asks for its input or says it was given none. "No attachments were
       provided" alone is a value about the source and is not told; nor is any
       text of a field the spec gives allowed values or a type other than text.
+    - ``pending_review``: the run left items waiting for a person's decision
+      (``pending_review.json``), with what it asked: either the record is only
+      what the run proposes, or the result lacks those items.
     - ``answer_blocked``: a record the PoC wrote for a reply the model provider
       blocked or declined (gaik's ``ContentBlockedError``; ``"blocked"`` names
       the reason and the answer is that reason's text). It has no answer, so the
@@ -1600,6 +2104,22 @@ def output_warnings(
         if field is not None:
             warning["field"] = field
         warnings.append(warning)
+
+    waiting = int((result or {}).get("pending_items") or 0)
+    if waiting:
+        points = [p for p in (result or {}).get("open_points") or [] if isinstance(p, str)]
+        asked = f" It asked: {'; '.join(points)}." if points else ""
+        if (result or {}).get("pending_review"):
+            told = (
+                "The run stopped for a person's decision: these are the values it proposes, "
+                "not a final result. The second run, with the decision, has not been made."
+            )
+        else:
+            told = (
+                f"{waiting} item(s) of the run still wait for a person's decision and are "
+                "not in this result."
+            )
+        warn("pending_review", list(range(1, total + 1)), told + asked)
 
     empty = [i for i, r in enumerate(records, 1) if _is_blank(r)]
     if empty:

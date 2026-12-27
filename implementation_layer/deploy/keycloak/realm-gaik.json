@@ -34,6 +34,9 @@
       "name": "wizard-user"
     },
     {
+      "name": "wizard-admin"
+    },
+    {
       "name": "demo-user"
     },
     {

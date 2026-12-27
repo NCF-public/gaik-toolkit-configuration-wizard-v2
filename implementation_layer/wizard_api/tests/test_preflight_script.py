@@ -137,3 +137,65 @@ def test_a_package_that_exits_while_loading_is_a_problem_not_an_unfinished_check
     assert "PROBLEM: config.yaml / provider_config.py cannot be loaded (SystemExit: no key)" in (
         result.stdout
     )
+
+
+#: Both stages are faulty: which of them is reported says which were checked.
+_TWO_FAULTY_STAGES = "stages:\n  extraction:\n    provider: x\n  transcription:\n    provider: x\n"
+_NO_STAGE_BUILDS = (
+    "def get_stage_config(config, stage):\n    raise ValueError('no key for ' + stage)\n"
+)
+
+
+def _faulty_stages(tmp_path: Path, source: str, **files: str) -> set[str]:
+    poc = _package(tmp_path, source)
+    (poc / "config.yaml").write_text(_TWO_FAULTY_STAGES)
+    (poc / "provider_config.py").write_text(_NO_STAGE_BUILDS)
+    for name, text in files.items():
+        (poc / f"{name}.py").write_text(text)
+    said = _run(poc).stdout
+    return {s for s in ("extraction", "transcription") if f"config.yaml stage {s}: " in said}
+
+
+def test_a_stage_the_package_does_not_use_is_not_a_problem(tmp_path):
+    # UC02, UC04 and UC05 (27 Dec 2026): a scaffolded stage nothing used failed the check.
+    # The agent was told to mend it with the reviewer's approval, which made that
+    # approval stale, and the reviewer had to decide twice.
+    used = _faulty_stages(
+        tmp_path,
+        "from provider_config import get_stage_config\n"
+        "def main(config):\n    return get_stage_config(config, 'extraction')\n",
+    )
+
+    assert used == {"extraction"}
+
+
+def test_a_stage_another_module_of_the_package_uses_is_checked(tmp_path):
+    used = _faulty_stages(
+        tmp_path,
+        "import steps\nfrom provider_config import get_stage_config\n"
+        "def main(config):\n    return get_stage_config(config, 'extraction')\n",
+        steps="import provider_config\n"
+        "def f(c):\n    return provider_config.get_stage_config(c, stage='transcription')\n",
+    )
+
+    assert used == {"extraction", "transcription"}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import json\n",
+        "from provider_config import get_stage_config\n"
+        "def f(c):\n    return [get_stage_config(c, s) for s in c['stages']]\n",
+        "from provider_config import get_stage_config as g\n"
+        "from provider_config import get_stage_config\n"
+        "def f(c):\n    return g(c, 'transcription'), get_stage_config(c, 'extraction')\n",
+        "from functools import partial\nfrom provider_config import get_stage_config\n"
+        "def f(c):\n    return partial(get_stage_config, c), get_stage_config(c, 'extraction')\n",
+        "import provider_config\n"
+        "def f(c):\n    return getattr(provider_config, 'get_stage_config')(c, 'transcription')\n",
+    ],
+    ids=["no-call", "computed-name", "renamed", "handed-on", "by-name"],
+)
+def test_every_stage_is_checked_when_the_used_ones_cannot_be_told(tmp_path, source):
+    assert _faulty_stages(tmp_path, source) == {"extraction", "transcription"}

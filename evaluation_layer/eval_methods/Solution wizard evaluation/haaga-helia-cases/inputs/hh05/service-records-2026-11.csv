@@ -1,0 +1,15 @@
+date,record_id,type,description,first_response_minutes,hours,status,resolved_date
+2026-11-02,T-1101,ticket,Password reset for store manager,12,0.25,resolved,2026-11-02
+2026-11-03,T-1102,ticket,Cash register 3 not printing receipts,35,1.5,resolved,2026-11-03
+2026-11-05,T-1103,ticket,New user account for seasonal worker,48,0.5,resolved,2026-11-05
+2026-11-06,V-31,visit,Monthly on-site maintenance visit (store network check),,3.0,done,2026-11-06
+2026-11-09,T-1104,ticket,Wi-Fi slow in warehouse,95,2.0,resolved,2026-11-10
+2026-11-10,T-1105,ticket,Email not syncing on phone,20,0.5,resolved,2026-11-10
+2026-11-12,T-1106,ticket,Label printer driver update,55,0.75,resolved,2026-11-12
+2026-11-12,T-1107,ticket,Nightly backup failed,25,2.5,resolved,2026-11-12
+2026-11-16,T-1108,ticket,Laptop replacement for accountant,40,2.0,resolved,2026-11-18
+2026-11-18,T-1109,ticket,Card terminal offline at checkout 2,15,1.0,resolved,2026-11-18
+2026-11-20,V-32,visit,On-site visit: replaced network switch,,4.0,done,2026-11-20
+2026-11-23,T-1110,ticket,Shared drive permission request,130,0.5,resolved,2026-11-24
+2026-11-25,T-1111,ticket,Antivirus alert on back-office PC,30,1.25,resolved,2026-11-25
+2026-11-27,T-1112,ticket,Stock system export gives wrong totals,58,3.0,open,

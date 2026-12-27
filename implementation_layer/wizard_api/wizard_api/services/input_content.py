@@ -384,10 +384,22 @@ CHECK_THREADS = 2
 _checks = ThreadPoolExecutor(max_workers=CHECK_THREADS, thread_name_prefix="input-check")
 
 
+async def in_check_pool(work, *args):
+    """``work`` in the input checks' own threads (the content check reads files there)."""
+    return await asyncio.get_running_loop().run_in_executor(_checks, work, *args)
+
+
 async def check_in_pool(filename: str, data: bytes, allowed: frozenset[str] = ALL_KINDS) -> str:
     """``check`` in the input checks' own threads."""
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(_checks, check, filename, data, allowed)
+
+
+async def without_image_metadata_in_pool(kind: str, data: bytes) -> tuple[bytes, tuple[str, ...]]:
+    """``without_image_metadata`` in the same threads: cleaning an image decodes
+    it, so no more of them run at a time than checks."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_checks, without_image_metadata, kind, data)
 
 
 def without_image_metadata(kind: str, data: bytes) -> tuple[bytes, tuple[str, ...]]:

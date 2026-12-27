@@ -364,10 +364,16 @@ def get_stage_config(config: dict, stage: str) -> dict:
     except ValueError as exc:
         # Self-hosted Whisper takes LOCAL_TRANSCRIBER_* constructor arguments; OpenAI/Azure
         # credentials are then needed only for optional transcript enhancement.
-        if stage == "transcription" and settings.get("transcription_model") == "whisper_local":
-            result = {**settings, "provider": provider, "use_azure": provider == "azure"}
-        elif _azure_instead(config, provider, exc):
+        whisper_local = (
+            stage == "transcription" and settings.get("transcription_model") == "whisper_local"
+        )
+        if _azure_instead(config, provider, exc):
             result = _on_azure(stage, provider, settings)
+            if whisper_local:
+                # Only the enhancement moves; the audio still goes to the own server.
+                result["transcription_model"] = "whisper_local"
+        elif whisper_local:
+            result = {**settings, "provider": provider, "use_azure": provider == "azure"}
         else:
             message = _missing_key_message(config, stage, provider, exc)
             if message:

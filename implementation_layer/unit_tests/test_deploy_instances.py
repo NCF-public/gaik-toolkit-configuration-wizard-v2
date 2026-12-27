@@ -193,7 +193,7 @@ def test_the_api_uses_this_instances_database_token_and_storage(
         for v in api["volumes"]
         if "persistentVolumeClaim" in v
     }
-    assert claims == {f"{name}-sessions"}
+    assert claims == {f"{name}-sessions", f"{name}-upload-review"}
     # The agent container (T9) runs this instance's image too, not another stack's.
     assert {c["image"] for c in api["containers"]} == {api["containers"][0]["image"]}
 
@@ -254,6 +254,25 @@ def test_no_container_of_the_api_runs_as_root(docs: list[dict], name: str) -> No
         assert ctx["runAsNonRoot"] is True, container["name"]
         assert ctx["allowPrivilegeEscalation"] is False, container["name"]
         assert ctx["capabilities"]["drop"] == ["ALL"], container["name"]
+
+
+def test_only_the_api_container_gets_the_keys_for_encryption_at_rest(
+    docs: list[dict], name: str
+) -> None:
+    """The keys come from this instance's own Secret, and the agent's container,
+    where commands the model chose run, never sees them."""
+    api = one(docs, "Deployment", f"{name}-api")["spec"]["template"]["spec"]
+    containers = {c["name"]: c for c in api["containers"]}
+    env = {e["name"]: e for e in containers[f"{name}-api"]["env"]}
+    ref = env["WIZARD_DATA_KEYS"]["valueFrom"]["secretKeyRef"]
+    assert ref["name"] == f"{name}-data-key" and ref["key"] == "WIZARD_DATA_KEYS"
+    assert ref.get("optional") is True
+    agent = containers["agent"]
+    assert "WIZARD_DATA_KEYS" not in {e["name"] for e in agent.get("env", [])}
+    assert not any(
+        source.get("secretRef", {}).get("name") == f"{name}-data-key"
+        for source in agent.get("envFrom", [])
+    )
 
 
 def test_the_api_runs_as_its_own_service_account_with_only_the_sandbox_rights(
@@ -510,6 +529,560 @@ def test_the_retention_job_removes_old_sessions_through_its_own_api(instance) ->
     assert env["WIZARD_API_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == f"{name}-token"
     assert pod["automountServiceAccountToken"] is False
     assert container["resources"]["limits"]
+    # It waits for the two services it calls, its own instance's.
+    wait = pod["initContainers"][0]
+    assert f'("{name}-db", 5432), ("{name}-api", 8100)' in wait["command"][-1]
+    assert wait["image"] == container["image"] and wait["resources"]["limits"]
+
+
+# --- The data key has one writer ------------------------------------------------
+# A copy of the deploy folder, so that a secrets.yaml can be put beside deploy.sh,
+# and an `oc` that records its calls and keeps what it is given.
+FAKE_OC_SECRETS = """#!/bin/bash
+echo "$*" >> "$FAKE_OC_LOG"
+case "$1" in
+    whoami) echo tester ;;
+    apply) cat > "$FAKE_OC_LOG.applied" ;;
+    get)
+        case "$*" in
+            *cronjob/*)
+                [ -n "${FAKE_OC_RETENTION:-}" ] && exit 0
+                echo 'Error from server (NotFound): cronjobs.batch not found' >&2
+                exit 1 ;;
+        esac
+        if [ ! -f "$FAKE_OC_LOG.secret" ]; then
+            echo 'Error from server (NotFound): secrets not found' >&2
+            exit 1
+        fi
+        [ -z "${FAKE_OC_WARN:-}" ] || echo 'Warning: a deprecated API version was used' >&2
+        case "$*" in *jsonpath*) base64 < "$FAKE_OC_LOG.secret" | tr -d '\\n' ;; esac ;;
+    create)
+        [ -z "${FAKE_OC_FAIL_CREATE:-}" ] || exit 1
+        for arg in "$@"; do
+            case "$arg" in --from-file=*) cat "${arg#--from-file=}" > "$FAKE_OC_LOG.secret" ;; esac
+        done ;;
+    exec) echo "data at rest encrypted with key k1; 0 values not on it" ;;
+esac
+"""
+
+
+def deploy_copy(tmp_path: Path, *args: str, secrets: str | None = None, **env: str):
+    folder = tmp_path / "impl" / "deploy" / "openshift"
+    folder.mkdir(parents=True)
+    shutil.copy(DEPLOY, folder / "deploy.sh")
+    if secrets is not None:
+        (folder / "secrets.yaml").write_text(secrets)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    oc = bin_dir / "oc"
+    oc.write_text(FAKE_OC_SECRETS)
+    oc.chmod(0o755)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    log = tmp_path / "oc.log"
+    result = subprocess.run(
+        ["bash", str(folder / "deploy.sh"), *args],
+        capture_output=True,
+        text=True,
+        env={
+            "PROJECT": PROJECT,
+            "INSTANCE": SECOND,
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "TMPDIR": str(scratch),
+            "FAKE_OC_LOG": str(log),
+            **env,
+        },
+    )
+    return result, log, scratch
+
+
+def test_the_secrets_example_holds_no_data_key() -> None:
+    names = {doc["metadata"]["name"] for doc in documents(STAGING) if doc["kind"] == "Secret"}
+
+    assert names == {"wizard-v2-db", "wizard-v2-web", "wizard-v2-token"}
+
+
+def test_applying_the_secrets_file_leaves_the_data_key_alone(tmp_path: Path) -> None:
+    result, log, _ = deploy_copy(
+        tmp_path, "secrets", secrets=(OPENSHIFT_DIR / "secrets.yaml.example").read_text()
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    applied = [doc for doc in yaml.safe_load_all(Path(f"{log}.applied").read_text()) if doc]
+    items = [item for doc in applied for item in doc.get("items", [doc])]
+    assert items and not any(item["metadata"]["name"].endswith("-data-key") for item in items)
+
+
+@pytest.mark.parametrize(
+    "line", ["name: NAME_PLACEHOLDER-data-key", '  name: "wizard-v2-s4-data-key"  # old']
+)
+def test_a_secrets_file_that_names_the_data_key_is_not_applied(tmp_path: Path, line: str) -> None:
+    """Applied again after a rotation it would put an old key over the one in use."""
+    old_file = (
+        (OPENSHIFT_DIR / "secrets.yaml.example").read_text()
+        + "\n  - apiVersion: v1\n    kind: Secret\n    metadata:\n      "
+        + line
+        + '\n    stringData:\n      WIZARD_DATA_KEYS: "k1:placeholder"\n'
+    )
+    result, log, _ = deploy_copy(tmp_path, "secrets", secrets=old_file)
+
+    assert result.returncode != 0
+    assert "data-key" in result.stdout
+    assert not Path(f"{log}.applied").exists()
+
+
+def test_a_new_data_key_reaches_the_secret_without_a_command_line_or_a_left_file(
+    tmp_path: Path,
+) -> None:
+    result, log, scratch = deploy_copy(tmp_path, "data-key", "new")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    key_id, _, key = Path(f"{log}.secret").read_text().partition(":")
+    assert re.fullmatch(r"k\d{14}", key_id) and len(key) == 44
+    assert key not in log.read_text() and key not in result.stdout + result.stderr
+    assert list(scratch.iterdir()) == []
+    assert "outside the cluster" in result.stdout
+
+
+def test_a_data_key_that_could_not_be_stored_leaves_no_file(tmp_path: Path) -> None:
+    result, log, scratch = deploy_copy(tmp_path, "data-key", "new", FAKE_OC_FAIL_CREATE="1")
+
+    assert result.returncode != 0
+    assert not Path(f"{log}.secret").exists()
+    assert list(scratch.iterdir()) == []
+
+
+def test_a_second_new_data_key_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "oc.log.secret").write_text("k1:" + "A" * 43 + "=")
+    result, log, _ = deploy_copy(tmp_path, "data-key", "new")
+
+    assert result.returncode != 0 and "use rotate" in result.stdout
+    assert "create" not in log.read_text()
+
+
+@pytest.mark.parametrize("command", ["new", "rotate", "retire"])
+def test_an_installed_retention_job_gets_the_key_when_the_api_does(tmp_path: Path, command) -> None:
+    """A job installed before the key has no reference to the Secret in its manifest."""
+    if command != "new":
+        (tmp_path / "oc.log.secret").write_text("k1:" + "A" * 43 + "=")
+    result, log, _ = deploy_copy(tmp_path, "data-key", command, FAKE_OC_RETENTION="1")
+    job = f"cronjob/wizard-v2-{SECOND}-session-retention"
+    secret = f"secret/wizard-v2-{SECOND}-data-key"
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"set env {job} -n {PROJECT} --from={secret}" in log.read_text()
+    assert "session-retention reads the key too" in result.stdout
+
+
+def test_a_warning_from_oc_is_not_read_as_part_of_the_key(tmp_path: Path) -> None:
+    """oc writes warnings to stderr; the key value is its stdout alone."""
+    (tmp_path / "oc.log.secret").write_text("k1:" + "A" * 43 + "=")
+    result, _, scratch = deploy_copy(tmp_path, "data-key", "rotate", FAKE_OC_WARN="1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    kept = (tmp_path / "oc.log.secret").read_text()
+    new, old = kept.split(",")
+    assert new.startswith("k") and old == "k1:" + "A" * 43 + "="
+    assert "Warning" not in kept
+    assert list(scratch.iterdir()) == []
+
+
+def test_an_instance_without_the_retention_job_gets_none_from_a_new_key(tmp_path: Path) -> None:
+    result, log, _ = deploy_copy(tmp_path, "data-key", "new")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "set env cronjob/" not in log.read_text()
+    assert "session-retention" not in result.stdout
+
+
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_the_retention_job_can_read_the_rows_it_removes(instance) -> None:
+    """The purge reads session rows, which are encrypted once the instance has a data key."""
+    job = yaml.safe_load(render("cronjob-session-retention.yaml", instance))
+    api = yaml.safe_load(render("deployment-api.yaml", instance))
+    name = "wizard-v2" + (f"-{instance}" if instance else "")
+
+    def data_key(pod: dict, container: str) -> dict | None:
+        [found] = [c for c in pod["containers"] if c["name"] == container]
+        env = {e["name"]: e for e in found.get("env", [])}
+        return env.get("WIZARD_DATA_KEYS", {}).get("valueFrom", {}).get("secretKeyRef")
+
+    of_job = data_key(job["spec"]["jobTemplate"]["spec"]["template"]["spec"], "purge")
+    of_api = data_key(api["spec"]["template"]["spec"], f"{name}-api")
+
+    assert of_job == of_api
+    assert of_job == {"name": f"{name}-data-key", "key": "WIZARD_DATA_KEYS", "optional": True}
+
+
+# --- Network policies of the stack's own pods (networkpolicy-app.yaml) ---------
+
+PRIVATE_RANGES = {
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "169.254.0.0/16",
+    "127.0.0.0/8",
+}
+
+
+def app_policies(instance: str) -> dict[str, dict]:
+    (doc,) = [d for d in yaml.safe_load_all(render("networkpolicy-app.yaml", instance)) if d]
+    return {p["metadata"]["name"]: p for p in doc["items"]}
+
+
+def pod_labels(manifest: str, instance: str) -> dict:
+    """The pod template labels of the manifest's Deployment, Job or CronJob."""
+    for doc in yaml.safe_load_all(render(manifest, instance)):
+        for item in (doc or {}).get("items", [doc]) if doc else []:
+            spec = item.get("spec", {})
+            spec = spec.get("jobTemplate", {}).get("spec", spec)
+            if "template" in spec:
+                return spec["template"]["metadata"]["labels"]
+    raise AssertionError(f"no pod template in {manifest}")
+
+
+def callers(policy: dict, port: int) -> list[dict]:
+    return [
+        peer
+        for rule in policy["spec"]["ingress"]
+        if any(p["port"] == port for p in rule["ports"])
+        for peer in rule["from"]
+    ]
+
+
+def admits(peers: list[dict], labels: dict) -> bool:
+    return any(
+        "podSelector" in peer
+        and "namespaceSelector" not in peer
+        and all(labels.get(k) == v for k, v in peer["podSelector"]["matchLabels"].items())
+        for peer in peers
+    )
+
+
+ROUTER = {"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/ingress": ""}}}
+
+
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_each_pod_of_the_stack_has_a_policy_of_its_own(instance) -> None:
+    name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
+    policies = app_policies(instance)
+
+    assert set(policies) == {f"{name}-{n}" for n in ("api", "db", "web", "signin", "scanner")}
+    for policy_name, policy in policies.items():
+        assert policy["spec"]["podSelector"] == {"matchLabels": {"app": policy_name}}
+        assert "Ingress" in policy["spec"]["policyTypes"]
+
+
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_each_pod_accepts_its_own_stacks_callers(instance) -> None:
+    """A caller the policies miss is cut off: each is checked against its real pod labels."""
+    name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
+    policies = app_policies(instance)
+    web = pod_labels("deployment-web.yaml", instance)
+    api = pod_labels("deployment-api.yaml", instance)
+    run = pod_labels("sandbox-job.yaml", instance)
+    retention = pod_labels("cronjob-session-retention.yaml", instance)
+    signin = pod_labels("signin-proxy.yaml", instance)
+
+    assert admits(callers(policies[f"{name}-api"], 8100), web)
+    assert admits(callers(policies[f"{name}-api"], 8100), run)
+    # The session removal job deletes through the api, not in the database.
+    assert admits(callers(policies[f"{name}-api"], 8100), retention)
+    assert admits(callers(policies[f"{name}-db"], 5432), api)
+    assert admits(callers(policies[f"{name}-db"], 5432), retention)
+    assert admits(callers(policies[f"{name}-db"], 5432), {"app": f"{name}-db-backup"})
+    assert admits(callers(policies[f"{name}-scanner"], 3310), api)
+    assert admits(callers(policies[f"{name}-web"], 3000), signin)
+    assert ROUTER in callers(policies[f"{name}-web"], 3000)
+    assert ROUTER in callers(policies[f"{name}-signin"], 4180)
+
+
+def test_no_pod_accepts_the_other_stack() -> None:
+    """Neither stack's pods and runs are callers of the other stack's pods."""
+    for instance, other in ((STAGING, SECOND), (SECOND, STAGING)):
+        policies = app_policies(instance)
+        for manifest in (
+            "deployment-web.yaml",
+            "deployment-api.yaml",
+            "sandbox-job.yaml",
+            "agent-job.yaml",
+        ):
+            labels = pod_labels(manifest, other)
+            for policy in policies.values():
+                for rule in policy["spec"]["ingress"]:
+                    assert not admits(rule["from"], labels), (policy["metadata"]["name"], manifest)
+
+
+@pytest.mark.parametrize("instance", [STAGING, SECOND])
+def test_the_api_pod_reaches_only_what_the_api_needs(instance) -> None:
+    """The agent may share the api's pod: no other stack and no metadata address."""
+    name = "wizard-v2" if instance == STAGING else f"wizard-v2-{instance}"
+    egress = app_policies(instance)[f"{name}-api"]["spec"]["egress"]
+    assert "Egress" in app_policies(instance)[f"{name}-api"]["spec"]["policyTypes"]
+
+    pods, blocks, any_address = {}, [], []
+    for rule in egress:
+        ports = {p["port"] for p in rule["ports"]}
+        assert ports, "a rule without ports opens every port"
+        if "to" not in rule:
+            any_address.append(ports)
+        for peer in rule.get("to", []):
+            if "ipBlock" in peer:
+                blocks.append((peer["ipBlock"], ports))
+            elif "podSelector" in peer and "namespaceSelector" not in peer:
+                labels = peer["podSelector"]["matchLabels"]
+                pods[labels["app"]] = ports
+                if labels["app"] == "wizard-v2-agent":
+                    # Agents of both stacks carry this label: only its own are let in.
+                    assert labels["wizard-v2/instance"] == name
+
+    assert pods == {
+        f"{name}-db": {5432},
+        f"{name}-scanner": {3310},
+        "wizard-v2-agent": {8200},
+    }
+    # The cluster API's endpoints, to start the sandbox runs.
+    assert any_address == [{6443}]
+    # Public addresses only, on 443.
+    ((block, ports),) = blocks
+    assert block["cidr"] == "0.0.0.0/0" and set(block["except"]) == PRIVATE_RANGES
+    assert ports == {443}
+
+
+def test_a_routine_deploy_does_not_install_the_network_policies() -> None:
+    """They can cut the stack off: `netpol` installs them, checks and removes them on a failure."""
+    script = DEPLOY.read_text()
+    manifests_line = next(line for line in script.splitlines() if line.startswith("MANIFESTS=("))
+    all_line = next(line for line in script.splitlines() if line.strip().startswith("all)"))
+
+    assert "networkpolicy-app.yaml" not in manifests_line
+    assert "netpol" not in all_line
+
+
+FAKE_OC_NETPOL = """#!/bin/bash
+echo "$*" >> "$FAKE_OC_LOG"
+case "$1" in
+    whoami) echo tester ;;
+    get) if [ "$2" = svc ]; then printf 'service/wizard-v2-api\\nservice/wizard-v2-s4-api\\n'; fi ;;
+    apply) cat > "$FAKE_OC_LOG.applied" ;;
+    exec)
+        # The api's probe fails once the policies are applied, when FAKE_FAIL says so.
+        if [ -e "$FAKE_OC_LOG.applied" ] && [ -n "$FAKE_FAIL" ] && [[ "$*" == *python3* ]]; then
+            echo "  FAIL  database: blocked"; exit "$FAKE_FAIL"
+        fi
+        echo "  ok" ;;
+esac
+"""
+
+
+def netpol(tmp_path: Path, fail: str) -> tuple[subprocess.CompletedProcess, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool, body in (
+        ("oc", FAKE_OC_NETPOL),
+        ("curl", "#!/bin/bash\nprintf 200\n"),
+        ("sleep", "#!/bin/bash\n"),
+    ):
+        path = bin_dir / tool
+        path.write_text(body)
+        path.chmod(0o755)
+    log = tmp_path / "oc.log"
+    result = subprocess.run(
+        ["bash", str(DEPLOY), "netpol"],
+        capture_output=True,
+        text=True,
+        env={
+            "PROJECT": PROJECT,
+            "INSTANCE": SECOND,
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "FAKE_OC_LOG": str(log),
+            "FAKE_FAIL": fail,
+        },
+    )
+    return result, log.read_text() if log.exists() else ""
+
+
+def test_the_policies_stay_when_every_allowed_connection_works(tmp_path: Path) -> None:
+    result, calls = netpol(tmp_path, fail="")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "oc.log.applied").exists()
+    assert "delete" not in calls
+    # The probe looks for the other stack's api, never its own.
+    assert "another stack's api=wizard-v2-api:8100:deny" in calls
+    assert "wizard-v2-s4-api:8100:deny" not in calls
+
+
+@pytest.mark.parametrize("fail", ["1", "126"], ids=["blocked", "probe did not run"])
+def test_the_policies_are_removed_when_an_allowed_connection_fails(tmp_path: Path, fail) -> None:
+    result, calls = netpol(tmp_path, fail=fail)
+
+    assert result.returncode != 0
+    deleted = next(line for line in calls.splitlines() if line.startswith("delete"))
+    for n in ("api", "db", "web", "signin", "scanner"):
+        assert f"networkpolicy/wizard-v2-s4-{n}" in deleted
+    assert "wizard-v2-api" not in deleted.replace("wizard-v2-s4-", "")
+
+
+def test_a_denied_connection_still_open_keeps_the_policies_and_says_so(tmp_path: Path) -> None:
+    result, calls = netpol(tmp_path, fail="2")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "delete" not in calls
+    assert "may not enforce" in result.stdout
+
+
+# --- The api's check of users' own tokens ---------------------------------------
+
+
+FAKE_OC_TOKENS = """#!/bin/bash
+echo "$*" >> "$FAKE_OC_LOG"
+case "$1" in
+    whoami) echo tester ;;
+    exec)
+        if [[ "$*" == *" node "* ]]; then printf '%b' "$FAKE_WEB_ENV"; exit 0; fi
+        exit "$FAKE_EXEC" ;;
+    apply) echo "applied $(cat | grep -m1 '  name:')" >> "$FAKE_OC_LOG" ;;
+    get)
+        [[ "$*" == *networkpolicy/*-api* ]] && exit "$FAKE_NETPOL"
+        [[ "$*" == *networkpolicy/*-user-tokens* ]] && exit 1
+        [[ "$*" == *signin* ]] && exit "$FAKE_SIGNIN"
+        [[ "$*" == *"$FAKE_KEY"* ]] && echo "$FAKE_KEY $FAKE_SECRET"
+        exit 0 ;;
+esac
+"""
+
+
+WEB_ENV = (
+    "WIZARD_AUTH_MODE=proxy\\n"
+    "WIZARD_OIDC_ISSUER=https://keycloak.example/realms/gaik\\n"
+    "WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs\\n"
+    "WIZARD_OIDC_CLIENT_ID=wizard-v2-s4\\n"
+    "WIZARD_OIDC_GROUP=wizard-user\\n"
+)
+
+
+def user_tokens(tmp_path: Path, command: str = "user-tokens", **env: str):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "oc").write_text(FAKE_OC_TOKENS)
+    (bin_dir / "oc").chmod(0o755)
+    log = tmp_path / "oc.log"
+    defaults = {
+        "FAKE_EXEC": "0",
+        "FAKE_SIGNIN": "0",
+        "FAKE_KEY": "WIZARD_PSEUDONYM_KEY",
+        "FAKE_SECRET": "wizard-v2-s4-web",
+        "FAKE_WEB_ENV": WEB_ENV,
+        "FAKE_NETPOL": "1",
+    }
+    result = subprocess.run(
+        ["bash", str(DEPLOY), command],
+        capture_output=True,
+        text=True,
+        env={
+            "PROJECT": PROJECT,
+            "INSTANCE": SECOND,
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "FAKE_OC_LOG": str(log),
+            **defaults,
+            **env,
+        },
+    )
+    return result, [line for line in log.read_text().splitlines() if line.startswith("set env")]
+
+
+@pytest.mark.parametrize("key", ["WIZARD_PSEUDONYM_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"])
+def test_the_api_gets_the_sign_ins_settings_and_the_web_apps_key(tmp_path: Path, key) -> None:
+    result, calls = user_tokens(tmp_path, FAKE_KEY=key)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    with_key, with_settings = calls
+    assert f"--from=secret/wizard-v2-s4-web --keys={key}" in with_key
+    assert (
+        "deployment/wizard-v2-s4-api" in with_key and "deployment/wizard-v2-s4-api" in with_settings
+    )
+    for setting in (
+        "WIZARD_AUTH_MODE=proxy",
+        "WIZARD_OIDC_ISSUER=https://",
+        "WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/",
+        "WIZARD_OIDC_CLIENT_ID=wizard-v2-s4",
+        "WIZARD_OIDC_GROUP=wizard-user",
+    ):
+        assert setting in with_settings
+    # The web app's own settings stay there.
+    assert "HOPS" not in with_settings and "DEV_USERS" not in with_settings
+    # One the web app does not have, left on the api from before, goes.
+    assert "WIZARD_OIDC_ADMIN- WIZARD_OIDC_ADMIN_CLAIM-" in with_settings
+
+
+def test_the_api_gets_the_web_apps_own_group_and_admin_settings(tmp_path: Path) -> None:
+    own = WEB_ENV.replace("GROUP=wizard-user", "GROUP=staff") + (
+        "WIZARD_OIDC_ADMIN=boss\\nWIZARD_OIDC_ADMIN_CLAIM=realm_access.roles\\n"
+        "WIZARD_OIDC_LOGOUT_URL=/out\\n"
+    )
+    result, calls = user_tokens(tmp_path, FAKE_WEB_ENV=own)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WIZARD_OIDC_GROUP=staff " in calls[1]
+    assert calls[1].endswith("WIZARD_OIDC_ADMIN=boss WIZARD_OIDC_ADMIN_CLAIM=realm_access.roles")
+
+
+@pytest.mark.parametrize("limited", [True, False], ids=["with policies", "without policies"])
+def test_the_way_to_keycloak_opens_only_beside_the_stacks_policies(tmp_path: Path, limited) -> None:
+    """Alone, the rule would leave the api no other outgoing connection."""
+    result, _ = user_tokens(tmp_path, FAKE_NETPOL="0" if limited else "1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    applied = "name: wizard-v2-s4-user-tokens" in (tmp_path / "oc.log").read_text()
+    assert applied is limited
+
+
+def test_the_way_to_keycloak_closes_again_when_the_check_is_not_turned_on(tmp_path: Path) -> None:
+    result, calls = user_tokens(tmp_path, FAKE_NETPOL="0", FAKE_EXEC="1")
+
+    assert result.returncode != 0 and calls == []
+    log = (tmp_path / "oc.log").read_text()
+    assert "delete networkpolicy/wizard-v2-s4-user-tokens" in log
+
+
+def test_the_policies_of_a_stack_without_the_check_do_not_reach_keycloak() -> None:
+    policies = app_policies(SECOND)
+    assert "gaik-keycloak" not in str(policies["wizard-v2-s4-api"]["spec"]["egress"])
+    rule = yaml.safe_load(render("networkpolicy-user-tokens.yaml", SECOND))
+    api = pod_labels("deployment-api.yaml", SECOND)
+    assert rule["spec"]["podSelector"]["matchLabels"].items() <= api.items()
+    (egress,) = rule["spec"]["egress"]
+    assert egress["to"] == [{"podSelector": {"matchLabels": {"app": "gaik-keycloak"}}}]
+    assert [p["port"] for p in egress["ports"]] == [8080]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"FAKE_SIGNIN": "1"},
+        {"FAKE_EXEC": "1"},
+        {"FAKE_SECRET": ""},
+        {"FAKE_WEB_ENV": "WIZARD_AUTH_MODE=supabase\\n"},
+    ],
+    ids=["no Keycloak sign-in", "Keycloak not reached", "no Secret", "another sign-in"],
+)
+def test_nothing_changes_when_the_check_could_let_nobody_in(tmp_path: Path, env) -> None:
+    result, calls = user_tokens(tmp_path, **env)
+
+    assert result.returncode != 0
+    assert calls == []
+
+
+def test_the_check_goes_with_the_sign_in(tmp_path: Path) -> None:
+    _, calls = user_tokens(tmp_path, "signin-off")
+
+    assert "deployment/wizard-v2-s4-api" in calls[0] and "WIZARD_AUTH_MODE-" in calls[0]
+    assert "WIZARD_OIDC_ADMIN- WIZARD_OIDC_ADMIN_CLAIM-" in calls[0]
+    log = (tmp_path / "oc.log").read_text()
+    assert "delete networkpolicy/wizard-v2-s4-user-tokens" in log
+    assert "deployment/wizard-v2-s4-web" in calls[1]
 
 
 # --- Database backups ---------------------------------------------------------
@@ -565,6 +1138,21 @@ def test_the_backup_job_has_no_cluster_token_and_runs_unprivileged() -> None:
     assert container["securityContext"]["allowPrivilegeEscalation"] is False
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     assert container["resources"]["limits"]["memory"]
+
+
+def test_the_backup_runs_on_the_databases_own_image() -> None:
+    """A dump by an older pg_dump than the server may not restore (pg_attver, 17.12)."""
+    _, _, pod = _backup_job(SECOND)
+    database = next(
+        i
+        for i in yaml.safe_load(render("postgres.yaml", SECOND))["items"]
+        if i["kind"] == "Deployment"
+    )
+
+    image = database["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert pod["containers"][0]["image"] == image
+    # The tag moves; a copy a node has kept may be older than the server.
+    assert pod["containers"][0]["imagePullPolicy"] == "Always"
 
 
 def test_a_routine_deploy_does_not_install_the_backup() -> None:

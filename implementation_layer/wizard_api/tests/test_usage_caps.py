@@ -12,7 +12,7 @@ import json
 import threading
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from conftest import requires_postgres
@@ -24,6 +24,11 @@ from wizard_api.models import UsageTotal, WizardSession
 from wizard_api.ownership import USER_HEADER
 from wizard_api.services import agent_service, usage_caps
 from wizard_api.services.agent_service import sse
+
+
+def _at(day: str) -> datetime:
+    return datetime.fromisoformat(f"{day}T12:00:00+00:00")
+
 
 NOV = datetime(2026, 11, 20, 12, tzinfo=UTC)
 DEC = datetime(2026, 12, 1, 0, 5, tzinfo=UTC)
@@ -251,10 +256,8 @@ def test_a_reached_cap_refuses_and_the_month_is_named_first(db_session, caps) ->
     with pytest.raises(usage_caps.UsageCapError) as refused:
         usage_caps.chat_budget(db_session, fresh, now=NOV)
     assert refused.value.scope == "deployment"
-    # A new month starts from zero for the deployment, not for the user.
-    with pytest.raises(usage_caps.UsageCapError) as refused:
-        usage_caps.chat_budget(db_session, fresh, now=DEC)
-    assert refused.value.scope == "user"
+    # A new month starts from zero for the deployment and the user alike.
+    assert usage_caps.chat_budget(db_session, fresh, now=DEC) == pytest.approx(5.0)
 
 
 @requires_postgres
@@ -771,9 +774,9 @@ def test_moving_sessions_to_a_new_owner_id_moves_their_spend_and_places(db_sessi
     db_session.commit()
     usage_caps.claim_session(db_session, "ann@example.test")
     usage_caps.claim_session(db_session, "ann@example.test")
-    usage_caps.record_cost(db_session, "ann@example.test", 4.0, session=None, now=NOV)
+    usage_caps.record_cost(db_session, "ann@example.test", 4.0, session=None)
     usage_caps.claim_session(db_session, "owner-1")
-    usage_caps.record_cost(db_session, "owner-1", 1.0, session=None, now=NOV)
+    usage_caps.record_cost(db_session, "owner-1", 1.0, session=None)
 
     assert session_service.move_owner(db_session, "ann@example.test", "owner-1") == 2
 
@@ -827,3 +830,158 @@ def test_a_session_with_all_gates_approved_holds_no_place_until_a_gate_is_reopen
     refused = client.post("/sessions", json={"user_id": "ann", "title": "S6"})
     assert refused.status_code == 429
     assert "in progress" in refused.json()["detail"]["message"]
+
+
+# --- the users' period ------------------------------------------------------------------
+
+
+@pytest.fixture
+def resets(monkeypatch):
+    def set_reset(every=None, *, weekday=None, day=None):
+        for name, value in (
+            ("WIZARD_CAP_RESET", every),
+            ("WIZARD_CAP_RESET_WEEKDAY", weekday),
+            ("WIZARD_CAP_RESET_DAY", day),
+        ):
+            if value is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, value)
+
+    set_reset()
+    return set_reset
+
+
+@pytest.mark.parametrize(
+    "every, on, today, start, following",
+    [
+        (None, {}, "2026-12-15", "2026-12-01", "2027-01-01"),
+        ("monthly", {"day": "15"}, "2026-12-15", "2026-12-15", "2027-01-15"),
+        ("monthly", {"day": "16"}, "2026-12-15", "2026-11-16", "2026-12-16"),
+        ("monthly", {"day": "28"}, "2027-01-03", "2026-12-28", "2027-01-28"),
+        ("monthly", {"day": "28"}, "2027-03-01", "2027-02-28", "2027-03-28"),
+        # 2026-12-15 is a Tuesday.
+        ("weekly", {}, "2026-12-15", "2026-12-14", "2026-12-21"),
+        ("weekly", {"weekday": "2"}, "2026-12-15", "2026-12-15", "2026-12-22"),
+        ("weekly", {"weekday": "7"}, "2026-12-15", "2026-12-13", "2026-12-20"),
+        ("weekly", {"weekday": "5"}, "2027-01-02", "2027-01-01", "2027-01-08"),
+        ("quarterly", {}, "2026-12-15", "2026-10-01", "2027-01-01"),
+        ("quarterly", {"day": "10"}, "2027-01-09", "2026-10-10", "2027-01-10"),
+        ("quarterly", {"day": "10"}, "2027-01-10", "2027-01-10", "2027-04-10"),
+        ("quarterly", {"day": "10"}, "2027-06-30", "2027-04-10", "2027-07-10"),
+        ("never", {}, "2026-12-15", None, None),
+    ],
+)
+def test_the_period_and_its_next_reset(resets, every, on, today, start, following) -> None:
+    resets(every, **on)
+    assert usage_caps.period_start(_at(today)) == (start and date.fromisoformat(start))
+    assert usage_caps.next_reset(_at(today)) == (following and date.fromisoformat(following))
+
+
+def test_every_day_is_in_the_period_it_is_given(resets) -> None:
+    for every in ("weekly", "monthly", "quarterly"):
+        for weekday, day in (("1", "1"), ("4", "7"), ("7", "28")):
+            resets(every, weekday=weekday, day=day)
+            for offset in range(800):
+                now = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=offset)
+                start, following = usage_caps.period_start(now), usage_caps.next_reset(now)
+                assert start <= now.date() < following
+                # The reset day is the first of the next period: none is skipped or repeated.
+                assert (
+                    usage_caps.period_start(
+                        datetime(following.year, following.month, following.day, tzinfo=UTC)
+                    )
+                    == following
+                )
+
+
+def test_a_period_starts_at_midnight_utc(resets) -> None:
+    last = datetime.fromisoformat("2027-01-01T01:59:00+02:00")  # 31 December, 23:59 UTC
+    assert usage_caps.period_start(last) == date(2026, 12, 1)
+    assert usage_caps.period_start(last + timedelta(minutes=1)) == date(2027, 1, 1)
+
+
+def test_an_unknown_reset_is_monthly_on_the_first(resets) -> None:
+    resets("yearly", day="31")
+    assert usage_caps.period_start(_at("2026-12-15")) == date(2026, 12, 1)
+
+
+@requires_postgres
+def test_a_users_spend_starts_again_in_a_new_period(db_session, caps, resets) -> None:
+    session = _session(db_session)
+    assert usage_caps.record_cost(db_session, "ann", 10.0, now=NOV) == ["user"]
+    with pytest.raises(usage_caps.UsageCapError) as refused:
+        usage_caps.caps_left(db_session, session, now=NOV)
+    assert refused.value.scope == "user"
+
+    # The new month: nothing has run, and the cap is free.
+    assert usage_caps.user_spent(db_session, "ann", DEC) == 0.0
+    assert usage_caps.users_spent(db_session, DEC) == {"ann": 0.0}
+    left = {cap.scope: cap.left for cap in usage_caps.caps_left(db_session, session, now=DEC)}
+    assert left["user"] == pytest.approx(10.0)
+
+    assert usage_caps.record_cost(db_session, "ann", 1.0, now=DEC) == []
+    assert usage_caps.record_cost(db_session, "ann", 7.0, now=DEC) == ["user"]  # said again
+    db_session.expire_all()
+    row = _total(db_session, "user", "ann")
+    assert (row.cost_usd, row.period_start) == (pytest.approx(8.0), date(2026, 12, 1))
+
+
+@requires_postgres
+def test_with_never_the_spend_is_kept(db_session, caps, resets) -> None:
+    resets("never")
+    usage_caps.record_cost(db_session, "ann", 4.0, now=NOV)
+    usage_caps.record_cost(db_session, "ann", 4.0, now=DEC)
+    assert usage_caps.user_spent(db_session, "ann", DEC) == pytest.approx(8.0)
+
+
+@requires_postgres
+def test_a_longer_period_keeps_what_the_shorter_one_counted(db_session, caps, resets) -> None:
+    now = _at("2026-12-15")
+    resets("weekly")
+    usage_caps.record_cost(db_session, "ann", 4.0, now=now)
+    resets("monthly")
+    usage_caps.record_cost(db_session, "ann", 3.0, now=now)
+    assert usage_caps.user_spent(db_session, "ann", now) == pytest.approx(7.0)
+    assert usage_caps.user_spent(db_session, "ann", _at("2027-01-01")) == 0.0
+
+
+@requires_postgres
+def test_the_first_costs_of_a_period_are_all_counted_at_once(db_engine, caps, resets) -> None:
+    factory = sessionmaker(bind=db_engine)
+    with factory() as db:
+        usage_caps.record_cost(db, "crowd", 9.0, now=NOV)
+
+    def spend() -> None:
+        with factory() as db:
+            usage_caps.record_cost(db, "crowd", 0.5, now=DEC)
+
+    threads = [threading.Thread(target=spend) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    with factory() as db:
+        try:
+            assert usage_caps.user_spent(db, "crowd", DEC) == pytest.approx(4.0)
+        finally:
+            db.query(UsageTotal).delete()
+            db.commit()
+
+
+@requires_postgres
+def test_spend_of_an_earlier_period_does_not_move_to_a_new_owner_id(
+    db_session, caps, resets
+) -> None:
+    usage_caps.claim_session(db_session, "ann@example.test")
+    usage_caps.record_cost(
+        db_session, "ann@example.test", 9.0, now=datetime.now(UTC) - timedelta(days=40)
+    )
+    usage_caps.record_cost(db_session, "owner-1", 1.0)
+
+    usage_caps.move_user(db_session, "ann@example.test", "owner-1")
+    db_session.commit()
+
+    moved = _total(db_session, "user", "owner-1")
+    assert (moved.cost_usd, moved.sessions_held, moved.warned) == (pytest.approx(1.0), 1, False)
+    assert moved.period_start == usage_caps.period_start()

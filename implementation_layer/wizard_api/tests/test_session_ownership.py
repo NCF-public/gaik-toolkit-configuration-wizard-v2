@@ -16,7 +16,7 @@ from helpers import requires_postgres
 from opentelemetry.sdk.trace import TracerProvider
 from wizard_api import config
 from wizard_api.ownership import USER_HEADER, requesting_user, session_belongs_to_requester
-from wizard_api.services import session_service
+from wizard_api.services import org_settings, session_service, user_tiers
 from wizard_api.services.session_service import (
     SERVER_OWNED_METADATA_KEYS,
     ServerOwnedMetadataError,
@@ -67,6 +67,8 @@ def _checked(monkeypatch, owner: str | None, user_id: str | None):
         else None
     )
     monkeypatch.setattr(session_service, "get_session", lambda db, session_id: found)
+    monkeypatch.setattr(org_settings, "refresh", lambda db: None)
+    monkeypatch.setattr(user_tiers, "session_choice", lambda db, session: ("model", None))
     request = SimpleNamespace(
         path_params={"session_id": str(sid)},
         method="GET",
@@ -75,7 +77,9 @@ def _checked(monkeypatch, owner: str | None, user_id: str | None):
     tracer = TracerProvider().get_tracer("t")
     with tracer.start_as_current_span("GET /sessions/{session_id}/poc") as span:
         try:
-            session_belongs_to_requester(request, user_id=user_id, db=None)
+            session_belongs_to_requester(
+                request, user_id=user_id, x_wizard_user_admin=None, db=None
+            )
         except HTTPException as exc:
             assert exc.status_code == 404
     return span, str(sid)

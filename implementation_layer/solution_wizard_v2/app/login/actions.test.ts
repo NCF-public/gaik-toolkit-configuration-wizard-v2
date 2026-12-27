@@ -10,11 +10,12 @@ vi.hoisted(() => {
 const state = vi.hoisted(() => ({
   forwardedFor: null as string | null,
   cookieSet: vi.fn(),
+  cookieDelete: vi.fn(),
   audit: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({
-  cookies: async () => ({ set: state.cookieSet, get: vi.fn(), delete: vi.fn() }),
+  cookies: async () => ({ set: state.cookieSet, get: vi.fn(), delete: state.cookieDelete }),
   headers: async () => ({
     get: (name: string) => (name === "x-forwarded-for" ? state.forwardedFor : null),
   }),
@@ -30,7 +31,8 @@ vi.mock("@/lib/audit", () => ({ audit: state.audit }));
 
 import { resetDevLoginCounter } from "@/lib/login-throttle";
 import { createClient } from "@/lib/supabase/server";
-import { login } from "./actions";
+import { OWN_KEY_COOKIE } from "@/lib/own-key";
+import { login, signOut } from "./actions";
 
 function form(email: string, password: string): FormData {
   const f = new FormData();
@@ -217,5 +219,12 @@ describe("Supabase sign-in on a dev-login image", () => {
     expect(signOut).toHaveBeenCalled();
     expect(lastAudit()).toMatchObject({ outcome: "denied", reason: "no_access", mode: "supabase" });
     expect(state.cookieSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("signOut", () => {
+  it("forgets the user's own Anthropic key with the sign-in", async () => {
+    await expect(signOut()).rejects.toThrow("REDIRECT /login");
+    expect(state.cookieDelete).toHaveBeenCalledWith(OWN_KEY_COOKIE);
   });
 });

@@ -138,6 +138,22 @@ def test_a_next_question_on_the_same_documents_needs_no_upload(tmp_path):
 
 def test_a_question_without_documents_runs_when_the_solution_takes_none(tmp_path):
     # Review finding 3: a text-only solution shown as questions and answers.
+    from test_package_test_page import _hybrid_taking, _with_page
+
+    bp = _hybrid_taking("text")
+    served = Page(_scaffold(tmp_path, _with_page(bp, view="access")))
+    (served.poc / "run_poc.py").write_text(FAKE_ECHO_RUN_POC, encoding="utf-8")
+    try:
+        status, answer = served.run(question="How many orders last week?")
+        assert status == 200, answer
+        assert _seen(served, answer) == [".uploaded", "question.txt"]
+    finally:
+        served.close()
+
+
+def test_a_question_without_documents_is_refused_when_the_blueprint_uploads_some(tmp_path):
+    # input_types says text, but the blueprint has the user upload a recording and a
+    # PDF: the page takes them, so a question alone has nothing to be asked of.
     from test_package_test_page import _hybrid_blueprint, _with_page
 
     bp = _hybrid_blueprint()
@@ -145,9 +161,8 @@ def test_a_question_without_documents_runs_when_the_solution_takes_none(tmp_path
     served = Page(_scaffold(tmp_path, _with_page(bp, view="access")))
     (served.poc / "run_poc.py").write_text(FAKE_ECHO_RUN_POC, encoding="utf-8")
     try:
-        status, answer = served.run(question="How many orders last week?")
-        assert status == 200, answer
-        assert _seen(served, answer) == [".uploaded", "question.txt"]
+        status, refused = served.run(question="How many orders last week?")
+        assert status == 400 and refused["error"]["code"] == "no_documents", refused
     finally:
         served.close()
 

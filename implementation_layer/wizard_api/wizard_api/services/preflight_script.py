@@ -3,7 +3,7 @@
 A preflight is a sandbox run that does everything a first run would trip over
 before it reaches the input: it parses ``run_poc.py``, imports what that file
 imports (with the runner's own packages, not an approximation of them), builds
-the model config of every stage in ``config.yaml`` through the package's
+the model config of the stages it uses in ``config.yaml`` through the package's
 ``provider_config.py``, and loads the approved schema the way gaik does. No model
 is called, so it needs no input and costs nothing.
 
@@ -111,14 +111,61 @@ if tree is not None:
             except (Exception, SystemExit):
                 problem("run_poc.py line %d: %s has no name %s" % (line, module, name))
 
-# The model config of every stage, built the way run_poc.py builds it.
+
+
+def stages_used():
+    # The stages the package's code asks for, or None when that cannot be read for
+    # certain: then every stage is checked. A scaffolded config.yaml lists stages the
+    # solution never uses, and a fault in one of those stops no run.
+    used = set()
+    for folder, dirs, files in os.walk("."):
+        dirs[:] = [d for d in dirs if d not in NOT_CODE_DIRS]
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                    code = ast.parse(fh.read())
+            except (OSError, SyntaxError, ValueError):
+                return None
+            asked = set()
+            for node in ast.walk(code):
+                if not isinstance(node, ast.Call) or called(node.func) != "get_stage_config":
+                    continue
+                stage = node.args[1] if len(node.args) > 1 else None
+                for keyword in node.keywords:
+                    if keyword.arg == "stage":
+                        stage = keyword.value
+                if not (isinstance(stage, ast.Constant) and isinstance(stage.value, str)):
+                    return None
+                used.add(stage.value)
+                asked.add(id(node.func))
+            for node in ast.walk(code):
+                # Renamed, or handed on under its own name: who calls it, and for what, is unknown.
+                if isinstance(node, ast.alias) and node.name == "get_stage_config" and node.asname:
+                    return None
+                if called(node) == "get_stage_config" and id(node) not in asked:
+                    return None
+                if isinstance(node, ast.Constant) and node.value == "get_stage_config":
+                    return None
+    return used or None
+
+
+def called(node):
+    return getattr(node, "id", None) or getattr(node, "attr", None)
+
+
+# The model config of each stage the package uses, built the way run_poc.py builds it.
 if os.path.isfile("config.yaml") and os.path.isfile("provider_config.py"):
     try:
         import yaml
         import provider_config
 
         config = yaml.safe_load(open("config.yaml", encoding="utf-8")) or {}
+        used = stages_used()
         for stage in (config.get("stages") or {}):
+            if used is not None and stage not in used:
+                continue
             try:
                 provider_config.get_stage_config(config, stage)
             except (Exception, SystemExit) as exc:
