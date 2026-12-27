@@ -144,6 +144,12 @@ passes with these file names, and no other way:
    as the template gave them, whoever writes the file. A decision written without them is stale by the rule in
    step 3, so start from `output/review_decision.template.json` of the latest run, also when
    you write the user's decision from the chat for them.
+   **Never change the package in the reply in which you save a decision, nor between that
+   and the end of the second pass**: any change makes the decision stale, and the person has to
+   decide again. Settings of a step the solution does not use, and other tidying, wait until the
+   second pass is done. When a fault would stop the second pass, or give a wrong result, mend
+   the package first and do not save the decision: tell the person what you changed and that a
+   first pass runs again. Step 3 says what of their decision then still counts.
    A correction names a field of the output schema; a value inside a list or a nested
    object is named by its path (`lines[1].quantity`, counting from 0). The run reads it from `sample_input/review_decision.json` or from
    `--decision <path>`. With a page, add it to the `inputs` of `ui/solution.json` as
