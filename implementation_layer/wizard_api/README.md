@@ -992,11 +992,15 @@ token, and the API takes the OTLP header variables out of its environment once i
 exporters have read them, so the agent's processes do not get them as variables.
 The collector also knows those spans by two names the API must keep sending:
 the service name `wizard-v2-api` and the request span's name
-`POST /sessions/{session_id}/chat`. An `OTEL_SERVICE_NAME` set to something else drops
-the text from both spans, and an API served under a root path or a mount prefix (its
+`POST /sessions/{session_id}/chat`. On port 4321 an `OTEL_SERVICE_NAME` set to something else
+drops the text from both spans; on port 4323 the collector writes the service name itself, so it
+does not. On either port an API served under a root path or a mount prefix (its
 request spans are then named with that prefix) drops it from the request span, so
 MLflow's Request and Response stay empty. Both fail quietly and on the safe side;
 neither is set in any deployment today.
+Keep `deployment.environment.name` in `OTEL_RESOURCE_ATTRIBUTES` on port 4323 too, with the
+name the install's key has: the collector does not need it, but a test run gets its environment
+name from there.
 
 ### The pod's own log
 

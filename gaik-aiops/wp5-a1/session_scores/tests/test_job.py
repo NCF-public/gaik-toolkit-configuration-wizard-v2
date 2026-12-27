@@ -1,6 +1,7 @@
 """The scoring pass against a stand-in for MLflow (session_scores.job)."""
 
 import math
+from unittest.mock import MagicMock
 
 from session_scores import facts, job
 from session_scores.facts import Span
@@ -729,3 +730,18 @@ def test_a_session_without_blueprint_versions_gets_no_version_run():
     store.add("t1", "s", 90, [_turn(1.0)])
     assert _pass(store).versions == 0
     assert store.version_runs == {}
+
+
+def test_a_new_version_run_has_every_tag_from_the_start():
+    """A pass that stops right after making the run leaves one the next pass still finds."""
+    store = job.Store.__new__(job.Store)
+    store._client, store._experiment_id = MagicMock(), "1"
+    store._client.search_runs.return_value = []
+    store._client.set_terminated.side_effect = RuntimeError("stopped here")
+    tags = {job.ENVIRONMENT_TAG: "staging", job.SESSION_TAG: "abc"}
+    try:
+        store.write_version("abc|1", "v1", tags, {}, "", 0)
+    except RuntimeError:
+        pass
+    made = store._client.create_run.call_args.kwargs["tags"]
+    assert made == {job.VERSION_RUN_TAG: "abc|1", **tags}

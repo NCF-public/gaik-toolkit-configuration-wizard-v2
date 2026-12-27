@@ -188,7 +188,8 @@ processors:
   # the key it came with. The two names data is told apart by, the service and the environment, are taken
   # off here in every place where a sender could write them, and written by the collector: the service
   # here, the environment in resource/wizard-install.
-  # Besides the resource those places are a metric's data points, where Prometheus takes an attribute
+  # Besides the resource those places are a log record's attributes, which the sink stores beside the
+  # install's name; a metric's data points, where Prometheus takes an attribute
   # over the resource's and reads any sign between the words as an underscore, and a root span's
   # mlflow.traceTag.* attributes, which MLflow takes over the resource's as the trace's tags. The wizard
   # API sends neither; transform/session writes the tags later. deployment.environment is the older name
@@ -201,6 +202,9 @@ processors:
         statements:
           - delete_matching_keys(resource.attributes, "^(service[^A-Za-z0-9]+name|deployment[^A-Za-z0-9]+environment([^A-Za-z0-9]+name)?)$$")
           - set(resource.attributes["service.name"], "wizard-v2-api")
+      - context: log
+        statements:
+          - delete_matching_keys(log.attributes, "^(service[^A-Za-z0-9]+name|deployment[^A-Za-z0-9]+environment([^A-Za-z0-9]+name)?)$$")
     trace_statements:
       - context: resource
         statements:

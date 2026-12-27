@@ -252,7 +252,9 @@ class Store:
             run_id = runs[0].info.run_id
         else:
             run = self._client.create_run(
-                self._experiment_id, run_name=name, tags={VERSION_RUN_TAG: key}
+                # With every tag at once: a later pass finds the run by its environment too, and
+                # would make a second one if this pass stopped before setting it.
+                self._experiment_id, run_name=name, tags={VERSION_RUN_TAG: key, **tags}
             )
             run_id = run.info.run_id
             self._client.set_terminated(run_id)

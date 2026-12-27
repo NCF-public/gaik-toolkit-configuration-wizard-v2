@@ -20,6 +20,7 @@ AUDIT_RESOURCE_ID = "gaik.audit.resource.id"
 ACTOR_PSEUDO_ID = "enduser.pseudo.id"
 CLIENT_ADDRESS = "client.address"
 SERVICE_NAME = "service.name"
+ENVIRONMENT = "deployment.environment.name"
 
 AUDIT = "audit"
 DEFAULT_CLASS = "log"
@@ -130,6 +131,9 @@ def parse_logs(payload: dict[str, Any], retention: Retention, now: datetime | No
     for resource_logs in payload.get("resourceLogs", []):
         resource = attributes_to_dict(resource_logs.get("resource", {}).get("attributes"))
         service = str(resource.get(SERVICE_NAME) or "unknown")
+        # An audit row keeps no resource, so the environment goes among its attributes, over a value
+        # the record itself has: the collector writes an install's name on the resource.
+        environment = {ENVIRONMENT: resource[ENVIRONMENT]} if resource.get(ENVIRONMENT) else {}
         for scope_logs in resource_logs.get("scopeLogs", []):
             for record in scope_logs.get("logRecords", []):
                 attrs = attributes_to_dict(record.get("attributes"))
@@ -156,7 +160,10 @@ def parse_logs(payload: dict[str, Any], retention: Retention, now: datetime | No
                             client_address=attrs.get(CLIENT_ADDRESS),
                             resource_type=attrs.get(AUDIT_RESOURCE_TYPE),
                             resource_id=attrs.get(AUDIT_RESOURCE_ID),
-                            attributes={k: v for k, v in attrs.items() if k not in _AUDIT_COLUMNS},
+                            attributes={
+                                **{k: v for k, v in attrs.items() if k not in _AUDIT_COLUMNS},
+                                **environment,
+                            },
                         )
                     )
                 else:

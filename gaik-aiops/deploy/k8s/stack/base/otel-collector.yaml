@@ -77,7 +77,8 @@ spec:
             - {name: config, mountPath: /etc/otelcol/config.yaml, subPath: otel-collector.yaml}
             - {name: routes, mountPath: /etc/otelcol/generated, readOnly: true}
           readinessProbe:
-            tcpSocket: {port: 4321}
+            # Not 4321, which is closed once every install has a key of its own.
+            tcpSocket: {port: 4323}
             periodSeconds: 5
           resources:
             requests: {cpu: 100m, memory: 128Mi}

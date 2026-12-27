@@ -69,6 +69,10 @@ def test_the_name_comes_from_the_key_and_the_senders_own_is_taken_off():
     [points] = naming["metric_statements"][1:]
     assert points["context"] == "datapoint"
     patterns.add(re.fullmatch(r'delete_matching_keys\(datapoint\.attributes, "(.+)"\)', *points["statements"]).group(1))
+    # The sink stores a log record's own attributes too.
+    [records] = naming["log_statements"][1:]
+    assert records["context"] == "log"
+    patterns.add(re.fullmatch(r'delete_matching_keys\(log\.attributes, "(.+)"\)', *records["statements"]).group(1))
     # MLflow takes a root span's traceTag attributes over the resource's.
     assert naming["trace_statements"][1:] == [
         {"context": "span", "statements": [r'delete_matching_keys(span.attributes, "^mlflow\\.traceTag\\.")']}]

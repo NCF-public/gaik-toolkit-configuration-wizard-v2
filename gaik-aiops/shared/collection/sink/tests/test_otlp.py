@@ -57,6 +57,22 @@ def test_audit_event_goes_to_audit_columns():
     assert row.event_time == datetime.fromtimestamp(1760000000, tz=timezone.utc)
 
 
+def test_audit_row_has_the_environment_of_the_resource_not_the_records_own():
+    record = {
+        "attributes": [
+            s("gaik.event.class", "audit"),
+            s("event.name", "auth.login"),
+            s("deployment.environment.name", "the-senders-word"),
+        ]
+    }
+    request = payload(record)
+    request["resourceLogs"][0]["resource"]["attributes"].append(
+        s("deployment.environment.name", "staging")
+    )
+    [row] = parse_logs(request, RETENTION, NOW).audit
+    assert row.attributes == {"deployment.environment.name": "staging"}
+
+
 def test_audit_event_without_name_is_rejected():
     batch = parse_logs(payload({"attributes": [s("gaik.event.class", "audit")]}), RETENTION, NOW)
     assert batch.audit == [] and batch.logs == []
