@@ -183,8 +183,8 @@ so never reach the sandbox either. So are compiled Python, `__pycache__` and hid
 folders, which the package digest leaves out: a file put there after a test run or
 Gate 3 would otherwise be handed over unseen. So are a package folder (`node_modules`,
 `site-packages`), a Python environment or what makes one (`pyvenv.cfg`, `conda-meta`)
-and a `.git` file, which the agent may not write (`agent_tool_guard.reserved_part`),
-and a name that Windows reads as another path. A case run's package documents
+and a `.git` or `HEAD` file, which the agent may not write
+(`agent_tool_guard.reserved_part`), and a name that Windows reads as another path. A case run's package documents
 (`case_service.package_documents`) follow the same rule. The session export leaves out
 those folders, `.git` files and names too, except the text read from an attached
 document (`attachments/.text/`), and carries every other file held. Each save is

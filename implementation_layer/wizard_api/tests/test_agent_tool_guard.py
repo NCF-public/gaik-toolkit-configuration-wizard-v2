@@ -393,6 +393,7 @@ def test_a_continued_line_is_read_only_where_it_separates_words(guard, continued
         "poc/dist-packages/x.pth",
         "poc/.git",
         "poc/.GIT",
+        "poc/HEAD",
     ],
 )
 @pytest.mark.parametrize("tool", ["Write", "Edit"])

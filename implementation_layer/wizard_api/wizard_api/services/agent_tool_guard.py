@@ -361,8 +361,9 @@ def _inside(path: str, roots: list[Path], cwd: Path) -> bool:
 #: makes its parent a conda environment.
 _RESERVED_FOLDERS = frozenset({"site-packages", "dist-packages", "node_modules", "conda-meta"})
 #: A ``.git`` file points git to the folder it loads settings and hooks from;
-#: a ``pyvenv.cfg`` makes its folder a Python environment.
-_RESERVED_FILES = frozenset({".git", "pyvenv.cfg"})
+#: a ``HEAD`` file is what makes a folder a git repository of its own; a
+#: ``pyvenv.cfg`` makes its folder a Python environment.
+_RESERVED_FILES = frozenset({".git", "head", "pyvenv.cfg"})
 
 
 def _is_environment(folder: Path) -> bool:
@@ -383,7 +384,8 @@ def reserved_part(path: Path, root: Path, *, is_folder: bool) -> str | None:
     ``.git``, which points git to the folder it loads its settings and hooks
     from. Hidden files such as ``.env.example`` are none of these.
 
-    Nor what makes a folder an environment (``pyvenv.cfg``, ``conda-meta``):
+    Nor what makes a folder a git repository (``HEAD``) or an environment
+    (``pyvenv.cfg``, ``conda-meta``):
     a script writes in fixed folders below the one it is given, which are
     then judged by their names alone.
 
@@ -419,7 +421,8 @@ def _reserved_reason(part: str) -> str:
         f"Nothing is written in {part}: programs load settings, hooks or code from hidden "
         "folders (.git, .vscode, .claude, .venv), package folders (site-packages, "
         "node_modules), Python environments and a .git file, and the wizard writes none of "
-        "them, nor the pyvenv.cfg or conda-meta that makes a folder an environment. Write "
+        "them, nor the HEAD that makes a folder a git repository, nor the pyvenv.cfg or "
+        "conda-meta that makes one an environment. Write "
         "in the session's own folders, such as poc/ and docs/."
     )
 
