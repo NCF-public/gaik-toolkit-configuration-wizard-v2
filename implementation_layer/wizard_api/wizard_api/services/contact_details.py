@@ -147,7 +147,7 @@ def remove_contact_details(text: str) -> str:
     code, what is kept and what is missed.
     """
     # Before the phone numbers: a code that starts with 0 and ends in a digit reads as one.
-    text = _without_addresses_and_identity_codes(text)
+    text = without_addresses_and_identity_codes(text)
     cleaned: list[str] = []
     done = 0  # how far the text has been copied or replaced
     removed_to = -1  # where the phone number removed last ended
@@ -173,7 +173,7 @@ def remove_contact_details(text: str) -> str:
     return "".join(cleaned)
 
 
-def _without_addresses_and_identity_codes(text: str) -> str:
+def without_addresses_and_identity_codes(text: str) -> str:
     """``text`` with each e-mail address and each identity code replaced by its marker."""
     cleaned: list[str] = []
     done = 0  # how far the text has been copied or replaced

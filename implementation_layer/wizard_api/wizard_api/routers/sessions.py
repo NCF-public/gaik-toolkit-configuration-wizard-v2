@@ -66,6 +66,7 @@ from wizard_api.services import (
     chat_attachments,
     gate_approval,
     org_settings,
+    personal_data,
     run_rating,
     session_service,
     usage_caps,
@@ -797,6 +798,27 @@ def list_poc_files(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     }
 
 
+@router.get("/{session_id}/poc/changes")
+def list_poc_changes(session_id: uuid.UUID, db: Session = Depends(get_db)) -> Response:
+    """What differs in the package from the one the latest test run was started on.
+
+    ``compared`` is False before the first run. The PoC tab shows the files
+    before the next run and does not start that run by itself.
+    """
+    from wizard_api.services import poc_service, run_changes
+
+    session, poc = _session_poc_dir(db, session_id)
+    before = run_changes.of_latest_run(db, session.id)
+    db.commit()  # the connection goes back before the files are read and compared
+    # Before the files are read: a change meanwhile reads as one after this answer.
+    version = poc_service.package_version(poc)
+    files = [] if before is None else run_changes.changes(before, run_changes.files_of(poc))
+    return JSONResponse(
+        {"compared": before is not None, "version": version, "files": files},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def _max_file_chars() -> int:
     from wizard_api.services import poc_service
 
@@ -930,7 +952,7 @@ def _save_package_file(db: Session, session, poc: str, path: str, payload: PocFi
     session = session_service.record_user_edit(db, session, f"poc/{saved['path']}")
     reopened = None
     try:
-        if _reopen_if_approved_content_changed(db, session):
+        if _reopen_if_approved_content_changed(db, session, by="edit"):
             noted = session.session_metadata.get(session_service.REOPENED_KEY) or {}
             reopened = noted.get("gate")
     except Exception:  # noqa: BLE001 - the file is saved; the approval must not outlive it
@@ -964,7 +986,7 @@ def _reopen_gate_3_after_unchecked_edit(db: Session, session, saved: dict) -> st
         db.refresh(session)
         if session.gate_statuses.get("gate_3") != "approved":
             return None
-        session_service.reopen_gate(db, session, "gate_3", by="change")
+        session_service.reopen_gate(db, session, "gate_3", by="edit")
         logger.info("session %s: gate_3 reopened after an edit that was not compared", session.id)
         return "gate_3"
     except Exception:  # noqa: BLE001 - logged; the download's own check holds
@@ -1822,6 +1844,7 @@ def _reopened_gate_note(session, lang: str = "en") -> str | None:
     who = {
         "agent": "you reopened it with reopen_gate",
         "change": "the server reopened it because what it covers was changed after the approval",
+        "edit": "the server reopened it because the user edited the PoC package after the approval",
     }.get(str(reopened.get("by")), "the user reopened it with Change in the panel")
     reason = str(reopened.get("reason") or "").strip()
     why = (
@@ -1881,14 +1904,21 @@ def _check_gate_readiness(session, payload: SessionUpdate) -> None:
             key, session.output_dir, successful_run=successful_run, sandbox=sandbox
         )
         if missing:
+            # The package is there and only a run of it is not: the way on is
+            # the test run, not the chat.
+            needs_run = missing == artifact_sync.SUCCESSFUL_RUN_MISSING
             raise HTTPException(
                 status_code=409,
                 detail={
                     "error": "gate_not_ready",
                     "gate": key,
                     "missing": missing,
+                    **({"reason": "run_missing"} if needs_run else {}),
                     "message": (
-                        f"{key} cannot be approved yet: the wizard has not produced {missing}."
+                        "No test run of the package as it is now has succeeded. "
+                        "Run the test, then approve."
+                        if needs_run
+                        else f"{key} cannot be approved yet: the wizard has not produced {missing}."
                     ),
                 },
             )
@@ -3353,16 +3383,26 @@ def _record_successful_run(session_id: uuid.UUID, run_id: str) -> None:
         session_service.update_session(db, session, SessionUpdate(metadata=metadata))
 
 
+class RunStart(BaseModel):
+    # The package version (list_poc_changes) the user started the run on.
+    version: str | None = Field(default=None, max_length=64)
+
+
 @router.post("/{session_id}/runs", status_code=201)
 @telemetry.sandbox_start_span("run")
-def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+def create_poc_run(
+    session_id: uuid.UUID, payload: RunStart | None = None, db: Session = Depends(get_db)
+) -> dict:
     """Start a sandbox run of this session's generated PoC package.
+
+    A caller that names the version it showed the user gets 409
+    ``package_moved_on`` when the package is another one by now.
 
     The package must be complete — an unwired one downloads and does nothing,
     and starting a ten-minute Job to prove that helps nobody. Gate 3 is where
     the run belongs, so the gate below it has to be approved first.
     """
-    from wizard_api.services import poc_service, sandbox_runner
+    from wizard_api.services import poc_service, run_changes, sandbox_runner
 
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -3395,10 +3435,14 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
 
     inputs = [str(entry["name"]) for entry in poc_service.list_sample_inputs(poc)]
     service = run_transcription(db, session, poc, poc_service.run_input_files(poc))
+    # Before the review decision is completed, which writes to the package itself.
+    if payload and payload.version and payload.version != poc_service.package_version(poc):
+        raise api_error(409, "package_moved_on", "the package has changed since it was shown")
     session_service.complete_review_decision(session)
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
     package = _approved_package_digest(poc)
+    files = run_changes.files_of(poc)
     try:
         runner = sandbox_runner.SandboxRunner()
         run_id = runner.create_run(
@@ -3416,7 +3460,9 @@ def create_poc_run(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
 
     # The agent hears about this run with the next chat message (run_context, #96).
     # The digest says which package the run tested, for Gate 3 (_check_gate_readiness);
-    # the inputs, which material, for the PoC tab.
+    # the inputs, which material, for the PoC tab. The files are what the next
+    # package is compared with (list_poc_changes); update_session commits them.
+    run_changes.remember(db, session.id, files)
     session_service.update_session(
         db,
         session,
@@ -4053,6 +4099,8 @@ async def upload_poc_input(
         "path": f"sample_input/{name}",
         "uploaded": True,
         "metadata_removed": list(removed),
+        # Advice for the person who added the file, never a refusal.
+        "personal_data": await personal_data.report_in_pool(db, kind, data, name),
     }
 
 
@@ -4258,7 +4306,8 @@ async def upload_chat_attachment(
         raise HTTPException(status_code=409, detail="the session has no folder yet")
 
     try:
-        await asyncio.to_thread(chat_attachments.check_room, session.output_dir)
+        output_dir = session.output_dir
+        await asyncio.to_thread(chat_attachments.check_room, output_dir)
         data = await poc_service.read_upload(file, chat_attachments.MAX_BYTES)
         uploaded = data
         async with upload_refusals.connection_given_back(db, session):
@@ -4286,7 +4335,16 @@ async def upload_chat_attachment(
     except poc_service.InputRejectedError as exc:
         raise api_error(422, "input_rejected", str(exc), reason=exc.reason) from exc
 
-    return {"name": name, "bytes": len(data), "kind": kind, "metadata_removed": list(removed)}
+    # Advice before the message is sent, never a refusal.
+    said = await personal_data.report_in_pool(db, kind, data, name)
+    chat_attachments.remember_personal_data(output_dir, name, said)
+    return {
+        "name": name,
+        "bytes": len(data),
+        "kind": kind,
+        "metadata_removed": list(removed),
+        "personal_data": said,
+    }
 
 
 def _attachments(output_dir: str | None, names: list[str]) -> list[chat_attachments.Attached]:
@@ -4313,14 +4371,23 @@ def _sent_attachments(session: WizardSession) -> set[str]:
 
 
 @router.get("/{session_id}/attachments")
-def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+async def list_chat_attachments(session_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
     """The attached files no message took yet: the next message's, after a reload."""
-    session = session_service.get_session(db, session_id)
-    if session is None:
-        raise HTTPException(status_code=404, detail="session not found")
-    if not session.output_dir:
-        return {"files": []}
-    return {"files": chat_attachments.drafts(session.output_dir, _sent_attachments(session))}
+    from wizard_api.services import upload_refusals
+
+    def drafts(db: Session) -> tuple[str, list[dict]]:
+        session = session_service.get_session(db, session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        if not session.output_dir:
+            return "", []
+        return session.output_dir, chat_attachments.drafts(
+            session.output_dir, _sent_attachments(session)
+        )
+
+    # Off the event loop, and the connection is given back before a file is read.
+    output_dir, files = await upload_refusals.in_database(db, drafts)
+    return {"files": await chat_attachments.with_personal_data(output_dir, files)}
 
 
 class AttachmentRemoval(BaseModel):

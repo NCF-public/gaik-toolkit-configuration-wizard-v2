@@ -81,7 +81,7 @@ function gateReopenedIn(detail: ApiSessionDetail): GateReopened | null {
   if (!match || detail.gate_statuses[gate as string] === "approved") return null;
   return {
     gate: Number(match[1]),
-    by: by === "agent" || by === "change" ? by : "user",
+    by: by === "agent" || by === "change" || by === "edit" ? by : "user",
     reason: typeof reason === "string" ? reason : "",
     ...(typeof at === "string" ? { at } : {}),
   };
@@ -176,6 +176,11 @@ function detailToWizardSession(detail: ApiSessionDetail): WizardSession {
       ? detail.metadata.latest_run_inputs.filter((name): name is string => typeof name === "string")
       : null,
     lastSuccessfulRunPackage: metadataDigest(detail, "last_successful_run_package"),
+    // A reopened gate took the run away, and none has succeeded since.
+    runTakenBack:
+      !detail.metadata.last_successful_run &&
+      Array.isArray(detail.metadata.voided_runs) &&
+      detail.metadata.voided_runs.length > 0,
     pendingTurn: detail.pending_turn
       ? {
           userMessage: detail.pending_turn.user_message,

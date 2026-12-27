@@ -242,7 +242,7 @@ def test_a_released_accounts_sessions_go_to_the_next_account(client, db_session,
     assert owner_accounts.current_id(db_session, FIRST) == SECOND
 
 
-def test_release_does_not_guess_between_two_accounts_of_one_address(client, capsys):
+def test_release_does_not_guess_between_two_accounts_of_one_address(client, capsys, monkeypatch):
     session_id = _create(client, ADDRESS)
     _claim(client, FIRST)
     _claim(client, SECOND)
@@ -250,7 +250,9 @@ def test_release_does_not_guess_between_two_accounts_of_one_address(client, caps
     _claim(client, alone, owner_id.owner_id("bob@example.test", KEY))
     with pytest.raises(SystemExit, match="several accounts"):
         session_admin.main(["release-account", EMAIL, "--apply"])
+    monkeypatch.delenv("WIZARD_PSEUDONYM_KEY")  # the stopped web app has the key
     session_admin.main(["release-account", "--all", "--apply"])
+    monkeypatch.setenv("WIZARD_PSEUDONYM_KEY", KEY)
     out = capsys.readouterr().out
     assert f"{FIRST}  left out" in out and f"{SECOND}  left out" in out
     assert f"{alone}  0 session(s) released" in out

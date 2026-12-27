@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -31,6 +32,9 @@ from dotenv import load_dotenv
 
 # Only the PoC's own .env, never one from a parent folder.
 load_dotenv(Path(__file__).parent / ".env")
+# A document index (VectorStore, PgVectorStore, RAGWorkflow) must name its owner: gaik (from
+# 0.17) refuses one without. Remove the line only to read an index whose rows name no owner.
+os.environ["GAIK_RAG_REQUIRE_OWNER"] = "1"
 
 sys.path.insert(0, str(Path(__file__).parent))
 from provider_config import (  # noqa: E402

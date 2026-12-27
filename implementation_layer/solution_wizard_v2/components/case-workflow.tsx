@@ -48,6 +48,7 @@ import { FileIcon } from "./file-icon";
 import { GroundingNote, ResultFields } from "./result-value";
 import { Icon, type IconName } from "./icons";
 import { UploadAppeals, UploadCheckNote } from "./upload-appeal";
+import { personalDataFound, personalDataWarning } from "@/lib/personal-data";
 import { type RefusedUpload, type UploadReviewStrings, refusalReference } from "@/lib/upload-review";
 
 type Props = {
@@ -314,6 +315,9 @@ export function CaseWorkflow({
   // creating a duplicate blank case (#253).
   const pendingFirstCaseId = useRef<string | null>(null);
   const [carryNote, setCarryNote] = useState<{ caseId: string; taskId: string; note: string } | null>(null);
+  // Kept here, since a first file's new case replaces the box that sent it.
+  const [personalData, setPersonalData] = useState<Record<string, string>>({});
+  const notePersonalData = (key: string, warning: string) => setPersonalData((prev) => ({ ...prev, [key]: warning }));
   const [carryProblem, setCarryProblem] = useState<{ caseId: string; problem: string } | null>(null);
 
   async function createFirstCaseForInput(
@@ -721,6 +725,8 @@ export function CaseWorkflow({
             sessionId={sessionId}
             contentCheck={contentCheck}
             uploadReview={uploadReview}
+            personalData={personalData}
+            notePersonalData={notePersonalData}
             initialNote={carryNote?.caseId === current.id ? carryNote : undefined}
             initialUploadProblem={carryProblem?.caseId === current.id ? carryProblem.problem : undefined}
             reload={async () => {
@@ -763,6 +769,8 @@ export function CaseWorkflow({
             sessionId={sessionId}
             contentCheck={contentCheck}
             uploadReview={uploadReview}
+            personalData={personalData}
+            notePersonalData={notePersonalData}
             onFirstInput={createFirstCaseForInput}
             reload={async () => {
               await loadCases();
@@ -811,6 +819,10 @@ type ViewProps = {
   /** Whether uploads pass the api's content check; a refusal can then be sent for review. */
   contentCheck: boolean;
   uploadReview: UploadReviewStrings;
+  /** What was found in the added files that looks like personal data, by the case's
+   *  address and the file's name. Kept above this box, which the first file's new case replaces. */
+  personalData: Record<string, string>;
+  notePersonalData: (key: string, warning: string) => void;
 };
 
 /**
@@ -981,6 +993,8 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
   const first = p.shaped.inputTasks[0];
   // A file belongs to the step that uploaded it; untagged files to the first step.
   const mine = c.inputs.filter((f) => (f.task ?? first?.id) === p.task.id);
+  // Said while the file is there: once it is removed, the warning goes too.
+  const personalWarnings = mine.flatMap((f) => p.personalData[`${base}/${f.name}`] || []);
   const last = isLastInput(p.shaped, p.task);
   const earlier = p.shaped.inputTasks.filter((n) => n !== p.task && (c.steps_done ?? []).includes(n.id));
   const returnedHere = c.status === "returned" && (c.return_to ?? first?.id) === p.task.id;
@@ -1031,6 +1045,16 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
       const res = await fetch(`${targetBase}/inputs`, { method: "POST", body: form });
       if (res.ok) {
         okCount += 1;
+        const body: unknown = await res.json().catch(() => null);
+        const found = personalDataFound(body);
+        const name = (body as { name?: unknown } | null)?.name;
+        // Empty for a clean file, which may take a removed file's name.
+        if (typeof name === "string") {
+          p.notePersonalData(
+            `${targetBase}/${name}`,
+            found ? personalDataWarning(name, found, p.uploadReview.personalData) : "",
+          );
+        }
       } else {
         await noteRefusal(res, f.name, f);
         const line = `${f.name}: ${await p.problemOf(res)}`;
@@ -1340,6 +1364,11 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
             <Icon name="circleAlert" size={15} className="mt-0.5 shrink-0" />
             {uploadProblem}
           </p>
+        )}
+        {personalWarnings.length > 0 && (
+          <div className="mt-2 space-y-1 text-sm text-warning-text [overflow-wrap:anywhere]" role="status" data-testid="case-personal-data">
+            {personalWarnings.map((w) => <p key={w} className="m-0">{w}</p>)}
+          </div>
         )}
         <UploadAppeals sessionId={p.sessionId} refused={refused} s={p.uploadReview} />
         <p className="mt-2 text-xs text-text-muted" data-testid="case-upload-reminder">

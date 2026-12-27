@@ -58,6 +58,7 @@ import { ComposerCard } from "./composer-card";
 import { RecordingChoice, type RecordingChoiceLabels } from "./recording-choice";
 import { standingNoticeSays, type StandingSays } from "@/lib/recording-notice";
 import { FileIcon, FileMention } from "./file-icon";
+import { type PersonalDataFound, personalDataFound, personalDataWarning } from "@/lib/personal-data";
 import { Icon } from "./icons";
 import { PendingSubmitButton } from "./pending-submit-button";
 import { ShowGateButton } from "./show-gate-button";
@@ -70,6 +71,8 @@ type PendingAttachment = {
   /** The name the session keeps it under. */
   name?: string;
   error?: string;
+  /** What the api found in it that looks like personal data. */
+  personalData?: PersonalDataFound | null;
 };
 
 /** The files a sent message carried, under its text. */
@@ -755,7 +758,7 @@ export function ChatPanel({
         if (!back.length) return prev;
         return [
           ...prev,
-          ...back.map((d) => ({ key: ++attachmentKey.current, label: d.name, state: "ready" as const, name: d.name })),
+          ...back.map((d) => ({ key: ++attachmentKey.current, label: d.name, state: "ready" as const, name: d.name, personalData: personalDataFound(d) })),
         ];
       });
     } catch {
@@ -792,7 +795,9 @@ export function ChatPanel({
           prev.flatMap((a) =>
             // Named as the session keeps it ("minutes-2.docx" beside "minutes.docx"),
             // as a reload and the wizard name it.
-            a.key === key ? [{ ...a, state: "ready" as const, name, label: name }] : a.name === name ? [] : [a],
+            a.key === key
+              ? [{ ...a, state: "ready" as const, name, label: name, personalData: personalDataFound(body) }]
+              : a.name === name ? [] : [a],
           ),
         );
       else {
@@ -1762,6 +1767,14 @@ export function ChatPanel({
                     {a.label}: {a.error}
                   </p>
                 ))}
+              {uploadReview &&
+                attached.map((a) =>
+                  a.state === "ready" && a.personalData ? (
+                    <p key={a.key} className="m-0 text-warning-text" data-testid="chat-attachment-personal-data">
+                      {personalDataWarning(a.label, a.personalData, uploadReview.personalData)}
+                    </p>
+                  ) : null,
+                )}
               {attachNote && <p className="m-0 text-warning-text">{attachNote}</p>}
               {attached.some((a) => a.state !== "failed") && (
                 <p className="m-0 text-text-muted">{attachLabels.reminder}</p>

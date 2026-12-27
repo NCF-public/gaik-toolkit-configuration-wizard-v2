@@ -54,6 +54,8 @@ import {
   type PreflightStore,
 } from "@/lib/poc-preflight";
 import { isSandboxBusy, preflightRetryDelayMs, retryAfterMs } from "@/lib/sandbox-busy";
+import { PackageChanges } from "@/components/package-changes";
+import { pocChangesFrom, type PocChanges } from "@/lib/poc-changes";
 import { autoRunDecision, userInputs, type PocInputFile } from "@/lib/poc-auto-run";
 import type { AcceptedInput } from "@/lib/case-error";
 import {
@@ -134,6 +136,15 @@ import { ENV_EXAMPLE_NAME, pocFileFrom, pocPathOf, type PocFileSaved } from "@/l
 import { BlueprintModeBar } from "@/components/blueprint-mode-bar";
 import { Icon, type IconName } from "@/components/icons";
 import { UploadAppeals, UploadCheckNote } from "@/components/upload-appeal";
+import {
+  personalDataFound,
+  personalDataWarning,
+  storedWarned,
+  unseenWarned,
+  type WarnedInputs,
+  warnedAfterUpload,
+  warnedSeen,
+} from "@/lib/personal-data";
 import {
   type RefusedUpload,
   type UploadReviewStrings,
@@ -1128,6 +1139,9 @@ export function WorkspacePanel({
   const [refusedInputs, setRefusedInputs] = useState<RefusedUpload[]>([]);
   // What the API removed from an image's file as it stored it (EXIF, XMP, ...).
   const [inputNotice, setInputNotice] = useState<string | null>(null);
+  // What was found in the added files that looks like personal data, by file name.
+  // Null until what the browser tab kept has been read, after the file list.
+  const [warnedInputs, setWarnedInputs] = useState<WarnedInputs | null>(null);
   const [runRecorded, setRunRecorded] = useState(hasSuccessfulRun);
   // Whether the wizard is replying (the chat says so): it may still be
   // writing the package, and a run started on a half-written one says nothing.
@@ -1158,6 +1172,9 @@ export function WorkspacePanel({
   // again after the api's Retry-After, a few times, and meanwhile the step says so.
   const [autoRunWaiting, setAutoRunWaiting] = useState(false);
   const [autoRunRetry, setAutoRunRetry] = useState(0);
+  // What changed in the package since the latest run, read for one version of
+  // it; "unread" when the api's answer failed. null while it is not known.
+  const [packageChanges, setPackageChanges] = useState<PocChanges | "unread" | null>(null);
   const autoRunRetries = useRef(0);
   const autoRunTimer = useRef<number | null>(null);
   useEffect(
@@ -1535,6 +1552,21 @@ export function WorkspacePanel({
   // being written, now and then once it is ready (a rewrite is a new version,
   // which starts a new preflight). See lib/poc-package-poll.ts.
   const runActive = runPhase === "pending" || runPhase === "running";
+  // Compared again after each run, which is what the next change is compared with.
+  useEffect(() => {
+    setPackageChanges(null);
+    if (!pocActive || pocVersion === null || runActive) return;
+    let cancelled = false;
+    fetch(`/api/sessions/${sessionId}/poc/changes`, { cache: "no-store" })
+      .then(async (r) => (r.ok ? pocChangesFrom(await r.json()) : null))
+      .catch(() => null)
+      .then((read) => {
+        if (!cancelled) setPackageChanges(read ?? "unread");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pocActive, sessionId, pocVersion, runActive]);
   runActiveRef.current = runActive;
   // When the run in this view started, for the elapsed time beside it; a
   // run followed after a reload has none and shows its phase instead.
@@ -1736,13 +1768,27 @@ export function WorkspacePanel({
 
   /** Start a sandbox run and follow it (#94). Nothing here simulates: a run
    * that did not happen cannot report that it did. */
+  const warnedKey = `poc-personal-data:${sessionId}`;
+  function readWarned(): WarnedInputs {
+    try {
+      return storedWarned(window.sessionStorage.getItem(warnedKey));
+    } catch {
+      return {};
+    }
+  }
+
   async function runInSandbox(byItself = false) {
     // Any run answers a press that still waited for the tab: not one more after it.
     setRunAsked(false);
     if (runInFlightRef.current) return;
     runInFlightRef.current = true;
+    const ranBefore = ranVersionRef.current;
     ranVersionRef.current = pocVersion;
-    if (!byItself) autoRunRetries.current = 0;
+    if (!byItself) {
+      autoRunRetries.current = 0;
+      // The user's own press, with the warnings on the page.
+      setWarnedInputs((prev) => prev && warnedSeen(prev));
+    }
     if (autoRunTimer.current !== null) window.clearTimeout(autoRunTimer.current);
     autoRunTimer.current = null;
     setAutoRunWaiting(false);
@@ -1766,7 +1812,11 @@ export function WorkspacePanel({
     let started = false;
     try {
       try {
-        const response = await fetch(`/api/sessions/${sessionId}/runs`, { method: "POST" });
+        const response = await fetch(`/api/sessions/${sessionId}/runs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ version: pocVersion }),
+        });
         const body = await response.json().catch(() => ({}));
         // The inputs the api recorded for the run: the list may not have been
         // read here when it was started.
@@ -1785,6 +1835,15 @@ export function WorkspacePanel({
               () => setAutoRunRetry((n) => n + 1),
               retryAfterMs(response.headers.get("Retry-After")),
             );
+            return;
+          }
+          // Not the package on the page any more: nothing ran, and the tab reads the new one.
+          if (body?.detail?.error === "package_moved_on") {
+            ranVersionRef.current = ranBefore;
+            setPocRefresh((n) => n + 1);
+            setRunStartedAt(null);
+            setRunPhase(byItself ? "idle" : "error");
+            if (!byItself) setRunMessage(t.pocChanges.movedOn);
             return;
           }
           setRunPhase("error");
@@ -2046,6 +2105,9 @@ export function WorkspacePanel({
             ...prev.filter((f) => f.name !== body.name),
             { name: body.name as string, bytes: body.bytes as number, uploaded: true },
           ]);
+          const found = personalDataFound(body);
+          // Also for a clean file, which may replace one of the same name.
+          setWarnedInputs((prev) => warnedAfterUpload(prev ?? readWarned(), body.name as string, found));
           const removed = Array.isArray(body.metadata_removed)
             ? body.metadata_removed.filter((part: unknown): part is string => typeof part === "string")
             : [];
@@ -2143,6 +2205,27 @@ export function WorkspacePanel({
     }
   }, [held, sessionId]);
   const autoRunHeld = heldVersion !== null && heldVersion === pocVersion;
+  // The user sees what changed before the changed package is run. An answer of
+  // another version is not of the package that would run: the next read is.
+  const changesRead =
+    packageChanges === "unread" ||
+    (packageChanges !== null && (packageChanges.version === null || packageChanges.version === pocVersion));
+  const changedFiles =
+    packageChanges !== null && packageChanges !== "unread" && changesRead ? packageChanges.files : [];
+  const changesHeld = !changesRead || packageChanges === "unread" || changedFiles.length > 0;
+  // A file that seems to hold personal data goes to the model only when the
+  // user starts the run. Kept for the browser tab, so a reload does not start it.
+  if (pocInputsRead && warnedInputs === null) setWarnedInputs(readWarned());
+  useEffect(() => {
+    if (warnedInputs === null) return;
+    try {
+      window.sessionStorage.setItem(warnedKey, JSON.stringify(warnedInputs));
+    } catch {
+      // Private mode: the wait lasts until a reload.
+    }
+  }, [warnedInputs, warnedKey]);
+  const heldForPersonalData = warnedInputs ? unseenWarned(warnedInputs, pocInputs) : [];
+  const personalDataHeld = warnedInputs === null || heldForPersonalData.length > 0;
   // The run starts by itself only on the user's own files, and only once every
   // input the package marks required is there. A slot without the mark is one
   // the package can read, not one it must have (lib/poc-input-readiness).
@@ -2184,6 +2267,8 @@ export function WorkspacePanel({
     ranVersion: ranVersionRef.current,
     hasEarlierRun,
     heldVersion,
+    changesHeld,
+    personalDataHeld,
   });
   // The run from before the page was loaded is taken as this package's, and
   // so is its result. Decided as the adoption is, not after it.
@@ -2198,10 +2283,12 @@ export function WorkspacePanel({
   }, [autoRun, pocVersion]);
   // The run the decision bar asked for: after the package has been read, and
   // not while the wizard may still be writing it.
-  const askedRunReady = runAsked && !transcriptionWaits && latestRunRead && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
+  const askedRunReady = runAsked && changesRead && !transcriptionWaits && latestRunRead && pocActive && pocLoaded && pocReady && !packageStale && !wizardReplying && !runActive;
   useEffect(() => {
     if (!askedRunReady) return;
-    void runInSandbox();
+    // Pressed where the changes are not shown: the tab shows them, with its own button.
+    if (changesHeld) setRunAsked(false);
+    else void runInSandbox();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- started once per press, with the state of that render
   }, [askedRunReady]);
   // The sandbox had no room for a run the tab started: asked for again once
@@ -2214,7 +2301,7 @@ export function WorkspacePanel({
       return;
     }
     // A newer package gets a run of its own (the effect above).
-    if (packageState === "ready" && ranVersionRef.current === pocVersion) void runInSandbox(true);
+    if (packageState === "ready" && ranVersionRef.current === pocVersion && !personalDataHeld) void runInSandbox(true);
     else setAutoRunWaiting(false);
     // Runs once per wait; what it reads is the tab's state when the wait ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2225,7 +2312,7 @@ export function WorkspacePanel({
     gate2Approved && pocVersion !== null && (packageState === "checking" || packageState === "ready");
   const firstRunAhead = !hasEarlierRun && autoRunAhead;
   const autoRunComing =
-    !transcriptionWaits && firstRunAhead && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
+    !transcriptionWaits && firstRunAhead && !changesHeld && !personalDataHeld && !inputsLoadError && ownInputs.length > 0 && inputReadiness.allRequiredPresent;
   const autoRunNeedsInput = firstRunAhead && (ownInputs.length === 0 || !inputReadiness.allRequiredPresent);
   // The test material is there for the first run once it is the user's own
   // and covers the required inputs, as the automatic run counts it: with only
@@ -2917,6 +3004,20 @@ export function WorkspacePanel({
           <UploadAppeals sessionId={sessionId} refused={refusedInputs} s={uploadReview} />
         </div>
       )}
+      {/* While the file is there: once it is removed, the warning goes too. */}
+      {warnedInputs && pocInputs.some((f) => Object.hasOwn(warnedInputs, f.name)) && (
+        <div className="space-y-1 border-t border-border px-4 py-2 text-xs text-warning-text" role="status" data-testid="poc-input-personal-data">
+          {pocInputs.flatMap((f) =>
+            Object.hasOwn(warnedInputs, f.name)
+              ? [
+                  <p key={f.name} className="m-0">
+                    {personalDataWarning(f.name, warnedInputs[f.name].found, uploadReview.personalData)}
+                  </p>,
+                ]
+              : [],
+          )}
+        </div>
+      )}
       {/* Beside an error too: in a batch one file can be refused while another was cleaned. */}
       {inputNotice && (
         <p className="border-t border-border px-4 py-2 text-xs text-text-muted" role="status" data-testid="poc-input-notice">
@@ -2941,6 +3042,14 @@ export function WorkspacePanel({
   // 3 · The real run (#94). Enabled only once a package exists — a run with
   // nothing to run is the state the old simulated button reported as success.
   // What it produced is the result card beside it (below it on a narrow panel).
+  const changesWait =
+    runActive || !changesRead
+      ? null
+      : packageChanges === "unread"
+        ? t.pocChanges.unread
+        : changedFiles.length > 0
+          ? t.pocChanges.waits
+          : null;
   const runCard = (
     <StepCard
       n={3}
@@ -2953,8 +3062,16 @@ export function WorkspacePanel({
           pocGenerated ? (
             autoRunWaiting ? (
               <span data-testid="poc-auto-run">{t.pocAutoRunBusy}</span>
+            ) : changesWait ? (
+              // Before the held line: a package with changes to look at has been
+              // updated, by the wizard or in the editor.
+              <span data-testid="poc-auto-run">{changesWait}</span>
             ) : autoRunHeld ? (
               <span data-testid="poc-auto-run">{t.pocAutoRunHeld}</span>
+            ) : firstRunAhead && heldForPersonalData.length > 0 ? (
+              <span data-testid="poc-auto-run">
+                {t.pocAutoRunPersonalData.replace("{files}", () => heldForPersonalData.join(", "))}
+              </span>
             ) : emphasis.runQueued && emphasis.ownNames.length > 0 ? (
               <span data-testid="poc-auto-run">
                 {t.pocAutoRunQueued.replace("{files}", emphasis.ownNames.join(", "))}
@@ -3017,9 +3134,17 @@ export function WorkspacePanel({
                 : RUN_PHASE_LABEL[runPhase]
               : RUN_PHASE_LABEL[runPhase]}
           </span>
+          {changesWait && (
+            <span data-testid="poc-auto-run" className="mt-0.5 block">{changesWait}</span>
+            )}
+          {autoRunAhead && !ranThisPackage && !runActive && heldForPersonalData.length > 0 && (
+            <span data-testid={changesWait ? "poc-personal-data" : "poc-auto-run"} className="mt-0.5 block">
+              {t.pocAutoRunPersonalData.replace("{files}", () => heldForPersonalData.join(", "))}
+            </span>
+          )}
           {nextRunNeedsInput && (
-            <span data-testid="poc-auto-run" className="mt-0.5 block">
-              {t.pocAutoRunMissingSlots.replace(
+            <span data-testid={changesWait ? "poc-missing-inputs" : "poc-auto-run"} className="mt-0.5 block">
+              {(changesWait ? t.pocChanges.missing : t.pocAutoRunMissingSlots).replace(
                 "{missing}",
                 inputReadiness.missingRequired.map(inputSlotLabel).join(", "),
               )}
@@ -3033,7 +3158,13 @@ export function WorkspacePanel({
           type="button"
           onClick={() => void runInSandbox()}
           disabled={
-            !pocGenerated || !pocReady || runActive || emphasis.runQueued || inputBusy || transcriptionWaits
+            !pocGenerated ||
+            !pocReady ||
+            runActive ||
+            emphasis.runQueued ||
+            inputBusy ||
+            transcriptionWaits ||
+            (pocVersion !== null && !changesRead)
           }
           title={!pocGenerated || !pocReady ? t.pocRunSandboxHint : undefined}
           className={emphasis.runPrimary ? "btn-brand font-semibold" : "btn-secondary"}
@@ -3051,7 +3182,9 @@ export function WorkspacePanel({
               : t.pocRunAgain}
         </button>
       }
-    />
+    >
+      {!runActive && changedFiles.length > 0 && <PackageChanges files={changedFiles} t={t.pocChanges} />}
+    </StepCard>
   );
 
   // Material in and the run succeeded: the three set-up steps have nothing

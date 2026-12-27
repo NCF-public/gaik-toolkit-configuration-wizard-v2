@@ -28,7 +28,7 @@ import { shouldCollapseChatByDefault } from "@/lib/bpmn-spike";
 import { GATE_STEPS, gateNumber } from "@/lib/wizard-state-machine";
 import { nowLine } from "@/lib/gate-guide";
 import { decisionGateStep, specificationGathered, workspaceStep } from "@/lib/gate-decision";
-import { GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE, REVIEW_WAITING_NOTICE } from "@/lib/step-redirect";
+import { GATE_MOVED_NOTICE, PACKAGE_CHANGED_NOTICE, REVIEW_WAITING_NOTICE, RUN_MISSING_NOTICE } from "@/lib/step-redirect";
 import { parseTabParam } from "@/lib/workspace-tab-follow";
 import { chatLeads } from "@/lib/session-start";
 import { ApprovalHistory } from "@/components/approval-history";
@@ -83,6 +83,9 @@ export default async function SessionPage({
     decisionGate === 3 && session.lastSuccessfulRunPackage
       ? packageChangedSinceRun(await getPackageDigest(session.id), session.lastSuccessfulRunPackage)
       : false;
+  // A gate reopened for a change took the run with its digest: the approval waits
+  // for a new one then too.
+  const runNeeded = packageChanged || (decisionGate === 3 && session.runTakenBack === true);
   // How many items of that run wait for a person's decision: the approval
   // waits for them too, and the bar says what to do.
   const review =
@@ -150,6 +153,8 @@ export default async function SessionPage({
         ? t.noticeGateNotReady
         : notice === PACKAGE_CHANGED_NOTICE
           ? t.noticePackageChanged
+          : notice === RUN_MISSING_NOTICE
+          ? t.noticeRunMissing
           : notice === REVIEW_WAITING_NOTICE
           ? t.noticeReviewWaiting
           : notice === GATE_MOVED_NOTICE
@@ -157,9 +162,9 @@ export default async function SessionPage({
             : notice === "second_approver_required"
               ? t.noticeSecondApprover
               : undefined;
-  // The package changed after the run that passed: the way on is the test run
-  // on the PoC tab, so the notice takes the user there.
-  const noticeAction = notice === PACKAGE_CHANGED_NOTICE && (
+  // The package changed after the run that passed, or no run of it has passed:
+  // the way on is the test run on the PoC tab, so the notice takes the user there.
+  const noticeAction = (notice === PACKAGE_CHANGED_NOTICE || notice === RUN_MISSING_NOTICE) && (
     <ShowInWorkspaceButton place="test-run" label={t.noticePackageChangedAction} />
   );
 
@@ -185,6 +190,7 @@ export default async function SessionPage({
         user: t.gateReopenedByUser,
         agent: t.gateReopenedByWizard,
         change: t.gateReopenedByChange,
+        edit: t.gateReopenedByEdit,
       }[reopened.by]
         .replace("{n}", String(reopened.gate))
         .replace("{topic}", t.gateTopics[reopened.gate - 1] ?? "")
@@ -230,7 +236,7 @@ export default async function SessionPage({
       sessionId={session.id}
       gateStep={decisionStep}
       state={approvalState}
-      blocked={missing.length > 0 || packageChanged}
+      blocked={missing.length > 0 || runNeeded}
       review={review}
       labels={{
         send: s.approvals.send,
@@ -415,7 +421,7 @@ export default async function SessionPage({
               rejected={session.gateStatus[decisionStep] === "rejected"}
               blocked={missing.length > 0}
               hadNotice={Boolean(noticeText)}
-              packageChanged={packageChanged}
+              packageChanged={runNeeded}
               review={review}
               sentWaiting={sentGate && approvalState !== "override" ? approval?.request?.waiting : undefined}
               placement="top"
@@ -526,7 +532,7 @@ export default async function SessionPage({
                 )
               }
               hadNotice={Boolean(noticeText)}
-              packageChanged={packageChanged}
+              packageChanged={runNeeded}
               review={review}
               sentWaiting={sentGate && approvalState !== "override" ? approval?.request?.waiting : undefined}
               decision={secondApproval || undefined}
@@ -539,7 +545,7 @@ export default async function SessionPage({
         <SessionChatDock
           key={session.id}
           sessionId={session.id}
-          packageChanged={packageChanged}
+          packageChanged={runNeeded}
           review={review}
           initialMessages={session.messages}
           autoSend={wakeMessage}
