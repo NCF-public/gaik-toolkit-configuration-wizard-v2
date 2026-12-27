@@ -16,7 +16,8 @@ receivers:
   # The way in without a token. It listens inside the collector's own container unless OTLP_NO_TOKEN_HOST
   # says otherwise: compose opens it, and publishes its ports on this machine only. On Kubernetes nothing
   # sets the variable: only a port-forward to the pod reaches it, and every application sends by a way in
-  # that asks for a token.
+  # that asks for a token. To keep it closed, leave the variable unset, not empty: an empty value does not
+  # take the default, and the ports then listen on every address.
   otlp:
     protocols:
       grpc:

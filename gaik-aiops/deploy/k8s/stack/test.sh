@@ -44,6 +44,8 @@ probe aiops-producer-test "$otlp" allow
 collector_ip=$(k -n gaik-aiops get pod -l app.kubernetes.io/name=otel-collector -o jsonpath='{.items[0].status.podIP}')
 probe gaik-aiops "$post http://$collector_ip:4321/v1/traces" allow
 probe gaik-aiops "$post http://$collector_ip:4318/v1/traces" deny
+# gRPC speaks HTTP/2 only: without this option an open port would look closed.
+probe gaik-aiops "--http2-prior-knowledge $post http://$collector_ip:4317/" deny
 probe aiops-producer-test "http://mlflow.gaik-aiops.svc:5000/health" deny
 probe aiops-producer-test "http://sink.gaik-aiops.svc:4319/healthz" deny
 probe aiops-outsider-test "$otlp" deny

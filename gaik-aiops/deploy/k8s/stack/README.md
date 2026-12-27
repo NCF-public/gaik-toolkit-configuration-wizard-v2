@@ -66,6 +66,10 @@ Always pass `--context` explicitly; never apply with whatever context happens to
   lost. The base has one for the wizard API and one for the toolkit; for other applications the Rahti
   overlay adds the shared way in, port 4320 (`overlays/rahti/otlp-ingress.yaml`,
   `otlp-ingress-collector.yaml` and `patch-otlp-ingress.yaml`). Another cluster needs the same in its overlay.
+  An application in another project uses port 4320 by its public address: the network policies let only
+  the router and the stack's own pods reach that port.
+  The ways in with a token take OTLP/HTTP only. An application that sends OTLP/gRPC to 4317 has to change
+  its exporter to HTTP too (`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`).
   Port 4322, the toolkit's own way in, is left out on purpose: toolkit runs come from outside the
   cluster, so on Rahti only the router reaches it (`overlays/rahti/otlp-toolkit.yaml`).
 - **A Secret for each token, made first:** the collector reads the wizard API's token from the Secret
@@ -102,6 +106,10 @@ Switch over in this order:
    missing. The collector Deployment reads it (`base/otel-collector.yaml`): without it the new pod does
    not start, and the old pod keeps running the old configuration.
 2. **Roll out the collector** with the new configuration and check that the new pod is ready.
+   When the running collector's Service still has ports 4317 and 4318, first do step 3 for every instance
+   that sends to them, and move the other applications too ("Network policies" above): this rollout closes
+   those ports. The running collector needs port 4321 for that. One without it is first updated to a version
+   that has both (commit `0c31660a4` is one).
 3. **Move one wizard API instance at a time** to its own way in: copy the token, without printing it,
    into a Secret in that instance's project as `OTEL_EXPORTER_OTLP_HEADERS`
    (`Authorization=Bearer%20<token>`), and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the way in's address.

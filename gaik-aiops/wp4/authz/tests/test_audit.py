@@ -1,6 +1,7 @@
 """The audit emitter's request: the token goes with it, to the collector only, and never into a log."""
 
 import http.server
+import socket
 import threading
 
 import pytest
@@ -25,7 +26,11 @@ def collector():
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
             seen.append((self.path, self.headers.get("Authorization")))
-            if self.path.startswith("/moved"):
+            if self.path.startswith("/two"):
+                seen.append(self.headers.get("X-Scope"))
+            if self.path.startswith("/refused"):
+                self.send_response(401)
+            elif self.path.startswith("/moved"):
                 self.send_response(302)
                 self.send_header("Location", "/elsewhere")
             else:
@@ -83,3 +88,26 @@ def test_a_variable_written_wrong_is_left_out_and_never_logged(collector, monkey
     assert seen == [("/v1/logs", None)]
     assert "is not sent" in caplog.text
     assert "sekret" not in caplog.text
+
+
+def test_two_headers_are_sent_and_a_value_keeps_its_equals_signs(collector, monkeypatch):
+    url, seen = collector
+    monkeypatch.setenv(HEADERS, "Authorization=Bearer%20YWJj==, X-Scope=a=b")
+    AuditEmitter(f"{url}/two", "svc").emit("authz.denied", "denied")
+    assert seen == [("/two/v1/logs", "Bearer YWJj=="), "a=b"]
+
+
+def test_a_refused_event_is_a_warning_without_the_token_and_not_an_error(collector, monkeypatch, caplog):
+    url, seen = collector
+    monkeypatch.setenv(HEADERS, "Authorization=Bearer%20sekret")
+    AuditEmitter(f"{url}/refused", "svc").emit("authz.denied", "denied")
+    assert seen == [("/refused/v1/logs", "Bearer sekret")]
+    assert "audit event authz.denied not sent" in caplog.text
+    assert "sekret" not in caplog.text
+
+
+def test_a_collector_that_does_not_answer_is_a_warning_and_not_an_error(caplog):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))  # bound and not listening: a connection is refused
+        AuditEmitter(f"http://127.0.0.1:{taken.getsockname()[1]}", "svc").emit("authz.denied", "denied")
+    assert "audit event authz.denied not sent" in caplog.text
