@@ -386,6 +386,9 @@ Microsoft's instructions: [the default guardrails](https://learn.microsoft.com/e
 
 ## 7. Personal data
 
+What to decide and record for the GDPR and the EU AI Act is in the
+[compliance framework](../../security_compliance_layer/compliance-framework.md). The settings:
+
 - Decide how long sessions are kept (`WIZARD_SESSION_RETENTION_DAYS`, 90 unless set)
   and schedule the removal. **Nothing is removed until you do:**
 
