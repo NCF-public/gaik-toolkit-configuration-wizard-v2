@@ -1219,7 +1219,7 @@ class SandboxRunner:
                 == "started"
             )
         except Exception:  # noqa: BLE001 - the Job's own word stands then
-            logger.debug("the pod of run %s could not be read", run_id, exc_info=True)
+            logger.debug("a run's pod could not be read", exc_info=True)
             return True
         _note_seen(run_id, started)
         return started
