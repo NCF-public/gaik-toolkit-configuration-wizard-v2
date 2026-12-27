@@ -709,6 +709,10 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 - Compare the manifests of the two versions
   (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed:
   settings, volumes, permissions and network rules. The commands above change only the images.
+- From version 0.12.0 the wizard's database image is named by its Debian release
+  (`pg17-trixie`). A database created before 8 December 2026 needs its text indexes rebuilt
+  when it first starts on that image: the comment at the top of `openshift/postgres.yaml`
+  says how. Keycloak's database needs the same.
 - If the web app has no `WIZARD_PSEUDONYM_KEY` yet, set it before you update, to the value
   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` has now. With any other value every user's sessions
   disappear from their list ([ENCRYPTION.md](ENCRYPTION.md)). Never replace a key already set.
