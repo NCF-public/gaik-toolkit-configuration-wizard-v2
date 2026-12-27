@@ -114,7 +114,8 @@ What users did after the backup is lost, so decide before opening whether the up
   [`session_admin`](../wizard_api/README.md#deleting-a-session). To find sessions by e-mail
   address the command needs the web app's owner key; without it the answer can be "0 sessions"
   although there are some. The account, monitoring data, logs and backups are handled
-  separately.
+  separately. **Write down the session ids before you delete:** what was stored for monitoring is
+  removed by them, and after the removal the account no longer leads to them.
 - **A session has to be kept,** for an investigation, say: `admin_cmd protect <session id>`.
   The nightly removal then leaves it, until `--off`.
 
@@ -135,7 +136,8 @@ Errors met at installation, such as sign-in, network rules and models, are in
 
 | What you see, or the alert | What to do first |
 |---|---|
-| The service does not answer. `WizardApiDown` | `k get pods`. If the API's pod waits for a volume, see [below](#a-volume-does-not-move-with-its-pod). Otherwise its log says why it stopped |
+| The service does not answer | `k get pods`. If the API's pod waits for a volume, see [below](#a-volume-does-not-move-with-its-pod). Otherwise its log says why it stopped |
+| `WizardApiDown` | The API has sent no metrics for 5 minutes. If the service does not answer, see the row above. If it does, the way to the monitoring is broken: check `CollectorDown`, and the API's log for sends that fail |
 | The API started again by itself. `WizardApiRestarted`, `WizardApiMemoryHigh` | `k describe pod` shows `OOMKilled` if the memory ran out. Lower `WIZARD_MAX_LIVE_AGENTS`, or raise the memory limit |
 | Uploads are refused. `WizardMalwareScannerDown` | The scanner's log. Uploads work again when it answers. Do not turn the scan off |
 | `WizardMalwareSignaturesStale` | The scanner does not reach its update server. Check the network and restart the scanner |
@@ -144,12 +146,27 @@ Errors met at installation, such as sign-in, network rules and models, are in
 | One session does not answer. `WizardTurnStuck` | The user can stop the reply. Restarting the API ends every running reply, so leave it as the last choice |
 | `WizardSessionsVolumeFilling`, `WizardSessionsVolumeFull` | [Make room](#the-sessions-volume-fills) |
 | `WizardSessionsOverdue` | The nightly removal has not run: `k get jobs`, then the log of the last one |
-| `WizardOwnershipDenials`, `WizardSessionBurst` | Someone may be trying other users' sessions, or a script is running. Look at the audit trail, and close the account if needed |
+| `WizardOwnershipDenials`, `WizardSessionBurst` | Someone may be trying other users' sessions, or a script is running. [Find the account](#from-an-alert-to-an-account), and close it if needed |
+| `EventDeliveryBacklog` | Log and audit records are waiting, and none is lost yet. Check the monitoring stack's log sink and database now: the collector gives up after about five minutes |
 | `CollectorDown`, `EventDeliveryFailing` | Audit events may be lost while it lasts. The monitoring stack's own pods and storage |
 
 All alerts and their limits:
 [dashboards-alerting.md](../../gaik-aiops/wp5-a1/dashboards-alerting.md#alerts). As installed,
 alerts are only shown in Grafana. Add a receiver in Alertmanager if someone has to be told.
+
+### From an alert to an account
+
+Alerts and the audit trail do not name a person, and there is no direct way from their ids to an
+address. Compare what they show with what does name the account:
+
+- `WizardSessionBurst` gives an owner id. `admin_cmd list <owner id>` lists its sessions, and the
+  wizard's usage page shows which user has sessions with those names.
+- `WizardOwnershipDenials` gives only the number. The audit trail's `authz.denied` events have the
+  times and a pseudonym, the same one for everything the account did. Compare the times with the
+  sign-in events in Keycloak ([where they are](keycloak/README.md#second-factor-and-sign-in-events)).
+
+A match in time is a hint, not proof, when many people use the service. If the account cannot be
+told and it goes on, close the service.
 
 ### The sessions volume fills
 
@@ -190,25 +207,30 @@ the data key the conversations cannot be read.
 ## A security incident
 
 1. **Write down the time** you learned of it, and keep notes of what is done and by whom.
-2. **Limit it.** Choose the smallest that is enough:
+2. **Limit it.** Choose the smallest that is enough, and leave the API running for now:
 
    | To stop | Do |
    |---|---|
    | One user | Close the account in Keycloak and sign out its sessions |
-   | Everyone | `WIZARD_MAINTENANCE=on` ([above](#a-break-in-the-service)) |
-   | Everything, replies and test runs too | Close the service, then `k scale deployment/wizard-v2-api --replicas=0`. Then `k get jobs,pods` and stop what still runs |
+   | Everyone | `WIZARD_MAINTENANCE=on` ([above](#a-break-in-the-service)). This replaces the web app's pod, so copy its log first if you can |
    | Spending | Lower the spending limit at the model provider, or revoke the key there |
-   | A key that may have leaked | [Revoke it at once](SECURITY-SETUP.md#changing-keys-and-passwords) |
+   | A key that may have leaked | [Copy the logs and revoke it at once](SECURITY-SETUP.md#changing-keys-and-passwords) |
 
-3. **Keep the evidence before you clean up.** Copy the logs of the parts concerned, since a restart
-   can remove them. Protect the sessions concerned, and copy the audit events.
-4. **Find out whether personal data is involved.** If so, tell the data protection contact at
+3. **Keep the evidence before you stop or clean up anything.** A pod's log goes with the pod, unless
+   logs are collected elsewhere. Copy the logs of the parts concerned and the audit events, and
+   protect the sessions concerned with `admin_cmd protect <session id>`, which works only while the
+   API runs.
+4. **Stop the rest, if it has to stop.** Replies and test runs already going continue after the
+   service is closed. `k scale deployment/wizard-v2-api --replicas=0` ends the replies. Then
+   `k get jobs,pods` shows the test runs left: copy their logs before you delete them. If the harm
+   goes on and cannot wait for step 3, stop first, and write down what was lost.
+5. **Find out whether personal data is involved.** If so, tell the data protection contact at
    once. The controller reports a breach to the authority within 72 hours of learning of it,
    unless a risk to people is unlikely, and tells the people concerned if the risk is high. Other
    laws or agreements can set shorter times.
-5. **Repair, check and open.** Go through [the security checks](SECURITY-SETUP.md#9-check-the-result)
+6. **Repair, check and open.** Go through [the security checks](SECURITY-SETUP.md#9-check-the-result)
    first.
-6. **Afterwards,** write down what happened, what was decided and what changes. Every personal data
+7. **Afterwards,** write down what happened, what was decided and what changes. Every personal data
    breach is recorded, also one that is not reported.
 
 Report a weakness in the software itself privately, as [SECURITY.md](../../SECURITY.md) says, and
