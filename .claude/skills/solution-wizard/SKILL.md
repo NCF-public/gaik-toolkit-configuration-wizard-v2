@@ -9,6 +9,7 @@ That directory holds the authoritative skill instructions plus the component
 registry, reference cards, schemas, templates, and the deterministic scripts
 (`scripts/check_requirements.py`, `validate_blueprint.py`, `generate_mermaid.py`,
 `generate_bpmn.py`, `generate_docs.py`, `generate_schema.py`, `scaffold_poc.py`).
-Load and follow that SKILL.md exactly; run its scripts from that directory.
+Load and follow that SKILL.md exactly, and read each phase's file in its `phases/`
+folder when it says to; run its scripts from that directory.
 You run in Claude Code, not in Solution Wizard v2: follow its "Where this skill runs"
 for the other hosts.

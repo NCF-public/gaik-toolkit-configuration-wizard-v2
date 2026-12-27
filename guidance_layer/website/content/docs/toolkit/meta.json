@@ -3,11 +3,13 @@
   "pages": [
     "software-components",
     "source-tracing",
+    "web-research",
     "hybrid-search",
     "multi-provider-llm",
     "software-modules",
     "operations-and-mcp",
     "evaluators",
+    "monitoring",
     "no-code-assets",
     "agent-plugin"
   ]

@@ -7,7 +7,7 @@ from `schemas/output_schema_model.json` without importing `output_schema.py`; th
 itself imports `output_schema.py` only when it is newer than the model file, to write the
 model file again, and stops when it does not import or cannot be saved. With gaik 0.10
 `load_schema()` imports `output_schema.py`, and the custom (`_generic`) and hybrid PoCs
-import it directly with every release. After editing `output_schema.py` (SKILL.md Step 4.5),
+import it directly with every release. After editing `output_schema.py` (Step 4.5, `phases/2-design.md`),
 run `python scripts/refresh_schema_model.py --schemas-dir <output_dir>/poc/schemas`: it says
 at once whether the edit can be saved. It refuses field constraints (`ge`, `max_length`
 and the like) as well as validators, methods and other options the saved format cannot
@@ -48,7 +48,7 @@ Then use `list[Medication] | None` instead of `list[dict] | None`.
 This applies to any field described as a nested object: medications, social history, address, line items, etc. If the GAIK SchemaGenerator emits `list[dict]` for such a field, replace it with a named sub-model before presenting the schema to the user.
 
 **Where these rules are enforced in code:**
-- `SKILL.md` Phase 4 — constraint checklist before schema approval (Step 4.6)
+- `phases/2-design.md` Phase 4 — constraint checklist before schema approval (Step 4.6)
 - `registries/gaik_component_registry.json` — Extractor `known_limitations`
 - `src/solution_wizard/schema_designer.py` — `_TYPE_MAP` maps `dict`/`object` to `str`, not bare `dict`
 
@@ -82,7 +82,7 @@ PostgresAgent/TabularAgent drop their `0.0` temperature default for GPT-6/GPT-5.
 automatically; pass `temperature=None` only for other reasoning deployments that
 reject it (o-series, older gpt-5.x reasoning tiers). Keep SchemaGenerator's defaults:
 with no effort its requirements parses send GPT-6 Sol/Luna and GPT-5.6
-`reasoning_effort='none'`, so their `temperature=0` applies. Follow SKILL.md Phase 6 and
+`reasoning_effort='none'`, so their `temperature=0` applies. Follow Phase 6 (`phases/2-design.md`) and
 the card's current options instead of the obsolete blanket restriction against every
 model newer than GPT-5.4.
 
@@ -95,3 +95,12 @@ the "elsewhere" instruction. The paragraph "Where this skill runs" is the rule (
 the host with the `reopen_gate` tool); keep a new v2-only instruction inside it, and
 `toolkit_demo_app/api/tests/test_solution_wizard_skill_hosts.py` keeps the demo's prompt
 in step with it.
+
+## SKILL.md is a hub; each phase has its own file
+
+`SKILL.md` holds what applies in every phase and a table, "Where each phase's instructions
+are", that names the file in `phases/` for each phase and when the agent reads it. Put a
+rule that applies in one phase into that phase's file, and a rule for every phase into
+`SKILL.md`. A new phase file goes into the table too: `tests/test_skill_phase_files.py`
+fails while the table and the files differ. Tests that check what the instructions say
+read all of them through `tests/wizard_instructions.py`.

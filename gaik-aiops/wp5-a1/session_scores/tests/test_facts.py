@@ -157,6 +157,7 @@ def test_every_score_given_is_a_listed_one():
         _turn(1, **{"gaik.turn.cost.usd": 2.0, "gaik.turn.cost.eur": 1.8}),
         _run(2, "succeeded"),
         _gate(3, "gate_4", "pending", "approved"),
+        _review(4, 5, 1),
     )
     assert set(got) == set(facts.SCORES)
 
@@ -279,6 +280,10 @@ def test_each_blueprint_version_has_its_test_runs_cost_duration_and_ratings():
         facts.VERSION_DURATION: 20.0,
         facts.THUMBS_UP: 0.0,
         facts.THUMBS_DOWN: 1.0,
+        facts.CASES_APPROVED: 0.0,
+        facts.CASES_APPROVED_UNCHANGED: 0.0,
+        facts.FIELDS_REVIEWED: 0.0,
+        facts.FIELDS_CHANGED: 0.0,
     }
     assert found["1"].ratings == {"run-a": facts.Rating("down", "No")}
     assert found["2"].metrics == {
@@ -289,6 +294,10 @@ def test_each_blueprint_version_has_its_test_runs_cost_duration_and_ratings():
         facts.VERSION_DURATION: 11.0,
         facts.THUMBS_UP: 1.0,
         facts.THUMBS_DOWN: 0.0,
+        facts.CASES_APPROVED: 0.0,
+        facts.CASES_APPROVED_UNCHANGED: 0.0,
+        facts.FIELDS_REVIEWED: 0.0,
+        facts.FIELDS_CHANGED: 0.0,
     }
     assert found["2"].ratings == {"run-b": facts.Rating("up")}
 
@@ -338,3 +347,71 @@ def test_a_rating_given_after_the_plan_moved_on_counts_on_the_version_its_run_ra
 def test_a_rating_of_a_run_whose_result_is_not_among_the_spans_counts_on_its_own_version():
     found = facts.by_version([("2", [_versioned(_rating(5 * MIN, "up", run="run-gone"), 2)])])
     assert found["2"].ratings == {"run-gone": facts.Rating("up")}
+
+
+def _review(
+    at: int, total, changed, case: str = "case-a", action: str = "approve", ok=True
+) -> Span:
+    attributes = {"gaik.review.action": action, "gaik.case.id": case}
+    if total is not None:
+        attributes["gaik.review.fields_total"] = total
+    if changed is not None:
+        attributes["gaik.review.fields_changed"] = changed
+    return Span(facts.REVIEW, at, at + 1, ok, attributes)
+
+
+def test_no_approved_case_gives_no_poc_scores():
+    found = _scores(_review(1, None, None, action="reject"))
+    assert facts.POC_FIELDS_RIGHT not in found
+    assert facts.POC_APPROVED_UNCHANGED not in found
+
+
+def test_the_poc_scores_count_the_fields_the_reviewers_left_as_they_were():
+    found = _scores(
+        _review(1, 4, 4, "case-a"),
+        _review(2, 6, 0, "case-b"),
+        _review(3, 10, 1, "case-c"),
+    )
+    assert found[facts.POC_FIELDS_RIGHT] == round(1 - 5 / 20, 4)
+    assert found[facts.POC_APPROVED_UNCHANGED] == round(1 / 3, 4)
+
+
+def test_a_case_approved_twice_counts_once_by_its_latest_review():
+    found = _scores(_review(1, 4, 4, "case-a"), _review(9, 4, 0, "case-a"))
+    assert found[facts.POC_FIELDS_RIGHT] == 1.0
+    assert found[facts.POC_APPROVED_UNCHANGED] == 1.0
+
+
+def test_a_failed_or_nonsense_review_span_says_nothing():
+    found = _scores(
+        _review(1, 4, 4, "case-a", ok=False),
+        _review(2, 4, 5, "case-b"),
+        _review(3, "x", 1, "case-c"),
+        _review(4, 2.5, 1, "case-d"),
+    )
+    assert facts.POC_FIELDS_RIGHT not in found
+
+
+def test_an_approval_of_no_fields_counts_as_unchanged_but_gives_no_field_share():
+    found = _scores(_review(1, 0, 0))
+    assert found[facts.POC_APPROVED_UNCHANGED] == 1.0
+    assert facts.POC_FIELDS_RIGHT not in found
+
+
+def test_a_versions_numbers_count_its_approved_cases_and_fields():
+    found = facts.by_version(
+        [
+            (
+                "2",
+                [
+                    _versioned(_review(1, 5, 2, "case-a"), 2),
+                    _versioned(_review(2, 5, 0, "case-b"), 2),
+                ],
+            )
+        ]
+    )
+    metrics = found["2"].metrics
+    assert metrics[facts.CASES_APPROVED] == 2.0
+    assert metrics[facts.CASES_APPROVED_UNCHANGED] == 1.0
+    assert metrics[facts.FIELDS_REVIEWED] == 10.0
+    assert metrics[facts.FIELDS_CHANGED] == 2.0

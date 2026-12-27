@@ -178,6 +178,20 @@ describe("approve", () => {
     expect(next.revalidatePath).toHaveBeenCalledWith("/", "layout");
   });
 
+  it("refused because no run of the package has succeeded, says to run the test", async () => {
+    // Also after a reopened gate took the run back.
+    access.requireOwnedSession.mockResolvedValue({ session: at(11) });
+    sessions.approveGate.mockRejectedValue(
+      new WizardApiError(
+        409,
+        "/sessions/s1",
+        JSON.stringify({ detail: { error: "gate_not_ready", gate: "gate_3", reason: "run_missing" } }),
+      ),
+    );
+
+    expect(await redirectOf(approve(form(11)))).toBe("/sessions/s1?notice=run_missing");
+  });
+
   it("refused because the run's items wait for a decision, says that", async () => {
     access.requireOwnedSession.mockResolvedValue({ session: at(11, { lastSuccessfulRun: "run-1" }) });
     sessions.approveGate.mockRejectedValue(

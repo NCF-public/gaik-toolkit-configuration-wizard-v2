@@ -11,8 +11,8 @@ The Solution Wizard ([implementation_layer/solution_wizard/](../../../implementa
 |---|---|---|
 | Component registry | `registries/gaik_component_registry.json` | components added/removed/renamed, `input/output_artifact_types`, `supported_providers`, `subsumes`/`uses_components`, `install_extra` |
 | Reference cards | `registries/component_reference_cards.json` | `import`, `construct` kwargs, `call` method, `returns`, `options` |
-| Selection guidance | `SKILL.md` (Phase 5/6) | option-inference rules, subsumption rules, provider/model consistency |
-| Schema constraints | `CLAUDE.md` + `SKILL.md` Phase 4 | `ExtractionRequirements.field_type` enum, Azure structured-output rules |
+| Selection guidance | `phases/2-design.md` (Phase 5/6) | option-inference rules, subsumption rules, provider/model consistency |
+| Schema constraints | `CLAUDE.md` + `phases/2-design.md` Phase 4 | `ExtractionRequirements.field_type` enum, Azure structured-output rules |
 
 **Operating principle (same as the wizard itself): Python detects, the agent decides.** The scan is deterministic; mapping each finding to the right edit — and judging whether a change is intentional — is your job. Never blind-delete a finding.
 
@@ -86,7 +86,7 @@ For every scan finding, and every diff hunk, read the actual gaik class to estab
 - a component now provides a capability internally → a new `subsumes` entry (so the wizard stops adding a redundant step);
 - a new `install_extra` / pip extra → registry entry + `pip_requirements` will pick it up;
 - changed `input`/`output` artifact types → registry `*_artifact_types`;
-- a new option that should be auto-inferred from a blueprint field (e.g. `human_review == yes`) → SKILL.md Phase 5.
+- a new option that should be auto-inferred from a blueprint field (e.g. `human_review == yes`) → Phase 5 in `phases/2-design.md`.
 
 ## Phase 3 — Classify and propose (no edits yet)
 
@@ -113,7 +113,7 @@ Present the table and ask the user to approve all rows, a subset (by number), am
 Edit only the four wizard assets, only the approved rows:
 - `registries/gaik_component_registry.json` — add/remove/modify entries; keep `input_artifact_types`, `output_artifact_types`, `required_parameters`, `supported_providers`, `subsumes`, `install_extra` correct.
 - `registries/component_reference_cards.json` — fix `import`, `construct`, `call`, `returns`, `options`; add cards for newly-tracked components.
-- `SKILL.md` (Phase 5/6, and Phase 4 schema constraints if the extraction contract changed) — selection rules, option inference, subsumption, provider/model consistency. For approved **new software module** findings, also check whether the Phase 5 module-first rule table (`| Pattern | Module to try first |`) needs a new row mapping the module's primary use-case pattern to its name. For approved **new software module** findings whose `output_artifact_types` is **not** `structured_json` (e.g. a report, audio, answer), also check whether Phase 2 Round 3 in `SKILL.md` has an explicit requirement-collection branch for that pattern — if not, add one describing what the wizard must ask the user about the target output (e.g. section titles, per-section instructions, and dependency relationships for a report module). For approved **new software component** findings, also check whether the Phase 5 Step 2 composition bullets (e.g. "Input is audio → Transcriber") need a new bullet for any input→output transformation the new component introduces that is not already covered.
+- `phases/2-design.md` (Phase 5/6, and Phase 4 schema constraints if the extraction contract changed) — selection rules, option inference, subsumption, provider/model consistency. For approved **new software module** findings, also check whether the Phase 5 module-first rule table (`| Pattern | Module to try first |`) needs a new row mapping the module's primary use-case pattern to its name. For approved **new software module** findings whose `output_artifact_types` is **not** `structured_json` (e.g. a report, audio, answer), also check whether Phase 2 Round 3 in `SKILL.md` has an explicit requirement-collection branch for that pattern — if not, add one describing what the wizard must ask the user about the target output (e.g. section titles, per-section instructions, and dependency relationships for a report module). For approved **new software component** findings, also check whether the Phase 5 Step 2 composition bullets (e.g. "Input is audio → Transcriber") need a new bullet for any input→output transformation the new component introduces that is not already covered.
 - `CLAUDE.md` in the wizard dir — only if a schema/`field_type` constraint changed.
 
 Keep edits surgical and in the existing JSON/markdown style. Do not reformat whole files.

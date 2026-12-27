@@ -166,14 +166,19 @@ def session_choice(db: Session, session: WizardSession) -> tuple[str, str | None
 # --- the user's own key ------------------------------------------------------------
 
 
+def tier_has_own_key(tier: str) -> bool:
+    """Whether the tier may use an own key now: the admin can switch own keys off."""
+    return tier in config.OWN_KEY_TIERS and config.own_keys_allowed()
+
+
 def own_key_allowed(db: Session, owner_id: str) -> bool:
     """Whether the user may run their messages on a key of their own.
 
-    Only on the Advanced tier and while the admin allows own keys. The key itself
+    On the Advanced and Normal tiers, while the admin allows own keys. The key itself
     is the web app's to keep and send with each message (``wizard_api.own_key``).
     """
     org_settings.refresh(db)
-    return config.own_keys_allowed() and tier_of(user_row(db, owner_id)) == "advanced"
+    return tier_has_own_key(tier_of(user_row(db, owner_id)))
 
 
 # --- web search --------------------------------------------------------------------

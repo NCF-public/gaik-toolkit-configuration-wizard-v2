@@ -85,7 +85,7 @@ def test_a_user_nobody_gave_a_tier_is_normal_with_the_caps_of_before(client, cap
     assert (mine["tier"], mine["admin"], mine["approver"]) == ("normal", False, False)
     assert [m["id"] for m in mine["models"]] == ["claude-sonnet-5-5"]
     assert (mine["caps"]["user_usd"], mine["caps"]["session_usd"]) == (10, 5)
-    assert mine["own_key"]["allowed"] is False
+    assert mine["own_key"]["allowed"] is True
 
 
 def test_an_admin_without_a_tier_starts_on_advanced(client, caps) -> None:
@@ -385,18 +385,23 @@ def test_an_unknown_gate_approval_value_asks_for_a_second_person(monkeypatch) ->
 # --- keys -----------------------------------------------------------------------------
 
 
-def test_only_the_advanced_tier_may_use_an_own_key(client, db_session, monkeypatch) -> None:
+def test_the_advanced_and_normal_tiers_may_use_an_own_key_and_lite_may_not(
+    client, db_session, monkeypatch
+) -> None:
     """The web app keeps the key and sends it with each message: the tier says
     whether it may, and the database never holds it."""
     monkeypatch.delenv("WIZARD_OWN_KEYS", raising=False)
     me(client, MATTI, "matti@example.com")
-    assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": False}
-    assert not user_tiers.own_key_allowed(db_session, MATTI)
-    give(client, MATTI, tier="advanced")
+    # No tier given: the default one, Normal.
     assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": True}
     assert user_tiers.own_key_allowed(db_session, MATTI)
+    for tier, allowed in (("lite", False), ("advanced", True), ("normal", True)):
+        give(client, MATTI, tier=tier)
+        assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": allowed}
+        assert user_tiers.own_key_allowed(db_session, MATTI) is allowed
     # The admin can switch own keys off, never on where the environment has them off.
     monkeypatch.setenv("WIZARD_OWN_KEYS", "0")
+    assert me(client, MATTI, "matti@example.com")["own_key"] == {"allowed": False}
     assert not user_tiers.own_key_allowed(db_session, MATTI)
     assert client.put("/me/key", json={"key": KEY}, headers=as_user(MATTI)).status_code in (
         404,
@@ -726,3 +731,38 @@ def test_a_locked_reset_day_leaves_the_interval_open(client, monkeypatch) -> Non
     monkeypatch.setenv("WIZARD_LOCKED_SETTINGS", "cap_reset_day")
     assert put(client, cap_reset_day="15").status_code == 409
     assert put(client, cap_reset="weekly", cap_reset_weekday="3").status_code == 200
+
+
+# --- the installation's protections, shown to the admin ----------------------------
+
+
+def protections(client) -> dict:
+    return client.get("/admin/settings", headers=ADMIN).json()["security"]
+
+
+def test_the_admin_sees_what_the_installation_protects(client, monkeypatch, data_key):
+    monkeypatch.setenv("WIZARD_AGENT_IMAGE", "api")
+    monkeypatch.setenv("WIZARD_AGENT_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("WIZARD_MALWARE_SCAN", "required")
+    assert protections(client) == {
+        "agent": "pod",
+        "agent_network": "listed",
+        "malware_scan": True,
+        "data_encrypted": True,
+    }
+    monkeypatch.delenv("WIZARD_AGENT_PROXY")
+    assert protections(client)["agent_network"] == "public"
+
+
+def test_a_proxy_without_the_agents_own_pod_protects_nothing(client, monkeypatch):
+    monkeypatch.delenv("WIZARD_AGENT_IMAGE", raising=False)
+    monkeypatch.setenv("WIZARD_AGENT_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("WIZARD_AGENT_BRIDGE_SOCKET", "/run/bridge.sock")
+    seen = protections(client)
+    assert (seen["agent"], seen["agent_network"]) == ("container", "shared")
+
+
+@pytest.mark.parametrize("name", ["agent", "agent_network", "malware_scan", "security"])
+def test_the_admin_cannot_change_a_protection(client, name):
+    res = put(client, **{name: False})
+    assert res.status_code >= 400

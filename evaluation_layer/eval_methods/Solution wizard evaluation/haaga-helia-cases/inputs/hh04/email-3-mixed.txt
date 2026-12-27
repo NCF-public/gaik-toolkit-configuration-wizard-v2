@@ -1,0 +1,11 @@
+From: office@polarisdental.example
+Subject: Late order and wrong invoice
+
+Hello,
+
+Our order of 40 cleaning kits promised for 18 November has still not arrived.
+At the same time, the invoice for that order shows EUR 1,240 although our agreed price was EUR 1,040.
+Please sort out both.
+
+Regards,
+Mari Lehto, Polaris Dental Oy

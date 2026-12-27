@@ -10,6 +10,7 @@ import {
   useTransition,
 } from "react";
 import { useRouter } from "next/navigation";
+import { UploadAppeals, UploadReviewStatus } from "./upload-appeal";
 import type { ChatMessage, ChatRole, PendingTurn } from "@/lib/mock-sessions";
 import {
   activityText,
@@ -23,6 +24,7 @@ import {
 } from "@/lib/chat-activity";
 import { START_LINES_ROOM, withStartLines, withoutStartLines } from "@/lib/chat-background";
 import { MAX_CHAT_MESSAGE_CHARS, chatRefusalLabel, type ChatErrorLabels } from "@/lib/chat-limits";
+import { isReference, type RefusedUpload, type UploadReview, type UploadReviewStrings } from "@/lib/upload-review";
 import { dropFirstMessage } from "@/lib/first-message";
 import {
   CHAT_REPLYING_EVENT,
@@ -54,8 +56,9 @@ import { ChatQuestions, type ChatQuestionLabels } from "./chat-questions";
 import { BackgroundChoice, ExampleChips, PaceChoice, startLines, useStartChips } from "./chat-start";
 import { ComposerCard } from "./composer-card";
 import { RecordingChoice, type RecordingChoiceLabels } from "./recording-choice";
-import { standingNoticeSays } from "@/lib/recording-notice";
+import { standingNoticeSays, type StandingSays } from "@/lib/recording-notice";
 import { FileIcon, FileMention } from "./file-icon";
+import { type PersonalDataFound, personalDataFound, personalDataWarning } from "@/lib/personal-data";
 import { Icon } from "./icons";
 import { PendingSubmitButton } from "./pending-submit-button";
 import { ShowGateButton } from "./show-gate-button";
@@ -68,6 +71,8 @@ type PendingAttachment = {
   /** The name the session keeps it under. */
   name?: string;
   error?: string;
+  /** What the api found in it that looks like personal data. */
+  personalData?: PersonalDataFound | null;
 };
 
 /** The files a sent message carried, under its text. */
@@ -347,6 +352,8 @@ export function ChatPanel({
   recordingAnswered = false,
   onRecordingAnswered,
   attachLabels,
+  uploadReview,
+  uploadReviews = [],
 }: {
   id: string;
   sessionId: string;
@@ -418,6 +425,9 @@ export function ChatPanel({
   /** Files can be attached to a message: the labels for it. Without them the
    *  chat has no attach button (no wizard_api to keep the files). */
   attachLabels?: ChatAttachLabels;
+  /** The words for a refused file's review, and the reviews asked for in this session. */
+  uploadReview?: UploadReviewStrings;
+  uploadReviews?: UploadReview[];
 }) {
   const panel = activityLabels?.panel;
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -437,7 +447,7 @@ export function ChatPanel({
   // The session already had the other answer (another tab gave it): the one
   // that stands, said above the field so a refusal is never taken for a yes.
   const [answerInForce, setAnswerInForce] = useState<"stored" | "not_stored" | null>(null);
-  const [inForceSays, setInForceSays] = useState<"text" | "no_text" | "unknown">("no_text");
+  const [inForceSays, setInForceSays] = useState<StandingSays>("no_text");
   const [streaming, setStreamingState] = useState(false);
   // Also in a ref: an effect that fires on new page data must know whether a
   // reply is on screen now, not when the effect was created.
@@ -699,6 +709,8 @@ export function ChatPanel({
   // message took, so a reload, or the chat closed and opened, shows them again.
   const [attached, setAttached] = useState<PendingAttachment[]>([]);
   const [attachNote, setAttachNote] = useState<string | null>(null);
+  // Files the content check refused, each with the reference a review is asked by.
+  const [refusedFiles, setRefusedFiles] = useState<RefusedUpload[]>([]);
   // Files of a message on its way: out of the field, still the message's until
   // the wizard starts on it (or back in the field if it never does).
   const [sendingFiles, setSendingFiles] = useState(0);
@@ -746,7 +758,7 @@ export function ChatPanel({
         if (!back.length) return prev;
         return [
           ...prev,
-          ...back.map((d) => ({ key: ++attachmentKey.current, label: d.name, state: "ready" as const, name: d.name })),
+          ...back.map((d) => ({ key: ++attachmentKey.current, label: d.name, state: "ready" as const, name: d.name, personalData: personalDataFound(d) })),
         ];
       });
     } catch {
@@ -767,7 +779,11 @@ export function ChatPanel({
     form.append("file", file, file.name);
     try {
       const res = await fetch(attachmentUrl, { method: "POST", body: form });
-      const body = (await res.json().catch(() => null)) as { name?: unknown; message?: unknown } | null;
+      const body = (await res.json().catch(() => null)) as {
+        name?: unknown;
+        message?: unknown;
+        reference?: unknown;
+      } | null;
       const name = res.ok && typeof body?.name === "string" ? body.name : null;
       if (droppedUploads.current.delete(key)) {
         if (name) void takeOff({ key, label: file.name, state: "ready" }, name);
@@ -779,10 +795,16 @@ export function ChatPanel({
           prev.flatMap((a) =>
             // Named as the session keeps it ("minutes-2.docx" beside "minutes.docx"),
             // as a reload and the wizard name it.
-            a.key === key ? [{ ...a, state: "ready" as const, name, label: name }] : a.name === name ? [] : [a],
+            a.key === key
+              ? [{ ...a, state: "ready" as const, name, label: name, personalData: personalDataFound(body) }]
+              : a.name === name ? [] : [a],
           ),
         );
-      else markAttachment(key, { state: "failed", error: typeof body?.message === "string" ? body.message : labels.failed });
+      else {
+        markAttachment(key, { state: "failed", error: typeof body?.message === "string" ? body.message : labels.failed });
+        const reference = body?.reference;
+        if (isReference(reference)) setRefusedFiles((prev) => [...prev, { reference, name: file.name, file }]);
+      }
     } catch {
       droppedUploads.current.delete(key);
       markAttachment(key, { state: "failed", error: labels.failed });
@@ -1163,7 +1185,7 @@ export function ChatPanel({
         }
       }
       const refusalBody =
-        res.status === 429 || res.status === 402 || res.status === 422
+        [402, 422, 429, 503].includes(res.status)
           ? ((await res.json().catch(() => ({}))) as { error?: unknown; scope?: unknown })
           : {};
       const refusal = chatRefusalLabel(res.status, refusalBody.error, errorLabels, refusalBody.scope);
@@ -1293,6 +1315,7 @@ export function ChatPanel({
         }
         const told = {
           agent_busy: errorLabels?.agentBusy,
+          agent_unavailable: errorLabels?.unavailable,
           own_key_refused: errorLabels?.ownKeyRefused,
           own_key_unavailable: errorLabels?.ownKeyUnavailable,
           context_full: errorLabels?.contextFull,
@@ -1744,11 +1767,25 @@ export function ChatPanel({
                     {a.label}: {a.error}
                   </p>
                 ))}
+              {uploadReview &&
+                attached.map((a) =>
+                  a.state === "ready" && a.personalData ? (
+                    <p key={a.key} className="m-0 text-warning-text" data-testid="chat-attachment-personal-data">
+                      {personalDataWarning(a.label, a.personalData, uploadReview.personalData)}
+                    </p>
+                  ) : null,
+                )}
               {attachNote && <p className="m-0 text-warning-text">{attachNote}</p>}
               {attached.some((a) => a.state !== "failed") && (
                 <p className="m-0 text-text-muted">{attachLabels.reminder}</p>
               )}
             </div>
+          </div>
+        )}
+        {uploadReview && (refusedFiles.length > 0 || uploadReviews.length > 0) && (
+          <div className="mb-2 max-h-60 overflow-y-auto">
+            <UploadAppeals sessionId={sessionId} refused={refusedFiles} s={uploadReview} />
+            <UploadReviewStatus sessionId={sessionId} reviews={uploadReviews} s={uploadReview} />
           </div>
         )}
         {needsAnswer && recordingAsk && (
@@ -1765,9 +1802,15 @@ export function ChatPanel({
               ? recordingAsk.inForceNotStored
               : inForceSays === "text"
                 ? recordingAsk.inForceStoredText
-                : inForceSays === "unknown"
-                  ? recordingAsk.inForceStoredUnknown
-                  : recordingAsk.inForceStored}
+                : inForceSays === "thinking"
+                  ? recordingAsk.inForceStoredThinking
+                  : inForceSays === "files"
+                    ? recordingAsk.inForceStoredFiles
+                    : inForceSays === "thinking_files"
+                      ? recordingAsk.inForceStoredThinkingAndFiles
+                      : inForceSays === "unknown"
+                        ? recordingAsk.inForceStoredUnknown
+                        : recordingAsk.inForceStored}
           </p>
         )}
         {busyNote && (

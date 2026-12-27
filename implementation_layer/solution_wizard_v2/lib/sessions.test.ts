@@ -78,6 +78,7 @@ import {
   getPackageDigest,
   getSession,
   listSessions,
+  lookUpSession,
   patchSessionBlueprint,
   postMessage,
   recordRequirementAnswer,
@@ -86,7 +87,8 @@ import {
   resetClaimedOwnersForTests,
   saveBlueprintAfterBpmnSync,
 } from "@/lib/sessions";
-import { ownerId } from "@/lib/owner-id";
+import { ownerId, ownerOf } from "@/lib/owner-id";
+import { WizardApiError } from "@/lib/wizard-api-client";
 
 const ADDRESS = "alice@example.test";
 
@@ -125,7 +127,7 @@ describe("sessions.ts — mock mode (WIZARD_API_URL unset)", () => {
 
   it("listSessions delegates to the mock store", async () => {
     mockFns.listSessions.mockResolvedValue([]);
-    await listSessions("u1");
+    await listSessions({ email: "u1" });
     expect(mockFns.listSessions).toHaveBeenCalledWith("u1");
     expect(apiFns.apiListSessions).not.toHaveBeenCalled();
   });
@@ -177,14 +179,14 @@ describe("sessions.ts — mock mode (WIZARD_API_URL unset)", () => {
 
   it("createSession delegates to the mock store", async () => {
     mockFns.createSession.mockResolvedValue({ id: "s1" });
-    await createSession("u1", "Demo");
+    await createSession({ email: "u1" }, "Demo");
     expect(mockFns.createSession).toHaveBeenCalledWith("u1", "Demo");
     expect(apiFns.apiCreateSession).not.toHaveBeenCalled();
   });
 
   it("createSession hands the mock store a start from the first message", async () => {
     mockFns.createSession.mockResolvedValue({ id: "s1" });
-    await createSession("u1", "Demo", { chatLed: true });
+    await createSession({ email: "u1" }, "Demo", { chatLed: true });
     expect(mockFns.createSession).toHaveBeenCalledWith("u1", "Demo", { chatLed: true });
   });
 
@@ -209,6 +211,17 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
     wizardApiState.enabled = true;
   });
 
+  it.each([
+    ["the API cannot be reached", new TypeError("fetch failed"), "unavailable"],
+    ["the API answers 503", new WizardApiError(503, "/sessions/s1", ""), "unavailable"],
+    ["there is no such session", new WizardApiError(404, "/sessions/s1", ""), undefined],
+    ["the caller may not read it", new WizardApiError(403, "/sessions/s1", ""), undefined],
+  ])("lookUpSession when %s", async (_, error, found) => {
+    apiFns.apiGetSession.mockRejectedValue(error);
+    expect(await lookUpSession("s1")).toBe(found);
+    expect(await getSession("s1")).toBeUndefined();
+  });
+
   it("listSessions maps API summaries to WizardSession shape", async () => {
     apiFns.apiListSessions.mockResolvedValue([
       {
@@ -223,7 +236,7 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
         updated_at: "2026-01-01T00:00:00Z",
       },
     ]);
-    const result = await listSessions(ADDRESS);
+    const result = await listSessions({ email: ADDRESS });
     expect(mockFns.listSessions).not.toHaveBeenCalled();
     expect(apiFns.apiListSessions).toHaveBeenCalledWith(ownerId(ADDRESS));
     expect(result[0].id).toBe("s1");
@@ -234,19 +247,30 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
   it("sends wizard_api the owner id, never the address, and moves the old sessions once", async () => {
     apiFns.apiListSessions.mockResolvedValue([]);
     apiFns.apiClaimLegacySessions.mockResolvedValue(2);
-    await listSessions(ADDRESS);
-    await listSessions(ADDRESS);
+    await listSessions({ email: ADDRESS });
+    await listSessions({ email: ADDRESS });
     expect(apiFns.apiClaimLegacySessions).toHaveBeenCalledTimes(1);
     expect(apiFns.apiClaimLegacySessions).toHaveBeenCalledWith(ADDRESS);
     expect(apiFns.apiListSessions).toHaveBeenCalledWith(ownerId(ADDRESS));
     expect(JSON.stringify(apiFns.apiListSessions.mock.calls)).not.toContain("alice");
   });
 
+  it("names the account, not the address, where the sign-in service has one", async () => {
+    apiFns.apiListSessions.mockResolvedValue([]);
+    apiFns.apiCreateSession.mockResolvedValue(apiDetail());
+    const user = { email: ADDRESS, account: "account-1" };
+    await listSessions(user);
+    await createSession(user, "Demo");
+    expect(apiFns.apiListSessions).toHaveBeenCalledWith(ownerOf(user));
+    expect(apiFns.apiCreateSession).toHaveBeenCalledWith(ownerOf(user), "Demo");
+    expect(ownerOf(user)).not.toBe(ownerId(ADDRESS));
+  });
+
   it("lists the sessions when moving the old ones fails, and tries the move again next time", async () => {
     apiFns.apiListSessions.mockResolvedValue([]);
     apiFns.apiClaimLegacySessions.mockRejectedValueOnce(new Error("404")).mockResolvedValue(0);
-    await listSessions(ADDRESS);
-    await listSessions(ADDRESS);
+    await listSessions({ email: ADDRESS });
+    await listSessions({ email: ADDRESS });
     expect(apiFns.apiClaimLegacySessions).toHaveBeenCalledTimes(2);
     expect(apiFns.apiListSessions).toHaveBeenCalledTimes(2);
   });
@@ -280,7 +304,7 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
 
   it("createSession posts to the API and maps the result", async () => {
     apiFns.apiCreateSession.mockResolvedValue(apiDetail());
-    const session = await createSession(ADDRESS, "Demo");
+    const session = await createSession({ email: ADDRESS }, "Demo");
     expect(apiFns.apiCreateSession).toHaveBeenCalledWith(ownerId(ADDRESS), "Demo");
     expect(session.title).toBe("Demo");
   });
@@ -295,7 +319,7 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
   it.each([
     { sent: 2, standing: 1, notice: 1 },
     { sent: 1, standing: 2, notice: 2 },
-    { sent: 2, standing: 7, notice: "unknown" },
+    { sent: 2, standing: 99, notice: "unknown" },
   ])(
     "answerSessionRecording names the wording that stands ($standing) when the same answer was sent to another ($sent)",
     async ({ sent, standing, notice }) => {
@@ -343,7 +367,7 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
     });
   });
 
-  it.each([5, 7])(
+  it.each([98, 99])(
     "answerSessionRecording says so when the standing answer was given to a wording it does not know (%d)",
     async (version) => {
       // A newer API: version 1 here would say "the text of messages is not stored" of a wording nobody read.
@@ -372,7 +396,7 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
 
   it("createSession sends the live API no start option: every session there starts from the chat", async () => {
     apiFns.apiCreateSession.mockResolvedValue(apiDetail());
-    await createSession(ADDRESS, "Demo", { chatLed: true });
+    await createSession({ email: ADDRESS }, "Demo", { chatLed: true });
     expect(apiFns.apiCreateSession).toHaveBeenCalledWith(ownerId(ADDRESS), "Demo");
   });
 
@@ -509,6 +533,26 @@ describe("sessions.ts — wizard_api mode (WIZARD_API_URL set)", () => {
       lastSuccessfulRunPackage: null,
       latestRunInputs: null,
     });
+  });
+
+  it("says that a reopened gate took the test run back, until another has succeeded", async () => {
+    const runTakenBack = async (metadata: Record<string, unknown>) => {
+      apiFns.apiGetSession.mockResolvedValue(apiDetail({ metadata }));
+      return (await getSession("s1"))?.runTakenBack;
+    };
+    expect(await runTakenBack({ last_successful_run: null, voided_runs: ["run-1"] })).toBe(true);
+    expect(await runTakenBack({ last_successful_run: "run-2", voided_runs: ["run-1"] })).toBe(false);
+    // A session that has not run yet has nothing taken back.
+    expect(await runTakenBack({})).toBe(false);
+  });
+
+  it("knows a gate reopened by the user's edit from one a chat change reopened", async () => {
+    for (const by of ["edit", "change"]) {
+      apiFns.apiGetSession.mockResolvedValue(
+        apiDetail({ gate_statuses: { gate_3: "pending" }, metadata: { gate_reopened: { gate: "gate_3", by } } }),
+      );
+      expect((await getSession("s1"))?.gateReopened).toMatchObject({ gate: 3, by });
+    }
   });
 
   it("getPackageDigest reads the package's digest from its file list, and is null without one", async () => {

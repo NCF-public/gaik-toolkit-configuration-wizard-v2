@@ -176,7 +176,8 @@ export function recordsLayout(shown: Extract<ShownValue, { kind: "records" }>): 
 
 // -- the grounding check ---------------------------------------------------------
 
-export type GroundingFlag = { field: string; value: ShownValue; reason: string };
+/** `file` names the input a flag is about when the run checked several. */
+export type GroundingFlag = { field: string; value: ShownValue; reason: string; file?: string };
 
 /**
  * Whether the grounding check gave no verdict: the judge's answer could not be
@@ -205,12 +206,14 @@ export function groundingFlags(validation: unknown, words: ValueWords): Groundin
   return flags.filter(isObject).flatMap((flag) => {
     const field = typeof flag.field === "string" ? flag.field.trim() : "";
     const value = flaggedValue(flag.value, words);
-    if (!field && value.kind === "empty") return [];
+    const file = typeof flag.file === "string" ? flag.file.trim() : "";
+    if (!field && !file && value.kind === "empty") return [];
     return [
       {
         field: fieldPathLabel(field),
         value,
         reason: typeof flag.reason === "string" ? flag.reason.trim() : "",
+        ...(file ? { file } : {}),
       },
     ];
   });

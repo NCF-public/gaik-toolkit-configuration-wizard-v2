@@ -23,14 +23,18 @@ from pydantic import BaseModel
 try:
     from utils.model_settings import (
         get_request_api_config,
+        menu_provider,
         provider_error_detail,
         request_is_staff,
+        with_litellm,
     )
 except ImportError:
     from api.utils.model_settings import (
         get_request_api_config,
+        menu_provider,
         provider_error_detail,
         request_is_staff,
+        with_litellm,
     )
 
 try:
@@ -128,7 +132,8 @@ def _server_default(provider: JudgeProvider) -> dict | None:
     except HTTPException:
         return None
     wanted = _resolve_provider(provider) if provider in ("openai", "azure") else provider
-    return config if config.get("provider") == wanted and config.get("model") else None
+    # menu_provider: a Gemini server model runs through LiteLLM but is still "google".
+    return config if menu_provider(config) == wanted and config.get("model") else None
 
 
 def _make_judge(provider: JudgeProvider, model: str | None):
@@ -169,10 +174,12 @@ def _make_judge(provider: JudgeProvider, model: str | None):
     if provider == "anthropic" and not _provider_configured("anthropic") and _foundry_configured():
         # Claude through the deployment's Azure AI Foundry resource, as the Vision
         # Extractor and the model menu run it; the panel's Claude judge comes here.
+        # LiteLLM sends it, as it does a menu pick of the model.
         from gaik.software_components.llm import get_llm_config
 
         try:
             config = get_llm_config("anthropic_foundry", **({"model": model} if model else {}))
+            config = with_litellm(config)
             return LLMJudge(config=config, model=config["model"])
         except ValueError as e:
             raise HTTPException(status_code=400, detail=component_error(e)) from e

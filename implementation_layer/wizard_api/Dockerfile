@@ -2,6 +2,7 @@
 # Anthropic (wizard_api/services/opencode_agent.py). npm checks the package
 # against the registry's integrity record; the binary needs no Node at run time.
 # An empty OPENCODE_VERSION leaves it out, and the web app then offers Anthropic only.
+# On a bump, re-check opencode_agent._levels: it follows this version's reasoning variants.
 ARG OPENCODE_VERSION=1.19.6
 
 FROM node:22-slim AS opencode
@@ -69,6 +70,8 @@ COPY wizard_api/tests ./tests
 # located by path arithmetic from the module — that assumption is what broke in
 # #180, and the layout here is not the checkout's.
 COPY deploy/openshift/sandbox-job.yaml /manifests/sandbox-job.yaml
+# And the Job of an agent with a pod of its own (agent_pod.py).
+COPY deploy/openshift/agent-job.yaml /manifests/agent-job.yaml
 
 COPY solution_wizard /solution_wizard
 RUN pip install --no-cache-dir -e /solution_wizard
@@ -85,7 +88,7 @@ RUN pip install --no-cache-dir -e /solution_wizard
 # ReportWriter and the rest, and with only gaik[extract] it could not import
 # them to check a call before the user's first run (#256). The two lists are
 # kept equal by a test (test_deploy_instances).
-ARG GAIK_VERSION=0.14.0
+ARG GAIK_VERSION=0.18.0
 # otel is gaik's tracing (0.14 and later): a monitored test run sends its spans
 # to the monitoring stack's toolkit way in (sandbox_runner._send_spans). It adds
 # only the OpenTelemetry API, SDK and OTLP/HTTP exporter, which the api already
@@ -149,7 +152,9 @@ RUN pip install --no-cache-dir -e ".[dev]"
 # test_agent_bridge reads the API deployment manifest at <root>/deploy/openshift,
 # which from /app/tests is /deploy/openshift. Only the test image carries it: the
 # production image has no use for the manifest.
-COPY deploy/openshift/deployment-api.yaml /deploy/openshift/deployment-api.yaml
+COPY deploy/openshift/deployment-api.yaml deploy/openshift/agent-job.yaml \
+    deploy/openshift/networkpolicy-agent.yaml deploy/openshift/networkpolicy-app.yaml \
+    /deploy/openshift/
 
 CMD ["sh", "-c", "alembic upgrade head && python -m wizard_api.data_crypto start && uvicorn wizard_api.main:app --host 0.0.0.0 --port 8100"]
 

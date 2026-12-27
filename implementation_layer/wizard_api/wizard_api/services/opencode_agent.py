@@ -139,10 +139,13 @@ def config_home() -> str:
 
 def callback_url() -> str:
     """Where the agent reaches this API for its guard and tools. The agent
-    container shares the pod's network, so it is this server on localhost."""
-    return (os.getenv("WIZARD_AGENT_CALLBACK_URL", "").strip() or "http://127.0.0.1:8100").rstrip(
-        "/"
-    )
+    container shares the pod's network, so it is this server on localhost; an agent
+    in a pod of its own uses this stack's Service."""
+    default = "http://127.0.0.1:8100"
+    if config.agent_has_own_pod():
+        instance = os.getenv("WIZARD_INSTANCE_NAME", "").strip() or "wizard-v2"
+        default = f"http://{instance}-api:8100"
+    return (os.getenv("WIZARD_AGENT_CALLBACK_URL", "").strip() or default).rstrip("/")
 
 
 #: Each provider's AI SDK package and address, as OpenCode 1.19.6's catalog and
@@ -170,12 +173,192 @@ def model_ref(account: OwnAccount) -> str:
     return f"{account.provider}/{account.model_id}"
 
 
-def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
+# The reasoning levels, weakest first, as the session names them (config.AGENT_EFFORTS).
+LEVELS = ("low", "medium", "high", "xhigh", "max")
+_COMMON = ("low", "medium", "high")
+_CLAUDE_VERSION = re.compile(r"claude-(?:[a-z]+-)?(\d+)(?:[.-](\d{1,2}))?(?:[.@-]|$)")
+_GPT_VERSION = re.compile(r"(?:^|/)gpt-(\d+)(?:[.-](\d+))?")
+_O_SERIES = re.compile(r"(?:^|/)o\d(?:[.-]|$)")
+_GPT_PRO = re.compile(r"(?:^|/)gpt-\d+[.-]?pro(?:[.-]|$)")
+_GPT_VERSIONED_PRO = re.compile(r"(?:^|/)gpt-\d+[.-]\d+[.-]pro(?:[.-]|$)")
+# xAI's reasoning guide names these alone; it says nothing of the level on other
+# Grok models, so they are left to their default.
+_GROK = {
+    "grok-4.7": LEVELS[:4],
+    "grok-4.6": LEVELS[:4],
+    "grok-4.5": _COMMON,
+    "grok-4.3": ("low", "medium"),
+    "grok-3-mini": ("low", "high"),
+}
+
+
+def _claude_levels(model: str) -> tuple[str, ...]:
+    if "opus-4-5" in model or "opus-4.5" in model:
+        return _COMMON
+    found = _CLAUDE_VERSION.search(model)
+    if not found:
+        return ()
+    version = (int(found[1]), int(found[2] or 0))
+    if version >= (4, 7):
+        return LEVELS
+    if version == (4, 6):
+        return ("low", "medium", "high", "max")
+    return ()
+
+
+def thinks_by_default(model: str) -> bool:
+    """Whether ``model`` is a Claude that thinks adaptively unless told otherwise:
+    generation 5 and later."""
+    found = _CLAUDE_VERSION.search(model.lower())
+    return found is not None and int(found[1]) >= 5
+
+
+def _gemini_levels(model: str) -> tuple[str, ...]:
+    # Gemini 2.5 takes a token budget and Gemma only turns thinking on or off.
+    if "gemini" not in model or "image" in model or re.search(r"gemini-2[.-]5", model):
+        return ()
+    if re.search(r"gemini-(?:(?:flash|pro)-)?[12](?:[.-]|$)", model):
+        return ()  # Gemini 1.x and 2.0 do not think
+    return _COMMON
+
+
+def _gpt_levels(model: str) -> tuple[str, ...]:
+    if "-chat" in model or "deep-research" in model:
+        return ()
+    if _O_SERIES.search(model):
+        return () if "o1-mini" in model else _COMMON
+    found = _GPT_VERSION.search(model)
+    if not found or int(found[1]) < 5:
+        return ()  # GPT-4 and earlier do not reason
+    if _GPT_VERSIONED_PRO.search(model):
+        return ("medium", "high", "xhigh")
+    if _GPT_PRO.search(model):
+        return ("high",)
+    if (int(found[1]), int(found[2] or 0)) >= (5, 2):
+        return ("low", "medium", "high", "xhigh")
+    return _COMMON
+
+
+def _grok_levels(model: str) -> tuple[str, ...]:
+    name = model.rsplit("/", 1)[-1]
+    for prefix, levels in _GROK.items():
+        if name == prefix or name.startswith(prefix + "-"):
+            return levels
+    return ()
+
+
+def _levels(provider: str, model: str) -> tuple[str, ...]:
+    """The levels ``model`` on ``provider`` accepts, as OpenCode 1.19.6 offers
+    them (its ``ProviderTransform.variants``) and, for Grok, as xAI's reasoning
+    guide lists them: none for a model not known to take one. Re-check it when
+    the Dockerfile's ``OPENCODE_VERSION`` changes."""
+    model = model.lower()
+    if provider == "anthropic":
+        return _claude_levels(model)
+    if provider == "google":
+        return _gemini_levels(model)
+    if provider in ("openai", "azure"):
+        # An Azure deployment is known only by its name: one named after a model.
+        return _gpt_levels(model)
+    if provider == "xai":
+        return _grok_levels(model)
+    if provider == "groq":
+        return _COMMON if "gpt-oss" in model else ()
+    if provider == "openrouter":
+        vendor, _, name = model.partition("/")
+        inner = {"anthropic": "anthropic", "google": "google", "openai": "openai", "x-ai": "xai"}
+        levels = _levels(inner[vendor], name) if vendor in inner else ()
+        return tuple(level for level in levels if level != "max")  # OpenRouter has no max
+    return ()  # Mistral and DeepSeek: left to the provider
+
+
+def reasoning_level(account: OwnAccount, effort: str | None) -> str | None:
+    """The level the agent's model runs at: ``effort`` if the model takes it,
+    else the nearest one it takes below it (above it when there is none below),
+    and None (the provider's default) for a model not known to reason.
+
+    A level the model does not take would fail every request of the session,
+    so the session's level is never sent as it is to a model that refuses it."""
+    if effort not in LEVELS:
+        return None
+    levels = _levels(account.provider, account.model_id)
+    if not levels or effort in levels:
+        return effort if levels else None
+    rank = LEVELS.index(effort)
+    below = [level for level in levels if LEVELS.index(level) < rank]
+    return below[-1] if below else levels[0]
+
+
+#: The reply item that carries GPT's reasoning to its next request (OpenAI's
+#: Responses API), as OpenCode's own variants include it.
+_ENCRYPTED_REASONING = "reasoning.encrypted_content"
+
+
+def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]:
+    """The model options that set the reasoning level (``reasoning_level``), or none.
+
+    OpenCode merges a model's ``options`` into every request as the provider's
+    AI SDK options (an Azure model's under both ``openai`` and ``azure``), and
+    each package names the level its own way, as OpenCode's own variants name it.
+    Without them the model reasons at its provider's default (Gemini:
+    high; Claude Opus and Sonnet 5.6, GPT: medium), whatever level the session chose.
+    """
+    level = reasoning_level(account, effort)
+    if account.provider in ("openai", "azure") and _levels(account.provider, account.model_id):
+        # OpenCode sends GPT's requests with store=false, so the model's reasoning
+        # reaches its next step only when the reply carries it, encrypted: without
+        # it the model starts its reasoning over at every tool call. OpenCode's own
+        # variants ask for it with the level; ask for it also at the default level.
+        carry = {"reasoningSummary": "auto", "include": [_ENCRYPTED_REASONING]}
+        return {"reasoningEffort": level, **carry} if level else carry
+    if level is None:
+        return {}
+    if account.provider == "anthropic":
+        if _claude_levels(account.model_id.lower()) == _COMMON:
+            return {"effort": level}  # Opus 4.5: the level without adaptive thinking
+        # As OpenCode's own variants send it: adaptive thinking with the level. Claude
+        # 5.1 and later think adaptively anyway; Opus 4.6 to 5 would not think without it.
+        return {"thinking": {"type": "adaptive"}, "effort": level}
+    if account.provider == "google":
+        return {"thinkingConfig": {"thinkingLevel": level}}
+    if account.provider == "openrouter":
+        return {"reasoning": {"effort": level}}
+    return {"reasoningEffort": level}
+
+
+def _returns_summaries(model: str) -> bool:
+    """Whether what OpenCode passes on as ``model``'s (``<provider>/<model>``)
+    reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma model) can send
+    the reasoning itself, which the recording question does not name."""
+    provider, _, name = model.lower().partition("/")
+    return provider in ("anthropic", "openai") or (provider == "google" and "gemini" in name)
+
+
+def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, Any]:
+    """``options`` that also ask for summaries of the model's reasoning, where the
+    deployment records them (``agent_thinking``).
+
+    Only Claude needs asking. OpenCode itself asks Gemini for them and passes on what
+    a provider sends unasked. OpenAI refuses the whole request when the key's
+    organisation is not verified for summaries, so it is not asked here.
+    """
+    if not config.trace_thinking_enabled() or account.provider != "anthropic":
+        return options
+    if "thinking" not in options and not thinks_by_default(account.model_id):
+        return options
+    return {**options, "thinking": {"type": "adaptive", "display": "summarized"}}
+
+
+def opencode_config(
+    account: OwnAccount, max_steps: int, effort: str | None = None, thinking: bool = False
+) -> dict[str, Any]:
     """OpenCode's whole configuration for one agent (``OPENCODE_CONFIG_CONTENT``).
 
     Only the user's provider is enabled, so OpenCode neither finds the
     deployment's own credentials in the environment nor offers its free
     models. The key is a reference to the environment, never the value.
+    ``effort`` is the session's reasoning level (``reasoning_options``), and
+    ``thinking`` whether its user allowed recording summaries of the reasoning.
     """
     package, address = PROVIDER_ENDPOINTS[account.provider]
     options: dict[str, Any] = {
@@ -195,6 +378,11 @@ def opencode_config(account: OwnAccount, max_steps: int) -> dict[str, Any]:
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
+    reasoning = reasoning_options(account, effort)
+    if thinking:
+        reasoning = _with_summaries(account, reasoning)
+    if reasoning:
+        entry = {**entry, "options": reasoning}
     provider: dict[str, Any] = {
         "npm": package,
         "options": options,
@@ -261,7 +449,13 @@ def remove_state_dir(folder: Path | None) -> None:
 
 
 def opencode_env(
-    account: OwnAccount, *, token: str, state_dir: Path, max_steps: int
+    account: OwnAccount,
+    *,
+    token: str,
+    state_dir: Path,
+    max_steps: int,
+    effort: str | None = None,
+    thinking: bool = False,
 ) -> dict[str, str]:
     """The agent's environment: this process's, with OpenCode's settings over it.
 
@@ -284,7 +478,9 @@ def opencode_env(
     env.update(
         {
             "OTEL_SDK_DISABLED": "true",
-            "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(account, max_steps)),
+            "OPENCODE_CONFIG_CONTENT": json.dumps(
+                opencode_config(account, max_steps, effort, thinking)
+            ),
             KEY_ENV: account.key,
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
@@ -310,11 +506,11 @@ def opencode_env(
 def agent_argv(wizard_dir: Path) -> list[str]:
     """The command that starts the agent: OpenCode itself, or the bridge's client."""
     args = ["acp", "--cwd", str(wizard_dir)]
-    if config.agent_bridge_socket():
+    if config.agent_outside_api():
         found = shutil.which("wizard-agent-cli")
         if not found:
             raise RuntimeError(
-                "WIZARD_AGENT_BRIDGE_SOCKET is set but wizard-agent-cli is not installed"
+                "the agent runs outside the api but wizard-agent-cli is not installed"
             )
         return [found, *args]
     binary = opencode_cli()
@@ -820,6 +1016,8 @@ class OpenCodeClient:
             "text": [],
             "open": False,
             "message_id": None,
+            # The reasoning summary being written, by its id (``_think``).
+            "thought": None,
             "tools": {},
             "shown": set(),
             "running": set(),
@@ -973,6 +1171,33 @@ class OpenCodeClient:
                 state["final"] = text
             self._emit(AssistantMessage(content=[TextBlock(text=text)], model=self.model))
 
+    def _think(self, text: str, thought_id: Any) -> None:
+        """Pass on a piece of the model's reasoning as the Messages API streams it."""
+        state = self._state
+        thought_id = thought_id or "thought"
+        if state["thought"] != thought_id:
+            self._close_thought()
+            state["thought"] = thought_id
+            self._event(
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "thinking", "thinking": ""},
+                }
+            )
+        self._event(
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": text},
+            }
+        )
+
+    def _close_thought(self) -> None:
+        if self._state.get("thought") is not None:
+            self._state["thought"] = None
+            self._event({"type": "content_block_stop", "index": 0})
+
     def _on_update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
         if kind == "usage_update":
@@ -991,6 +1216,7 @@ class OpenCodeClient:
             text = content.get("text") if isinstance(content, dict) else None
             if not isinstance(text, str) or not text:
                 return
+            self._close_thought()
             message_id = update.get("messageId")
             if state["open"] and message_id and message_id != state["message_id"]:
                 self._close_text()
@@ -1006,7 +1232,15 @@ class OpenCodeClient:
                     "delta": {"type": "text_delta", "text": text},
                 }
             )
+        elif kind == "agent_thought_chunk":
+            if not _returns_summaries(self.model):
+                return
+            content = update.get("content") or {}
+            text = content.get("text") if isinstance(content, dict) else None
+            if isinstance(text, str) and text:
+                self._think(text, update.get("messageId"))
         elif kind in ("tool_call", "tool_call_update"):
+            self._close_thought()
             call_id = update.get("toolCallId")
             if not isinstance(call_id, str):
                 return
@@ -1047,6 +1281,10 @@ class OpenCodeClient:
     def _finish(self, message: dict) -> None:
         """The prompt's answer came: close its text and end it with a ResultMessage."""
         state = self._state
+        answer = message.get("result")
+        if isinstance(answer, dict) and answer.get("stopReason") == "end_turn":
+            # Ended any other way, a thought still open was cut short (``agent_thinking``).
+            self._close_thought()
         self._close_text()
         elapsed = int((time.monotonic() - state["started"]) * 1000)
         common = {

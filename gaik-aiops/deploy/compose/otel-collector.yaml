@@ -13,12 +13,17 @@ extensions:
     token: ${env:OTLP_TOOLKIT_TOKEN}
 
 receivers:
+  # The way in without a token. It listens inside the collector's own container unless OTLP_NO_TOKEN_HOST
+  # says otherwise: compose opens it, and publishes its ports on this machine only. On Kubernetes nothing
+  # sets the variable: only a port-forward to the pod reaches it, and every application sends by a way in
+  # that asks for a token. To keep it closed, leave the variable unset, not empty: an empty value does not
+  # take the default, and the ports then listen on every address.
   otlp:
     protocols:
       grpc:
-        endpoint: 0.0.0.0:4317
+        endpoint: ${env:OTLP_NO_TOKEN_HOST:-127.0.0.1}:4317
       http:
-        endpoint: 0.0.0.0:4318
+        endpoint: ${env:OTLP_NO_TOKEN_HOST:-127.0.0.1}:4318
   # The wizard API's own way in. Only a request with the wizard API's token gets in, and no other
   # producer is given that token: what arrives here is the wizard API's, and the collector goes by
   # that, not by the name the data carries. A request is at most 4 MiB (the receiver's default is
@@ -126,9 +131,10 @@ processors:
   # The text of chat messages and replies (mlflow.spanInputs/Outputs on a span), by the way in a trace
   # came. From the shared ways in it is dropped, whatever the data says about itself: a service name is
   # the sender's own word. From the wizard API's own way in, which asks for a token no other producer
-  # is given, it is kept on the two spans the wizard API puts it on, a chat turn and the chat request,
-  # and dropped on any other span and under any other service name. The wizard API sends it only for a
-  # session whose user allowed storing it. Every occurrence of the attribute goes, and a failed
+  # is given, it is kept on the three spans the wizard API puts it on, a chat turn, the chat request and
+  # a summary of the model's reasoning in a turn (wizard.thinking, as its output), and dropped on any
+  # other span and under any other service name. The wizard API sends it only for a session whose user
+  # allowed storing it. Every occurrence of the attribute goes, and a failed
   # statement refuses the data instead of passing it on unchecked.
   # The text and name of a session's file (gaik.file.content, gaik.file.name), which the wizard API puts
   # on its wizard.file spans for a session whose user allowed it, go the same way: kept from the wizard
@@ -154,7 +160,7 @@ processors:
     trace_statements:
       - context: span
         statements:
-          - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")
+          - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "wizard.thinking" and span.name != "POST /sessions/{session_id}/chat")
           - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$") where resource.attributes["service.name"] != "wizard-v2-api"
           - delete_matching_keys(span.attributes, "^gaik\\.file\\.(content|name)$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.file"
           - delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.rating"

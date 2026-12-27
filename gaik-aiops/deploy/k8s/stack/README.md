@@ -56,8 +56,20 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 - **Locked-down containers:** `runAsNonRoot`, no privilege escalation, all capabilities dropped,
   `RuntimeDefault` seccomp, and requests and limits on every container.
 - **Network policies:** ingress is denied unless allowed. Pods in the namespace talk to each other.
-  Other namespaces reach only the collector's OTLP ports (4317, 4318, and 4321, the wizard API's own
-  way in, which asks for its token on top), and only when labelled `gaik-aiops/producer=true`.
+  Other namespaces reach only the collector's port 4321, the wizard API's own way in, which asks for
+  its token, and only when labelled `gaik-aiops/producer=true`.
+  The way in without a token (4317 and 4318) is for the local compose stack. Here it listens inside the
+  collector's pod only, so no application can send by it; the test scripts reach it with
+  `oc port-forward deploy/otel-collector 4318:4318`, which needs a login to the project.
+  **Before updating a stack whose collector Service still has ports 4317 and 4318,** move every application that sends to 4317 or 4318
+  inside the cluster to a way in with a token: after the update those ports refuse it and its data is
+  lost. The base has one for the wizard API and one for the toolkit; for other applications the Rahti
+  overlay adds the shared way in, port 4320 (`overlays/rahti/otlp-ingress.yaml`,
+  `otlp-ingress-collector.yaml` and `patch-otlp-ingress.yaml`). Another cluster needs the same in its overlay.
+  An application in another project uses port 4320 by its public address: the network policies let only
+  the router and the stack's own pods reach that port.
+  The ways in with a token take OTLP/HTTP only. An application that sends OTLP/gRPC to 4317 has to change
+  its exporter to HTTP too (`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`).
   Port 4322, the toolkit's own way in, is left out on purpose: toolkit runs come from outside the
   cluster, so on Rahti only the router reaches it (`overlays/rahti/otlp-toolkit.yaml`).
 - **A Secret for each token, made first:** the collector reads the wizard API's token from the Secret
@@ -94,14 +106,28 @@ Switch over in this order:
    missing. The collector Deployment reads it (`base/otel-collector.yaml`): without it the new pod does
    not start, and the old pod keeps running the old configuration.
 2. **Roll out the collector** with the new configuration and check that the new pod is ready.
+   When the running collector's Service still has ports 4317 and 4318, first do step 3 for every instance
+   that sends to them, and move the other applications too ("Network policies" above): this rollout closes
+   those ports. The running collector needs port 4321 for that. One without it is first updated to a version
+   that has both (commit `0c31660a4` is one).
 3. **Move one wizard API instance at a time** to its own way in: copy the token, without printing it,
    into a Secret in that instance's project as `OTEL_EXPORTER_OTLP_HEADERS`
    (`Authorization=Bearer%20<token>`), and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the way in's address.
    Set both on the api container only. Until an instance is moved, its message text is dropped.
-4. **Turn text on** with `WIZARD_AIOPS_RECORD_TEXT=1` on that api container, on a test instance first.
+4. **Check the storage.** Neither MLflow nor Postgres encrypts what it stores, and the wizard's data key
+   does not cover text once it is here. Before any text is recorded, make sure that the volumes of
+   both are on encrypted storage:
+   [ENCRYPTION.md](../../../../implementation_layer/deploy/ENCRYPTION.md#the-monitoring-stack).
+5. **Turn text on** with `WIZARD_AIOPS_RECORD_TEXT=1` on that api container, on a test instance first.
+   `WIZARD_AIOPS_RECORD_THINKING=1` beside it adds summaries of the model's reasoning, and
+   `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` the names and content of a session's files. Roll out the
+   collector and the web app first. An older collector removes the summaries' text, and one from before
+   15 Dec 2026 has no rule for file text, so it does not limit that text to the wizard API's own way in.
+   An older web app asks with a wording under which no text is stored at all.
 
-To go back, point the instance at the shared way in and its earlier Secret again, then roll out the
-collector. The Secret, the Route and the NetworkPolicy stay until they are deleted by hand.
+To go back, point the instance at the shared way in (port 4320, which only the Rahti overlay has) and its
+earlier Secret again, then roll out the collector. Without that overlay there is no other way in to go
+back to: leave the instance on this one, and turn text off with `WIZARD_AIOPS_RECORD_TEXT=0`. The Secret, the Route and the NetworkPolicy stay until they are deleted by hand.
 
 Only the wizard API may hold this token: the collector takes what arrives with it as the wizard API's,
 whatever name the data carries. Keep it in a Secret that only the api container reads.
