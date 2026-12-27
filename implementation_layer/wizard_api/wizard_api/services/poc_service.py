@@ -1327,6 +1327,9 @@ def safe_input_name(filename: str) -> str:
         )
     if os.sep in name or (os.altsep and os.altsep in name):
         raise InputRejectedError(f"'{filename}' is not a usable file name", reason="name")
+    if agent_tool_guard.other_on_windows(name):
+        # The package and the export leave such a name out (reserved_part).
+        raise InputRejectedError(f"'{filename}' is not a usable file name", reason="name")
     if len(name) > 200:
         raise InputRejectedError("the file name is too long", reason="name")
     return name

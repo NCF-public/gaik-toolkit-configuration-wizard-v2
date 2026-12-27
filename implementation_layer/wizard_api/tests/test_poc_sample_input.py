@@ -168,6 +168,7 @@ def test_a_name_is_stored_as_the_list_of_uploads_reads_it(poc):
         "a\u2028b.pdf",
         "a\u2029b.pdf",
         "uploads/ .hidden.pdf",
+        "\ufeffinvoice.pdf",  # a blank that Windows drops: the package would leave it out
     ],
 )
 def test_a_name_with_a_control_character_or_hidden_after_a_space_is_refused(name):

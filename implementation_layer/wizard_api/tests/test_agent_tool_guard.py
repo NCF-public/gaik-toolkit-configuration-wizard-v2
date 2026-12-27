@@ -406,7 +406,16 @@ def test_nothing_is_written_where_programs_load_settings_hooks_or_code(guard, to
 
 @pytest.mark.parametrize(
     "where",
-    ["poc/a\\b.txt", "poc/data./rows.csv", "poc/data /rows.csv", "poc/x."],
+    [
+        "poc/a\\b.txt",
+        "poc/data./rows.csv",
+        "poc/data /rows.csv",
+        "poc/ data/rows.csv",
+        "poc/\u00a0data/rows.csv",
+        "poc/data\u200b/rows.csv",
+        "poc/docume~1/rows.csv",
+        "poc/x.",
+    ],
 )
 @pytest.mark.parametrize("tool", ["Write", "Edit"])
 def test_a_name_that_is_another_path_on_windows_is_not_written(guard, tool, where):
@@ -454,7 +463,14 @@ def test_no_folder_is_made_a_python_environment(guard, where) -> None:
 
 
 @pytest.mark.parametrize(
-    "where", ["poc/.env.example", "poc/.gitignore", "poc/run_poc.py", "use_case.blueprint.json"]
+    "where",
+    [
+        "poc/.env.example",
+        "poc/.gitignore",
+        "poc/run_poc.py",
+        "poc/my data/rows~1.csv",
+        "use_case.blueprint.json",
+    ],
 )
 def test_hidden_files_and_ordinary_folders_are_written(guard, where) -> None:
     assert guard.check("Write", {"file_path": str(guard.session / where)}) is None
