@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from wizard_api.models import WizardSession
-from wizard_api.services import agent_tool_guard, ai_marking, poc_service
+from wizard_api.services import agent_tool_guard, ai_marking, chat_attachments, poc_service
 
 #: Bookkeeping of the service, not information about the person.
 _INTERNAL_METADATA = frozenset({"agent_sdk_session_id", "agent_sdk_session_ids", "agent_seen_run"})
@@ -65,9 +65,12 @@ def _exported(root: str, relative: str) -> bool:
     ``__pycache__``, and nothing in a folder programs load settings, hooks or code
     from, nor a ``.git`` file (``agent_tool_guard.reserved_part``). The wizard
     writes none of those, and the package downloads leave them out too
-    (``poc_service.package_files``)."""
+    (``poc_service.package_files``). The text read from an attached document is
+    the one exception (``chat_attachments.is_attachment_text``)."""
     if _LEFT_OUT.intersection(relative.split(os.sep)):
         return False
+    if chat_attachments.is_attachment_text(relative):
+        return True
     return (
         agent_tool_guard.reserved_part(Path(root) / relative, Path(root), is_folder=False) is None
     )

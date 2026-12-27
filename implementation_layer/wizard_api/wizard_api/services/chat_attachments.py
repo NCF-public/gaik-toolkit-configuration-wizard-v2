@@ -401,6 +401,21 @@ def resolve(output_dir: str, names: Iterable[str]) -> list[Attached]:
     return found
 
 
+def is_attachment_text(relative: str) -> bool:
+    """Whether a session file is the text written beside an attached document.
+
+    Its folder is hidden, but only this module writes there: the agent may not
+    write under ``ATTACHMENTS_DIR``. A copy of the session needs the text, since
+    ``find`` refuses a document without it.
+    """
+    parts = PurePosixPath(relative.replace(os.sep, "/")).parts
+    return (
+        len(parts) == 3
+        and parts[:2] == (ATTACHMENTS_DIR, TEXT_DIR)
+        and parts[2].endswith(TEXT_SUFFIX)
+    )
+
+
 def read_path(name: str) -> str:
     """Where the agent reads an attachment, relative to the output directory."""
     read = f"{TEXT_DIR}/{name}{TEXT_SUFFIX}" if kind_of(name) in EXTRACTED else name
