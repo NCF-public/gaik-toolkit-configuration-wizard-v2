@@ -3067,9 +3067,11 @@ def _gate3_waiting_note(session) -> str | None:
         "user to approve Gate 3. Say what waits and ask ONE question they can answer in a word: "
         "take the proposed values as they are, or what to correct or reject. When this message "
         "answers it, write poc/sample_input/review_decision.json now from that run's "
-        "output/review_decision.template.json, as they gave it: to take the values as they are "
-        'is "approve" with no corrections, and a value they did not give is asked for, never '
-        "filled in. When the answer leaves the choice to you "
+        "output/review_decision.template.json, as they gave it. An item with a required "
+        "field left empty is not approved by a yes: leave its decision empty and ask for the "
+        "value in one question, never fill it in yourself. For the other items, to take the "
+        'values as they are is "approve" with no corrections. '
+        "When the answer leaves the choice to you "
         '("go on", "you decide", "make assumptions"), that is their permission for a test '
         "decision: write it, with TEST DECISION in each comment, and say so. Then tell them the "
         'one next step: press "Run the test again" ("Aja testi uudelleen"), which the page shows '

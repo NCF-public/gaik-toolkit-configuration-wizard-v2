@@ -44,11 +44,14 @@ def test_a_decision_from_the_chat_is_written_as_the_person_gave_it() -> None:
     rule = phase_10[phase_10.index("Write a decision from the chat as the person gave it") :]
     rule = rule[: rule.index("**Never change the package")]
 
-    assert "is `approve` with empty `corrections` and `answers`" in rule
+    assert "are `approve` with empty `corrections` and `answers`" in rule
     assert "`correct` is only for a change the person asked for" in rule
     assert "never a value you worked out, found in an input or think they meant" in rule
     # A missing required field is the person's to settle: asked for, not filled in.
-    assert 'leave that item\'s `"decision": ""`' in rule and "ask in one question" in rule
+    # It comes first: an agent that read the approval rule first approved the empty field.
+    missing = rule.index("required fields of the output schema that an item leaves empty")
+    assert missing < rule.index("For an item with every required field")
+    assert 'leave its `"decision": ""`' in rule and "ask for the value in one question" in rule
 
     check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
     assert "a plain approval is never written as a correction" in check
