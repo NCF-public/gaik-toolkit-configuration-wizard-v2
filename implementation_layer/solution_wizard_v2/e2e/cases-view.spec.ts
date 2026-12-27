@@ -947,6 +947,14 @@ test.describe("cases view: a question is typed, not uploaded (#121)", () => {
     await expect(page.getByTestId("case-inputs")).toContainText("user_question.txt");
     await expect(page.getByLabel("User Question")).toHaveValue("");
     expect(sent.map((s) => s.name)).toEqual(["manual.txt", "user_question.txt"]);
+
+    // Added, it does not come back when the case is opened again: it was sent twice.
+    await page.getByTestId("case-new").click();
+    await expect(page.getByTestId("case-row")).toHaveCount(2);
+    await expect(page.getByTestId("case-inputs")).toHaveCount(0);
+    await page.getByTestId("case-row").filter({ hasText: "Tapaus 1" }).click();
+    await expect(page.getByTestId("case-inputs")).toContainText("user_question.txt");
+    await expect(page.getByLabel("User Question")).toHaveValue("");
   });
 
   test("typed text that seems to hold personal data is sent only after its warning was shown", async ({ page }) => {

@@ -733,6 +733,7 @@ export function CaseWorkflow({
             personalData={personalData}
             notePersonalData={notePersonalData}
             initialDraft={carryDraft?.caseId === current.id ? carryDraft : undefined}
+            onTypedChange={() => setCarryDraft((prev) => prev && { ...prev, typed: "" })}
             initialUploadProblem={carryProblem?.caseId === current.id ? carryProblem.problem : undefined}
             reload={async () => {
               setCarryProblem(null);
@@ -821,6 +822,8 @@ type ViewProps = {
   onFirstInput?: FirstInputAttach;
   /** Carried over when the virtual first case becomes a saved case on upload. */
   initialDraft?: InputDraft;
+  /** The typed text was changed or added: what was carried over is no longer it. */
+  onTypedChange?: () => void;
   initialUploadProblem?: string;
   reload: () => Promise<void>;
   sessionId: string;
@@ -1129,6 +1132,10 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
   const typed =
     typedFor !== null && (p.accepted.length === 0 || p.accepted.some((a) => a.extensions.includes(".txt")));
   const typedId = useId();
+  const changeTyped = (text: string) => {
+    setTypedText(text);
+    p.onTypedChange?.();
+  };
   const pendingText = typed && typedText.trim().length > 0;
   // Text typed and not added yet counts as the step's input once the case
   // exists; before that, adding it is what creates the case.
@@ -1143,7 +1150,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
       c.inputs.map((f) => f.name),
     );
     const outcome = await upload([new File([`${text}\n`], name, { type: "text/plain" })], "");
-    if (outcome !== "refused") setTypedText("");
+    if (outcome !== "refused") changeTyped("");
     return outcome;
   }
 
@@ -1291,7 +1298,7 @@ function InputView(p: ViewProps & { task: ProcessNode }) {
             id={typedId}
             className="input-field min-h-20"
             value={typedText}
-            onChange={(e) => setTypedText(e.target.value)}
+            onChange={(e) => changeTyped(e.target.value)}
             placeholder={s.typedPlaceholder}
             disabled={blocked}
             aria-describedby={`${typedId}-hint`}
