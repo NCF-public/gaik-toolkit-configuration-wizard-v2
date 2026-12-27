@@ -229,6 +229,23 @@ class Store:
             if not token:
                 return found
 
+    def _ensure_run(self, tag: str, key: str, name: str, params: dict | None = None) -> str:
+        """Complete setup even if a previous pass lost the response to create_run."""
+        runs = self._client.search_runs(
+            [self._experiment_id], filter_string=f"tags.`{tag}` = '{key}'", max_results=1
+        )
+        if runs:
+            run = runs[0]
+        else:
+            run = self._client.create_run(self._experiment_id, run_name=name, tags={tag: key})
+        run_id = run.info.run_id
+        for param, value in (params or {}).items():
+            if param not in run.data.params:
+                self._client.log_param(run_id, param, value)
+        if run.info.status == "RUNNING":
+            self._client.set_terminated(run_id)
+        return run_id
+
     def write_version(
         self, key: str, name: str, tags: dict, metrics: dict, ratings: str, at_ms: int
     ) -> None:
@@ -238,19 +255,7 @@ class Store:
         again, the metrics logged again (their history is the version's), and the
         ratings file is written over.
         """
-        runs = self._client.search_runs(
-            [self._experiment_id],
-            filter_string=f"tags.`{VERSION_RUN_TAG}` = '{key}'",
-            max_results=1,
-        )
-        if runs:
-            run_id = runs[0].info.run_id
-        else:
-            run = self._client.create_run(
-                self._experiment_id, run_name=name, tags={VERSION_RUN_TAG: key}
-            )
-            run_id = run.info.run_id
-            self._client.set_terminated(run_id)
+        run_id = self._ensure_run(VERSION_RUN_TAG, key, name)
         for tag, value in tags.items():
             self._client.set_tag(run_id, tag, value)
         for metric, value in metrics.items():
@@ -259,19 +264,7 @@ class Store:
 
     def write_group(self, group: str, name: str, params: dict, metrics: dict, at_ms: int) -> None:
         """Put the group's numbers on its run, making the run the first time."""
-        runs = self._client.search_runs(
-            [self._experiment_id], filter_string=f"tags.`{GROUP_TAG}` = '{group}'", max_results=1
-        )
-        if runs:
-            run_id = runs[0].info.run_id
-        else:
-            run = self._client.create_run(
-                self._experiment_id, run_name=name, tags={GROUP_TAG: group}
-            )
-            run_id = run.info.run_id
-            for key, value in params.items():
-                self._client.log_param(run_id, key, value)
-            self._client.set_terminated(run_id)
+        run_id = self._ensure_run(GROUP_TAG, group, name, params)
         for key, value in metrics.items():
             self._client.log_metric(run_id, key, value, timestamp=at_ms, step=at_ms // 1000)
 
