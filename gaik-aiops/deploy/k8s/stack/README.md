@@ -56,8 +56,8 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 - **Locked-down containers:** `runAsNonRoot`, no privilege escalation, all capabilities dropped,
   `RuntimeDefault` seccomp, and requests and limits on every container.
 - **Network policies:** ingress is denied unless allowed. Pods in the namespace talk to each other.
-  Other namespaces reach only the collector's port 4321, the wizard API's own way in, which asks for
-  its token, and only when labelled `gaik-aiops/producer=true`.
+  Other namespaces reach only the collector's ports 4321 and 4323, the wizard API's ways in, which ask
+  for a key, and only when labelled `gaik-aiops/producer=true`.
   The way in without a token (4317 and 4318) is for the local compose stack. Here it listens inside the
   collector's pod only, so no application can send by it; the test scripts reach it with
   `oc port-forward deploy/otel-collector 4318:4318`, which needs a login to the project.
@@ -73,8 +73,8 @@ Always pass `--context` explicitly; never apply with whatever context happens to
   Port 4322, the toolkit's own way in, is left out on purpose: toolkit runs come from outside the
   cluster, so on Rahti only the router reaches it (`overlays/rahti/otlp-toolkit.yaml`).
 - **A Secret for each token, made first:** the collector reads the wizard API's token from the Secret
-  `aiops-otlp-wizard-api` and the toolkit's from `aiops-otlp-toolkit`, and its pod does not start
-  while either is missing. Create a new one (`overlays/rahti/create-secrets.sh`) before applying a
+  `aiops-otlp-wizard-api`, the wizard installs' keys from `aiops-otlp-wizard-installs` and the toolkit's
+  from `aiops-otlp-toolkit`, and its pod does not start while one is missing. Create a new one (`overlays/rahti/create-secrets.sh`) before applying a
   collector that asks for it.
 - **No public endpoints in the base:** MLflow has no sign-in of its own and gets no Route there.
   Routes, TLS and the sign-in in front of MLflow belong in the environment overlay (`overlays/rahti`).
@@ -132,6 +132,35 @@ back to: leave the instance on this one, and turn text off with `WIZARD_AIOPS_RE
 Only the wizard API may hold this token: the collector takes what arrives with it as the wizard API's,
 whatever name the data carries. Keep it in a Secret that only the api container reads.
 
+## A key for each wizard install
+
+Every install of the wizard API that uses port 4321 has the same token, and the collector takes the
+install's name (`deployment.environment.name`: `s4`, `staging`) from the data. Port 4323
+(`otlp/wizard-installs`) asks each install for a key of its own instead. The collector knows the install
+by its key and writes that install's name, and `wizard-v2-api` as the service, on everything the key
+brings, whatever the data says. The rest is the same as on port 4321, the text that is kept included.
+
+The keys are lines `<name>:<key>` in the Secret `aiops-otlp-wizard-installs`, made by
+`overlays/rahti/create-secrets.sh` with a line for `s4` and one for `staging`.
+`overlays/rahti/wizard-install-keys.sh` lists, adds, rotates and removes installs. The name is what the
+alerts and dashboards show, so give an install the name it has had.
+
+1. Create the Secret, then roll out the collector. Port 4321 works as before.
+2. Move one install at a time. Put its header in a Secret in its own project, through a pipe:
+
+   ```bash
+   overlays/rahti/wizard-install-keys.sh header staging |
+     oc create secret generic <name> -n <project> --from-file=OTEL_EXPORTER_OTLP_HEADERS=/dev/stdin
+   ```
+
+   Point `OTEL_EXPORTER_OTLP_ENDPOINT` at `https://otlp-wizard-installs-gaik-aiops.2.rahtiapp.fi` in the
+   same change, on the api container only. The two go together: neither port takes the other's key.
+3. Check in Grafana that the install still sends under its name.
+4. When every install is moved, port 4321 and its token can be taken away.
+
+After `add`, `rotate` or `remove` the collector has to be restarted: it reads the keys when it starts.
+A rotated key stops working at that restart, so until the install has the new header its data is lost.
+
 ## Removing one session's traces
 
 For a user's request to have what was stored of a session removed, `overlays/rahti/remove_session_traces.py`
@@ -155,7 +184,8 @@ pseudonym, which the script prints.
 so changing `aiops-db` afterwards also needs `ALTER ROLE` in Postgres. A new pseudonym key gives every
 user a new pseudonym and cuts the link to earlier events; change it only on purpose. A new
 `aiops-otlp-ingress` or `aiops-otlp-wizard-api` token needs the same value in each producer's Secret,
-and a restart of the collector and of each producer.
+and a restart of the collector and of each producer. One wizard install's key is changed with
+`wizard-install-keys.sh rotate` ("A key for each wizard install").
 
 ## Not yet covered
 

@@ -40,7 +40,7 @@ user's message and of the reply as `mlflow.spanInputs` and `mlflow.spanOutputs`,
 whose user allowed storing that text. Where that user was also told so, a turn's `wizard.thinking` spans
 carry summaries of the model's reasoning as `mlflow.spanOutputs`. The collector passes those two
 attributes on those spans
-when they come in by the wizard API's own token-checked way in (port 4321), and deletes them
+when they come in by the wizard API's own token-checked ways in (ports 4321 and 4323), and deletes them
 everywhere else: the service name alone, which any producer can write, does not keep them.
 
 A request without such text may carry `gaik.request.name`, a short fixed name of what it did (`Test file

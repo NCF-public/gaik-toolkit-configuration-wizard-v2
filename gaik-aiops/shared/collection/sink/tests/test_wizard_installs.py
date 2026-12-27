@@ -1,0 +1,167 @@
+"""Each wizard install sends with a key of its own, and the collector writes the install's name.
+
+The tests read the configuration, and run the script that keeps the keys against a stand-in for oc.
+"""
+
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from urllib.parse import unquote
+
+import pytest
+import yaml
+
+DEPLOY = Path(__file__).resolve().parents[4] / "deploy"
+STACK = DEPLOY / "k8s" / "stack"
+RAHTI = STACK / "overlays" / "rahti"
+RECEIVER = "otlp/wizard-installs"
+NAMING = ["memory_limiter", "transform/wizard-install", "resource/wizard-install"]
+CONFIG = yaml.safe_load((DEPLOY / "compose" / "otel-collector.yaml").read_text())
+
+
+def test_the_way_in_asks_for_an_installs_name_and_key():
+    receiver = CONFIG["receivers"][RECEIVER]["protocols"]
+    assert list(receiver) == ["http"]
+    assert receiver["http"]["auth"] == {"authenticator": "basicauth/wizard-installs"}
+    assert CONFIG["extensions"]["basicauth/wizard-installs"] == {
+        "htpasswd": {"inline": "${env:OTLP_WIZARD_INSTALLS}\n"}}
+    assert "basicauth/wizard-installs" in CONFIG["service"]["extensions"]
+    # Nobody else's way in takes these keys.
+    assert [k for k, r in CONFIG["receivers"].items() if "basicauth" in json.dumps(r)] == [RECEIVER]
+
+
+def test_everything_from_an_install_is_named_before_anything_else_reads_it():
+    pipelines = CONFIG["service"]["pipelines"]
+    takers = {key: p for key, p in pipelines.items() if RECEIVER in p["receivers"]}
+    assert set(takers) == {"logs/wizard-installs", "traces/in-wizard-installs", "metrics/wizard-installs"}
+    for key, pipeline in takers.items():
+        assert pipeline["receivers"] == [RECEIVER], key
+        assert pipeline["processors"][:3] == NAMING, key
+    # The rest is what the wizard API's older way in goes through.
+    assert takers["traces/in-wizard-installs"]["processors"][3:] == pipelines["traces/in-wizard-api"]["processors"][1:]
+    for kind in ("logs", "metrics"):
+        assert takers[f"{kind}/wizard-installs"]["processors"][3:] == pipelines[kind]["processors"][1:]
+        assert takers[f"{kind}/wizard-installs"]["exporters"] == pipelines[kind]["exporters"]
+    # And no other way in gets an install's name.
+    assert not [k for k, p in pipelines.items() if k not in takers and set(NAMING[1:]) & set(p.get("processors", []))]
+
+
+def test_the_name_comes_from_the_key_and_the_senders_own_is_taken_off():
+    assert CONFIG["processors"]["resource/wizard-install"] == {"attributes": [
+        {"key": "deployment.environment.name", "from_context": "auth.username", "action": "upsert"}]}
+    naming = CONFIG["processors"]["transform/wizard-install"]
+    assert naming["error_mode"] == "propagate"
+    patterns = set()
+    for signal in ("log_statements", "trace_statements", "metric_statements"):
+        delete, name = naming[signal][0]["statements"]
+        assert naming[signal][0]["context"] == "resource"
+        assert name == 'set(resource.attributes["service.name"], "wizard-v2-api")'
+        patterns.add(re.fullmatch(r'delete_matching_keys\(resource\.attributes, "(.+)"\)', delete).group(1))
+    # Prometheus takes a data point's attribute over the resource's, so the same names go there too.
+    [points] = naming["metric_statements"][1:]
+    assert points["context"] == "datapoint"
+    patterns.add(re.fullmatch(r'delete_matching_keys\(datapoint\.attributes, "(.+)"\)', *points["statements"]).group(1))
+    # MLflow takes a root span's traceTag attributes over the resource's.
+    assert naming["trace_statements"][1:] == [
+        {"context": "span", "statements": [r'delete_matching_keys(span.attributes, "^mlflow\\.traceTag\\.")']}]
+    [pattern] = patterns
+    pattern = pattern.replace("$$", "$")
+    for taken in ("service.name", "service_name", "service-name", "deployment.environment.name",
+                  "deployment_environment_name", "deployment..environment/name", "deployment.environment"):
+        assert re.search(pattern, taken), taken
+    for kept in ("service.version", "service.instance.id", "deployment.environment.names", "http.route"):
+        assert not re.search(pattern, kept), kept
+
+
+def test_the_public_address_reaches_this_receiver_and_nothing_else():
+    route, policy = yaml.safe_load_all((RAHTI / "otlp-wizard-installs.yaml").read_text())
+    [service] = [m for m in yaml.safe_load_all((STACK / "base" / "otel-collector.yaml").read_text())
+                 if m["kind"] == "Service"]
+    port = int(CONFIG["receivers"][RECEIVER]["protocols"]["http"]["endpoint"].rsplit(":", 1)[1])
+    assert {p["name"]: p["targetPort"] for p in service["spec"]["ports"]}[route["spec"]["port"]["targetPort"]] == port
+    assert route["spec"]["tls"] == {"termination": "edge", "insecureEdgeTerminationPolicy": "None"}
+    [rule] = policy["spec"]["ingress"]
+    assert rule == {
+        "from": [{"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/ingress": ""}}}],
+        "ports": [{"protocol": "TCP", "port": port}]}
+    assert "otlp-wizard-installs.yaml" in yaml.safe_load((RAHTI / "kustomization.yaml").read_text())["resources"]
+
+
+# Holds one Secret's lines in a file, as oc would on the server, and refuses an outdated replace.
+OC = """#!/usr/bin/env bash
+set -eu
+case "$1" in
+  project) echo gaik-aiops ;;
+  get) [ -s "$STORE" ] || exit 1; echo "$(cat "$STORE.version") $(cat "$STORE")" ;;
+  replace)
+    manifest="$(cat)"
+    case "$manifest" in *"resourceVersion: \\"$(cat "$STORE.version")\\""*) ;; *) exit 1 ;; esac
+    printf '%s' "$manifest" | sed -n 's/^  installs: //p' | tr -d '\\n' > "$STORE"
+    echo 8 > "$STORE.version" ;;
+  *) exit 9 ;;
+esac
+"""
+
+
+@pytest.fixture
+def keys(tmp_path):
+    if not shutil.which("bash") or not shutil.which("openssl"):
+        pytest.skip("bash and openssl are needed")
+    (tmp_path / "oc").write_text(OC)
+    (tmp_path / "oc").chmod(0o755)
+    store = tmp_path / "store"
+    (tmp_path / "store.version").write_text("7\n")
+
+    def run(*args):
+        env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "STORE": str(store), "NAMESPACE": "gaik-aiops"}
+        return subprocess.run(["bash", str(RAHTI / "wizard-install-keys.sh"), *args],
+                              env=env, capture_output=True, text=True, timeout=30)
+
+    run.write = lambda text: store.write_text(base64.b64encode(text.encode()).decode())
+    run.read = lambda: dict(line.split(":") for line in base64.b64decode(store.read_text()).decode().splitlines())
+    run.write("s4:aaa\nstaging:bbb\n")
+    return run
+
+
+def test_an_install_is_added_changed_and_removed_without_touching_the_others(keys):
+    added = keys("add", "hackathon-azure")
+    assert added.returncode == 0, added.stderr
+    after = keys.read()
+    assert {**after, "hackathon-azure": ""} == {"s4": "aaa", "staging": "bbb", "hackathon-azure": ""}
+    assert re.fullmatch("[0-9a-f]{64}", after["hackathon-azure"])
+    assert after["hackathon-azure"] not in added.stdout + added.stderr
+    assert keys("list").stdout.split() == ["s4", "staging", "hackathon-azure"]
+    assert keys("rotate", "staging").returncode == 0
+    assert keys.read()["staging"] != "bbb" and keys.read()["s4"] == "aaa"
+    assert keys("remove", "staging").returncode == 0
+    assert set(keys.read()) == {"s4", "hackathon-azure"}
+
+
+def test_the_header_is_what_the_collector_asks_for(keys):
+    # A key whose base64 has all three characters that a header variable needs encoded.
+    keys.write("s4:?>?>~~?\n")
+    out = keys("header", "s4").stdout
+    assert not set("+/ ") & set(out) and out.count("=") == 1
+    name, _, value = out.partition("=")
+    assert name == "Authorization"
+    scheme, credentials = unquote(value).split(" ")
+    assert scheme == "Basic" and base64.b64decode(credentials) == b"s4:?>?>~~?"
+
+
+@pytest.mark.parametrize("args", [("add", "s4"), ("rotate", "nobody"), ("remove", "nobody"), ("header", "nobody"),
+                                  ("add", "a:b"), ("add", "Upper"), ("add", ""), ("add",), ("other", "s4"), ()])
+def test_a_wrong_request_changes_nothing(keys, args):
+    before = keys.read()
+    result = keys(*args)
+    assert result.returncode != 0 and result.stderr and not result.stdout
+    assert keys.read() == before
+
+
+def test_the_last_install_is_not_removed(keys):
+    keys.write("s4:aaa\n")
+    assert keys("remove", "s4").returncode != 0
+    assert keys.read() == {"s4": "aaa"}

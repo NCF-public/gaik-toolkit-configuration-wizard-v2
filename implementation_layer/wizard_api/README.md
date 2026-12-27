@@ -740,7 +740,9 @@ sends three things to that OpenTelemetry Collector and nowhere else; without it,
 nothing is sent. For the local compose stack the address is `http://127.0.0.1:4318`. On a
 cluster that port is closed: use the public address of the wizard API's own way in, with its
 token in `OTEL_EXPORTER_OTLP_HEADERS` (`gaik-aiops/deploy/k8s/stack/README.md`, "The wizard
-API's own way in"). The address inside the cluster, `http://otel-collector.<project>.svc:4321`,
+API's own way in"). An install with a key of its own uses port 4323 instead
+of 4321, here and below, and the collector then sets its environment name ("A key for each
+wizard install" in the same file). The address inside the cluster, `http://otel-collector.<project>.svc:4321`,
 needs two things more: the label `gaik-aiops/producer=true` on the API's namespace, and, where
 the API's network policy is installed (`deploy/openshift/networkpolicy-app.yaml`), an egress
 rule to TCP 4321 in the collector's namespace (`kubernetes.io/metadata.name: <project>`). That

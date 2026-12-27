@@ -50,6 +50,11 @@ printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-ingress
 # is in deploy/k8s/stack/README.md ("The wizard API's own way in").
 printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-wizard-api
 
+# The wizard installs' keys, for their way in (port 4323): one line for each install, <name>:<key>. The
+# collector stores what arrives with a key under that line's name. wizard-install-keys.sh adds, changes
+# and removes installs later.
+printf '  installs: "s4:%s\\nstaging:%s\\n"\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" | create aiops-otlp-wizard-installs
+
 # The toolkit's token, for its own way in (port 4322): handed to the people who run GAIK toolkit
 # modules against this stack, and to nobody's deployment. It lets in traces only.
 printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-toolkit
