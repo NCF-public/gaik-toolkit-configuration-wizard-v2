@@ -65,7 +65,8 @@ probe gaik-aiops "http://sink:4319/healthz" allow
 
 echo "== stack tests through port-forwards"
 pids=""
-for m in svc/postgres:55432:5432 deploy/otel-collector:4318:4318 svc/mlflow:5000:5000 svc/prometheus:9090:9090 \
+for m in svc/postgres:55432:5432 deploy/otel-collector:4318:4318 deploy/otel-collector:4321:4321 \
+         deploy/otel-collector:4322:4322 deploy/otel-collector:4323:4323 svc/mlflow:5000:5000 svc/prometheus:9090:9090 \
          svc/alertmanager:9093:9093 svc/grafana:3000:3000; do
   target=${m%%:*}; ports=${m#*:}
   k -n gaik-aiops port-forward "$target" "$ports" >/dev/null 2>&1 &

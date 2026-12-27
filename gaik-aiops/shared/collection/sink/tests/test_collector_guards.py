@@ -120,6 +120,13 @@ def test_the_cluster_test_stops_when_a_namespace_is_there_already(tmp_path):
     assert " get namespace gaik-aiops " in call
 
 
+def test_the_cluster_test_reaches_every_way_in_that_the_stack_tests_send_to():
+    ports = {r["protocols"]["http"]["endpoint"].rsplit(":", 1)[1] for r in CONFIG["receivers"].values()}
+    assert ports == {"4318", "4321", "4322", "4323"}
+    script = (STACK / "test.sh").read_text()
+    assert set(re.findall(r"deploy/otel-collector:(\d+):\1\b", script)) == ports
+
+
 def _post(metrics: list[dict]) -> int:
     body = {"resourceMetrics": [{"resource": {"attributes": []}, "scopeMetrics": [{"metrics": metrics}]}]}
     key = b64encode(b"local:wizard-install-local-only").decode()
