@@ -400,6 +400,31 @@ def _sources(poc_dir: str) -> Iterator[str]:
                 continue
 
 
+def _code_only(source: str) -> str:
+    """The source without its comments and docstrings, which may name a component the code
+    does not use: the files every package gets do. Code that does not parse stays whole.
+
+    The other strings follow as they are: unparsed, a line break in one is written ``\\n``,
+    and its letter hides a name at the start of the next line."""
+    try:
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                node.value.value = ""
+        strings = [
+            node.value.decode(errors="replace") if isinstance(node.value, bytes) else node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+        ]
+        return "\n".join([ast.unparse(tree), *strings])
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return source
+
+
 #: Those whose transcriber can be handed an own server.
 _TAKES_SERVER = frozenset({"Transcriber", "AudioToStructuredData"})
 _OWN_MODELS = (None, "whisper_local")
@@ -536,11 +561,11 @@ def _takes_own_server(poc_dir: str) -> bool:
     """
     handed: list[bool] = []
     for source in _sources(poc_dir):
-        if _NEVER_OWN.search(source):
+        if _NEVER_OWN.search(_code_only(source)):
             return False
         try:
             calls = _TranscriberCalls(ast.parse(source))
-        except (SyntaxError, ValueError, RecursionError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             return False
         if calls.names_other_model() or calls.hands_on_a_transcriber():
             return False
@@ -570,7 +595,7 @@ def package(poc_dir: str | None, draft: dict[str, Any] | None = None) -> Package
     if not poc_dir or not os.path.isdir(poc_dir):
         return Package()
     if not poc_service.package_transcribes(poc_dir) and not any(
-        _ALSO_TRANSCRIBES.search(source) for source in _sources(poc_dir)
+        _ALSO_TRANSCRIBES.search(_code_only(source)) for source in _sources(poc_dir)
     ):
         return Package()
     settings = poc_service.package_config(poc_dir)
