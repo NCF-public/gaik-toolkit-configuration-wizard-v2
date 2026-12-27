@@ -30,14 +30,20 @@ probe() {  # namespace url expected
   code=$(k -n "$1" run "np-$(date +%s)-$$" --rm -i --restart=Never --image=curlimages/curl:8.11.1 \
     --image-pull-policy=IfNotPresent --quiet --command -- \
     sh -c "sleep 10; curl -s -o /dev/null -m 5 -w '%{http_code}' $2" 2>/dev/null | head -c 3)
-  if { [ "$3" = allow ] && [ "$code" != 000 ]; } || { [ "$3" = deny ] && [ "$code" = 000 ]; }; then
+  # No code at all means that the test pod never ran, which proves neither.
+  if { [ "$3" = allow ] && [ -n "$code" ] && [ "$code" != 000 ]; } || { [ "$3" = deny ] && [ "$code" = 000 ]; }; then
     echo "ok    $3  $1 -> ${2##*//}"
   else
     echo "FAIL  expected $3, got ${code:-nothing}: $1 -> ${2##*//}"; fail=1
   fi
 }
-otlp="-X POST -H 'Content-Type: application/json' -d '{}' http://otel-collector.gaik-aiops.svc:4318/v1/traces"
+post="-X POST -H 'Content-Type: application/json' -d '{}'"
+otlp="$post http://otel-collector.gaik-aiops.svc:4321/v1/traces"
 probe aiops-producer-test "$otlp" allow
+# The way in without a token answers inside the collector's pod only, not even to the stack's own pods.
+collector_ip=$(k -n gaik-aiops get pod -l app.kubernetes.io/name=otel-collector -o jsonpath='{.items[0].status.podIP}')
+probe gaik-aiops "$post http://$collector_ip:4321/v1/traces" allow
+probe gaik-aiops "$post http://$collector_ip:4318/v1/traces" deny
 probe aiops-producer-test "http://mlflow.gaik-aiops.svc:5000/health" deny
 probe aiops-producer-test "http://sink.gaik-aiops.svc:4319/healthz" deny
 probe aiops-outsider-test "$otlp" deny
@@ -45,10 +51,10 @@ probe gaik-aiops "http://sink:4319/healthz" allow
 
 echo "== stack tests through port-forwards"
 pids=""
-for m in postgres:55432:5432 otel-collector:4318:4318 mlflow:5000:5000 prometheus:9090:9090 \
-         alertmanager:9093:9093 grafana:3000:3000; do
-  svc=${m%%:*}; ports=${m#*:}
-  k -n gaik-aiops port-forward "svc/$svc" "$ports" >/dev/null 2>&1 &
+for m in svc/postgres:55432:5432 deploy/otel-collector:4318:4318 svc/mlflow:5000:5000 svc/prometheus:9090:9090 \
+         svc/alertmanager:9093:9093 svc/grafana:3000:3000; do
+  target=${m%%:*}; ports=${m#*:}
+  k -n gaik-aiops port-forward "$target" "$ports" >/dev/null 2>&1 &
   pids="$pids $!"
 done
 for url in http://127.0.0.1:5000/health http://127.0.0.1:3000/api/health http://127.0.0.1:9090/-/ready; do

@@ -4,7 +4,8 @@ Status: draft for the joint schema agreement in weeks 1–2. This file covers on
 retention and privacy side. The content of LLM call and evaluation events is defined by the WP5
 instrumentation owner and is not part of this draft.
 
-Events are OpenTelemetry log records sent over OTLP (gRPC 4317 or HTTP 4318). Standard OpenTelemetry
+Events are OpenTelemetry log records sent over OTLP: to the local stack by gRPC 4317 or
+HTTP 4318, on a cluster by a way in that asks for a token (`deploy/k8s/stack/README.md`). Standard OpenTelemetry
 semantic convention names are used where they exist; `gaik.*` is used for the rest.
 
 ## Common envelope

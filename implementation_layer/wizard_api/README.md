@@ -735,9 +735,12 @@ a session; the session's own history has the requests and approvals in any case.
 
 ## Telemetry for the WP5 stack
 
-With `OTEL_EXPORTER_OTLP_ENDPOINT` set (for example `http://<collector>:4318`), the API
+With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the API
 sends three things to that OpenTelemetry Collector and nowhere else; without it,
-nothing is sent:
+nothing is sent. For the local compose stack the address is `http://127.0.0.1:4318`. On a
+cluster that port is closed: use the wizard API's own way in, `http://<collector>:4321`
+inside the cluster or its public address, with its token in `OTEL_EXPORTER_OTLP_HEADERS`
+(`gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in"). The API sends:
 
 - **Spans**: one per request (FastAPI's own, named by route template), plus
   `wizard.turn`, `wizard.gate` and `wizard.sandbox.*` (`wizard_api/telemetry.py`).

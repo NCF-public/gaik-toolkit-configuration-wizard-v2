@@ -13,12 +13,16 @@ extensions:
     token: ${env:OTLP_TOOLKIT_TOKEN}
 
 receivers:
+  # The way in without a token. It listens inside the collector's own container unless OTLP_NO_TOKEN_HOST
+  # says otherwise: compose opens it, and publishes its ports on this machine only. On Kubernetes nothing
+  # sets the variable: only a port-forward to the pod reaches it, and every application sends by a way in
+  # that asks for a token.
   otlp:
     protocols:
       grpc:
-        endpoint: 0.0.0.0:4317
+        endpoint: ${env:OTLP_NO_TOKEN_HOST:-127.0.0.1}:4317
       http:
-        endpoint: 0.0.0.0:4318
+        endpoint: ${env:OTLP_NO_TOKEN_HOST:-127.0.0.1}:4318
   # The wizard API's own way in. Only a request with the wizard API's token gets in, and no other
   # producer is given that token: what arrives here is the wizard API's, and the collector goes by
   # that, not by the name the data carries. A request is at most 4 MiB (the receiver's default is
