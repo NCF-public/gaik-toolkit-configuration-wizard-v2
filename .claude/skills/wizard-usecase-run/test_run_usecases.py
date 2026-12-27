@@ -850,6 +850,16 @@ class OwnAccountRun(unittest.TestCase):
         ):
             return run_usecases.main()
 
+    def test_a_key_given_to_an_option_that_does_not_exist_is_not_printed(self):
+        for given in (["--agent-key", ANTHROPIC_KEY], [f"--agent-key={ANTHROPIC_KEY}"]):
+            with (
+                mock.patch.object(sys, "stderr", io.StringIO()) as printed,
+                self.assertRaises(SystemExit),
+            ):
+                self.main(["--agent-provider", "openai", *given], [])
+            self.assertIn("unknown options: --agent-key", printed.getvalue())
+            self.assertNotIn(ANTHROPIC_KEY, printed.getvalue())
+
     def test_a_key_is_not_sent_over_plain_http_to_another_machine(self):
         calls = []
         code = self.main(["--base", "http://wizard.example", "--agent-provider", "openai"], calls)

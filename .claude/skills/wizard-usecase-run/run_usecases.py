@@ -1663,7 +1663,11 @@ def main() -> int:
         help="where --from-evaluation writes (default: evaluation-cases.json in the temp "
         "directory); it holds paths of this machine, so not inside a repository",
     )
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        # The names only: argparse prints the values too, and one may be a key.
+        names = [part.partition("=")[0] for part in unknown if part.startswith("--")]
+        parser.error(f"unknown options: {', '.join(names) or 'a value without an option'}")
 
     if args.from_evaluation:
         target = Path(
