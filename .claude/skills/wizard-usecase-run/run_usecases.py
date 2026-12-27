@@ -232,6 +232,18 @@ def plain_to_remote(base: str) -> bool:
     return parsed.scheme != "https" and parsed.hostname not in LOCAL_HOSTS
 
 
+def opener_for(base: str) -> urllib.request.OpenerDirector:
+    """What opens the requests to this API: past any proxy unless they are encrypted.
+
+    urllib takes a proxy from the environment (``http_proxy``), also for localhost, and
+    a plain-http request hands the proxy its headers, the token and the key among them.
+    An https request goes through a proxy as a tunnel, so the settings stand there.
+    """
+    if urllib.parse.urlsplit(base).scheme == "https":
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def harness_offered(health, harness: str) -> bool:
     """Whether ``GET /health`` lists the harness for an own key.
 
@@ -275,6 +287,7 @@ class Api:
         self.user = user
         self.token = token
         self.account = account
+        self.opener = opener_for(self.base)
 
     def call(
         self,
@@ -311,7 +324,7 @@ class Api:
                 time.sleep(3 * attempt)
             try:
                 # A chat reply or a run streams for many minutes; any other call answers at once.
-                response = urllib.request.urlopen(request, timeout=3600 if stream else 120)
+                response = self.opener.open(request, timeout=3600 if stream else 120)
                 if stream:
                     if response.status == 204:
                         return {"_error": 204, "_body": "nothing running"}

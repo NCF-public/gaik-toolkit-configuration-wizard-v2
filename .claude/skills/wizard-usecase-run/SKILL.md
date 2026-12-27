@@ -85,7 +85,8 @@ python .claude/skills/wizard-usecase-run/run_usecases.py --agent-provider openai
 - Only a chat message (`POST /sessions/{id}/chat`) carries the account, in the headers the web
   app sends (`accountHeaders`): `X-Wizard-Agent-Provider`, `-Key`, `-Harness`, `-Model` and
   `-Resource` when given, and `X-Wizard-Anthropic-Key` for Anthropic on Claude Code. A redirect
-  does not take them along. The key goes to an `https` API or one on `localhost` (a
+  does not take them along, and a plain-http call goes past any proxy the environment
+  names (`http_proxy`). The key goes to an `https` API or one on `localhost` (a
   port-forward) only, as the service token does.
 - The run does not start when `GET /health` does not list the harness in `agent_harnesses`: such
   an API ignores the account and answers on the deployment's own, so the web app sends no turn

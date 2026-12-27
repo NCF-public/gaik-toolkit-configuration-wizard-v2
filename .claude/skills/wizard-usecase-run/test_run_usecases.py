@@ -4,13 +4,17 @@ Run in this folder: python -m unittest test_run_usecases
 """
 
 import argparse
+import http.server
 import io
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.request
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -747,11 +751,11 @@ class AccountOnTheWire(unittest.TestCase):
         """The request Api.call made: its headers, and those a redirect would not take on."""
         seen = []
 
-        def urlopen(request, timeout):
+        def open_(opener, request, timeout):
             seen.append(request)
             return FakeResponse(b"{}")
 
-        with mock.patch.object(run_usecases.urllib.request, "urlopen", urlopen):
+        with mock.patch.object(urllib.request.OpenerDirector, "open", open_):
             api = run_usecases.Api("http://localhost:8100", "u", token, account)
             api.call(method, path, {"message": "m"} if method != "GET" else None)
         return seen[0]
@@ -902,13 +906,81 @@ class Redaction(unittest.TestCase):
         self.assertNotIn(OPENAI_KEY, summary + data)
 
     def test_an_error_body_that_echoes_the_key_is_redacted(self):
-        def urlopen(request, timeout):
+        def open_(opener, request, timeout):
             body = io.BytesIO(f"bad key {OPENAI_KEY}".encode())
             raise run_usecases.urllib.error.HTTPError(request.full_url, 422, "x", {}, body)
 
-        with mock.patch.object(run_usecases.urllib.request, "urlopen", urlopen):
+        with mock.patch.object(urllib.request.OpenerDirector, "open", open_):
             refused = run_usecases.Api("http://localhost:8100", "u", None).call("GET", "/x")
         self.assertEqual(refused, {"_error": 422, "_body": "bad key [hidden]"})
+
+
+class Listener(http.server.BaseHTTPRequestHandler):
+    """Answers every request with {} and keeps its path and headers."""
+
+    def do_GET(self):
+        self.server.seen.append((self.path, dict(self.headers)))
+        length = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def do_POST(self):
+        self.do_GET()
+
+    def log_message(self, *args):
+        pass
+
+
+class NoProxyOnTheWay(unittest.TestCase):
+    """A plain-http request hands a proxy its headers, so none goes through one."""
+
+    def listen(self) -> http.server.HTTPServer:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Listener)
+        server.seen = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def proxied(self, port: int):
+        """An environment that sends everything through a proxy on this port."""
+        proxy = f"http://127.0.0.1:{port}"
+        env = {k: v for k, v in os.environ.items() if k.lower() != "no_proxy"}
+        env.update(http_proxy=proxy, https_proxy=proxy)
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_a_local_api_gets_the_token_and_the_key_and_the_proxy_nothing(self):
+        api, proxy = self.listen(), self.listen()
+        account = run_usecases.Account("openai", OPENAI_KEY, "opencode", "gpt-6-luna")
+        with self.proxied(proxy.server_port):
+            base = f"http://127.0.0.1:{api.server_port}"
+            # What the environment asks for: without the runner's own opener, the proxy sees it.
+            urllib.request.urlopen(base + "/plain", timeout=10).close()
+            self.assertEqual([path for path, _ in proxy.seen], [base + "/plain"])
+            proxy.seen.clear()
+            runner = run_usecases.Api(base, "u", "service-token", account)
+            runner.call("GET", "/sessions/s1")
+            runner.call("POST", "/sessions/s1/chat", {"message": "m"}, stream=True).close()
+        self.assertEqual(proxy.seen, [])
+        self.assertEqual([path for path, _ in api.seen], ["/sessions/s1", "/sessions/s1/chat"])
+        headers = {name.lower(): value for name, value in api.seen[1][1].items()}
+        self.assertEqual(headers["x-wizard-service-token"], "service-token")
+        self.assertEqual(headers["x-wizard-agent-key"], OPENAI_KEY)
+
+    def test_an_https_api_keeps_the_environments_proxy(self):
+        def proxies(base):
+            opener = run_usecases.opener_for(base)
+            return [h.proxies for h in opener.handlers if hasattr(h, "proxies")]
+
+        with self.proxied(9):
+            self.assertEqual(proxies("http://wizard.example.test"), [])
+            self.assertEqual(proxies("http://localhost:8100"), [])
+            self.assertEqual(
+                proxies("https://wizard.example.test")[0]["https"], "http://127.0.0.1:9"
+            )
 
 
 def proposal_detail(gate_1="approved", gate_2="pending", proposal=None, **more) -> dict:
