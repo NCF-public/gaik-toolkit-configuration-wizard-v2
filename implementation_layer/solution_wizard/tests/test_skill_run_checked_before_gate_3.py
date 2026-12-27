@@ -199,6 +199,14 @@ def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
     assert "Without their yes, write nothing" in phase_10
 
 
+def test_the_package_stays_as_it_is_from_the_decision_to_the_second_pass() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "Never change the package in the reply in which you save a decision" in phase_10
+    assert "wait until the second pass is done" in phase_10
+    assert "mend the package first and do not save the decision" in phase_10
+
+
 def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     check = _section("### 11.2", "### 11.3")
 

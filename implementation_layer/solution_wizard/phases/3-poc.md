@@ -115,9 +115,13 @@ passes with these file names, and no other way:
    answers its own question. Where the schema has `reviewer_notes`, the code empties it before
    `proposed` is written, whatever the extraction put there. `package` is `package_digest(poc_dir)` from the package's `input_bundle.py`: a
    SHA-256 over every file of the package that decides a run (not `README*`, hidden files,
-   `ui/`, `sample_input/`, `output/`, `__pycache__/` or the schema model a run saves), so a
+   `ui/`, `sample_input/`, `output/`, `__pycache__/` or the schema model and the
+   `schemas/*.hash` a run saves), so a
    decision can be told from one made for an earlier version, whichever file changed. Call
-   it; do not write a digest of your own. `input_sha256` is `file_sha256(path)` of the input
+   it; do not write a digest of your own. Call it, and `load_decision`, first in the run,
+   before the schema is loaded or anything is written, and use that value in both files. A
+   run never writes the package's own files (`schemas/output_schema.py`, the requirements
+   JSON): each run starts from a fresh copy, so a file it rewrites makes every decision stale. `input_sha256` is `file_sha256(path)` of the input
    file the item came from, so a decision can be told from one made on another version of
    that file. It also writes
    `output/review_decision.template.json`, the same `package` and items, each with its `input_sha256`, `proposed` values, `questions` and `conflicts`, and with `"decision": ""`, `"corrections": {}` and
@@ -140,6 +144,12 @@ passes with these file names, and no other way:
    as the template gave them, whoever writes the file. A decision written without them is stale by the rule in
    step 3, so start from `output/review_decision.template.json` of the latest run, also when
    you write the user's decision from the chat for them.
+   **Never change the package in the reply in which you save a decision, nor between that
+   and the end of the second pass**: any change makes the decision stale, and the person has to
+   decide again. Settings of a step the solution does not use, and other tidying, wait until the
+   second pass is done. When a fault would stop the second pass, or give a wrong result, mend
+   the package first and do not save the decision: tell the person what you changed and that a
+   first pass runs again. Step 3 says what of their decision then still counts.
    A correction names a field of the output schema; a value inside a list or a nested
    object is named by its path (`lines[1].quantity`, counting from 0). The run reads it from `sample_input/review_decision.json` or from
    `--decision <path>`. With a page, add it to the `inputs` of `ui/solution.json` as

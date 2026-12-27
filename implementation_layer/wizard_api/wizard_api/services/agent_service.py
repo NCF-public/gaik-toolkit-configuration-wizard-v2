@@ -705,6 +705,11 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   run's output/review_decision.template.json so that its package and
   input_sha256 values stay as they are (their decision; a test
   decision of your own only with their permission, as SKILL.md says).
+  Never change the package in the reply in which you save the decision, nor
+  before the second pass has ended: any change makes the decision stale, and
+  the user has to decide again. Only a fault that would stop that pass or give
+  a wrong result comes first: then mend the package, do not save the decision,
+  and say that the first pass runs again.
   Adding the file starts no run: either way, tell them every time to start
   the second pass with "Run the test again" ("Aja testi uudelleen").
   While items wait for that decision, or the package has changed since the run

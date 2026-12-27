@@ -279,6 +279,8 @@ def test_the_prompt_says_a_run_is_checked_against_what_was_agreed_before_gate_3(
     assert "never stay silent after a run" in prompt
     assert "write it into poc/sample_input/review_decision.json yourself" in prompt
     assert "decision of your own only with their permission" in prompt
+    assert "Never change the package in the reply in which you save the decision" in prompt
+    assert "mend the package, do not save the decision" in prompt
     assert '"Run the test again"' in prompt
     assert "Adding the file starts no run" in prompt
     assert "run's output/review_decision.template.json so that its package and" in prompt
