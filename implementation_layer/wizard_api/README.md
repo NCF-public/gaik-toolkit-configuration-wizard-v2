@@ -230,8 +230,8 @@ oc set env deploy/wizard-v2-web WIZARD_API_TOKEN=<secret> -n gaik
 **This is inert until that env var exists.** Shipping the code alone changes
 nothing — an unset token means the API stays open exactly as before.
 
-What this does *not* do: `user_id` is still self-asserted, so a caller holding
-the token can act as any user. Real per-user authentication is #134.
+The token says that the web app is calling, not for whom: that is checked from the
+user's own token, below.
 
 ### The wizard agent never sees the API's secrets
 
@@ -278,6 +278,33 @@ request the web app moves theirs with `POST /owners/claim`, and
 `WIZARD_PSEUDONYM_KEY` (else `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`): changing
 that key gives every user a new owner id and hides their sessions from them. A
 session made before owner ids keeps its folder path until it is removed.
+
+### The user's own token
+
+With `WIZARD_AUTH_MODE=proxy` the api does not take the header's word for the user
+(`wizard_api/user_token.py`). Every call but `/health`, `/agent/` and `/transcription/`
+also carries the access token the sign-in proxy forwarded to the web app, as
+`X-Wizard-User-Token`. The api checks its signature against the issuer's keys, its
+issuer, client, expiry, confirmed address and group, works out the owner id from its
+account and compares it with `X-Wizard-User-Id`. `X-Wizard-User-Admin` needs an
+admin's token. Anything else is a `401`, and an `auth.token_rejected` audit record
+with the reason. The address in `POST /me` and in the two claims has to be the
+token's (`403`). A reply that streams past the token's expiry goes on: the token is
+checked when the call starts.
+
+| Variable | Meaning |
+|---|---|
+| `WIZARD_AUTH_MODE` | `proxy` turns the check on. Anything else leaves it off: the dev login has no token, and Supabase's is not checked here |
+| `WIZARD_OIDC_ISSUER`, `WIZARD_OIDC_CLIENT_ID` | As on the web app. The api does not start without them |
+| `WIZARD_PSEUDONYM_KEY` (else `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`) | The web app's, required. Taken out of the environment at start, so no agent sees it |
+| `WIZARD_OIDC_JWKS_URL`, `WIZARD_OIDC_GROUP`, `WIZARD_OIDC_ADMIN`, `WIZARD_OIDC_ADMIN_CLAIM` | As on the web app, with the same defaults |
+
+Two callers have no signed-in user: a test run's package fetch and `session_admin
+delete` and `purge`. They send a ticket, `X-Wizard-Call-Ticket`, that the api's
+runner or the command wrote to the database (`services/call_tickets.py`). It is good
+for one method and path, one owner and 30 or 5 minutes, together with the service
+token. A script that calls the api with the service token and a user's name, such as
+the use case runner, works only where the check is off.
 
 `output_dir` is no longer accepted on `POST /sessions`; the server derives it.
 `PATCH /sessions/{id}` refuses the metadata keys the server records itself

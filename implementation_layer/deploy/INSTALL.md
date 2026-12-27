@@ -427,6 +427,22 @@ k set env deployment/wizard-v2-web WIZARD_AUTH_MODE=proxy \
 k rollout status deployment/wizard-v2-web --timeout=5m
 ```
 
+**The API** checks each user's own sign-in token too, so that a call has to come with the
+sign-in of the user it names. It gets the same settings, and the web app's key, from which it
+works out whose sessions the token opens:
+
+```bash
+k set env deployment/wizard-v2-api -c wizard-v2-api \
+  --from=secret/wizard-v2-web --keys=WIZARD_PSEUDONYM_KEY
+k set env deployment/wizard-v2-api -c wizard-v2-api WIZARD_AUTH_MODE=proxy \
+  "WIZARD_OIDC_ISSUER=https://$KC_HOST/realms/gaik" \
+  WIZARD_OIDC_JWKS_URL=http://gaik-keycloak:8080/realms/gaik/protocol/openid-connect/certs \
+  WIZARD_OIDC_CLIENT_ID=wizard-v2 WIZARD_OIDC_GROUP=wizard-user
+# With WIZARD_OIDC_ADMIN or WIZARD_OIDC_ADMIN_CLAIM on the web app, give the API the same.
+k rollout status deployment/wizard-v2-api --timeout=10m
+k logs deployment/wizard-v2-api -c wizard-v2-api | grep "sign-in tokens"   # are checked
+```
+
 When the privacy notice is corrected (step 2), add these. They take its draft note away:
 
 ```bash
@@ -436,7 +452,8 @@ k set env deployment/wizard-v2-web \
 ```
 
 **With Supabase**, the same `render` and `WIZARD_PSEUDONYM_KEY` lines, and then these in place
-of the Keycloak settings. The other ways to let accounts in are in
+of the Keycloak settings. The API's check of the token is for Keycloak only, so leave its
+settings out. The other ways to let accounts in are in
 [the web app's README](../solution_wizard_v2/README.md#supabase-sign-in-gaik-demo-accounts):
 
 ```bash
@@ -467,6 +484,7 @@ render networkpolicy-app.yaml | sed "s#{protocol: TCP, port: 6443}#{protocol: TC
           to: [$CLUSTER_API]#" > ~/wizard-network.yaml
 grep -A1 "port: $CLUSTER_PORT}" ~/wizard-network.yaml       # the port, then the addresses
 k apply -f ~/wizard-network.yaml
+render networkpolicy-user-tokens.yaml | k apply -f -        # the API reads Keycloak's public keys
 
 k apply -f - <<END
 apiVersion: networking.k8s.io/v1
@@ -481,6 +499,7 @@ spec:
         - namespaceSelector: {matchLabels: {policy-group.network.openshift.io/ingress: ""}}
         - podSelector: {matchLabels: {app: wizard-v2-signin}}
         - podSelector: {matchLabels: {app: wizard-v2-web}}
+        - podSelector: {matchLabels: {app: wizard-v2-api}}
         - podSelector: {matchLabels: {app: gaik-keycloak-prune-pending}}
       ports: [{protocol: TCP, port: 8080}]
 ---
@@ -702,6 +721,11 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   user gets a new account. Stop the web app, put the sessions back under the addresses
   ([how](../wizard_api/README.md#when-an-account-is-made-again)), and start the web app with
   the new sign-in. Do it before the first sign-in with the new service.
+- The API's check of each user's sign-in token is a setting of its own. In an installation from
+  before it, update the web app and the API first, add `wizard-v2-api` to Keycloak's network
+  rule and apply `networkpolicy-user-tokens.yaml` (step 7), and then turn it on (step 6). A copy
+  of `sandbox-job.yaml` of your own needs the new `X-Wizard-Call-Ticket` line too, or no test
+  run gets its package.
 - Use a new `VERSION` for every build. Under a label already in use, a node may go on running
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.
@@ -770,6 +794,8 @@ Anthropic API to the agent and the OpenAI API to the test runs, but it takes mor
 The scripts in [openshift/](openshift/README.md) and [keycloak/](keycloak/README.md) install
 the same parts, but leave these to you. Set them before the first user:
 
+- `PROJECT=<project> openshift/deploy.sh user-tokens`: the API checks each user's own sign-in
+  token. After `signin`, and with Keycloak only.
 - On the API: `WIZARD_REQUIRE_USER_HEADER=1`, `WIZARD_MAX_CHAT_TURNS_PER_MINUTE` (step 4 has
   10), and `WIZARD_POC_RUNNER_SECRET`, the name of a Secret with a capped key for the test runs
   (step 3).
@@ -792,6 +818,7 @@ Then go through [the checklist](SECURITY-SETUP.md#checklist).
 | The sign-in proxy restarts, and its log says `failed to discover OIDC configuration` | It does not reach the sign-in address from inside the cluster, or does not trust the certificate | Check the address, the certificate and the DNS of the cluster, or use the second command of step 6 |
 | After signing in: the account awaits approval | The account is not in `wizard-user` | `PROJECT=$NS keycloak/deploy.sh approve <address>` |
 | Sign-in goes round and round, or the wizard answers 401 | The web app does not accept the token | `WIZARD_OIDC_ISSUER` has to be exactly the `issuer` of step 5, and `WIZARD_OIDC_CLIENT_ID` the client of the proxy |
+| Signed in, but every page fails, and the API's log says `refused a call without its user's sign-in` | The API does not accept the user's token; the line's `reason` says why | `user_token_missing`: the web app is older than the API, so update it. `user_mismatch`: the API's `WIZARD_PSEUDONYM_KEY` is not the web app's. `user_token_key_unknown`: the API does not reach Keycloak (step 7). Otherwise compare its `WIZARD_OIDC_` settings with the web app's |
 | The chat answers with an error, and the API's log says `Not logged in` or names the model | The Foundry settings or the deployment's name | Correct the Secret `gaik-demo-api-keys` and restart the API |
 | An upload answers `scanner_unavailable` | The scanner is down or still starting | `k logs deployment/wizard-v2-scanner` |
 | An upload answers `content_check_unavailable` | The content check's service does not answer, or its key or address is wrong | `k logs deployment/wizard-v2-api -c wizard-v2-api` |

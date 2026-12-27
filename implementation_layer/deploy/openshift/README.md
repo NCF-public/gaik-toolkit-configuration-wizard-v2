@@ -306,7 +306,10 @@ connections are limited too: DNS, its own database and scanner, the cluster
 API (it starts the sandbox runs; allowed on 6443, the port of the API's
 endpoints) and TCP 443 to public addresses (model providers, the telemetry
 collector's public address). Other stacks, Keycloak and the cloud metadata
-address are not reachable from it. As with the sandbox runs, any public host on
+address are not reachable from it. Only where the api checks users' own tokens
+(`user-tokens`) does `networkpolicy-user-tokens.yaml` open Keycloak's port 8080 to it. An
+agent in the api's pod can open the same connection, so give the agents pods of their own
+there. As with the sandbox runs, any public host on
 443 stays reachable; limiting that needs an egress proxy.
 
 The organisation's own Whisper server (Settings, "Transcription") is reached from the
@@ -420,6 +423,14 @@ the web app's `WIZARD_AUTH_MODE=proxy` and `WIZARD_OIDC_*`; `signin-off` undoes
 it. The web app does not take the proxy's word for who the user is: it checks the
 forwarded access token itself (`lib/proxy-auth.ts`).
 
+`./deploy.sh user-tokens` has the api check the same token on every call
+(`wizard_api/user_token.py`), so that the service token alone acts for nobody. Update
+both images first. The api gets the `WIZARD_OIDC_*` settings the running web app has, so
+run the command again after changing one there, such as the admin group. Where the stack has
+its network policies, the command also opens the api's way to Keycloak's public keys
+(`networkpolicy-user-tokens.yaml`). `user-tokens-off` takes the check and that rule away,
+and `signin-off` does so too: after a later `signin`, run `user-tokens` again.
+
 ## Sign-in through the GAIK demo's Supabase
 
 A stack whose users make their accounts in the GAIK demo signs them in through
@@ -453,8 +464,9 @@ web image serves it. To move a stack from the Keycloak sign-in to it:
    `WIZARD_SUPABASE_PENDING_HOURS` is set), and the sign-in page links to the demo's
    sign-up.
 
-Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-` and
-`./deploy.sh signin`. The sessions are kept either way; they belong to the
+Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-`,
+`./deploy.sh signin`, and `./deploy.sh user-tokens` if the api checked the users' tokens
+before. The sessions are kept either way; they belong to the
 e-mail address.
 
 ## Encryption at rest

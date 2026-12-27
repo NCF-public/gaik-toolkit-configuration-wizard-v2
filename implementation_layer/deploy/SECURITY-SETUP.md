@@ -19,7 +19,7 @@ Before the first user:
 
 - [ ] [Encryption](ENCRYPTION.md#before-the-first-user): storage, keys, connections, backups
 - [ ] [Sign-in](#1-sign-in): a real sign-in service, no development accounts, named admins
-- [ ] [The API](#2-the-api): service token set, not reachable from outside
+- [ ] [The API](#2-the-api): service token set, users' tokens checked, not reachable from outside
 - [ ] [Network](#3-network): only the web app and the sign-in service are public
 - [ ] [Agent and test runs](#4-the-agent-and-the-test-runs): a pod for each agent, the list of hosts it may reach, limits, a key of their own
 - [ ] [Uploaded files](#5-uploaded-files): malware scan and content check on
@@ -85,8 +85,8 @@ With Supabase:
 
 ## 2. The API
 
-The API trusts its caller to say which user it acts for, so only the web app may
-reach it.
+Only the web app may reach the API. With Keycloak the API also checks for itself which
+user a call acts for.
 
 1. Make a random service token (`openssl rand -hex 32`) and set it as
    `WIZARD_API_TOKEN`, the **same value** on the API and the web app. A job that
@@ -94,8 +94,15 @@ reach it.
    token the API answers anyone who can reach it.**
 2. Set `WIZARD_REQUIRE_USER_HEADER=1` on the API. A call that does not name its user
    is then refused.
-3. Do not publish the API's address. It has no reason to be reachable from a browser.
-4. Set the web app's `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` to a random value of its
+3. With Keycloak, set `WIZARD_AUTH_MODE=proxy`, the web app's `WIZARD_OIDC_*` settings and
+   its `WIZARD_PSEUDONYM_KEY` on the API ([how](INSTALL.md#6-start-the-sign-in-proxy-and-the-web-app)).
+   Every call then has to carry the access token of the user it names, and an admin's call an
+   admin's token. A test run and the removal of old sessions have no signed-in user: each gets
+   a ticket for one address, one user and a short time. **With another sign-in the API trusts
+   the web app to name the user**, and the service token and the network rules are what
+   protect it.
+4. Do not publish the API's address. It has no reason to be reachable from a browser.
+5. Set the web app's `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` to a random value of its
    own (`openssl rand -base64 32`), never the one in the development files.
 
 Use a different value for each secret and each installation, and keep them in the
@@ -111,7 +118,7 @@ only from the parts that need it:
 | Part | Accepts connections from | Connects to |
 |---|---|---|
 | Web app | The sign-in proxy with Keycloak, the platform's router with Supabase | The API, the sign-in service. Unless `WIZARD_OWN_KEYS=0` is set, also the model providers whose keys users may save: it checks a key before saving it |
-| API | The web app, the test runs, the agents, the session removal job | Its database, the scanner, the model provider, the platform's API to start test runs, the organisation's own Whisper servers when they are used, and the monitoring collector when one is used |
+| API | The web app, the test runs, the agents, the session removal job | Its database, the scanner, Keycloak (for its public keys), the model provider, the platform's API to start test runs, the organisation's own Whisper servers when they are used, and the monitoring collector when one is used |
 | Agent in a pod of its own | The API | The egress proxy, and the API's `/agent/` addresses |
 | Egress proxy | The agents | The hosts on its list: the model provider, and the providers of users' own keys if those are allowed |
 | Test runs | Nothing | The API (to fetch the package, and to send recordings for an own Whisper server), the model provider |
@@ -511,7 +518,7 @@ Run the checks from outside the installation, unless the table says otherwise.
 | Sign in as an ordinary user and open `/settings` | Only their own tier, limits, usage and preferences; no user list or organisation settings |
 | Open a session's address as another user | Not found |
 | `curl -s -o /dev/null -w '%{http_code}' http://<API address>:8100/sessions`, from a container that can reach the API | `401` |
-| The API's log at start | No line that says `service authentication is DISABLED` |
+| The API's log at start | No line that says `service authentication is DISABLED`; with Keycloak, one that says `users' sign-in tokens are checked` |
 | Connect to the API, the database and the scanner from the internet and from another application on the platform | No connection |
 | Upload the [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) (not real malware) saved as `.txt` | Refused |
 | Upload a file without signing in | Refused, and nothing is stored |

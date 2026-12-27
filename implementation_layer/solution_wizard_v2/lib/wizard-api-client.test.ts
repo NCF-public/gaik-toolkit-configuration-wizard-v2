@@ -471,6 +471,30 @@ describe("user header on outgoing calls (#134)", () => {
     for (const [, init] of calls) expect(init.headers[USER_HEADER]).toBe(ownerOf(user));
   });
 
+  it("passes on the user's own token with the proxy sign-in, and only then", async () => {
+    vi.doMock("@/lib/current-user", () => ({
+      getCurrentUser: vi.fn(async () => ({ email: "alice@example.com", account: "account-1" })),
+    }));
+    vi.doMock("next/headers", () => ({
+      headers: vi.fn(async () => new Headers({ "x-forwarded-access-token": "her.own.token" })),
+    }));
+    const tokens = () =>
+      (fetchMock.mock.calls as unknown as [string, { headers: Record<string, string> }][]).map(
+        ([, init]) => init.headers["X-Wizard-User-Token"],
+      );
+    const { apiListSessions } = await import("@/lib/wizard-api-client");
+    await apiListSessions("x");
+    expect(tokens()).toEqual([undefined, undefined]);
+    vi.stubEnv("WIZARD_AUTH_MODE", "proxy");
+    vi.resetModules();
+    fetchMock.mockClear();
+    await (await import("@/lib/wizard-api-client")).apiListSessions("x");
+    // The move of what the address held, and the call itself.
+    expect(tokens()).toEqual(["her.own.token", "her.own.token"]);
+    vi.unstubAllEnvs();
+    vi.doUnmock("next/headers");
+  });
+
   it("goes on when the move fails, and tries it again with the next call", async () => {
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.doMock("@/lib/current-user", () => ({

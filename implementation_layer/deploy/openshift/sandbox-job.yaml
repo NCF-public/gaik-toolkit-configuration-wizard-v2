@@ -69,6 +69,7 @@ spec:
               curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --connect-timeout 5 \
                 -H "X-Wizard-Service-Token: ${WIZARD_API_TOKEN}" \
                 -H "X-Wizard-User-Id: ${WIZARD_USER_ID:-}" \
+                -H "X-Wizard-Call-Ticket: ${WIZARD_CALL_TICKET:-}" \
                 "${WIZARD_API_URL}/sessions/SESSION_ID_PLACEHOLDER/poc" \
                 -o /workspace/poc.zip
               # Each file keeps the time the archive gives it; extractall would give
@@ -88,7 +89,9 @@ spec:
               value: http://NAME_PLACEHOLDER-api:8100
             # WIZARD_USER_ID, the session owner, is added by the runner
             # (sandbox_runner._set_user) or submit-sandbox-job.sh, so the api can
-            # check that the run fetches its own session's package.
+            # check that the run fetches its own session's package. Where the api
+            # checks users' sign-in tokens, the runner adds WIZARD_CALL_TICKET, good
+            # for this one fetch.
             - name: WIZARD_API_TOKEN
               valueFrom:
                 secretKeyRef:

@@ -30,6 +30,13 @@ export const USER_ID_HEADER = "X-Wizard-User-Id";
 /** Says that this user is the installation's admin, as their sign-in named them (lib/admin.ts). */
 export const USER_ADMIN_HEADER = "X-Wizard-User-Admin";
 
+/**
+ * The access token the sign-in proxy forwarded for this user (lib/proxy-auth.ts).
+ * With WIZARD_AUTH_MODE=proxy on it too, wizard_api checks the token itself and
+ * serves only the user it names. Other sign-ins have none to pass on.
+ */
+export const USER_TOKEN_HEADER = "X-Wizard-User-Token";
+
 /** How long a claim stands before it is made again (an operator may have released an account's data). */
 const CLAIM_AGAIN_MS = 10 * 60 * 1000;
 const CLAIM_TIMEOUT_MS = 5000;
@@ -42,7 +49,7 @@ const claims = new Map<string, { at: number; done: Promise<void> }>();
  * later one with the same address finds nothing. A failure does not stop the
  * call, and the next one tries again.
  */
-function claimForAccount(owner: string, addressOwner: string): Promise<void> {
+function claimForAccount(owner: string, addressOwner: string, userToken?: string): Promise<void> {
   const key = `${owner} ${addressOwner}`;
   const known = claims.get(key);
   if (known && Date.now() - known.at < CLAIM_AGAIN_MS) return known.done;
@@ -54,6 +61,7 @@ function claimForAccount(owner: string, addressOwner: string): Promise<void> {
         "Content-Type": "application/json",
         [USER_ID_HEADER]: owner,
         ...(token ? { [SERVICE_TOKEN_HEADER]: token } : {}),
+        ...(userToken ? { [USER_TOKEN_HEADER]: userToken } : {}),
       },
       body: JSON.stringify({ address_owner_id: addressOwner }),
       cache: "no-store",
@@ -69,7 +77,19 @@ function claimForAccount(owner: string, addressOwner: string): Promise<void> {
   return done;
 }
 
-async function currentUserForUpstream(): Promise<{ id: string; admin: boolean } | null> {
+/** Kept out of the user object, which pages hand on: the token goes to wizard_api only. */
+async function userTokenForUpstream(): Promise<string | undefined> {
+  const { ACCESS_TOKEN_HEADER, proxyAuthEnabled } = await import("@/lib/proxy-auth");
+  if (!proxyAuthEnabled()) return undefined;
+  const { headers } = await import("next/headers");
+  return (await headers()).get(ACCESS_TOKEN_HEADER) ?? undefined;
+}
+
+async function currentUserForUpstream(): Promise<{
+  id: string;
+  admin: boolean;
+  token?: string;
+} | null> {
   try {
     // Lazy import: this module is also loaded where no request (and no cookie
     // store) exists — build steps, tests — and must not drag auth in there.
@@ -78,8 +98,9 @@ async function currentUserForUpstream(): Promise<{ id: string; admin: boolean } 
     if (!user?.email) return null;
     const { ownerId, ownerOf } = await import("@/lib/owner-id");
     const id = ownerOf(user);
-    if (user.account) await claimForAccount(id, ownerId(user.email));
-    return { id, admin: user.admin === true };
+    const token = await userTokenForUpstream();
+    if (user.account) await claimForAccount(id, ownerId(user.email), token);
+    return { id, admin: user.admin === true, token };
   } catch {
     return null;
   }
@@ -102,6 +123,7 @@ export async function outgoingHeaders(): Promise<Record<string, string>> {
   if (user) {
     headers[USER_ID_HEADER] = user.id;
     if (user.admin) headers[USER_ADMIN_HEADER] = "1";
+    if (user.token) headers[USER_TOKEN_HEADER] = user.token;
   }
   return headers;
 }

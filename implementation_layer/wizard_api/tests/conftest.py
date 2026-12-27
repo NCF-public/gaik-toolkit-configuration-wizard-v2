@@ -20,6 +20,7 @@ from wizard_api.main import app
 from wizard_api.models import (
     Base,
     BlueprintVersion,
+    CallTicket,
     OrgSetting,
     OwnerAccount,
     RunPackage,
@@ -56,9 +57,12 @@ def _service_token_comes_from_this_test_only():
     caches it, so without this a token set by one test would still be in force
     for the next one after monkeypatch has restored the environment.
     """
-    config.forget_consumed_secret("WIZARD_API_TOKEN")
+    names = ("WIZARD_API_TOKEN", *config.OWNER_KEY_ENVS)
+    for name in names:
+        config.forget_consumed_secret(name)
     yield
-    config.forget_consumed_secret("WIZARD_API_TOKEN")
+    for name in names:
+        config.forget_consumed_secret(name)
 
 
 @pytest.fixture(autouse=True)
@@ -117,6 +121,7 @@ def db_session(db_engine):
         session.query(WizardUser).delete()
         session.query(OrgSetting).delete()
         session.query(OwnerAccount).delete()
+        session.query(CallTicket).delete()
         session.query(UploadAllowance).delete()
         session.query(UploadRefusal).delete()
         session.commit()
