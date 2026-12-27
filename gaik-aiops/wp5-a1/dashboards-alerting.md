@@ -136,7 +136,7 @@ image-stream triggers set and go back to `:latest` (`patch-image-triggers.yaml`)
 `gaik-aiops` project:
 
 ```bash
-oc port-forward -n gaik-aiops svc/otel-collector 4318:4318   # second terminal
+oc port-forward -n gaik-aiops deploy/otel-collector 4318:4318   # second terminal
 oc port-forward -n gaik-aiops svc/alertmanager 9093:9093     # third terminal, to see Alertmanager
 deploy/k8s/stack/overlays/rahti/send-test-alert.sh fire
 ```
