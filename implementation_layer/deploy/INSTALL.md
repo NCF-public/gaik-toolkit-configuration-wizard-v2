@@ -702,12 +702,12 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 
   Update the API before the web app, as above. A user who keeps a provider key of their own
   in the browser enters it once more.
-- **When you change the sign-in service** (from Supabase to Keycloak, for example), every
-  user gets a new account. Stop the web app, put the sessions back under the addresses
+- **When you change the sign-in service** (from Supabase to Keycloak, for example), never do
+  it together with an update: update first with the sign-in you have, check that users see
+  their sessions, and take a new backup. Every user gets a new account.
+  Stop the web app, put the sessions back under the addresses
   ([how](../wizard_api/README.md#when-an-account-is-made-again)), and start the web app with
   the new sign-in. Do it before the first sign-in with the new service.
-  Never do it together with an update: update first with the sign-in you have, check that
-  users see their sessions, and take a new backup before you change the sign-in.
 - Use a new `VERSION` for every build. Under a label already in use, a node may go on running
   the old image. An image's digest (`...@sha256:...`) in place of the label is stricter still:
   it can never name another image.
