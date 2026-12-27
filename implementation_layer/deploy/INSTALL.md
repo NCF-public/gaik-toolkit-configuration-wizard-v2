@@ -379,7 +379,8 @@ k port-forward service/gaik-keycloak 8080:8080
 The first admin (Secret `gaik-keycloak-admin`) has no second factor, because the script signs in
 as it. Use it once in the console: add an account of its own for each person who maintains
 Keycloak, with a password and the role `admin` (realm `master`, *Users*). Each sets up an
-authenticator app at the first sign-in. After that, leave the first admin to the script.
+authenticator app at the first sign-in. After that, leave the first admin to the script. Do not
+add an authenticator app to it: the script could not sign in any more.
 
 Approvers use `http://localhost:8080/admin/gaik/console/` and their own account in realm `gaik`.
 Those who cannot use `kubectl` need an address of their own for the console, open only from the
@@ -718,7 +719,10 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
   start. [What the server needs](SECURITY-SETUP.md#3-network).
 - If Keycloak's public address publishes `/realms/` as a whole, run `keycloak/deploy.sh setup`
   again, narrow the path to `/realms/gaik/` as in [step 5](#5-start-keycloak), and give the
-  people who maintain Keycloak accounts of their own, as the step says.
+  people who maintain Keycloak accounts of their own, as the step says. `setup` also asks the
+  accounts that are already in realm `master` to set up an authenticator app at their next
+  sign-in, except the first admin. A script of your own that signs in there with a password
+  stops working: give it a client of its own.
 - **Sessions now belong to the account in the sign-in service, not to its e-mail address.**
   They move by themselves: the first account that signs in with an address after the update
   gets the sessions, limits and rights saved under that address. Before the update:
@@ -825,6 +829,8 @@ the same parts, but leave these to you. Set them before the first user:
 - Keycloak's address: the Route in `keycloak.yaml` publishes every path, the admin console too.
   Publish only `/realms/gaik` and `/resources`, with a Route for each path, and give the console an
   address of its own that is open only from the organisation's network (`KC_HOSTNAME_ADMIN`).
+  Then run `keycloak/deploy.sh setup` again, or the console cannot be signed in to: it moves the
+  sign-in of those who maintain Keycloak to the console's address.
 
 Then go through [the checklist](SECURITY-SETUP.md#checklist).
 
