@@ -24,12 +24,19 @@ CONFIG = yaml.safe_load((DEPLOY / "compose" / "otel-collector.yaml").read_text()
 INGRESS = yaml.safe_load((STACK / "overlays" / "rahti" / "otlp-ingress-collector.yaml").read_text())
 OPS_METRICS = ROOT / "implementation_layer" / "wizard_api" / "wizard_api" / "ops_metrics.py"
 PROM = "http://127.0.0.1:9090"
+NO_WORD = 'IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)([^A-Za-z0-9]|$$))*$$")'
+COLLECTORS_OWN = ('IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*'
+                  '(up[^A-Za-z0-9]*$$|otelcol([^A-Za-z0-9]|$$))")')
+
+
+def _matches(rule: str, name: str) -> bool:
+    return bool(re.search(re.fullmatch(r'IsMatch\(name, "(.+)"\)', rule).group(1).replace("$$", "$"), name))
 
 
 def test_every_metrics_pipeline_refuses_what_belongs_to_prometheus_rules():
     assert CONFIG["processors"]["filter/metrics"] == {
         "error_mode": "propagate",
-        "metrics": {"metric": ['IsMatch(name, ":") or IsMatch(unit, ":")', 'not IsMatch(name, "[A-Za-z0-9]")',
+        "metrics": {"metric": ['IsMatch(name, ":") or IsMatch(unit, ":")', NO_WORD, COLLECTORS_OWN,
                                "type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM"]}}
     pipelines = {**CONFIG["service"]["pipelines"], **INGRESS["service"]["pipelines"]}
     metrics = {k: p["processors"] for k, p in pipelines.items() if k.split("/")[0] == "metrics"}
@@ -37,6 +44,16 @@ def test_every_metrics_pipeline_refuses_what_belongs_to_prometheus_rules():
     for key, processors in metrics.items():
         assert processors[0] == "memory_limiter" and "filter/metrics" in processors, key
     assert "filter/wizard-metrics" in metrics["metrics/wizard-installs"]
+
+
+def test_a_name_is_judged_as_prometheus_stores_it():
+    """Prometheus leaves out signs at the beginning, and puts the words total and ratio at the end."""
+    for name in ("", "_", "total", "ratio", ".total.", "total.ratio", "total total"):
+        assert _matches(NO_WORD, name), name
+    for name in ("up", ".up", "total.up", "up_", "otelcol", "otelcol_exporter_queue_size", "total.otelcol.x"):
+        assert _matches(COLLECTORS_OWN, name), name
+    for name in ("wizard.up", "upload.count", "up.time", "total.count", "totals", "otelcollector.x", "http.up"):
+        assert not _matches(NO_WORD, name) and not _matches(COLLECTORS_OWN, name), name
 
 
 def test_an_install_can_send_every_metric_the_wizard_api_has_and_no_others():
@@ -65,11 +82,10 @@ def test_the_shared_way_in_takes_nothing_under_the_wizard_apis_name():
     assert refused["logs"]["log_record"] == refused["traces"]["span"] == [dropped]
     [by_service, by_name] = refused["metrics"]["metric"]
     assert by_service == dropped
-    pattern = re.fullmatch(r'IsMatch\(name, "(.+)"\)', by_name).group(1).replace("$$", "$")
-    for name in ("wizard.up", "wizard_up", ".wizard.up", " wizard/up", "wizard"):
-        assert re.search(pattern, name), name
-    for name in ("wizards.count", "my.wizard.up", "http.server.request.duration"):
-        assert not re.search(pattern, name), name
+    for name in ("wizard.up", "wizard_up", ".wizard.up", " wizard/up", "wizard", "total.wizard.turns", "ratio_wizard"):
+        assert _matches(by_name, name), name
+    for name in ("wizards.count", "my.wizard.up", "http.server.request.duration", "totalwizard.x"):
+        assert not _matches(by_name, name), name
 
 
 def test_the_go_memory_limit_is_below_the_containers():
@@ -77,10 +93,12 @@ def test_the_go_memory_limit_is_below_the_containers():
                    if m["kind"] == "Deployment" and m["metadata"]["name"] == "otel-collector"]
     [container] = collector["spec"]["template"]["spec"]["containers"]
     [soft] = [int(e["value"].removesuffix("MiB")) for e in container["env"] if e["name"] == "GOMEMLIMIT"]
-    assert container["resources"]["limits"]["memory"] == "1Gi"
-    hard = 1024
+    assert container["resources"]["limits"]["memory"] == "2Gi"
+    hard = 2048
     limiter = CONFIG["processors"]["memory_limiter"]
     assert hard * limiter["limit_percentage"] / 100 < soft <= hard * 0.85
+    # Between the two points the collector refuses and frees nothing by itself, so they are close together.
+    assert 0 < limiter["spike_limit_percentage"] <= 5
 
 
 def test_the_cluster_test_stops_when_a_namespace_is_there_already(tmp_path):
@@ -130,6 +148,8 @@ def test_a_refused_metric_does_not_take_the_others_with_it():
         {"name": f"gaik:test:{mark}", "gauge": {"dataPoints": [point]}},
         {"name": f"wizard.unit_{mark}", "unit": "a:b", "gauge": {"dataPoints": [point]}},
         {"name": "_", "unit": f"wizard_{mark}", "gauge": {"dataPoints": [point]}},
+        {"name": "total", "unit": f"wizard_{mark}",
+         "sum": {"aggregationTemporality": 2, "isMonotonic": True, "dataPoints": [point]}},
         {"name": f"other.{mark}", "gauge": {"dataPoints": [point]}},
         {"name": f"wizard.exp_{mark}", "exponentialHistogram": {"aggregationTemporality": 2, "dataPoints": [exponential]}},
         {"name": f"wizard.kept_{mark}", "gauge": {"dataPoints": [point]}},

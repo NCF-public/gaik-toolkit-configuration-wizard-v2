@@ -54,8 +54,9 @@ processors:
     metrics:
       metric:
         - resource.attributes["service.name"] == "wizard-v2-api"
-        # As Prometheus reads a name: signs before it are left out, and the unit is added at its end.
-        - IsMatch(name, "^[^A-Za-z0-9]*wizard([^A-Za-z0-9]|$$)")
+        # As Prometheus reads a name (filter/metrics in the shared configuration): signs before it and the
+        # words total and ratio are left out there, and the unit is added at its end.
+        - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*wizard([^A-Za-z0-9]|$$)")
 
 service:
   extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit, basicauth/wizard-installs, bearertokenauth/ingress]

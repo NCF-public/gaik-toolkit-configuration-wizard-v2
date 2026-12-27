@@ -71,13 +71,14 @@ processors:
   # limit (the container's cgroup limit on Rahti), so a burst of OTLP, now also from other projects
   # through the ingress Route, is pushed back to the sender instead of getting the collector killed.
   # A request of 4 MiB can take many times that once it is read, and one that is then refused has been
-  # read already. So the limiter looks ten times a second, and starts to refuse at 30 % of the limit.
-  # GOMEMLIMIT on the container goes with this (base/otel-collector.yaml): it frees what refused requests
-  # leave behind in time.
+  # read already. So the limiter looks ten times a second, and starts to refuse at 20 % of the limit.
+  # It frees memory by itself only above limit_percentage, so that is just above the point where it starts
+  # to refuse: further up, it would go on refusing after a burst until Go happens to free the memory.
+  # GOMEMLIMIT on the container goes with this (base/otel-collector.yaml).
   memory_limiter:
     check_interval: 100ms
-    limit_percentage: 60
-    spike_limit_percentage: 30
+    limit_percentage: 25
+    spike_limit_percentage: 5
   batch: {}
   # Prometheus accepts cumulative series only; producers may send delta.
   deltatocumulative: {}
@@ -376,15 +377,17 @@ processors:
         - "true"
   # Metrics that no producer may send, from any way in. A name with a colon is a recording rule's
   # (prometheus/rules): a producer's series under it would count as the rule's own. Prometheus makes the
-  # name it stores of the metric's name and its unit, and leaves out signs at the beginning, so the unit is
-  # looked at too, and a name has to have a letter or a digit. Prometheus is not set up for exponential
-  # histograms, and refuses everything that is sent along with one.
+  # name it stores of the metric's name and its unit. It leaves out signs at the beginning, and moves the
+  # words total and ratio to the end. So the unit is looked at too, and a name needs a word besides those.
+  # up and otelcol_* are what Prometheus reads from the collector itself, and its alerts go by them.
+  # Prometheus is not set up for exponential histograms, and refuses everything that is sent along with one.
   filter/metrics:
     error_mode: propagate
     metrics:
       metric:
         - IsMatch(name, ":") or IsMatch(unit, ":")
-        - not IsMatch(name, "[A-Za-z0-9]")
+        - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)([^A-Za-z0-9]|$$))*$$")
+        - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*(up[^A-Za-z0-9]*$$|otelcol([^A-Za-z0-9]|$$))")
         - type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM
   # And from a wizard install only the wizard API's own metrics (wizard_api/ops_metrics.py) and the web
   # server's requests get in. A metric the API gets later under another name has to be added here.
