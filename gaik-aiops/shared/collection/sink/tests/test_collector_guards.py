@@ -29,7 +29,8 @@ PROM = "http://127.0.0.1:9090"
 def test_every_metrics_pipeline_refuses_what_belongs_to_prometheus_rules():
     assert CONFIG["processors"]["filter/metrics"] == {
         "error_mode": "propagate",
-        "metrics": {"metric": ['IsMatch(name, ":")', "type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM"]}}
+        "metrics": {"metric": ['IsMatch(name, ":") or IsMatch(unit, ":")', 'not IsMatch(name, "[A-Za-z0-9]")',
+                               "type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM"]}}
     pipelines = {**CONFIG["service"]["pipelines"], **INGRESS["service"]["pipelines"]}
     metrics = {k: p["processors"] for k, p in pipelines.items() if k.split("/")[0] == "metrics"}
     assert set(metrics) == {"metrics", "metrics/wizard-installs", "metrics/ingress"}
@@ -62,7 +63,13 @@ def test_the_shared_way_in_takes_nothing_under_the_wizard_apis_name():
     dropped = 'resource.attributes["service.name"] == "wizard-v2-api"'
     refused = INGRESS["processors"]["filter/ingress"]
     assert refused["logs"]["log_record"] == refused["traces"]["span"] == [dropped]
-    assert refused["metrics"]["metric"][0] == dropped
+    [by_service, by_name] = refused["metrics"]["metric"]
+    assert by_service == dropped
+    pattern = re.fullmatch(r'IsMatch\(name, "(.+)"\)', by_name).group(1).replace("$$", "$")
+    for name in ("wizard.up", "wizard_up", ".wizard.up", " wizard/up", "wizard"):
+        assert re.search(pattern, name), name
+    for name in ("wizards.count", "my.wizard.up", "http.server.request.duration"):
+        assert not re.search(pattern, name), name
 
 
 def test_the_go_memory_limit_is_below_the_containers():
@@ -121,6 +128,8 @@ def test_a_refused_metric_does_not_take_the_others_with_it():
                    "positive": {"offset": 0, "bucketCounts": ["1"]}}
     _post([
         {"name": f"gaik:test:{mark}", "gauge": {"dataPoints": [point]}},
+        {"name": f"wizard.unit_{mark}", "unit": "a:b", "gauge": {"dataPoints": [point]}},
+        {"name": "_", "unit": f"wizard_{mark}", "gauge": {"dataPoints": [point]}},
         {"name": f"other.{mark}", "gauge": {"dataPoints": [point]}},
         {"name": f"wizard.exp_{mark}", "exponentialHistogram": {"aggregationTemporality": 2, "dataPoints": [exponential]}},
         {"name": f"wizard.kept_{mark}", "gauge": {"dataPoints": [point]}},

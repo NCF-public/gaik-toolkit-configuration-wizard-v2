@@ -96,8 +96,8 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 
 The collector keeps the text of chat messages and replies only from spans that come in by the wizard
 API's own way in: the OTLP/HTTP receiver on port 4321 (`otlp/wizard-api`), behind its own bearer token
-in the Secret `aiops-otlp-wizard-api`. Everything sent to the shared way in arrives as before, with that
-text dropped. On Rahti, `overlays/rahti/otlp-wizard-api.yaml` adds a Route and a router NetworkPolicy
+in the Secret `aiops-otlp-wizard-api`. From every other way in that
+text is dropped, and the shared one (port 4320) takes nothing from a wizard API at all. On Rahti, `overlays/rahti/otlp-wizard-api.yaml` adds a Route and a router NetworkPolicy
 for that port only.
 
 Switch over in this order:
@@ -212,7 +212,10 @@ From an install the collector takes only the wizard API's own metrics (`filter/w
 
 ## When the collector is near its memory limit
 
-It then answers 503, to every sender, until it has caught up; OpenTelemetry's exporters try again for a while.
+It then answers 503, to every sender, until it has caught up. The wizard API tries again for 2 seconds at most
+(more with `OTEL_EXPORTER_OTLP_TIMEOUT`), so what it sends during a longer refusal is lost, audit events
+included. The collector counts it, in Prometheus:
+`sum by (receiver) (increase(otelcol_receiver_refused_log_records_total[1h]))`.
 The limits are `memory_limiter` in `deploy/compose/otel-collector.yaml` and `GOMEMLIMIT` in
 `base/otel-collector.yaml`, which goes with the container's memory limit: change the two together.
 

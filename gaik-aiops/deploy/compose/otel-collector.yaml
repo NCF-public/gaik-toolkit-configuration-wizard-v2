@@ -375,13 +375,16 @@ processors:
       spanevent:
         - "true"
   # Metrics that no producer may send, from any way in. A name with a colon is a recording rule's
-  # (prometheus/rules): a producer's series under it would count as the rule's own. Prometheus is not
-  # set up for exponential histograms, and refuses everything that is sent along with one.
+  # (prometheus/rules): a producer's series under it would count as the rule's own. Prometheus makes the
+  # name it stores of the metric's name and its unit, and leaves out signs at the beginning, so the unit is
+  # looked at too, and a name has to have a letter or a digit. Prometheus is not set up for exponential
+  # histograms, and refuses everything that is sent along with one.
   filter/metrics:
     error_mode: propagate
     metrics:
       metric:
-        - IsMatch(name, ":")
+        - IsMatch(name, ":") or IsMatch(unit, ":")
+        - not IsMatch(name, "[A-Za-z0-9]")
         - type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM
   # And from a wizard install only the wizard API's own metrics (wizard_api/ops_metrics.py) and the web
   # server's requests get in. A metric the API gets later under another name has to be added here.

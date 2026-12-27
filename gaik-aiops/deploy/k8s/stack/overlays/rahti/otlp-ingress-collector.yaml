@@ -1,6 +1,6 @@
-# The way in for producers in other Rahti projects, such as the wizard in `gaik`: a second OTLP/HTTP
-# receiver on port 4320 that accepts only requests with the bearer token from the aiops-otlp-ingress
-# Secret. The collector reads this file after the shared configuration and the generated MLflow routes.
+# The way in for producers in other Rahti projects, except the wizard API, which has its own: a second
+# OTLP/HTTP receiver on port 4320 that accepts only requests with the bearer token from the
+# aiops-otlp-ingress Secret. The collector reads this file after the shared configuration and the generated MLflow routes.
 # Maps merge, lists are replaced, so the extension list is given in full with the base configuration's.
 # The receiver has pipelines of its own, which end where the base's do: everything from it goes through
 # the same privacy processors, and none of it through the wizard API's.
@@ -54,7 +54,8 @@ processors:
     metrics:
       metric:
         - resource.attributes["service.name"] == "wizard-v2-api"
-        - IsMatch(name, "^wizard[^A-Za-z0-9]")
+        # As Prometheus reads a name: signs before it are left out, and the unit is added at its end.
+        - IsMatch(name, "^[^A-Za-z0-9]*wizard([^A-Za-z0-9]|$$)")
 
 service:
   extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit, basicauth/wizard-installs, bearertokenauth/ingress]
