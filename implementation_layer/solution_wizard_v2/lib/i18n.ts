@@ -530,6 +530,8 @@ export type Dict = {
     inForceNotStored: string;
   };
   sessionNotFound: string;
+  sessionUnavailable: string;
+  sessionUnavailableHint: string;
   done: string;
   step: string;
   /** The name a session gets when it is started without one. */
@@ -1754,6 +1756,8 @@ const fi: Dict = {
     inForceNotStored: "Tähän sessioon on jo vastattu: tietoja, viestejä ja tiedostoja ei tallenneta seurantaa varten. Vastausta ei voi muuttaa.",
   },
   sessionNotFound: "Sessiota ei löytynyt.",
+  sessionUnavailable: "Sessiota ei voitu avata juuri nyt.",
+  sessionUnavailableHint: "Palvelu ei vastaa. Sivu yrittää itse uudelleen muutaman sekunnin välein.",
   done: "Valmis",
   step: "Vaihe",
   untitledSession: "Nimetön sessio",
@@ -3009,6 +3013,8 @@ const en: Dict = {
     inForceNotStored: "This session was already answered: its data, messages and files are not stored for monitoring. The answer cannot be changed.",
   },
   sessionNotFound: "Session not found.",
+  sessionUnavailable: "The session could not be opened right now.",
+  sessionUnavailableHint: "The service is not answering. This page tries again by itself every few seconds.",
   done: "Done",
   step: "Step",
   untitledSession: "Untitled session",

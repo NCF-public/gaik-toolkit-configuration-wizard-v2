@@ -761,6 +761,41 @@ class RunStatus:
         return self.phase in {"succeeded", "failed", "timeout"}
 
 
+#: Whether each run's container was last seen started, and when it was looked at.
+#: In memory: at its deadline the cluster removes the run's pod, and with it the only
+#: sign that the package never ran. Bounded; a run not in it was not followed here.
+_last_seen: dict[str, tuple[bool, float]] = {}
+_LAST_SEEN_MAX = 1000
+#: How long before its end a run must have been seen waiting to be told as never started.
+_SEEN_WAITING_WITHIN_S = 60.0
+
+
+def _note_seen(run_id: str, started: bool) -> None:
+    if _last_seen.get(run_id, (False, 0.0))[0]:
+        return  # once started, it stays so
+    _last_seen.pop(run_id, None)
+    while len(_last_seen) >= _LAST_SEEN_MAX:
+        _last_seen.pop(next(iter(_last_seen)), None)
+    _last_seen[run_id] = (started, time.time())
+
+
+def _timeout_message(run_id: str, ended_at: Any) -> str:
+    """Why a run ended at its limit, which also counts the time it waited to start."""
+    started, seen_at = _last_seen.get(run_id, (None, 0.0))
+    if started:
+        return "the run passed its ten-minute limit and was stopped"
+    if (
+        started is False
+        and isinstance(ended_at, datetime)
+        and ended_at.timestamp() - seen_at <= _SEEN_WAITING_WITHIN_S
+    ):
+        return (
+            "the run never started: it waited in the queue for its whole ten-minute limit, "
+            "so the package was not tested. Run the test again later."
+        )
+    return "the run was stopped at its ten-minute limit, which includes the time it waited to start"
+
+
 def status_from_job(run_id: str, job: Any) -> RunStatus:
     """Read a Job's status the way the user needs to hear it.
 
@@ -773,14 +808,16 @@ def status_from_job(run_id: str, job: Any) -> RunStatus:
         return RunStatus(run_id, "unknown")
 
     for condition in getattr(status, "conditions", None) or []:
-        if getattr(condition, "type", None) == "Failed":
-            reason = getattr(condition, "reason", "") or ""
-            if reason == "DeadlineExceeded":
-                return RunStatus(
-                    run_id,
-                    "timeout",
-                    message="the run passed its ten-minute limit and was stopped",
-                )
+        kind = getattr(condition, "type", None)
+        reason = getattr(condition, "reason", "") or ""
+        # At its limit the Job says FailureTarget first, and Failed once the pod is gone.
+        if kind in ("Failed", "FailureTarget") and reason == "DeadlineExceeded":
+            return RunStatus(
+                run_id,
+                "timeout",
+                message=_timeout_message(run_id, getattr(condition, "last_transition_time", None)),
+            )
+        if kind == "Failed":
             return RunStatus(run_id, "failed", message=getattr(condition, "message", None))
 
     if getattr(status, "succeeded", None):
@@ -1175,7 +1212,27 @@ class SandboxRunner:
         job = self._read_job(run_id)
         if session_id is not None:
             self._require_run_of(job, run_id, session_id)
-        return status_from_job(run_id, job)
+        status = status_from_job(run_id, job)
+        if status.phase == "running" and not self._has_started(run_id):
+            # The Job counts a pod that waits for a place as active too.
+            return RunStatus(run_id, "pending")
+        return status
+
+    def _has_started(self, run_id: str) -> bool:
+        """Whether the run container has started; True also when that cannot be read."""
+        if _last_seen.get(run_id, (False, 0.0))[0]:
+            return True
+        try:
+            pod = self._run_pod(run_id)
+            started = pod is not None and (
+                _run_container_state(self._core.read_namespaced_pod(pod, self.namespace))
+                == "started"
+            )
+        except Exception:  # noqa: BLE001 - the Job's own word stands then
+            logger.debug("a run's pod could not be read", exc_info=True)
+            return True
+        _note_seen(run_id, started)
+        return started
 
     def final_status(
         self, run_id: str, *, wait_seconds: float = 30.0, poll_seconds: float = 1.0
@@ -1294,6 +1351,8 @@ class SandboxRunner:
         while True:
             found = self._core.read_namespaced_pod(pod, self.namespace)
             state = _run_container_state(found)
+            if state != "never":
+                _note_seen(run_id, state == "started")
             if state == "started":
                 return
             if state == "never":

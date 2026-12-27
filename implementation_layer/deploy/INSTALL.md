@@ -696,7 +696,11 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 - The API updates its database by itself when it starts. An older version may not work with
   the updated database, so going back means restoring the backup.
 - Compare the manifests of the two versions
-  (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed.
+  (`git diff <old tag> <new tag> -- openshift keycloak`) and carry over what has changed:
+  settings, volumes, permissions and network rules. The commands above change only the images.
+- If the web app has no `WIZARD_PSEUDONYM_KEY` yet, set it before you update, to the value
+  `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` has now. With any other value every user's sessions
+  disappear from their list ([ENCRYPTION.md](ENCRYPTION.md)). Never replace a key already set.
 - If the API has no volume for files that wait for a review, add it
   ([CONTENT-CHECK.md](openshift/CONTENT-CHECK.md#deploy)).
 - A Whisper server of your own is now added in the interface, under Settings, and its users
@@ -717,8 +721,10 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 
   Update the API before the web app, as above. A user who keeps a provider key of their own
   in the browser enters it once more.
-- **When you change the sign-in service** (from Supabase to Keycloak, for example), every
-  user gets a new account. Stop the web app, put the sessions back under the addresses
+- **When you change the sign-in service** (from Supabase to Keycloak, for example), never do
+  it together with an update: update first with the sign-in you have, check that users see
+  their sessions, and take a new backup. Every user gets a new account.
+  Stop the web app, put the sessions back under the addresses
   ([how](../wizard_api/README.md#when-an-account-is-made-again)), and start the web app with
   the new sign-in. Do it before the first sign-in with the new service.
 - The API's check of each user's sign-in token is a setting of its own. In an installation from

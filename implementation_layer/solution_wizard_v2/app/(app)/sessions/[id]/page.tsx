@@ -21,7 +21,8 @@ import { ShowGateButton } from "@/components/show-gate-button";
 import { SolutionDoneBanner } from "@/components/solution-done-banner";
 import { FieldSchemaEditor } from "@/components/field-schema-editor";
 import { fieldSpecsFromTargetOutput } from "@/lib/target-output-spec";
-import { getSessionForUser } from "@/lib/session-access";
+import { SessionUnavailable } from "@/components/session-unavailable";
+import { openSessionForUser } from "@/lib/session-access";
 import { PHASE_COUNT, getPackageDigest, isGateStep } from "@/lib/sessions";
 import { NO_REVIEW, packageChangedSinceRun } from "@/lib/poc-result-state";
 import { shouldCollapseChatByDefault } from "@/lib/bpmn-spike";
@@ -47,8 +48,11 @@ export default async function SessionPage({
   const { wake, notice, tab } = await searchParams;
   const user = await getCurrentUser();
   const { locale, t } = await getI18n();
-  const session = user ? await getSessionForUser(id, user) : undefined;
+  const session = user ? await openSessionForUser(id, user) : undefined;
 
+  if (session === "unavailable") {
+    return <SessionUnavailable title={t.sessionUnavailable} hint={t.sessionUnavailableHint} />;
+  }
   if (!session) notFound();
   // Said where test files are added (lib/upload-review); kept for a minute.
   const [contentCheck, uploadReviews] = await Promise.all([getContentCheckEnabled(), getUploadReviews(id)]);

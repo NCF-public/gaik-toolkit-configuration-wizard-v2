@@ -1,5 +1,5 @@
 import { getCurrentUser } from "@/lib/current-user";
-import { claimLegacySessions, getSession, sessionOwnerFor, type WizardSession } from "@/lib/sessions";
+import { claimLegacySessions, getSession, lookUpSession, sessionOwnerFor, type WizardSession } from "@/lib/sessions";
 import { audit } from "@/lib/audit";
 import type { Owner } from "@/lib/owner-id";
 import { wizardApiEnabled } from "@/lib/wizard-api-client";
@@ -12,9 +12,21 @@ export async function getSessionForUser(
   sessionId: string,
   user: Owner,
 ): Promise<WizardSession | undefined> {
+  const session = await openSessionForUser(sessionId, user);
+  return session === "unavailable" ? undefined : session;
+}
+
+/**
+ * `getSessionForUser` for a page, which must not call a session missing while
+ * wizard_api does not answer: then it is "unavailable".
+ */
+export async function openSessionForUser(
+  sessionId: string,
+  user: Owner,
+): Promise<WizardSession | undefined | "unavailable"> {
   await claimLegacySessions(user);
-  const session = await getSession(sessionId);
-  if (!session) return undefined;
+  const session = await lookUpSession(sessionId);
+  if (!session || session === "unavailable") return session;
   if (session.userId !== sessionOwnerFor(user)) {
     // The meaningful security case: an authenticated user reaching for a
     // session that isn't theirs, not just "not logged in" (see
