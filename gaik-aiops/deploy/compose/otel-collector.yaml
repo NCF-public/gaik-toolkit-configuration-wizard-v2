@@ -222,6 +222,21 @@ processors:
   resource/wizard-install:
     attributes:
       - {key: deployment.environment.name, from_context: auth.username, action: upsert}
+  # MLflow keeps a trace by its id alone, and the id is the sender's own word (see filter/toolkit). So
+  # each id is replaced by a hash of the install's name and itself: one trace's spans and log records
+  # still share an id, and it is never the id of a trace that came in another way or from another
+  # install. The id stored is then not the one the install's own tools show. A log record written
+  # outside a trace has no id and gets none. This runs after resource/wizard-install, whose name it reads.
+  transform/wizard-install-ids:
+    error_mode: propagate
+    log_statements:
+      - context: log
+        statements:
+          - set(log.trace_id.string, Substring(SHA256(Concat(["wizard-install", resource.attributes["deployment.environment.name"], log.trace_id.string], ":")), 0, 32)) where log.trace_id != TraceID(0x00000000000000000000000000000000)
+    trace_statements:
+      - context: span
+        statements:
+          - set(span.trace_id.string, Substring(SHA256(Concat(["wizard-install", resource.attributes["deployment.environment.name"], span.trace_id.string], ":")), 0, 32))
   # A second net under the wizard API's own cleaning of a rating's comment
   # (wizard_api/services/contact_details.py), for the comment kept above: an e-mail address and a phone
   # number are replaced by the API's own markers, so a comment cleaned there passes unchanged. A phone
@@ -458,7 +473,7 @@ service:
     # The wizard installs' logs, with the install's name set before anything else reads it.
     logs/wizard-installs:
       receivers: [otlp/wizard-installs]
-      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, transform/privacy, batch]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, transform/wizard-install-ids, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
     # Traces come in by one of four pipelines, one for each kind of way in, and go on together. Only
     # the wizard API's two keep message text (see transform/text-drop). A new receiver for traces belongs
@@ -473,7 +488,7 @@ service:
       exporters: [forward/traces]
     traces/in-wizard-installs:
       receivers: [otlp/wizard-installs]
-      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, transform/text-wizard-api, transform/rating-comment]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, transform/wizard-install-ids, transform/text-wizard-api, transform/rating-comment]
       exporters: [forward/traces]
     traces/in-toolkit:
       receivers: [otlp/toolkit]

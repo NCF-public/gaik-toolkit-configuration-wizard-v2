@@ -108,7 +108,10 @@ class FakeStore:
         return list(self.runs)
 
     def write_version(self, key, name, tags, metrics, ratings, at_ms):
-        # Like the real store: found by its key, made once, its tags, metrics and file rewritten.
+        # Like the real store: found by its key and environment, made once, the rest rewritten.
+        made = self.version_runs.get(key)
+        if made and made["tags"][job.ENVIRONMENT_TAG] != tags[job.ENVIRONMENT_TAG]:
+            key = f"{key}|{tags[job.ENVIRONMENT_TAG]}"
         if key not in self.version_runs:
             self.version_runs[key] = {"name": name, "made": 0}
             self.version_runs[key]["made"] += 1
@@ -164,6 +167,35 @@ def test_a_settled_sessions_scores_go_on_its_first_trace():
     assert store.scores("t1")[facts.FINISHED_POC_COST_EUR] == 1.5
     assert store.scores("t2") == {}
     assert store.traces["t1"]["tags"][job.CARRIER_TAG] == "true"
+
+
+def test_the_same_session_id_from_two_installs_is_two_sessions():
+    store = FakeStore()
+    store.add("t1", "s", 90, [_turn(1.5)])
+    store.add("t2", "s", 95, [_turn(4.0)], tags={**LABELS, "deployment.environment.name": "staging"})
+
+    summary = _pass(store)
+
+    # Each install's trace carries its own numbers, whichever came first.
+    assert summary.scored == 2
+    assert store.scores("t1")[facts.COST_EUR] == 1.5
+    assert store.scores("t2")[facts.COST_EUR] == 4.0
+    assert _pass(store).scored == 0
+
+
+def test_a_blueprint_version_of_the_same_session_id_has_a_run_for_each_install():
+    store = FakeStore()
+    version = {**LABELS, facts.BLUEPRINT_VERSION: "1"}
+    store.add("t1", "s", 90, [_turn(1.5)], tags=version)
+    store.add("t2", "s", 95, [_turn(4.0)], tags={**version, "deployment.environment.name": "staging"})
+
+    _pass(store)
+
+    first_traces = {
+        run["tags"]["deployment.environment.name"]: run["tags"][job.FIRST_TRACE_TAG]
+        for run in store.version_runs.values()
+    }
+    assert first_traces == {"s4": "t1", "staging": "t2"}
 
 
 def test_a_session_still_in_use_waits():

@@ -69,9 +69,13 @@ SESSION_TAG = "gaik.session.id"
 RATINGS_FILE = "ratings.json"
 SESSION_KEY = "mlflow.trace.session"
 
+#: The install a trace came from. A session is one install's: the same session id from
+#: another install is another session.
+ENVIRONMENT_TAG = "deployment.environment.name"
+
 #: The trace tags sessions are grouped by, with the name each has on a run.
 LABELS = {
-    "deployment.environment.name": "environment",
+    ENVIRONMENT_TAG: "environment",
     "service.version": "wizard_version",
     "gaik.agent.model": "model",
     "gaik.agent.reasoning": "reasoning",
@@ -234,13 +238,14 @@ class Store:
     ) -> None:
         """Put a blueprint version's numbers and ratings on its run, making the run the first time.
 
-        The run is found by its tag, so a later pass updates it: the tags are set
+        The run is found by its tag and its environment, so a later pass updates it: the tags are set
         again, the metrics logged again (their history is the version's), and the
         ratings file is written over.
         """
         runs = self._client.search_runs(
             [self._experiment_id],
-            filter_string=f"tags.`{VERSION_RUN_TAG}` = '{key}'",
+            filter_string=f"tags.`{VERSION_RUN_TAG}` = '{key}'"
+            f" AND tags.`{ENVIRONMENT_TAG}` = '{_quoted(tags[ENVIRONMENT_TAG])}'",
             max_results=1,
         )
         if runs:
@@ -300,6 +305,10 @@ def _header(info) -> Header:
     )
 
 
+def _environment(header: Header) -> str:
+    return header.tags.get(ENVIRONMENT_TAG) or UNKNOWN
+
+
 def _quoted(value: str) -> str:
     return value.replace("'", "")
 
@@ -309,7 +318,7 @@ def write_version(
 ) -> None:
     """Write one blueprint version's run: its numbers, its labels and its ratings."""
     labels = {tag: carrier.tags.get(tag) or UNKNOWN for tag in LABELS}
-    environment = labels["deployment.environment.name"]
+    environment = labels[ENVIRONMENT_TAG]
     store.write_version(
         key=f"{_quoted(session)}|{_quoted(version)}",
         name=f"blueprint v{version} · {environment} · session {session[:8]}",
@@ -336,9 +345,15 @@ def write_version(
     )
 
 
-def score_session(store, session: str, summary: Summary, budget: list[int], now_ms: int) -> None:
+def score_session(
+    store, session: str, environment: str, summary: Summary, budget: list[int], now_ms: int
+) -> None:
     """Compute one session's scores and make its first trace carry exactly them."""
-    headers = list(store.headers(f"metadata.`{SESSION_KEY}` = '{_quoted(session)}'"))
+    headers = [
+        header
+        for header in store.headers(f"metadata.`{SESSION_KEY}` = '{_quoted(session)}'")
+        if _environment(header) == environment
+    ]
     if not headers:
         return
     # The earliest trace; the id settles two that began in the same millisecond, whose
@@ -401,13 +416,14 @@ def score_settled(store, now_ms: int, settle_ms: int, lookback_ms: int, max_trac
     cutoff = now_ms - settle_ms
     stored = store.experiment_tag(WATERMARK_TAG)
     watermark = int(stored) if stored and stored.isdigit() else now_ms - lookback_ms
-    newest: dict[str, int] = {}
+    newest: dict[tuple[str, str], int] = {}
     for header in store.headers(f"timestamp_ms > {watermark - OVERLAP_MS}"):
         if header.session:
-            newest[header.session] = max(newest.get(header.session, 0), header.started_ms)
+            key = (header.session, _environment(header))
+            newest[key] = max(newest.get(key, 0), header.started_ms)
     budget = [max_traces]
     reached = cutoff
-    for session, last in sorted(newest.items(), key=lambda item: item[1]):
+    for (session, environment), last in sorted(newest.items(), key=lambda item: item[1]):
         if last > cutoff:
             summary.waiting += 1
             continue
@@ -417,7 +433,7 @@ def score_settled(store, now_ms: int, settle_ms: int, lookback_ms: int, max_trac
             summary.waiting += 1
             continue
         try:
-            score_session(store, session, summary, budget, now_ms)
+            score_session(store, session, environment, summary, budget, now_ms)
         except Exception:  # noqa: BLE001 - one session must not stop the others
             # The session id is a pseudonym already; the traceback names the call that failed.
             logger.exception("session %s could not be scored; the next pass tries again", session)

@@ -138,7 +138,8 @@ Every install of the wizard API that uses port 4321 has the same token, and the 
 install's name (`deployment.environment.name`: `s4`, `staging`) from the data. Port 4323
 (`otlp/wizard-installs`) asks each install for a key of its own instead. The collector knows the install
 by its key and writes that install's name, and `wizard-v2-api` as the service, on everything the key
-brings, whatever the data says. The rest is the same as on port 4321, the text that is kept included.
+brings, whatever the data says. It also replaces each trace id by a hash of the install's name and the id,
+the same in traces and logs, so the id in MLflow is not the one the install itself shows. The rest is the same as on port 4321, the text that is kept included.
 
 The keys are lines `<name>:<key>` in the Secret `aiops-otlp-wizard-installs`, made by
 `overlays/rahti/create-secrets.sh` with a line for `s4` and one for `staging`.

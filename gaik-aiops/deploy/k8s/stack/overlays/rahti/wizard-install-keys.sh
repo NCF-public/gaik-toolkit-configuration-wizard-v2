@@ -88,6 +88,8 @@ if [ -z "$others" ]; then
   echo "$name is the last install, and this script leaves at least one: add another first" >&2
   exit 1
 fi
+# In an assignment, where a failure stops the script: it would otherwise empty the Secret.
+encoded="$(printf '%s' "$others" | openssl base64 -A)"
 printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  resourceVersion: "%s"\n  labels: {app.kubernetes.io/part-of: gaik-aiops}\ntype: Opaque\ndata:\n  installs: %s\n' \
-  "$SECRET" "$version" "$(printf '%s' "$others" | openssl base64 -A)" | oc replace -n "$NAMESPACE" -f - >/dev/null
+  "$SECRET" "$version" "$encoded" | oc replace -n "$NAMESPACE" -f - >/dev/null
 echo "$action $name: done. Restart the collector: oc rollout restart deployment/otel-collector -n $NAMESPACE"

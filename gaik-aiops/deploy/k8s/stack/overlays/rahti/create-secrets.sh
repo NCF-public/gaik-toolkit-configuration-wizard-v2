@@ -34,30 +34,44 @@ create() {
   echo "created $name"
 }
 
+# Each value is made in an assignment of its own: there a failure stops the script, while inside printf's
+# arguments it would go unnoticed and leave an empty password or key.
+owner="$(rand)"
+admin="$(rand)"
+writer="$(rand)"
+reader="$(rand)"
+mlflow="$(rand)"
 printf '  owner-password: "%s"\n  admin-password: "%s"\n  writer-password: "%s"\n  reader-password: "%s"\n  mlflow-password: "%s"\n' \
-  "$(rand)" "$(rand)" "$(rand)" "$(rand)" "$(rand)" | create aiops-db
+  "$owner" "$admin" "$writer" "$reader" "$mlflow" | create aiops-db
 
-printf '  key: "%s"\n' "$(openssl rand -hex 32)" | create aiops-pseudonym
+value="$(openssl rand -hex 32)"
+printf '  key: "%s"\n' "$value" | create aiops-pseudonym
 
-printf '  admin-password: "%s"\n' "$(rand)" | create aiops-grafana
+value="$(rand)"
+printf '  admin-password: "%s"\n' "$value" | create aiops-grafana
 
 # The bearer token for the OTLP way in from other projects (otlp-ingress.yaml). The producer's own
 # project gets the same value in a Secret of its own (the maintainers' Rahti deployment guide).
-printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-ingress
+value="$(openssl rand -hex 32)"
+printf '  token: "%s"\n' "$value" | create aiops-otlp-ingress
 
 # The wizard API's own token, for its own way in (port 4321): what arrives with it is the wizard API's,
 # whatever name the data carries, so no other producer gets this value. The order of the switch-over
 # is in deploy/k8s/stack/README.md ("The wizard API's own way in").
-printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-wizard-api
+value="$(openssl rand -hex 32)"
+printf '  token: "%s"\n' "$value" | create aiops-otlp-wizard-api
 
 # The wizard installs' keys, for their way in (port 4323): one line for each install, <name>:<key>. The
 # collector stores what arrives with a key under that line's name. wizard-install-keys.sh adds, changes
 # and removes installs later.
-printf '  installs: "s4:%s\\nstaging:%s\\n"\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" | create aiops-otlp-wizard-installs
+s4="$(openssl rand -hex 32)"
+staging="$(openssl rand -hex 32)"
+printf '  installs: "s4:%s\\nstaging:%s\\n"\n' "$s4" "$staging" | create aiops-otlp-wizard-installs
 
 # The toolkit's token, for its own way in (port 4322): handed to the people who run GAIK toolkit
 # modules against this stack, and to nobody's deployment. It lets in traces only.
-printf '  token: "%s"\n' "$(openssl rand -hex 32)" | create aiops-otlp-toolkit
+value="$(openssl rand -hex 32)"
+printf '  token: "%s"\n' "$value" | create aiops-otlp-toolkit
 
 # Sign-in for people goes through the GAIK Keycloak: its deploy.sh add-client makes the Secrets
 # aiops-grafana-signin and aiops-mlflow-signin here (the maintainers' Rahti deployment guide).
