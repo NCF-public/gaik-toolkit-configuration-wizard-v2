@@ -39,6 +39,24 @@ def test_a_decision_file_alone_is_never_an_approval() -> None:
     assert "every output the blueprint names is written" in phase_10
 
 
+def test_a_decision_from_the_chat_is_written_as_the_person_gave_it() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    rule = phase_10[phase_10.index("Write a decision from the chat as the person gave it") :]
+    rule = rule[: rule.index("**Never change the package")]
+
+    assert "are `approve` with empty `corrections` and `answers`" in rule
+    assert "`correct` is only for a change the person asked for" in rule
+    assert "never a value you worked out, found in an input or think they meant" in rule
+    # A missing required field is the person's to settle: asked for, not filled in.
+    # It comes first: an agent that read the approval rule first approved the empty field.
+    missing = rule.index("required fields of the output schema that an item leaves empty")
+    assert missing < rule.index("For an item with every required field")
+    assert 'leave its `"decision": ""`' in rule and "ask for the value in one question" in rule
+
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+    assert "a plain approval is never written as a correction" in check
+
+
 def test_a_pending_run_is_only_half_of_gate_3s_test_run() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
 
