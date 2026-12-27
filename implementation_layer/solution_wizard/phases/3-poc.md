@@ -115,9 +115,13 @@ passes with these file names, and no other way:
    answers its own question. Where the schema has `reviewer_notes`, the code empties it before
    `proposed` is written, whatever the extraction put there. `package` is `package_digest(poc_dir)` from the package's `input_bundle.py`: a
    SHA-256 over every file of the package that decides a run (not `README*`, hidden files,
-   `ui/`, `sample_input/`, `output/`, `__pycache__/` or the schema model a run saves), so a
+   `ui/`, `sample_input/`, `output/`, `__pycache__/` or the schema model and the
+   `schemas/*.hash` a run saves), so a
    decision can be told from one made for an earlier version, whichever file changed. Call
-   it; do not write a digest of your own. `input_sha256` is `file_sha256(path)` of the input
+   it; do not write a digest of your own. Call it, and `load_decision`, first in the run,
+   before the schema is loaded or anything is written, and use that value in both files. A
+   run never writes the package's own files (`schemas/output_schema.py`, the requirements
+   JSON): each run starts from a fresh copy, so a file it rewrites makes every decision stale. `input_sha256` is `file_sha256(path)` of the input
    file the item came from, so a decision can be told from one made on another version of
    that file. It also writes
    `output/review_decision.template.json`, the same `package` and items, each with its `input_sha256`, `proposed` values, `questions` and `conflicts`, and with `"decision": ""`, `"corrections": {}` and
