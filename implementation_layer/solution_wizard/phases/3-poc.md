@@ -144,6 +144,15 @@ passes with these file names, and no other way:
    as the template gave them, whoever writes the file. A decision written without them is stale by the rule in
    step 3, so start from `output/review_decision.template.json` of the latest run, also when
    you write the user's decision from the chat for them.
+   **Write a decision from the chat as the person gave it, item by item.** "Approve", or "take
+   the values as they are", is `approve` with empty `corrections` and `answers`, also when the
+   item has an empty field. `correct` is only for a change the person asked for, and
+   `corrections` and `answers` hold only what they said, never a value you worked out, found in
+   an input or think they meant. When an approved item lacks a required field, its approval does
+   not go through (step 3): leave that item's `"decision": ""`, write the others, and ask in one
+   question. Name the field, offer a value you found as a suggestion with its source, and say
+   that "not available" is an answer. Their reply is then the correction or the answer. A test
+   decision they permitted (Phase 11.2) is yours to fill in, and its `comment` says so.
    **Never change the package in the reply in which you save a decision, nor between that
    and the end of the second pass**: any change makes the decision stale, and the person has to
    decide again. Settings of a step the solution does not use, and other tidying, wait until the

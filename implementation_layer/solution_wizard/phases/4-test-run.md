@@ -135,7 +135,8 @@ Gate 3, or call a run passed, check its output yourself:
    into the test data step or `sample_input/`, whatever their type, where the run would take
    them for an input: when the user names a file that lies there as their notes, ask them
    to take it out and give its text instead. Show what you wrote, item by item (approved, corrected with which
-   values, rejected), so the user can check it before they start the run; name a corrected
+   values, rejected), so the user can check it before they start the run (Phase 10 says how their words become a
+   decision: a plain approval is never written as a correction); name a corrected
    field that holds personal data without its value, and point to the file for it. The package is settled first because a change after a decision makes the decision
    stale; when you do change the package after a decision, follow Phase 10 (a first pass
    again, then the carry-over rule there). While
