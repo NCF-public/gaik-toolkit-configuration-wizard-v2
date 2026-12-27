@@ -160,7 +160,11 @@ def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     # The traces pipeline takes only what an entry pipeline has been through.
     assert pipelines["traces"]["receivers"] == ["forward/traces"]
     entries = {key: p for key, p in pipelines.items() if "forward/traces" in p.get("exporters", [])}
-    assert set(entries) == {"traces/in", "traces/in-wizard-api", "traces/in-wizard-installs", "traces/in-toolkit"}
+    # Rahti's shared way in has a pipeline of its own too.
+    shared = {"traces/in-ingress"} & set(entries)
+    assert shared == ({"traces/in-ingress"} if name == RAHTI_INGRESS.name else set())
+    assert set(entries) - shared == {
+        "traces/in", "traces/in-wizard-api", "traces/in-wizard-installs", "traces/in-toolkit"}
     # The pipelines with the exception have the wizard API's two token-checked receivers, one each; every
     # other way in drops.
     keeping = {"traces/in-wizard-api": "otlp/wizard-api", "traces/in-wizard-installs": "otlp/wizard-installs"}
@@ -169,7 +173,8 @@ def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
         assert "transform/text-wizard-api" in entries[key]["processors"]
         assert receiver not in entries["traces/in"]["receivers"]
     assert "transform/text-drop" in entries["traces/in"]["processors"]
-    assert "transform/text-drop" in entries["traces/in-toolkit"]["processors"]
+    for key in ("traces/in-toolkit", *shared):
+        assert "transform/text-drop" in entries[key]["processors"]
     assert not [key for key, p in pipelines.items()
                 if key not in keeping and "transform/text-wizard-api" in p.get("processors", [])]
     # Nothing takes spans around the two: no other pipeline of traces has a receiver of its own.

@@ -109,7 +109,8 @@ Switch over in this order:
    When the running collector's Service still has ports 4317 and 4318, first do step 3 for every instance
    that sends to them, and move the other applications too ("Network policies" above): this rollout closes
    those ports. The running collector needs port 4321 for that. One without it is first updated to a version
-   that has both (commit `0c31660a4` is one).
+   that has both (commit `0c31660a4` is one). An instance that sends to port 4320 is moved first in the same
+   way: after this rollout that port drops everything a wizard API sends.
 3. **Move one wizard API instance at a time** to its own way in: copy the token, without printing it,
    into a Secret in that instance's project as `OTEL_EXPORTER_OTLP_HEADERS`
    (`Authorization=Bearer%20<token>`), and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the way in's address.
@@ -125,9 +126,10 @@ Switch over in this order:
    15 Dec 2026 has no rule for file text, so it does not limit that text to the wizard API's own way in.
    An older web app asks with a wording under which no text is stored at all.
 
-To go back, point the instance at the shared way in (port 4320, which only the Rahti overlay has) and its
-earlier Secret again, then roll out the collector. Without that overlay there is no other way in to go
-back to: leave the instance on this one, and turn text off with `WIZARD_AIOPS_RECORD_TEXT=0`. The Secret, the Route and the NetworkPolicy stay until they are deleted by hand.
+There is no way back to the shared way in: port 4320 drops what comes under the wizard API's name, and
+metrics whose names start with `wizard`, without an error to the sender. So before a collector with that rule
+is rolled out, every wizard API has to be on a way in of its own. To store no text, leave the instance on
+this way in and set `WIZARD_AIOPS_RECORD_TEXT=0`.
 
 Only the wizard API may hold this token: the collector takes what arrives with it as the wizard API's,
 whatever name the data carries. Keep it in a Secret that only the api container reads.
@@ -203,6 +205,16 @@ oc get secret <name> -n <project> -o go-template='{{.data.OTEL_EXPORTER_OTLP_HEA
   curl -sS -o /dev/null -w '%{http_code}\n' -H @- -H 'Content-Type: application/json' \
     -d '{"resourceLogs":[]}' https://otlp-wizard-installs-gaik-aiops.2.rahtiapp.fi/v1/logs
 ```
+
+From an install the collector takes only the wizard API's own metrics (`filter/wizard-metrics` in
+`deploy/compose/otel-collector.yaml`). When the API gets a metric whose name does not start with `wizard.` or
+`http.server.`, add it there first.
+
+## When the collector is near its memory limit
+
+It then answers 503, to every sender, until it has caught up; OpenTelemetry's exporters try again for a while.
+The limits are `memory_limiter` in `deploy/compose/otel-collector.yaml` and `GOMEMLIMIT` in
+`base/otel-collector.yaml`, which goes with the container's memory limit: change the two together.
 
 ## Removing one session's traces
 

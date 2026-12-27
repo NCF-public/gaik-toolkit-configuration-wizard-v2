@@ -70,10 +70,14 @@ processors:
   # First in every pipeline that has a receiver: refuse data while the collector nears its memory
   # limit (the container's cgroup limit on Rahti), so a burst of OTLP, now also from other projects
   # through the ingress Route, is pushed back to the sender instead of getting the collector killed.
+  # A request of 4 MiB can take many times that once it is read, and one that is then refused has been
+  # read already. So the limiter looks ten times a second, and starts to refuse at 30 % of the limit.
+  # GOMEMLIMIT on the container goes with this (base/otel-collector.yaml): it frees what refused requests
+  # leave behind in time.
   memory_limiter:
-    check_interval: 1s
-    limit_percentage: 80
-    spike_limit_percentage: 20
+    check_interval: 100ms
+    limit_percentage: 60
+    spike_limit_percentage: 30
   batch: {}
   # Prometheus accepts cumulative series only; producers may send delta.
   deltatocumulative: {}
@@ -370,6 +374,22 @@ processors:
         - Len(links) > 0
       spanevent:
         - "true"
+  # Metrics that no producer may send, from any way in. A name with a colon is a recording rule's
+  # (prometheus/rules): a producer's series under it would count as the rule's own. Prometheus is not
+  # set up for exponential histograms, and refuses everything that is sent along with one.
+  filter/metrics:
+    error_mode: propagate
+    metrics:
+      metric:
+        - IsMatch(name, ":")
+        - type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM
+  # And from a wizard install only the wizard API's own metrics (wizard_api/ops_metrics.py) and the web
+  # server's requests get in. A metric the API gets later under another name has to be added here.
+  filter/wizard-metrics:
+    error_mode: propagate
+    metrics:
+      metric:
+        - not IsMatch(name, "^(wizard|http\\.server)(\\.[a-z0-9_]+)+$$")
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
@@ -504,10 +524,10 @@ service:
       exporters: [spanmetrics, otlphttp/mlflow]
     metrics:
       receivers: [otlp, otlp/wizard-api, spanmetrics, count]
-      processors: [memory_limiter, deltatocumulative, batch]
+      processors: [memory_limiter, filter/metrics, deltatocumulative, batch]
       exporters: [otlphttp/prometheus]
     # The wizard installs' metrics, named as their logs are.
     metrics/wizard-installs:
       receivers: [otlp/wizard-installs]
-      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, deltatocumulative, batch]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, filter/wizard-metrics, filter/metrics, deltatocumulative, batch]
       exporters: [otlphttp/prometheus]
