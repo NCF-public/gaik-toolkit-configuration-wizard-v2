@@ -398,6 +398,25 @@ def test_a_component_named_only_in_a_comment_or_a_docstring_does_not_count(tmp_p
         assert made.transcribes and not made.takes_own
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        'exec("""\nfrom gaik.report import *\nReportWriter(config).run()\n""")\n',
+        'exec(f"""\nReportWriter({config}).run()\n""")\n',
+        'exec(b"""\n\taudio.transcriptions.create()\n""")\n',
+        'names = """\n\tReportWriter\n""".split()\n',
+    ],
+)
+def test_a_component_at_the_start_of_a_line_in_a_string_counts(tmp_path, code):
+    assert transcription.package(str(package(tmp_path, code=code))).transcribes
+    assert not transcription.package(str(package(tmp_path, code=RUN_POC + code))).takes_own
+
+
+def test_code_nested_too_deep_to_parse_is_read_whole(tmp_path):
+    code = "x = " + "-" * 50000 + "1  # ReportWriter\n"
+    assert transcription._code_only(code) == code
+
+
 def test_every_part_of_gaik_that_transcribes_is_recognised(tmp_path):
     registry = SKILL / "registries" / "gaik_component_registry.json"
     entries = json.loads(registry.read_text(encoding="utf-8"))

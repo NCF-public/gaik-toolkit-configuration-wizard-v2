@@ -402,7 +402,10 @@ def _sources(poc_dir: str) -> Iterator[str]:
 
 def _code_only(source: str) -> str:
     """The source without its comments and docstrings, which may name a component the code
-    does not use: the files every package gets do. Code that does not parse stays whole."""
+    does not use: the files every package gets do. Code that does not parse stays whole.
+
+    The other strings follow as they are: unparsed, a line break in one is written ``\\n``,
+    and its letter hides a name at the start of the next line."""
     try:
         tree = ast.parse(source)
         for node in ast.walk(tree):
@@ -412,8 +415,13 @@ def _code_only(source: str) -> str:
                 and isinstance(node.value.value, str)
             ):
                 node.value.value = ""
-        return ast.unparse(tree)
-    except (SyntaxError, ValueError, RecursionError):
+        strings = [
+            node.value.decode(errors="replace") if isinstance(node.value, bytes) else node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+        ]
+        return "\n".join([ast.unparse(tree), *strings])
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return source
 
 
@@ -557,7 +565,7 @@ def _takes_own_server(poc_dir: str) -> bool:
             return False
         try:
             calls = _TranscriberCalls(ast.parse(source))
-        except (SyntaxError, ValueError, RecursionError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             return False
         if calls.names_other_model() or calls.hands_on_a_transcriber():
             return False
