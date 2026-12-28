@@ -228,10 +228,15 @@ def test_every_function_the_transcriber_cards_call_is_imported_by_the_generic_po
     assert "construct_whisper_local" in constructs
     for key, snippet in constructs.items():
         assert "os.environ" not in snippet, key
-        for helper in ("get_stage_config", "external_model_forbidden", "local_transcriber_options"):
+        for helper in (
+            "get_stage_config",
+            "external_model_forbidden",
+            "local_transcriber_options",
+            "transcript_enhancement",
+        ):
             if f"{helper}(" in snippet:
                 assert helper in imported, (key, helper)
-    assert "not external_model_forbidden(config)" in constructs["construct_finnish"]
+    assert "=transcript_enhancement(config, audio_config)" in constructs["construct_finnish"]
     assert "enhanced_transcript=True" not in constructs["construct_finnish"]
     assert (
         "**local_transcriber_options(config, audio_config" in constructs["construct_whisper_local"]
@@ -239,9 +244,8 @@ def test_every_function_the_transcriber_cards_call_is_imported_by_the_generic_po
 
 
 def test_every_text_that_has_the_agent_call_local_transcriber_options_passes_the_enhancement():
-    """Left out, enhanced_transcript defaults to on when external model APIs are allowed,
-    so a non-Finnish whisper_local Transcriber (enhancement off) without OpenAI/Azure keys
-    stopped at local_transcriber_options with a missing-credentials error."""
+    """Left out, the helper decides itself, so with transcript_enhancement: true a
+    Transcriber whose enhancement is off stopped without OpenAI/Azure keys."""
     import json
     import re
 
@@ -472,7 +476,32 @@ def test_transcript_enhancement_is_off_when_no_external_model_is_allowed(provide
     ):
         text = (TEMPLATES / template / "run_poc.py.tmpl").read_text(encoding="utf-8")
         assert "enhanced_transcript=True" not in text and '"enhanced_transcript": True' not in text
-        assert "not external_model_forbidden(config)" in text
+        assert "transcript_enhancement(config, audio_config)" in text
+
+
+@pytest.mark.parametrize(
+    ("model", "config", "on"),
+    [
+        ("gpt-4o-transcribe", {}, True),
+        (None, {}, True),
+        ("whisper_local", {}, False),
+        ("whisper_local", {"transcript_enhancement": True}, True),
+        ("whisper_local", {"transcript_enhancement": "true"}, False),
+        ("gpt-4o-transcribe", {"transcript_enhancement": False}, False),
+        (
+            "whisper_local",
+            {
+                "transcript_enhancement": True,
+                "governance": {"external_model_api_allowed": False},
+            },
+            False,
+        ),
+    ],
+)
+def test_transcript_enhancement_is_off_by_default_on_an_own_server(
+    provider_config, model, config, on
+):
+    assert provider_config.transcript_enhancement(config, {"transcription_model": model}) is on
 
 
 def test_a_single_rag_question_prints_its_answer_only_with_verbose():
@@ -575,8 +604,10 @@ def test_without_credentials_only_an_unenhanced_local_whisper_run_goes_on(tmp_pa
     monkeypatch.setenv("LOCAL_TRANSCRIBER_API_KEY", "test-key")
     audio_config = module.get_stage_config(config, "transcription")
 
+    # Off by default on an own server, so the run needs no key.
+    assert module.local_transcriber_options(config, audio_config)["local_api_key"] == "test-key"
     with pytest.raises(ValueError, match="No audio has been sent"):
-        module.local_transcriber_options(config, audio_config)
+        module.local_transcriber_options({**config, "transcript_enhancement": True}, audio_config)
     with pytest.raises(ValueError, match="AZURE_API_KEY"):
         module.local_transcriber_options(config, audio_config, enhanced_transcript=True)
     assert module.local_transcriber_options(config, audio_config, enhanced_transcript=False) == {
