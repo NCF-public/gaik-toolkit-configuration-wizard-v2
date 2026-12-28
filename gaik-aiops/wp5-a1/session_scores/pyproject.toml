@@ -6,8 +6,8 @@ requires-python = ">=3.11"
 dependencies = ["mlflow-skinny==3.17.*"]
 
 [project.optional-dependencies]
-# What MLflow's judge needs on top of the skinny client, and a PDF reader for the outputs.
-judge = ["pandas>=2.2", "pypdf>=5"]
+# What MLflow's judge needs on top of the skinny client, and readers for PDF and Excel outputs.
+judge = ["pandas>=2.2", "pypdf>=5", "openpyxl>=3.1"]
 dev = ["pytest>=8.0", "session-scores[judge]"]
 
 [project.scripts]

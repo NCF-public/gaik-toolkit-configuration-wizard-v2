@@ -6,6 +6,7 @@ too large or in no known text format is named and left out.
 
 from __future__ import annotations
 
+import html
 import io
 import json
 import re
@@ -43,8 +44,27 @@ def _docx(data: bytes) -> str:
         if info.file_size > MAX_BYTES:
             return f"[not read: {info.file_size} bytes unpacked]"
         xml = docx.read(info).decode("utf-8", "replace")
-    xml = xml.replace("</w:p>", "\n").replace("<w:tab/>", "\t")
-    return re.sub(r"<[^>]+>", "", xml)
+    xml = re.sub(r"</w:p>|<w:(br|cr)\b[^>]*>", "\n", xml).replace("<w:tab/>", "\t")
+    return html.unescape(re.sub(r"<[^>]+>", "", xml))
+
+
+def _xlsx(data: bytes) -> str:
+    from openpyxl import load_workbook
+
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        size = sum(info.file_size for info in book.infolist())
+    if size > MAX_BYTES:
+        return f"[not read: {size} bytes unpacked]"
+    # Twice: a formula's saved result, and the formula where the file has no result.
+    shown, written = (load_workbook(io.BytesIO(data), data_only=only) for only in (True, False))
+    lines = []
+    for sheet in shown.worksheets:
+        lines.append(f"[sheet {sheet.title}]")
+        for row, formulas in zip(sheet.iter_rows(), written[sheet.title].iter_rows()):
+            values = [a.value if a.value is not None else b.value for a, b in zip(row, formulas)]
+            if any(value is not None for value in values):
+                lines.append("\t".join("" if value is None else str(value) for value in values))
+    return "\n".join(lines)
 
 
 def _pdf(data: bytes) -> str:
@@ -61,6 +81,8 @@ def as_text(name: str, data: bytes) -> str:
             return _pdf(data)
         if kind == ".docx":
             return _docx(data)
+        if kind == ".xlsx":
+            return _xlsx(data)
     except Exception as error:  # noqa: BLE001 - a broken file is for the judge to see
         return f"[could not be read: {type(error).__name__}]"
     if kind in TEXT:

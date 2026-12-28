@@ -4,6 +4,7 @@ The test case is invented, and the model is a local stand-in that answers as Ant
 Google's API does, so MLflow's own judge runs with its real request and parsing.
 """
 
+import io
 import json
 import math
 import threading
@@ -67,6 +68,29 @@ def test_a_session_without_a_test_run_is_not_judged(tmp_path):
         z.writestr("session.json", "{}")
     with pytest.raises(ValueError, match="no test run"):
         export.read_session(path)
+
+
+def test_a_word_documents_lines_and_signs_are_kept():
+    body = "<w:p><w:t>Virta &amp; Co</w:t><w:br/><w:t>Total 160</w:t></w:p><w:p>End</w:p>"
+    file = io.BytesIO()
+    with zipfile.ZipFile(file, "w") as z:
+        z.writestr("word/document.xml", f"<w:document>{body}</w:document>")
+    assert export.as_text("a.docx", file.getvalue()) == "Virta & Co\nTotal 160\nEnd\n"
+
+
+def test_an_excel_files_cells_are_read(monkeypatch):
+    from openpyxl import Workbook
+
+    book, file = Workbook(), io.BytesIO()
+    book.active.title = "Invoices"
+    book.active.append(["Total", 160.5])
+    book.active.append([None, None])
+    book.active.append(["Sum", "=B1*2"])  # Never calculated: it has no saved result.
+    book.save(file)
+    data = file.getvalue()
+    assert export.as_text("a.xlsx", data) == "[sheet Invoices]\nTotal\t160.5\nSum\t=B1*2"
+    monkeypatch.setattr(export, "MAX_BYTES", 100)
+    assert export.as_text("a.xlsx", data).startswith("[not read")
 
 
 def test_an_output_too_large_to_open_is_named_and_left_out(exported, monkeypatch):
@@ -227,7 +251,7 @@ class FakeStore:
             )
             for v in ("1", "2")
         }
-        self.feedback = {}
+        self.feedback, self.on = {}, {}
         self.tags = {}
 
     def traces_naming(self, run, around_ms):
@@ -259,10 +283,11 @@ class FakeStore:
         run.data.metrics.update({name: math.nan for name in stale} | metrics)
 
     def judged(self, trace_id, version):
-        return [i for i, f in self.feedback.items() if f[-1] == version]
+        return [i for i, f in self.feedback.items() if f[-1] == version and self.on[i] == trace_id]
 
     def log_mark(self, trace_id, name, mark, model, version):
-        self.feedback[f"a-{len(self.feedback)}-{name}"] = (name, mark, model, version)
+        self.on[mark_id := f"a-{len(self.on)}-{name}"] = trace_id
+        self.feedback[mark_id] = (name, mark, model, version)
 
     def delete_score(self, trace_id, assessment_id):
         del self.feedback[assessment_id]
@@ -304,6 +329,26 @@ def test_judging_again_replaces_that_versions_marks_only():
     assert store.runs["2"].data.metrics["checks_total"] == 1.0
 
 
+def test_a_result_recorded_again_after_a_change_keeps_its_first_version():
+    store = FakeStore()
+    first, again = (
+        Span(facts.SANDBOX_RESULT, 1, end, True, {"gaik.sandbox.run_id": judge.run_ref(RUN_1), **v})
+        for end, v in ((2, {facts.BLUEPRINT_VERSION: 1}), (9, {facts.BLUEPRINT_VERSION: 2}))
+    )
+    store.spans = lambda trace_id: [again] if trace_id == "t1" else [first]
+    assert judge.find_version(store, RUN_1) == ("s", "s4", "1")
+
+
+def test_judging_again_takes_the_old_marks_off_an_earlier_first_trace():
+    store = FakeStore()
+    judge.write_marks(store, _judged(total=True), 1)
+    assert store.runs["2"].data.tags[judge.TRACE_TAG] == "t1"
+    store.runs["2"].data.tags[job.FIRST_TRACE_TAG] = "t0"
+    judge.write_marks(store, _judged(total=False), 2)
+    assert [(f[1].passed, f[-1]) for f in store.feedback.values()] == [(False, "2")]
+    assert store.runs["2"].data.tags[judge.TRACE_TAG] == "t0"
+
+
 def test_a_test_run_is_named_as_the_wizards_spans_name_it():
     # As the wizard API's telemetry.run_ref gives it, which this package cannot import.
     assert judge.run_ref(RUN_1) == "run-e9a4da06d5f5fed5"
@@ -311,7 +356,7 @@ def test_a_test_run_is_named_as_the_wizards_spans_name_it():
 
 def test_a_test_run_mlflow_does_not_know_is_not_written():
     store = FakeStore()
-    with pytest.raises(SystemExit, match="0 blueprint versions"):
+    with pytest.raises(SystemExit, match="0 sessions"):
         judge.write_marks(store, _judged("20270104103000-ffffffff", total=True), 1)
     with pytest.raises(SystemExit, match="not a test run's id"):
         judge.write_marks(store, _judged("x' OR 1", total=True), 1)

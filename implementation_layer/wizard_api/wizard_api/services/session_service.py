@@ -51,6 +51,7 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
         "ratings",
         "last_successful_run",
         "latest_run",
+        "started_runs",
         "latest_run_package",
         "latest_run_inputs",
         "last_successful_run_package",
@@ -108,6 +109,12 @@ REPLAY_KEY = "gate_replay"
 #: Runs that were the session's latest when a gate was reopened: they tested
 #: the solution as it was, so they are never recorded as its successful run.
 VOIDED_RUNS_KEY = "voided_runs"
+#: The test runs the server started for this session, oldest first: what its history is asked
+#: for by (services/session_history). An imported copy does not get its original's, and
+#: nothing the agent writes counts.
+STARTED_RUNS_KEY = "started_runs"
+#: How many of them are kept.
+MAX_STARTED_RUNS = 20
 #: Session metadata key: the digest of the package the latest run was started on
 #: (``approved_package_digest``, which covers ``prompts/``).
 RUN_PACKAGE_KEY = "latest_run_package"

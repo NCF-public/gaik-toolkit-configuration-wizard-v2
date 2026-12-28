@@ -631,6 +631,7 @@ def test_a_started_run_is_remembered_for_the_agent(client, db_session, monkeypat
 
     assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
     assert client.get(f"/sessions/{created['id']}").json()["metadata"]["latest_run"] == "run-42"
+    assert client.get(f"/sessions/{created['id']}").json()["metadata"]["started_runs"] == ["run-42"]
 
 
 @requires_postgres

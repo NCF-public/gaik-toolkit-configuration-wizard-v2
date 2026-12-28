@@ -543,26 +543,12 @@ def relanguage_prompt(previous: str | None, incoming: str | None) -> str | None:
     )
 
 
-#: How the agent improves a solution from its history (milestone 5). In the first message
-#: only where the deployment reads one (``session_history``).
+#: In the first message only where the deployment reads a history (``session_history``). What to do
+#: with it comes with the tool's answer, so an agent resumed from an earlier time gets it too.
 HISTORY_RULE = """\
 - IMPROVE THE SOLUTION FROM ITS HISTORY. When the user asks how to make a solution
   that has been test-run better, or comes back to one in a later session, call the
-  read_history tool before you propose anything. Look for what went wrong in the
-  latest version: checks that failed, ratings of down and their comments, fields a
-  reviewer corrected, failed test runs, and a cost higher than an earlier version's.
-  Compare it with this session's own files, and leave out what a later version has
-  already fixed. Then propose at most three changes, one for each cause and the most
-  important first: say in ordinary words what went wrong and how you know it (the
-  version, and the check, comment or number), what you would change in the blueprint
-  (old and new), and what should get better. Ask the user to accept, edit or refuse
-  each one. Change nothing before they have answered: silence or a refusal keeps the
-  version as it is. For what they accept, follow the rules below for a change to an
-  approved gate: reopen it, update the blueprint first, and rebuild after its approval.
-  In blueprint.change_log write for each change which version's result it comes from,
-  without quoting the user's data. When the history has nothing to improve on, say so
-  and propose nothing. Never say that a new version is better before its test run on
-  the same test files shows it.
+  read_history tool before you propose anything, and follow what its answer says.
 """
 
 

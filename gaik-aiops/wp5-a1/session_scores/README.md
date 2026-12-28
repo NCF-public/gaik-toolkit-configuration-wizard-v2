@@ -148,8 +148,8 @@ curl -u "s4:$KEY" http://127.0.0.1:4330/v1/history \
 ```
 
 `run` is any test run of the session as the wizard's spans name it (its `telemetry.run_ref`), and `at` is
-when it ran, a day either way. The answer has the session's `versions`, each with its `model`, its
-`numbers` (the metrics above that were recorded), and its `checks` (`check`, `passed`, `reason`), and the
+when it ran, a day either way. The answer has the session's `versions`, each with its
+`numbers` (the metrics above that were recorded) and its `checks` (`check`, `passed`, `reason`), and the
 session's `ratings` (`run`, `rating`, `comment`).
 
 - An install gets only sessions stored under its own name. Another install's session, an unknown run and

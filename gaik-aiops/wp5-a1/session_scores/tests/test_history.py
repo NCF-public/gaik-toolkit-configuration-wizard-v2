@@ -27,11 +27,10 @@ def _feedback(name, value, rationale, **metadata):
 
 
 def _version(number, **metrics):
-    tags = {
-        facts.BLUEPRINT_VERSION: str(number),
-        job.FIRST_TRACE_TAG: "t1",
-        "gaik.agent.model": "some-model",
-    }
+    # An earlier trace arrived after version 2 was judged: its marks stayed on t1.
+    tags = {facts.BLUEPRINT_VERSION: str(number), job.FIRST_TRACE_TAG: "t0"}
+    if number == 2:
+        tags[judge.TRACE_TAG] = "t1"
     return SimpleNamespace(data=SimpleNamespace(tags=tags, metrics=metrics))
 
 
@@ -57,16 +56,19 @@ class FakeStore:
         ]
 
     def feedback(self, trace_id):
-        assert trace_id == "t1"
         two = {judge.WRITTEN_BY: judge.COMMAND, judge.JUDGED_VERSION: "2"}
         rated = {job.WRITTEN_BY: job.SOURCE_ID, job.RATED_RUN: RUN}
+        if trace_id == "t0":
+            return [
+                _feedback(facts.USER_RATING, "down", "x" * 5000, **rated),
+                _feedback(facts.USER_RATING, "up", "added by a person"),
+                _feedback(facts.FINISHED, 1.0, None),
+            ]
+        assert trace_id == "t1"
         return [
             _feedback("check.total", 1.0, "EUR 160", **two),
             _feedback("check.sender", 0.0, SECRET_TEXT, **two),
             _feedback("check.total", 0.0, "added by a person"),
-            _feedback(facts.USER_RATING, "down", "x" * 5000, **rated),
-            _feedback(facts.USER_RATING, "up", "added by a person"),
-            _feedback(facts.FINISHED, 1.0, None),
         ]
 
 
@@ -105,7 +107,6 @@ def test_the_history_has_each_versions_numbers_marks_and_the_ratings(asked):
     second, tenth = answer["versions"]
     assert second == {
         "version": 2,
-        "model": "some-model",
         # Neither a number that was not recorded nor one that is a mark's own metric.
         "numbers": {"cost_eur": 1.25, "checks_total": 2.0},
         "checks": [

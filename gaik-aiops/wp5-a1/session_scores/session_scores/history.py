@@ -74,10 +74,6 @@ class Store(judge.Store):
             if not token:
                 return found
 
-    def feedback(self, trace_id: str) -> list:
-        """The feedback on a trace: the judge's marks, the user's ratings and the scores."""
-        return self._client.get_trace(trace_id, display=False).info.assessments or []
-
 
 def read_keys(text: str) -> dict[str, bytes]:
     """The installs' keys from lines of ``<name>:<key>``. A line in another form stops the start."""
@@ -159,15 +155,18 @@ NUMBERS = (*facts.VERSION_METRICS, judge.CHECKS_PASSED, judge.CHECKS_TOTAL, judg
 
 def history(store, run: str, at_ms: int, environment: str) -> dict | None:
     """What MLflow has of the session the test run belongs to; None when it has nothing."""
-    sessions = {session for session, _env, _v in judge.versions_of(store, run, at_ms, environment)}
+    sessions = {session for session, _env in judge.versions_of(store, run, at_ms, environment)}
     if len(sessions) != 1:
         return None
     versions = store.version_runs(sessions.pop(), environment)
     if not versions:
         return None
-    # Every version's run names the same trace, the session's first, unless one was
-    # written before an earlier trace arrived.
-    traces = {found.data.tags.get(job.FIRST_TRACE_TAG) for found in versions}
+    # The ratings are on the session's first trace, and a version's marks where they were written.
+    traces = {
+        found.data.tags.get(tag)
+        for found in versions
+        for tag in (job.FIRST_TRACE_TAG, judge.TRACE_TAG)
+    }
     feedback = [a for trace in sorted(filter(None, traces)) for a in store.feedback(trace)]
     told = []
     for found in versions:
@@ -176,7 +175,6 @@ def history(store, run: str, at_ms: int, environment: str) -> dict | None:
         told.append(
             {
                 "version": int(version),
-                "model": found.data.tags.get("gaik.agent.model"),
                 "numbers": {name: n for name, n in numbers.items() if not math.isnan(n)},
                 "checks": _marks(feedback, version),
             }
@@ -265,6 +263,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=4330)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # A question MLflow does not answer in time must not hold its place long after the
+    # caller has given up, as MLflow's own two minutes and seven retries would.
+    os.environ.setdefault("MLFLOW_HTTP_REQUEST_TIMEOUT", "8")
+    os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
     keys = read_keys(os.environ.get(KEYS_ENV, ""))
     store = Store(os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000"), args.experiment)
     logger.info("answering %s on port %d", ", ".join(sorted(keys)), args.port)

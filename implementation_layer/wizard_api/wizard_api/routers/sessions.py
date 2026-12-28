@@ -3473,6 +3473,10 @@ def create_poc_run(
         SessionUpdate(
             metadata={
                 "latest_run": run_id,
+                session_service.STARTED_RUNS_KEY: [
+                    *(session.session_metadata.get(session_service.STARTED_RUNS_KEY) or []),
+                    run_id,
+                ][-session_service.MAX_STARTED_RUNS :],
                 session_service.RUN_PACKAGE_KEY: package,
                 session_service.RUN_INPUTS_KEY: inputs,
             }

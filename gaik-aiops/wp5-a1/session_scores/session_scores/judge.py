@@ -43,6 +43,9 @@ JUDGED_VERSION = "gaik.session_judge.version"
 CASE_TAG = "gaik.session_judge.case"
 RUN_TAG = "gaik.session_judge.test_run"
 MODEL_TAG = "gaik.session_judge.model"
+#: The trace the marks' reasons are on. The session's first trace can become another one
+#: when an earlier trace arrives, and the marks stay where they were written.
+TRACE_TAG = "gaik.session_judge.trace"
 COMMAND = "session-judge"
 
 CHECKS_PASSED = "checks_passed"
@@ -186,13 +189,25 @@ class Store(job.Store):
         for name, value in ({name: float("nan") for name in stale} | metrics).items():
             self._client.log_metric(run_id, name, value, timestamp=at_ms, step=at_ms // 1000)
 
+    def feedback(self, trace_id: str) -> list:
+        """The feedback on a trace: the judge's marks, the user's ratings and the scores.
+
+        Empty when the trace is deleted, which the runs that name it outlive."""
+        from mlflow.exceptions import MlflowException
+
+        try:
+            return self._client.get_trace(trace_id, display=False).info.assessments or []
+        except MlflowException as error:
+            if error.error_code in ("RESOURCE_DOES_NOT_EXIST", "NOT_FOUND"):
+                return []
+            raise
+
     def judged(self, trace_id: str, version: str) -> list[str]:
         """The ids of this command's feedback on the trace for the blueprint version."""
-        info = self._client.get_trace(trace_id, display=False).info
         mine = {WRITTEN_BY: COMMAND, JUDGED_VERSION: version}
         return [
             a.assessment_id
-            for a in info.assessments or []
+            for a in self.feedback(trace_id)
             if mine.items() <= (getattr(a, "metadata", None) or {}).items()
         ]
 
@@ -211,12 +226,13 @@ class Store(job.Store):
 
 def versions_of(
     store, ref: str, around_ms: int, environment: str | None = None
-) -> set[tuple[str, str, str]]:
-    """The (session, environment, blueprint version) a test run's result stands under in MLflow.
+) -> dict[tuple[str, str], str]:
+    """The blueprint version a test run was of, for each (session, environment) that has its result.
 
-    With ``environment``, only what is stored under it is looked at.
+    The wizard records a result again each time the finished run is opened, then under the
+    version the session has by that time, so the earliest result is the one that counts. With ``environment``, only what is stored under it is looked at.
     """
-    found = set()
+    found: dict[tuple[str, str], tuple[int, str]] = {}
     for header in store.traces_naming(ref, around_ms):
         if environment is not None and job._environment(header) != environment:
             continue
@@ -229,8 +245,9 @@ def versions_of(
             version = facts.blueprint_version(span.attributes.get(facts.BLUEPRINT_VERSION))
             version = version or facts.blueprint_version(header.tags.get(facts.BLUEPRINT_VERSION))
             if header.session and version:
-                found.add((header.session, job._environment(header), version))
-    return found
+                key = (header.session, job._environment(header))
+                found[key] = min(found.get(key, (span.end_ns, version)), (span.end_ns, version))
+    return {key: version for key, (_ended, version) in found.items()}
 
 
 def find_version(store, run: str) -> tuple[str, str, str]:
@@ -240,10 +257,9 @@ def find_version(store, run: str) -> tuple[str, str, str]:
     at = datetime.strptime(run[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC)
     found = versions_of(store, run_ref(run), int(at.timestamp() * 1000))
     if len(found) != 1:
-        raise SystemExit(
-            f"test run {run} belongs to {len(found)} blueprint versions in MLflow, not to one"
-        )
-    return found.pop()
+        raise SystemExit(f"test run {run} belongs to {len(found)} sessions in MLflow, not to one")
+    [((session, environment), version)] = found.items()
+    return session, environment, version
 
 
 def write_marks(store, judged: dict, now_ms: int) -> str:
@@ -266,12 +282,14 @@ def write_marks(store, judged: dict, now_ms: int) -> str:
     # A check taken off the list since the last time must not keep its old mark.
     stale = [n for n in run.data.metrics if n.startswith(CHECK) and n not in metrics]
     trace = run.data.tags[job.FIRST_TRACE_TAG]
-    old = store.judged(trace, version)
+    before = run.data.tags.get(TRACE_TAG, trace)
+    old = [(on, i) for on in {trace, before} for i in store.judged(on, version)]
     for name, mark in marks.items():
         store.log_mark(trace, name, mark, judged["judge"], version)
-    for assessment_id in old:
-        store.delete_score(trace, assessment_id)
+    for on, assessment_id in old:
+        store.delete_score(on, assessment_id)
     tags = {CASE_TAG: judged["case"], RUN_TAG: judged["test_run"], MODEL_TAG: judged["judge"]}
+    tags[TRACE_TAG] = trace
     store.mark_run(run.info.run_id, tags, metrics, stale, now_ms)
     return run.info.run_name
 

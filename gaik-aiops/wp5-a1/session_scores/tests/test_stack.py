@@ -396,6 +396,8 @@ def test_a_judged_test_runs_marks_reach_its_blueprint_version(tmp_path):
     ]
     assert sorted(written) == [("check.sender", 0.0, "no"), ("check.total", 1.0, "right")]
 
+    assert store.feedback("tr-" + "0" * 32) == []  # a deleted trace has none
+
     # The wizard install asks for the same session's history by any of its test runs.
     http = history.server(history.Store(MLFLOW, EXPERIMENT), {"test": b"k" * 64}, "127.0.0.1", 0)
     threading.Thread(target=http.serve_forever, daemon=True).start()
@@ -414,7 +416,6 @@ def test_a_judged_test_runs_marks_reach_its_blueprint_version(tmp_path):
     before, after = told["versions"]
     assert (before["version"], before["checks"]) == (1, [])
     assert after["version"] == 2
-    assert after["model"] == "synthetic-model"
     assert after["numbers"]["quality_percent"] == 50.0
     assert after["checks"] == [
         {"check": "sender", "passed": False, "reason": "no"},
