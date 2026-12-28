@@ -114,7 +114,8 @@ Switch over in this order:
 3. **Move one wizard API instance at a time** to its own way in: copy the token, without printing it,
    into a Secret in that instance's project as `OTEL_EXPORTER_OTLP_HEADERS`
    (`Authorization=Bearer%20<token>`), and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the way in's address.
-   Set both on the api container only. Until an instance is moved, its message text is dropped.
+   Set both on the api container only. Until an instance is moved, its message text is dropped, and once
+   the collector is rolled out (step 2), everything from an instance that still sends to port 4320.
 4. **Check the storage.** Neither MLflow nor Postgres encrypts what it stores, and the wizard's data key
    does not cover text once it is here. Before any text is recorded, make sure that the volumes of
    both are on encrypted storage:
@@ -149,8 +150,14 @@ The keys are lines `<name>:<key>` in the Secret `aiops-otlp-wizard-installs`, ma
 alerts and dashboards show, so give an install the name it has had. An install that sent no name before, or
 another one, gets the sessions that are open during its move split in two in the scores.
 
-1. Create the Secret, then roll out the collector and the sink. Port 4321 works as before.
-2. Move one install at a time. Put its header in a Secret in its own project. This stores nothing when the
+1. **Before the collector is rolled out, no install may send to port 4320.** From that rollout on the port
+   drops everything a wizard API sends, and still answers 200, so the install notices nothing. Look at
+   `OTEL_EXPORTER_OTLP_ENDPOINT` on the api container of every install, staging included. Move one that points
+   at the shared way in to port 4321 first (steps 2 and 3 of "The wizard API's own way in" above), and check in
+   Grafana that its data arrives.
+2. Create the Secret, then roll out the collector and the sink. Port 4321 works as before; port 4320 takes
+   nothing from a wizard API any more.
+3. Move one install at a time. Put its header in a Secret in its own project. This stores nothing when the
    header could not be read, and the same command puts a rotated key in place of the old one:
 
    ```bash
@@ -162,12 +169,12 @@ another one, gets the sessions that are open during its move split in two in the
    unset header
    ```
 
-   Use a new Secret for this, and keep the one with the header for port 4321 until step 4: it is the way back.
+   Use a new Secret for this, and keep the one with the header for port 4321 until step 5: it is the way back.
 
    Point `OTEL_EXPORTER_OTLP_ENDPOINT` at `https://otlp-wizard-installs-gaik-aiops.2.rahtiapp.fi` in the
    same change, on the api container only. The two go together: neither port takes the other's key.
-3. Check in Grafana that the install still sends under its name.
-4. When every install is moved, close port 4321. The move is not finished before that: until then whoever holds
+4. Check in Grafana that the install still sends under its name.
+5. When every install is moved, close port 4321. The move is not finished before that: until then whoever holds
    the shared token can still send under any install's name. These go in one change, since the collector does
    not start with a pipeline or an extension that names a missing part:
    - `deploy/compose/otel-collector.yaml`: the receiver `otlp/wizard-api`, the extension
@@ -184,7 +191,7 @@ another one, gets the sessions that are open during its move split in two in the
    Then roll out the collector, and delete by hand what applying leaves in the cluster: the Route, the
    NetworkPolicy and last the Secret `aiops-otlp-wizard-api`.
 
-**To go back** before step 4, first point the install at port 4321's address again with its earlier header, and
+**To go back** before step 5, first point the install at port 4321's address again with its earlier header, and
 check that its data arrives. Only then roll the collector back: an earlier collector has no port 4323, and what
 is sent there is lost.
 
@@ -196,7 +203,7 @@ oc rollout restart deployment/otel-collector -n gaik-aiops &&
 ```
 
 The old key works until the new pod is ready. From then on the install's data is lost until it has the new
-header, so store that (step 2) and restart its api container right away. Before you do, check with the old
+header, so store that (step 3) and restart its api container right away. Before you do, check with the old
 header, which the install's Secret still has, that the old key is refused. The answer has to be 401:
 
 ```bash
