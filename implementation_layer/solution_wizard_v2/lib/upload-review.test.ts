@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { UPLOAD_REVIEW_STRINGS, appealErrorText, isReference, refusalReference, reviewState } from "@/lib/upload-review";
+import {
+  UPLOAD_REVIEW_STRINGS,
+  appealErrorText,
+  isReference,
+  notYetReviewed,
+  refusalReference,
+  reviewState,
+} from "@/lib/upload-review";
 
 const REF = "3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
 const refusal = (error: string, extra: Record<string, unknown> = {}) => ({
@@ -35,6 +42,10 @@ describe("what the review form says when the request is not taken", () => {
 
 describe("a file sent for review", () => {
   const review = { reference: REF, kind: "txt", asked_at: "2026-12-26T10:00:00Z", decision: null };
+  it("is not offered for one again; another refused file still is", () => {
+    const other = { reference: "1b4e28ba-2fa1-41d2-883f-0016d3cca427", name: "kuva.png" };
+    expect(notYetReviewed([{ reference: REF, name: "muistio.txt" }, other], [review])).toEqual([other]);
+  });
   it("has to be sent again when the api no longer has it, and only then", () => {
     expect(reviewState({ ...review, file_kept: true })).toBe("waiting");
     expect(reviewState(review)).toBe("waiting");

@@ -187,7 +187,7 @@ test.describe("a session starts from the first message", () => {
     await page.reload();
     await hydrated(page);
     const text = "Tiivistä asiakaspalautteet viikoittain.";
-    const from = (await page.getByTestId("start-view").locator("form > div").first().boundingBox())!;
+    const from = (await page.getByTestId("start-view").getByTestId("composer-card").boundingBox())!;
     await startFromMessage(page, text);
     await expect(page.getByTestId("chat-message").first()).toHaveText(text);
 
@@ -297,10 +297,14 @@ test.describe("a session starts from the first message", () => {
     await page.reload();
     await hydrated(page);
     await expect(send(page)).toBeVisible();
-    // Taken once and dropped: not sent, not shown, not left for the next load.
-    await expect.poll(() => page.evaluate((name) => window.sessionStorage.getItem(name), key)).toBeNull();
+    // Not sent: the words are in the field, for the user to send or not.
+    await expect(field(page)).toHaveValue(leftOver);
     await expect(page.getByTestId("chat-message")).toHaveCount(before);
-    await expect(page.getByTestId("chat-dock")).not.toContainText(leftOver);
+    // Taken once: the next load does not bring them back.
+    await page.reload();
+    await hydrated(page);
+    await expect.poll(() => page.evaluate((name) => window.sessionStorage.getItem(name), key)).toBeNull();
+    await expect(field(page)).toHaveValue("");
     expect(sent()).toEqual([]);
   });
 
@@ -505,7 +509,7 @@ test.describe("a session starts from the first message", () => {
     await expect(technical).toContainText("Wizard käyttää teknisiä termejä ja kysyy teknisistä valinnoista suoraan.");
     await expect(nonTechnical).toHaveAttribute("aria-checked", "false");
     await expect(technical).toHaveAttribute("aria-checked", "false");
-    const card = (await page.getByTestId("start-view").locator("form > div").first().boundingBox())!;
+    const card = (await page.getByTestId("start-view").getByTestId("composer-card").boundingBox())!;
     const box = (await menu.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(card.x);
     expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
@@ -661,7 +665,7 @@ test.describe("a session starts from the first message, on a phone", () => {
     await loginAsDev(page, DEV_USERS.secondary);
     await hydrated(page);
 
-    const card = (await page.getByTestId("start-view").locator("form > div").first().boundingBox())!;
+    const card = (await page.getByTestId("start-view").getByTestId("composer-card").boundingBox())!;
     const background = (await page.getByTestId("chat-background").boundingBox())!;
     const pace = (await page.getByTestId("chat-pace").boundingBox())!;
     const button = (await page.getByTestId("start-view").getByRole("button", { name: "Lähetä" }).boundingBox())!;

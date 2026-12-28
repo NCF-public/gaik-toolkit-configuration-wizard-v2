@@ -29,9 +29,12 @@ import { approvedGateIn, asChatReference } from "@/lib/chat-reference";
 import { GATE_STEPS } from "@/lib/wizard-state-machine";
 import {
   dropFirstMessage,
+  keepRefused,
   markFirstMessageSent,
+  onFirstMessageUpdate,
   pendingFirstMessage,
   type PendingFirstMessage,
+  type RefusedAttachment,
 } from "@/lib/first-message";
 import { withoutStartLines } from "@/lib/chat-background";
 import {
@@ -93,6 +96,7 @@ export function ChatDock({
   attachLabels,
   uploadReview,
   uploadReviews,
+  alwaysNonTechnical,
   questionLabels,
   pendingTurn = null,
   gateAction,
@@ -143,6 +147,8 @@ export function ChatDock({
   /** The words for a refused file's review, and the reviews asked for in this session. */
   uploadReview?: UploadReviewStrings;
   uploadReviews?: UploadReview[];
+  /** The Lite tier: the wizard is always told that the user is not technical. */
+  alwaysNonTechnical?: boolean;
   /** Labels for answering a round of questions one by one. */
   questionLabels?: ChatQuestionLabels;
   /** The message the wizard is answering as the page loads (a reload mid-reply). */
@@ -174,6 +180,10 @@ export function ChatDock({
   // message the panel has taken is gone from here, so reopening the chat does
   // not send it again.
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  // Files the start view's message took that the session refused (lib/first-message).
+  // Kept here, with the ones taken off gone: the panel is new each time the
+  // chat is opened.
+  const [openingRefused, setOpeningRefused] = useState<RefusedAttachment[] | undefined>(undefined);
   // A reply is arriving. The panel holds the conversation, so a chat closed
   // in the middle of a reply keeps its panel, out of sight, until the reply
   // is whole: opened again, the chat shows the message and its reply.
@@ -217,6 +227,8 @@ export function ChatDock({
   // Kept here (not in ChatPanel) so a half-typed message survives hide/show —
   // ChatPanel unmounts when the dock collapses to the rail.
   const [chatInput, setChatInput] = useState("");
+  // That message waits in the field, to be sent once the user has seen its files.
+  const [openingWaits, setOpeningWaits] = useState(false);
   const panelId = useId();
   const asideRef = useRef<HTMLDivElement>(null);
   // Focus follows the panel: opening puts it in the message field, closing
@@ -364,6 +376,52 @@ export function ChatDock({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Puts the start view's message where it belongs as its files stand now:
+  // true when it is in the queue, false when it waits in the field.
+  const cutOffText = attachLabels?.failed ?? "";
+  const begun = initialMessages.length > 0 || Boolean(pendingTurn);
+  const takeFirst = useCallback(
+    (first: PendingFirstMessage): boolean => {
+      const refused = [
+        ...(first.refused ?? []),
+        // The page was loaded again while they were on their way.
+        ...(first.cutOff ?? []).map((label) => ({ label, error: cutOffText })),
+      ];
+      if (first.cutOff) keepRefused(sessionId, refused);
+      if (!first.uploading && (refused.length > 0 || first.found || first.sentBefore || begun)) {
+        // The session refused a file the message was to take, or found what
+        // looks like personal data in one: the message waits in the field, with
+        // the files that arrived (the session's drafts) and the refused ones
+        // saying why, to be sent once the user has seen them. Also after a
+        // reload: it is kept until the wizard starts on a turn. So does a
+        // message that went out before this page was loaded again: its turn was
+        // refused, and it is to send again. And one whose conversation began in
+        // another tab during the uploads: it was not written for that.
+        setQueue((q) => q.filter((m) => !m.restoreOnFail));
+        setChatInput((current) => (current.trim() ? current : withoutStartLines(first.text)));
+        if (refused.length > 0) setOpeningRefused(refused);
+        setOpeningWaits(true);
+        // Theirs to send or not now: it does not come back on the next load.
+        // Kept until then, since its files are read from it if the session
+        // does not list them (firstMessageFiles).
+        if (begun) markFirstMessageSent(sessionId);
+        return false;
+      }
+      queuedCount.current += 1;
+      const message: QueuedMessage = {
+        id: queuedCount.current,
+        text: first.text,
+        restoreOnFail: true,
+        attachments: first.attachments,
+        uploading: first.uploading,
+      };
+      // Ahead of what the page sent since: it is the conversation's first.
+      setQueue((q) => [message, ...q.filter((m) => !m.restoreOnFail)]);
+      return true;
+    },
+    [sessionId, cutOffText, begun],
+  );
+
   // A session started from the start view arrives with its first message
   // (lib/first-message): it goes out as this chat's first turn, through the
   // same queue as a message sent from the page. Before the paint, so the empty
@@ -380,20 +438,12 @@ export function ChatDock({
     const first = pendingFirstMessage(sessionId, { hold: asksRecording });
     handedOver.current = first;
     if (!first) return;
-    // Only into a conversation that has not begun: a session that already has
-    // messages, or a reply on its way, is not what the message was written for.
-    if (initialMessages.length > 0 || pendingTurn) {
+    // It went out, and the conversation has begun: nothing is left to send.
+    if (begun && first.sentBefore) {
       dropFirstMessage(sessionId);
       return;
     }
-    if (first.sentBefore) {
-      // This page was loaded again after the turn was refused: the user's
-      // words are in the field, as they were under the warning, to send again.
-      setChatInput((current) => (current.trim() ? current : withoutStartLines(first.text)));
-      return;
-    }
-    queuedCount.current += 1;
-    setQueue([{ id: queuedCount.current, text: first.text, restoreOnFail: true }]);
+    if (!takeFirst(first)) return;
     // The start view's field becomes this chat's field: it starts from where
     // that one stood (chat-panel). The page's own rise as it opens would hide
     // the field for its first frames, so it gives way to that one movement.
@@ -407,6 +457,22 @@ export function ChatDock({
     // Once, as the session's page mounts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Opened from the sidebar while the start view's files are on their way: the
+  // message is in view and waits for them, and goes out (or back into the
+  // field) as the last upload ends. Read once here too: one may have ended
+  // since the reading above.
+  const firstUploading = queue.some((m) => m.uploading);
+  useEffect(() => {
+    if (!firstUploading) return;
+    const read = () => {
+      const first = pendingFirstMessage(sessionId, { hold: true });
+      if (first) takeFirst(first);
+      else setQueue((q) => q.filter((m) => !m.restoreOnFail));
+    };
+    read();
+    return onFirstMessageUpdate(sessionId, read);
+  }, [firstUploading, sessionId, takeFirst]);
 
   // The panel only exists while the dock is open; a message to send needs it.
   // A gate's approval also ends a change request that was being written about
@@ -650,8 +716,15 @@ export function ChatDock({
             busyLabel={busyLabel}
             errorLabels={errorLabels}
             attachLabels={attachLabels}
+            openingWaits={openingWaits}
+            openingRefused={openingRefused}
+            onOpeningRefusedChange={(refused) => {
+              setOpeningRefused(refused);
+              keepRefused(sessionId, refused);
+            }}
             uploadReview={uploadReview}
             uploadReviews={uploadReviews}
+            alwaysNonTechnical={alwaysNonTechnical}
             questionLabels={questionLabels}
             activityLabels={activityLabels}
             hideChatLabel={hideChatLabel}

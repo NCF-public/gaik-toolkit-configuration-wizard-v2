@@ -169,6 +169,12 @@ export type UploadReview = {
   file_kept?: boolean;
 };
 
+/** The refused files a review can still be asked for: not those it was asked for already. */
+export function notYetReviewed(refused: RefusedUpload[], reviews: UploadReview[]): RefusedUpload[] {
+  const asked = new Set(reviews.map((r) => r.reference));
+  return refused.filter((r) => !asked.has(r.reference));
+}
+
 /** Which line a review gets: one that waits with no file left has to be sent again. */
 export function reviewState(review: UploadReview): "waiting" | "allowed" | "upheld" | "lost" {
   return review.decision ?? (review.file_kept === false ? "lost" : "waiting");
