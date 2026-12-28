@@ -11,10 +11,11 @@ code and run the tests, see [WIZARD-DEV.md](../WIZARD-DEV.md).
 
 ## What you need
 
-- Docker with Docker Compose, and Git. How to install Docker on each system is in the
+- Docker with Docker Compose and Buildx (`docker buildx version`), and Git. How to install Docker on each system is in the
   [monitoring stack's guide](../../gaik-aiops/LOCAL-INSTALL.md#what-you-need).
 - Memory: at least 4 GB for Docker. At rest the wizard uses about 0.2 GB, and each session
-  with a running agent adds about 0.2 GB. Disk: about 10 GB free.
+  with a running agent adds about 0.2 GB. The first build takes over 3 GB, so with 4 GB do not run
+  the monitoring stack during it. Disk: about 15 GB free, or 20 GB with the monitoring stack.
 - For the chat: a Microsoft Foundry resource with a Claude model, its name and its key. Without them
   the wizard starts and you can look around, but the agent cannot answer.
 
@@ -85,7 +86,9 @@ Both use port 3000. Move the wizard to another port by adding a line to the `.en
 WIZARD_UI_HOST_PORT=3001
 ```
 
-Run `docker compose up -d` again and open http://localhost:3001. Then start the stack by
+If 3001 is taken too, use any free port.
+
+Run `docker compose up -d` again and open the wizard at that port, here http://localhost:3001. Then start the stack by
 [its own guide](../../gaik-aiops/LOCAL-INSTALL.md). Give Docker at least 8 GB of memory for both.
 
 They run side by side. The local wizard does not send its records to the stack.

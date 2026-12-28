@@ -13,9 +13,9 @@ the memory each needs: [the levels](../implementation_layer/deploy/INSTALL.md#ch
 
 | | |
 |---|---|
-| Memory | At least 4 GB for Docker. Right after the start the stack uses about 1.8 GB, of which MLflow takes 0.9 GB and Keycloak 0.5 GB |
+| Memory | At least 4 GB for Docker. The stack uses about 2 GB, of which MLflow takes 0.9 GB and Keycloak 0.5 GB |
 | Disk | About 10 GB free, for the images and the data |
-| Docker | With Docker Compose 2.24 or later (`docker compose version`) |
+| Docker | With Docker Compose 2.24 or later (`docker compose version`) and Buildx (`docker buildx version`). Docker Desktop has both |
 | Git | To get the code |
 
 Install Docker for your system:
@@ -23,8 +23,8 @@ Install Docker for your system:
 | System | Install |
 |---|---|
 | Windows 10 or 11 | [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with the WSL 2 backend, its default. Nothing else has to be installed in WSL |
-| macOS | [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), or [Colima](https://github.com/abiosoft/colima) with `docker` and `docker-compose` from Homebrew. With Colima, give it memory (`colima start --memory 4`) and keep the code under your home folder |
-| Linux | [Docker Engine](https://docs.docker.com/engine/install/) with the Compose plugin |
+| macOS | [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), or [Colima](https://github.com/abiosoft/colima) with `docker`, `docker-compose` and `docker-buildx` from Homebrew; `brew info` of the last two tells how to make them plugins of `docker`. With Colima, give it memory (`colima start --memory 4`) and keep the code under your home folder |
+| Linux | [Docker Engine](https://docs.docker.com/engine/install/) with its Compose and Buildx plugins |
 
 Docker Desktop needs a paid subscription in larger organisations: check its terms.
 
@@ -41,6 +41,18 @@ again.
 Run every command below in the `gaik-aiops` folder.
 
 ## 2. Start the stack
+
+The stack needs these ports free: 3000, 4317, 4318, 4321–4323, 5000, 8180, 9090, 9093 and 55432.
+See what uses a port, here 4318:
+
+| System | Command |
+|---|---|
+| Windows | `netstat -ano \| findstr :4318` |
+| macOS | `lsof -nP -iTCP:4318 -sTCP:LISTEN` |
+| Linux | `ss -ltn \| grep :4318` |
+
+No output means that the port is free. On a Mac, port 5000 shows the system's own `ControlCenter`,
+which does no harm. If another program has a port, close it or [use other ports](#use-other-ports).
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/identity.yml up -d --build --wait
@@ -82,8 +94,12 @@ Send one made-up record. Nothing is sent to a model. This needs
 uv run wp5-a1/examples/send_llm_call.py
 ```
 
-The command prints `sent to http://127.0.0.1:4318 as example-producer`. After a few seconds the
+The command prints `sent to http://127.0.0.1:4318 as example-producer`. In about 15 seconds the
 record is in MLflow, in the experiment `example-producer`.
+
+If you changed the port 4318, name the new one first in `OTEL_EXPORTER_OTLP_ENDPOINT`, or the record
+goes to whatever listens on 4318: `export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14318`, in
+PowerShell `$env:OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:14318"`.
 
 To send records from your own program, go on with the
 [quickstart](wp5-a1/quickstart-producers.md#3-point-your-own-code-at-it).
@@ -105,11 +121,27 @@ docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/identity.y
 Keycloak keeps nothing between starts: the test users come back as they were, and accounts you added
 are gone.
 
+## Use other ports
+
+Put the ports to change in a file named `.env` in the folder `deploy/compose`, and run the start
+command again:
+
+```text
+OTLP_GRPC_HOST_PORT=14317
+OTLP_HTTP_HOST_PORT=14318
+PROMETHEUS_HOST_PORT=19090
+ALERTMANAGER_HOST_PORT=19093
+STACK_POSTGRES_HOST_PORT=55433
+```
+
+The ports of Grafana, MLflow and Keycloak are fixed, because their sign-in and address checks name
+them. So are 4321–4323.
+
 ## When something is wrong
 
 | What you see | What to do |
 |---|---|
-| `port is already allocated` or `address already in use` | Another program uses the port. The stack needs 3000, 4317, 4318, 4321–4323, 5000, 8180, 9090, 9093 and 55432. The wizard's local installation also uses 3000: [run both](../implementation_layer/deploy/LOCAL-INSTALL.md#together-with-the-monitoring-stack) |
+| `port is already allocated` or `address already in use` | Another program uses the port: [use other ports](#use-other-ports). The wizard's local installation also uses 3000: [run both](../implementation_layer/deploy/LOCAL-INSTALL.md#together-with-the-monitoring-stack) |
 | `Cannot connect to the Docker daemon` | Start Docker Desktop or Colima |
 | `403` on the MLflow page on a Mac | Open http://127.0.0.1:5000, not `localhost` |
 | `unknown tag !reset` or a similar error about `identity.yml` | Update Docker Compose to 2.24 or later |

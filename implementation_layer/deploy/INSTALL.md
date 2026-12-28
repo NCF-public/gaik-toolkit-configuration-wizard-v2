@@ -22,11 +22,11 @@ Each level is an installation of its own. Start from the smallest one that does 
 
 | Level | What you get | Model | Memory to give it | In use, measured | Guide |
 |---|---|---|---|---|---|
-| 1. Monitoring only | Dashboards, alerts and recorded runs, with Keycloak | None | 4 GB for Docker | 1.8 GB | [Monitoring stack](../../gaik-aiops/LOCAL-INSTALL.md) |
-| 2. Wizard on one computer | The wizard with built-in accounts. No test runs, no malware scanner | In the cloud | 4 GB for Docker | 0.2 GB, and about 0.2 GB for each running agent | [Local wizard](LOCAL-INSTALL.md) |
-| 3. Levels 1 and 2 together | Both, side by side | In the cloud | 8 GB for Docker | 2 GB, and the agents | [Local wizard](LOCAL-INSTALL.md#together-with-the-monitoring-stack) |
+| 1. Monitoring only | Dashboards, alerts and recorded runs, with Keycloak | None | 4 GB for Docker | 2 GB | [Monitoring stack](../../gaik-aiops/LOCAL-INSTALL.md) |
+| 2. Wizard on one computer | The wizard with built-in accounts. No test runs, no malware scanner | In the cloud | 4 GB for Docker | 0.2 GB, about 0.2 GB for each running agent, and over 3 GB during the build | [Local wizard](LOCAL-INSTALL.md) |
+| 3. Levels 1 and 2 together | Both, side by side | In the cloud | 8 GB for Docker | 2.4 GB, and the agents | [Local wizard](LOCAL-INSTALL.md#together-with-the-monitoring-stack) |
 | 4. Full installation | For real users: Keycloak, malware scanner, agents in pods of their own, test runs, monitoring | In the cloud | 16 GB for the cluster | 2.7 GB at rest. The scanner alone takes 2.1 GB at its peak | This guide |
-| 5. Full installation with a model of your own | The same, and no text goes to a cloud model | On your own computer or server | Level 4, and what the model itself needs | Not measured yet | This guide and [A model server of your own](#a-model-server-of-your-own) |
+| 5. Full installation with a model of your own | The same, and no text goes to a cloud model | On your own computer or server | Level 4, and the model's own memory outside the cluster | Muse Glimmer 1.5 30B at 4 bits, with a context of 262,144 tokens: 50 GB, of which the model is 21 GB and most of the rest its context cache. It ran on a computer with 96 GB, beside the cluster | This guide and [A model server of your own](#a-model-server-of-your-own) |
 
 The figures come from single installations with one user, not from a load test. Kubernetes reserves
 more than is in use: about 6 GiB for the wizard and 1.4 GiB for the monitoring, and then for each
