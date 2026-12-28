@@ -26,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from wizard_api.services import artifact_sync, blueprint_service, scaffold_guard
+from wizard_api.services import agent_tool_guard, artifact_sync, blueprint_service, scaffold_guard
 from wizard_api.services.test_page_versions import TEST_PAGE_FILES, TEST_PAGE_VERSIONS
 
 try:
@@ -106,8 +106,26 @@ def package_files(poc_dir: str | os.PathLike) -> list[str]:
     the agent or a tool left in the package is never listed, downloaded or
     sent to the sandbox. A package's settings without their values belong in
     ``.env.example``.
+
+    Nor compiled Python, ``__pycache__`` or a hidden folder, which the package
+    digest leaves out (``_in_version``): handed out, a file added there after a
+    test run or Gate 3 would reach whoever takes the package unseen. Nor a
+    package folder, a Python environment or a ``.git`` file
+    (``agent_tool_guard.reserved_part``), which the agent may not write and the
+    wizard never does.
     """
-    return [relative for relative in regular_files(poc_dir) if not is_secret_name(relative)]
+    return [
+        relative
+        for relative in regular_files(poc_dir)
+        if not is_secret_name(relative) and _part_of_package(poc_dir, relative)
+    ]
+
+
+def _part_of_package(poc_dir: str | os.PathLike, relative: str) -> bool:
+    if "__pycache__" in Path(relative).parts or relative.endswith((".pyc", ".pyo")):
+        return False
+    root = Path(poc_dir)
+    return agent_tool_guard.reserved_part(root / relative, root, is_folder=False) is None
 
 
 def regular_files(root: str | os.PathLike) -> list[str]:
@@ -356,14 +374,10 @@ def _agent_package(poc_dir: Path) -> dict[str, Any]:
         "scaffolded": False,
         "pattern": "",
         "template_wired": True,
-        "files": _relative_files(poc_dir),
+        "files": package_files(poc_dir),
         "regenerated": False,
         "blueprint_changed": False,
     }
-
-
-def _relative_files(poc_dir: Path) -> list[str]:
-    return [f for f in package_files(poc_dir) if "__pycache__" not in Path(f).parts]
 
 
 def generate_poc(
@@ -443,7 +457,7 @@ def generate_poc(
     # builds on them, and leaving them out of the manifest keeps a later
     # regeneration from deleting them.
     ours_before = _manifest_files(previous) if previous else set()
-    agent_files = set(_relative_files(poc_dir)) - ours_before if poc_dir.is_dir() else set()
+    agent_files = set(package_files(poc_dir)) - ours_before if poc_dir.is_dir() else set()
 
     if previous:
         _clear_previous(poc_dir, previous)
@@ -455,7 +469,7 @@ def generate_poc(
     except Exception as exc:
         raise PocGenerationError(f"scaffolding failed: {exc}") from exc
 
-    files = _relative_files(poc_dir)
+    files = package_files(poc_dir)
     fingerprint = _blueprint_fingerprint(v1)
     try:
         with open(root / MANIFEST_NAME, "w", encoding="utf-8") as fh:
@@ -1313,6 +1327,9 @@ def safe_input_name(filename: str) -> str:
         )
     if os.sep in name or (os.altsep and os.altsep in name):
         raise InputRejectedError(f"'{filename}' is not a usable file name", reason="name")
+    if agent_tool_guard.other_on_windows(name):
+        # The package and the export leave such a name out (reserved_part).
+        raise InputRejectedError(f"'{filename}' is not a usable file name", reason="name")
     if len(name) > 200:
         raise InputRejectedError("the file name is too long", reason="name")
     return name
@@ -1839,7 +1856,7 @@ def is_deployable_path(relative_path: str) -> bool:
 
 def deployable_files(poc_dir: str) -> list[str]:
     """The package as someone else receives it, relative to poc/."""
-    return [rel for rel in regular_files(poc_dir) if is_deployable_path(rel)]
+    return [rel for rel in package_files(poc_dir) if is_deployable_path(rel)]
 
 
 # ---------------------------------------------------------------------------

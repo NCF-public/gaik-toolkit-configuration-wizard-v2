@@ -13,7 +13,7 @@ from wizard_api import session_admin
 from wizard_api.config import build_session_output_dir
 from wizard_api.models import BlueprintVersion, WizardSession
 from wizard_api.ownership import USER_HEADER
-from wizard_api.services import session_export, session_import
+from wizard_api.services import chat_attachments, session_export, session_import
 
 ALICE = {USER_HEADER: "alice@example.com"}
 BOB = {USER_HEADER: "bob@example.com"}
@@ -65,6 +65,50 @@ def exported(client, db_session, tmp_path, monkeypatch) -> tuple[Path, dict]:
     with open(target, "wb") as out:
         session_export.write_archive(row, out)
     return target, body
+
+
+@requires_postgres
+def test_an_attached_document_can_still_be_read_in_the_copy(client, db_session, exported) -> None:
+    """The text the agent reads is in a hidden folder, attachments/.text: only the
+    server writes there, so the export keeps it, and nothing else that is hidden."""
+    path, original = exported
+    attached = Path(original["output_dir"]) / "attachments"
+    for relative in (
+        "letter.docx",
+        ".text/letter.docx.txt",
+        ".text/hooks/post-checkout.txt",
+        ".text/settings.json",
+        ".vscode/tasks.txt",
+        ".git/config",
+    ):
+        (attached / relative).parent.mkdir(parents=True, exist_ok=True)
+        (attached / relative).write_text("text", encoding="utf-8")
+    row = db_session.get(WizardSession, uuid.UUID(original["id"]))
+    with open(path, "wb") as out:
+        session_export.write_archive(row, out)
+    kept = [n for n in zipfile.ZipFile(path).namelist() if "/attachments/" in n]
+    assert sorted(kept) == [
+        "files/attachments/.text/letter.docx.txt",
+        "files/attachments/letter.docx",
+    ]
+
+    copy = session_import.import_archive(db_session, path, "bob@example.com")
+    found = chat_attachments.resolve(copy.output_dir, ["letter.docx"])
+    assert [a.name for a in found] == ["letter.docx"]
+
+
+@requires_postgres
+def test_a_name_that_is_another_path_on_windows_does_not_stop_the_import(
+    db_session, exported
+) -> None:
+    path, original = exported
+    (Path(original["output_dir"]) / "docs\\notes.txt").write_text("text", encoding="utf-8")
+    row = db_session.get(WizardSession, uuid.UUID(original["id"]))
+    with open(path, "wb") as out:
+        session_export.write_archive(row, out)
+
+    assert not [name for name in zipfile.ZipFile(path).namelist() if "notes.txt" in name]
+    assert session_import.import_archive(db_session, path, "bob@example.com")
 
 
 @requires_postgres
