@@ -1,0 +1,51 @@
+# Gives a wizard install the history of one of its own sessions (wp5-a1/session_scores,
+# session_scores/history.py): the marks, ratings and numbers that session-scores and session-judge
+# wrote to MLflow. It only reads, talks to MLflow alone, keeps nothing, and answers an install only
+# about sessions stored under that install's name. The installs' keys are lines <name>:<key> in the
+# Secret aiops-session-history.
+apiVersion: v1
+kind: Service
+metadata:
+  name: session-history
+  labels: {app.kubernetes.io/name: session-history}
+spec:
+  selector: {app.kubernetes.io/name: session-history}
+  ports: [{name: http, port: 4330, targetPort: 4330}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: session-history
+  labels: {app.kubernetes.io/name: session-history}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: session-history}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: session-history}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: session-history
+          image: gaik-aiops/session-scores
+          args: [session-history, --host=0.0.0.0]
+          ports: [{containerPort: 4330}]
+          env:
+            - {name: MLFLOW_TRACKING_URI, value: "http://mlflow:5000"}
+            - {name: SESSION_SCORES_EXPERIMENT, value: wizard-v2-api}
+            - name: SESSION_HISTORY_KEYS
+              valueFrom: {secretKeyRef: {name: aiops-session-history, key: installs}}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 4330}
+            periodSeconds: 5
+            failureThreshold: 24
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 250m, memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}

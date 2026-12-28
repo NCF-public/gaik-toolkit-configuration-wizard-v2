@@ -1,0 +1,33 @@
+# The session history's public address for the wizard installs, which run in other projects:
+# https://session-history-gaik-aiops.2.rahtiapp.fi. It asks for an install's name and key (the Secret
+# aiops-session-history) and answers only about that install's own sessions.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: session-history
+  labels: {app.kubernetes.io/name: session-history}
+  annotations:
+    haproxy.router.openshift.io/hsts_header: "max-age=31536000;includeSubDomains"
+spec:
+  host: session-history-gaik-aiops.2.rahtiapp.fi
+  to: {kind: Service, name: session-history, weight: 100}
+  port: {targetPort: http}
+  tls:
+    termination: edge
+    # Plain HTTP is refused, not redirected: the key would go in clear before any redirect.
+    insecureEdgeTerminationPolicy: None
+---
+# The OpenShift router may reach it too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-router-to-session-history
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: session-history}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {policy-group.network.openshift.io/ingress: ""}
+      ports: [{protocol: TCP, port: 4330}]

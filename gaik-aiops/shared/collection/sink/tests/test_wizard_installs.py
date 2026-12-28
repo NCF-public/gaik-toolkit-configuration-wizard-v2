@@ -138,8 +138,8 @@ def keys(tmp_path):
     store = tmp_path / "store"
     (tmp_path / "store.version").write_text("7\n")
 
-    def run(*args, script="wizard-install-keys.sh"):
-        env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "STORE": str(store), "NAMESPACE": "gaik-aiops"}
+    def run(*args, script="wizard-install-keys.sh", **more):
+        env = {**os.environ, **more, "PATH": f"{tmp_path}:{os.environ['PATH']}", "STORE": str(store), "NAMESPACE": "gaik-aiops"}
         return subprocess.run(["bash", str(RAHTI / script), *args],
                               env=env, capture_output=True, text=True, timeout=30)
 
@@ -182,6 +182,28 @@ def test_a_wrong_request_changes_nothing(keys, args):
     result = keys(*args)
     assert result.returncode != 0 and result.stderr and not result.stdout
     assert keys.read() == before
+
+
+def test_the_history_keys_are_kept_by_the_same_script(keys):
+    changed = keys("rotate", "s4", SECRET="aiops-session-history")
+    assert changed.returncode == 0, changed.stderr
+    assert "deployment/session-history" in changed.stdout and "otel-collector" not in changed.stdout
+    other = keys("rotate", "s4", SECRET="aiops-db")
+    assert other.returncode != 0 and not other.stdout
+
+
+def test_the_history_service_has_its_own_key_and_public_address():
+    [service, deployment] = yaml.safe_load_all((STACK / "base" / "session-history.yaml").read_text())
+    [port] = service["spec"]["ports"]
+    [container] = deployment["spec"]["template"]["spec"]["containers"]
+    secrets = [e["valueFrom"]["secretKeyRef"]["name"] for e in container["env"] if "valueFrom" in e]
+    assert secrets == ["aiops-session-history"]
+    assert container["ports"] == [{"containerPort": port["targetPort"]}]
+    route, policy = yaml.safe_load_all((RAHTI / "session-history.yaml").read_text())
+    assert route["spec"]["port"]["targetPort"] == port["name"]
+    assert route["spec"]["tls"] == {"termination": "edge", "insecureEdgeTerminationPolicy": "None"}
+    assert policy["spec"]["podSelector"]["matchLabels"] == service["spec"]["selector"]
+    assert policy["spec"]["ingress"][0]["ports"] == [{"protocol": "TCP", "port": port["targetPort"]}]
 
 
 def test_the_last_install_is_not_removed(keys):

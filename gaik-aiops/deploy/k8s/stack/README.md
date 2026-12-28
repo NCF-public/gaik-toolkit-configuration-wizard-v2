@@ -204,6 +204,26 @@ oc get secret <name> -n <project> -o go-template='{{.data.OTEL_EXPORTER_OTLP_HEA
     -d '{"resourceLogs":[]}' https://otlp-wizard-installs-gaik-aiops.2.rahtiapp.fi/v1/logs
 ```
 
+## The session history
+
+The wizard proposes a better blueprint from what happened to the last one, and that is in MLflow, which
+no other project reaches. `base/session-history.yaml` is a small service that answers one question, about
+one session: `POST /v1/history` with a test run of the session
+([what it answers](../../../wp5-a1/session_scores/README.md#a-sessions-history-for-the-wizard)). It runs the
+`session-scores` image, keeps nothing and writes nothing.
+
+Each install has a key of its own for it, in the Secret `aiops-session-history` (`create-secrets.sh`),
+and gets only the sessions stored under its name. It is not the key the install sends with. On Rahti the
+installs use the Route in `overlays/rahti/session-history.yaml`. To take it into use:
+
+1. Create the Secret, then apply the overlay. Without the Secret the pod does not start; nothing else
+   waits for it.
+2. Put the install's header in a Secret in its own project, as for the collector's keys above, with
+   `SECRET=aiops-session-history overlays/rahti/wizard-install-keys.sh header <install>`. The value
+   after `Authorization=` is the header's, percent-encoded.
+
+After `add`, `rotate` or `remove`, restart `deployment/session-history`. To close the way in, delete the Route.
+
 ## Removing one session's traces
 
 For a user's request to have what was stored of a session removed, `overlays/rahti/remove_session_traces.py`

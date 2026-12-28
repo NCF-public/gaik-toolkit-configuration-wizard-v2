@@ -1,0 +1,273 @@
+"""Give a wizard install the history of one of its own sessions, read from MLflow.
+
+The wizard improves a blueprint from what happened to it: which checks failed and
+why, how its test runs were rated, what it cost. All of that is in MLflow, which the
+wizard cannot reach. ``session-history`` is the way to it, and only to that:
+
+- It answers one question, ``POST /v1/history`` with a test run of the session as
+  the wizard's spans name it (``judge.run_ref``) and when the run was. The session's
+  own id is not known here (the collector stores a pseudonym), so the test run is
+  what finds the session. There is no way to list or search sessions.
+- Each install has its own key (HTTP Basic, the install's name and its key) and gets
+  only sessions stored under that name (``job.ENVIRONMENT_TAG``). A session of
+  another install is answered like one that does not exist.
+- It only reads, and keeps nothing: no copy, no cache, and no text in its log.
+
+What it returns is what ``session-scores`` and ``session-judge`` wrote, so a session
+has a history once it has been scored. A check's reason and a rating's comment are
+text from the session: whoever reads them must treat them as data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import hmac
+import json
+import logging
+import math
+import os
+import re
+import sys
+import threading
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from session_scores import facts, job, judge
+
+logger = logging.getLogger("session_history")
+
+PATH = "/v1/history"
+KEYS_ENV = "SESSION_HISTORY_KEYS"
+RUN_REF = re.compile(r"run-[0-9a-f]{16}")
+INSTALL = re.compile(r"[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?")
+#: The shortest key taken: a short one is a mistake in the Secret.
+MIN_KEY = 32
+#: The question is two short fields.
+MAX_BODY = 1024
+#: Seconds a caller may take to send its question.
+READ_TIMEOUT_S = 10
+#: Questions answered at the same time. MLflow builds each trace in memory to answer.
+AT_ONCE = 2
+#: The longest reason or comment handed on, in characters.
+MAX_TEXT = 1000
+
+
+class Store(judge.Store):
+    """The MLflow calls the history needs. None of them writes."""
+
+    def version_runs(self, session: str, environment: str) -> list:
+        """The runs of the session's blueprint versions."""
+        found, token = [], None
+        while True:
+            page = self._client.search_runs(
+                [self._experiment_id],
+                filter_string=f"tags.`{job.VERSION_RUN_TAG}` LIKE '%'"
+                f" AND tags.`{job.SESSION_TAG}` = '{job._quoted(session)}'"
+                f" AND tags.`{job.ENVIRONMENT_TAG}` = '{job._quoted(environment)}'",
+                max_results=100,
+                page_token=token,
+            )
+            found.extend(page)
+            token = page.token
+            if not token:
+                return found
+
+    def feedback(self, trace_id: str) -> list:
+        """The feedback on a trace: the judge's marks, the user's ratings and the scores."""
+        return self._client.get_trace(trace_id, display=False).info.assessments or []
+
+
+def read_keys(text: str) -> dict[str, bytes]:
+    """The installs' keys from lines of ``<name>:<key>``. A line in another form stops the start."""
+    keys: dict[str, bytes] = {}
+    for number, line in enumerate(filter(None, map(str.strip, text.splitlines())), start=1):
+        name, _, key = line.partition(":")
+        if not INSTALL.fullmatch(name) or len(key) < MIN_KEY or name in keys:
+            # Never the line itself: it may hold a key.
+            raise SystemExit(f"{KEYS_ENV}: line {number} is not a new <name>:<key>")
+        keys[name] = key.encode()
+    if not keys:
+        raise SystemExit(f"{KEYS_ENV} has no install's key")
+    return keys
+
+
+def install_of(header: str | None, keys: dict[str, bytes]) -> str | None:
+    """The install whose name and key an ``Authorization: Basic`` header carries, or None."""
+    scheme, _, value = (header or "").partition(" ")
+    if scheme.lower() != "basic":
+        return None
+    try:
+        name, _, key = base64.b64decode(value.strip(), validate=True).decode().partition(":")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return None
+    known = keys.get(name)
+    # Compared for an unknown name too, so the time taken does not tell the names apart.
+    same = hmac.compare_digest(key.encode(), known or b"-" * 64)
+    return name if known and same else None
+
+
+def read_question(body: bytes) -> tuple[str, int]:
+    """The test run asked about and when it was, in ms. ValueError when it is no question."""
+    asked = json.loads(body)
+    if not isinstance(asked, dict):
+        raise ValueError("not an object")
+    run, at = asked.get("run"), asked.get("at")
+    if not isinstance(run, str) or not RUN_REF.fullmatch(run):
+        raise ValueError("run is not a test run's reference")
+    if not isinstance(at, str):
+        raise ValueError("at is not a time")
+    when = datetime.fromisoformat(at)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return run, int(when.timestamp() * 1000)
+
+
+def _text(value: object) -> str | None:
+    return value[:MAX_TEXT] if isinstance(value, str) and value else None
+
+
+def _marks(feedback: list, version: str) -> list[dict]:
+    """The judge's marks for the version. Feedback anyone else gave is not among them."""
+    mine = {judge.WRITTEN_BY: judge.COMMAND, judge.JUDGED_VERSION: version}
+    marks = {
+        a.name.removeprefix(judge.CHECK): {"passed": a.value == 1.0, "reason": _text(a.rationale)}
+        for a in feedback
+        if a.name.startswith(judge.CHECK) and mine.items() <= (a.metadata or {}).items()
+    }
+    return [{"check": name, **marks[name]} for name in sorted(marks)]
+
+
+def _ratings(feedback: list) -> list[dict]:
+    """Each rated test run's thumb and comment, as ``session-scores`` wrote them."""
+    ratings = {}
+    for a in feedback:
+        mark = a.metadata or {}
+        run = mark.get(job.RATED_RUN)
+        if a.name == facts.USER_RATING and mark.get(job.WRITTEN_BY) == job.SOURCE_ID and run:
+            ratings[run] = {"rating": a.value, "comment": _text(a.rationale)}
+    return [{"run": run, **ratings[run]} for run in sorted(ratings)]
+
+
+#: The numbers of a version handed on: its own (``facts.VERSION_METRICS``) and its marks'.
+NUMBERS = (*facts.VERSION_METRICS, judge.CHECKS_PASSED, judge.CHECKS_TOTAL, judge.QUALITY)
+
+
+def history(store, run: str, at_ms: int, environment: str) -> dict | None:
+    """What MLflow has of the session the test run belongs to; None when it has nothing."""
+    sessions = {session for session, _env, _v in judge.versions_of(store, run, at_ms, environment)}
+    if len(sessions) != 1:
+        return None
+    versions = store.version_runs(sessions.pop(), environment)
+    if not versions:
+        return None
+    # Every version's run names the same trace, the session's first, unless one was
+    # written before an earlier trace arrived.
+    traces = {found.data.tags.get(job.FIRST_TRACE_TAG) for found in versions}
+    feedback = [a for trace in sorted(filter(None, traces)) for a in store.feedback(trace)]
+    told = []
+    for found in versions:
+        version = found.data.tags[facts.BLUEPRINT_VERSION]
+        numbers = {name: found.data.metrics.get(name, math.nan) for name in NUMBERS}
+        told.append(
+            {
+                "version": int(version),
+                "model": found.data.tags.get("gaik.agent.model"),
+                "numbers": {name: n for name, n in numbers.items() if not math.isnan(n)},
+                "checks": _marks(feedback, version),
+            }
+        )
+    told.sort(key=lambda one: one["version"])
+    return {"versions": told, "ratings": _ratings(feedback)}
+
+
+def server(store, keys: dict[str, bytes], host: str, port: int) -> ThreadingHTTPServer:
+    """The HTTP server. ``store`` stands for MLflow, so tests can stand in for it."""
+    free = threading.BoundedSemaphore(AT_ONCE)
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version, sys_version = "session-history", ""
+        timeout = READ_TIMEOUT_S
+
+        def _answer(self, status: int, answer: dict, **headers: str) -> None:
+            body = json.dumps(answer, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in headers.items():
+                self.send_header(name.replace("_", "-"), value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
+            if self.path == "/healthz":
+                self._answer(200, {"status": "ok"})
+            else:
+                self._answer(404, {"detail": "Not found."})
+
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path != PATH:
+                self._answer(404, {"detail": "Not found."})
+                return
+            install = install_of(self.headers.get("Authorization"), keys)
+            if install is None:
+                logger.warning("a question came without a known install's key")
+                self._answer(401, {"detail": "Unknown key."}, WWW_Authenticate="Basic")
+                return
+            status, answer = self._history(install)
+            # The install and the outcome only: the run would lead to the session.
+            logger.info("%s: %d", install, status)
+            self._answer(status, answer)
+
+        def _history(self, install: str) -> tuple[int, dict]:
+            length = self.headers.get("Content-Length", "")
+            if not length.isdecimal() or int(length) > MAX_BODY:
+                return 413, {"detail": "Send one short JSON object."}
+            try:
+                run, at_ms = read_question(self.rfile.read(int(length)))
+            except (ValueError, OverflowError):
+                return 400, {"detail": "Send run (run-…) and at (ISO 8601)."}
+            if not free.acquire(blocking=False):
+                return 503, {"detail": "Busy. Try again soon."}
+            try:
+                found = history(store, run, at_ms, install)
+            except Exception as error:  # noqa: BLE001 - MLflow's trouble is not the caller's
+                # The kind of failure only: its text could quote the session.
+                logger.error("MLflow could not be read (%s)", type(error).__name__)
+                return 502, {"detail": "The history could not be read."}
+            finally:
+                free.release()
+            if found is None:
+                return 404, {"detail": "No history."}
+            return 200, found
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            """No access log: ``do_POST`` logs what is needed."""
+
+    http = ThreadingHTTPServer((host, port), Handler)
+    http.daemon_threads = True
+    return http
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="session-history", description=(__doc__ or "").split("\n")[0]
+    )
+    parser.add_argument(
+        "--experiment", default=os.environ.get("SESSION_SCORES_EXPERIMENT", job.EXPERIMENT)
+    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=4330)
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    keys = read_keys(os.environ.get(KEYS_ENV, ""))
+    store = Store(os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000"), args.experiment)
+    logger.info("answering %s on port %d", ", ".join(sorted(keys)), args.port)
+    server(store, keys, args.host, args.port).serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,7 +1,8 @@
 # Nothing reaches the stack's pods unless allowed here. Pods in the namespace talk to each other;
 # producers in other namespaces reach only the collector's ports 4321 and 4323, the wizard API's ways in,
 # which ask for a key, and only from namespaces that carry the label gaik-aiops/producer=true. The way in
-# without a token (4317, 4318) listens inside the collector's pod only. Exposing Grafana through a Route is added per environment.
+# without a token (4317, 4318) listens inside the collector's pod only. The same namespaces reach the
+# session history's port 4330, which asks for a key of its own. Exposing Grafana through a Route is added per environment.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -35,3 +36,17 @@ spec:
       ports:
         - {protocol: TCP, port: 4321}
         - {protocol: TCP, port: 4323}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-history-from-producers
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: session-history}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {gaik-aiops/producer: "true"}
+      ports: [{protocol: TCP, port: 4330}]

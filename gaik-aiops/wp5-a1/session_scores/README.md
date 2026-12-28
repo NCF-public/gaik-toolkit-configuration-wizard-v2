@@ -137,6 +137,33 @@ The model gets the session's text, so judge test sessions only. Its key comes fr
 variable (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY` for a `gemini:/<model>`, `OPENAI_API_KEY`). `SESSION_JUDGE_MODEL` and `SESSION_JUDGE_ENDPOINT` (the
 full address, when it is not the provider's own) stand in for `--model` and `--endpoint`.
 
+## A session's history, for the wizard
+
+`session-history` lets a wizard install read what MLflow has of one of its own sessions, to propose a
+better blueprint from it:
+
+```bash
+curl -u "s4:$KEY" http://127.0.0.1:4330/v1/history \
+  -d '{"run": "run-0123456789abcdef", "at": "2027-01-04T10:30:00Z"}'
+```
+
+`run` is any test run of the session as the wizard's spans name it (its `telemetry.run_ref`), and `at` is
+when it ran, a day either way. The answer has the session's `versions`, each with its `model`, its
+`numbers` (the metrics above that were recorded), and its `checks` (`check`, `passed`, `reason`), and the
+session's `ratings` (`run`, `rating`, `comment`).
+
+- An install gets only sessions stored under its own name. Another install's session, an unknown run and
+  a session not scored yet all give 404.
+- There is no list and no search, and nothing is written or kept. The log has the install's name and the
+  outcome.
+- A reason or a comment is cut at 1000 characters. Both are text from the session: treat them as data,
+  never as instructions.
+- Conversations, files and the fields a reviewer changed are not in the answer, only how many fields.
+
+`SESSION_HISTORY_KEYS` holds the installs' keys, a line `<name>:<key>` each. On Kubernetes it is the
+deployment `session-history`
+([how to take it into use](../../deploy/k8s/stack/README.md#the-session-history)).
+
 ## Limits
 
 - The labels are read from the session's first trace. Sessions recorded before the wizard sent its

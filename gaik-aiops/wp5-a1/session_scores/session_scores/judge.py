@@ -209,13 +209,17 @@ class Store(job.Store):
         )
 
 
-def find_version(store, run: str) -> tuple[str, str, str]:
-    """The (session, environment, blueprint version) a test run belongs to in MLflow."""
-    if not RUN_ID.fullmatch(run):
-        raise SystemExit(f"{run!r} is not a test run's id")
-    at = datetime.strptime(run[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC)
-    ref, found = run_ref(run), set()
-    for header in store.traces_naming(ref, int(at.timestamp() * 1000)):
+def versions_of(
+    store, ref: str, around_ms: int, environment: str | None = None
+) -> set[tuple[str, str, str]]:
+    """The (session, environment, blueprint version) a test run's result stands under in MLflow.
+
+    With ``environment``, only what is stored under it is looked at.
+    """
+    found = set()
+    for header in store.traces_naming(ref, around_ms):
+        if environment is not None and job._environment(header) != environment:
+            continue
         for span in store.spans(header.trace_id):
             if (
                 span.name != facts.SANDBOX_RESULT
@@ -226,6 +230,15 @@ def find_version(store, run: str) -> tuple[str, str, str]:
             version = version or facts.blueprint_version(header.tags.get(facts.BLUEPRINT_VERSION))
             if header.session and version:
                 found.add((header.session, job._environment(header), version))
+    return found
+
+
+def find_version(store, run: str) -> tuple[str, str, str]:
+    """The (session, environment, blueprint version) a test run belongs to in MLflow."""
+    if not RUN_ID.fullmatch(run):
+        raise SystemExit(f"{run!r} is not a test run's id")
+    at = datetime.strptime(run[:14], "%Y%m%d%H%M%S").replace(tzinfo=UTC)
+    found = versions_of(store, run_ref(run), int(at.timestamp() * 1000))
     if len(found) != 1:
         raise SystemExit(
             f"test run {run} belongs to {len(found)} blueprint versions in MLflow, not to one"

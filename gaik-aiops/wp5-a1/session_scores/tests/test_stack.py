@@ -7,13 +7,14 @@ Skipped without the stack (gaik-aiops/deploy/compose). The session goes to the
 
 import json
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 import pytest
-from session_scores import facts, job, judge
+from session_scores import facts, history, job, judge
 
 COLLECTOR = "http://127.0.0.1:4318"
 MLFLOW = "http://127.0.0.1:5000"
@@ -394,3 +395,28 @@ def test_a_judged_test_runs_marks_reach_its_blueprint_version(tmp_path):
         if a["source"]["source_id"] == "test:/m"
     ]
     assert sorted(written) == [("check.sender", 0.0, "no"), ("check.total", 1.0, "right")]
+
+    # The wizard install asks for the same session's history by any of its test runs.
+    http = history.server(history.Store(MLFLOW, EXPERIMENT), {"test": b"k" * 64}, "127.0.0.1", 0)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    passwords = urllib.request.HTTPPasswordMgrWithPriorAuth()
+    url = f"http://127.0.0.1:{http.server_port}{history.PATH}"
+    passwords.add_password(None, url, "test", "k" * 64, is_authenticated=True)
+    ask = urllib.request.build_opener(urllib.request.HTTPBasicAuthHandler(passwords))
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    question = json.dumps({"run": judge.run_ref(runs[0]), "at": at}).encode()
+    try:
+        with ask.open(url, question, timeout=30) as response:
+            told = json.load(response)
+    finally:
+        http.shutdown()
+        http.server_close()
+    before, after = told["versions"]
+    assert (before["version"], before["checks"]) == (1, [])
+    assert after["version"] == 2
+    assert after["model"] == "synthetic-model"
+    assert after["numbers"]["quality_percent"] == 50.0
+    assert after["checks"] == [
+        {"check": "sender", "passed": False, "reason": "no"},
+        {"check": "total", "passed": True, "reason": "right"},
+    ]
