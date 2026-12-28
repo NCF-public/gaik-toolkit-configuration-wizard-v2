@@ -47,7 +47,19 @@ class FakeStore:
 
     def spans(self, trace_id):
         self.read.append(trace_id)
-        return [Span(facts.SANDBOX_RESULT, 1, 2, True, {"gaik.sandbox.run_id": RUN})]
+        return [
+            Span(
+                facts.SANDBOX_RESULT,
+                1,
+                2,
+                True,
+                {
+                    "gaik.sandbox.run_id": RUN,
+                    "gaik.sandbox.kind": "run",
+                    "gaik.sandbox.phase": "failed",
+                },
+            )
+        ]
 
     def version_runs(self, session, environment):
         assert (session, environment) == ("s", "s4")

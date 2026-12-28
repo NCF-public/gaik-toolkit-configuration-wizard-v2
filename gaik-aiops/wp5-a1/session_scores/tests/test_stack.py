@@ -388,7 +388,7 @@ def test_a_judged_test_runs_marks_reach_its_blueprint_version(tmp_path):
     assert second.metrics["check.total"] == 1.0
     assert second.metrics["check.sender"] == 0.0
     assert second.metrics[judge.QUALITY] == 50.0
-    assert second.tags[judge.RUN_TAG] == runs[1]
+    assert second.tags[judge.RUN_TAG] == judge.run_ref(runs[1])
     written = [
         (a["assessment_name"], a["feedback"]["value"], a["rationale"])
         for a in _stored(second.tags[job.FIRST_TRACE_TAG])["assessments"]

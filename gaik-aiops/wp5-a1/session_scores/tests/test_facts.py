@@ -344,9 +344,39 @@ def test_a_rating_given_after_the_plan_moved_on_counts_on_the_version_its_run_ra
     assert found["2"].ratings == {}
 
 
+def test_a_result_recorded_again_after_the_plan_moved_on_stays_with_the_runs_version():
+    found = facts.by_version(
+        [
+            ("1", [_result(1 * MIN, "failed", "run-a")]),
+            ("2", [_turn(8 * MIN), _result(9 * MIN, "succeeded", "run-a")]),
+            ("2", [_rating(10 * MIN, "up", run="run-a")]),
+        ]
+    )
+    first, second = found["1"], found["2"]
+    assert (first.metrics[facts.TEST_RUNS_PASSED], first.metrics[facts.TEST_RUNS_TOTAL]) == (1, 1)
+    assert (first.metrics[facts.THUMBS_UP], first.runs) == (1, {"run-a"})
+    assert (second.metrics[facts.TEST_RUNS_TOTAL], second.metrics[facts.THUMBS_UP]) == (0, 0)
+    assert second.runs == frozenset()
+
+
+def test_a_run_is_of_the_version_it_was_started_on_also_when_its_result_came_later():
+    started = {"gaik.sandbox.kind": "run", "gaik.sandbox.run_id": "run-a"}
+    found = facts.by_version(
+        [
+            ("1", [Span(facts.SANDBOX_START, MIN, MIN + 1, True, started)]),
+            ("2", [_turn(8 * MIN), _result(9 * MIN, "succeeded", "run-a")]),
+        ]
+    )
+    assert found["1"].metrics[facts.TEST_RUNS_PASSED] == 1.0
+    # The late result makes the version no longer than it was.
+    assert found["1"].metrics[facts.VERSION_DURATION] == 0.0
+    assert found["2"].metrics[facts.TEST_RUNS_TOTAL] == 0.0
+
+
 def test_a_rating_of_a_run_whose_result_is_not_among_the_spans_counts_on_its_own_version():
     found = facts.by_version([("2", [_versioned(_rating(5 * MIN, "up", run="run-gone"), 2)])])
     assert found["2"].ratings == {"run-gone": facts.Rating("up")}
+    assert found["2"].runs == frozenset()  # so the history gives the rating no version
 
 
 def _review(

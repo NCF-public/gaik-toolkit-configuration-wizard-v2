@@ -97,6 +97,17 @@ def test_an_excel_files_cells_are_read(monkeypatch):
     assert export.as_text("a.xlsx", data).startswith("[not read")
 
 
+def test_a_workbooks_cell_far_away_is_not_read_up_to():
+    from openpyxl import Workbook
+
+    book, file = Workbook(), io.BytesIO()
+    book.active["A1"], book.active["XFD1048576"] = "Total", "stray"
+    book.save(file)
+    text = export.as_text("a.xlsx", file.getvalue())
+    assert text.startswith("[sheet Sheet]\nTotal\n[only the first")
+    assert "stray" not in text
+
+
 def test_an_output_too_large_to_open_is_named_and_left_out(exported, monkeypatch):
     monkeypatch.setattr(export, "MAX_BYTES", 15)
     text = export.read_session(exported).text
@@ -269,7 +280,12 @@ class FakeStore:
                 1,
                 2,
                 True,
-                {"gaik.sandbox.run_id": judge.run_ref(run), **more},
+                {
+                    "gaik.sandbox.run_id": judge.run_ref(run),
+                    "gaik.sandbox.kind": "run",
+                    "gaik.sandbox.phase": "succeeded",
+                    **more,
+                },
             )
 
         # The first run's version is its trace's; the second's span names its own.
@@ -314,7 +330,7 @@ def test_marks_go_on_the_version_whose_test_run_was_judged():
         "checks_total": 2.0,
         "quality_percent": 50.0,
     }
-    assert run.tags[judge.RUN_TAG] == RUN_2
+    assert run.tags[judge.RUN_TAG] == judge.run_ref(RUN_2)
     # The reasons quote the session: on its trace, never on the run that outlives it.
     assert "about" not in json.dumps(run.tags)
     assert {f[1].reason for f in store.feedback.values()} == {"about total", "about sender"}
@@ -335,8 +351,10 @@ def test_judging_again_replaces_that_versions_marks_only():
 
 def test_a_result_recorded_again_after_a_change_keeps_its_first_version():
     store = FakeStore()
+    settled = {"gaik.sandbox.kind": "run", "gaik.sandbox.phase": "succeeded"}
+    settled["gaik.sandbox.run_id"] = judge.run_ref(RUN_1)
     first, again = (
-        Span(facts.SANDBOX_RESULT, 1, end, True, {"gaik.sandbox.run_id": judge.run_ref(RUN_1), **v})
+        Span(facts.SANDBOX_RESULT, 1, end, True, {**settled, **v})
         for end, v in ((2, {facts.BLUEPRINT_VERSION: 1}), (9, {facts.BLUEPRINT_VERSION: 2}))
     )
     store.spans = lambda trace_id: [again] if trace_id == "t1" else [first]

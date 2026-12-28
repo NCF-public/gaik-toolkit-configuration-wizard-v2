@@ -229,27 +229,20 @@ class Store(job.Store):
 def versions_of(
     store, ref: str, around_ms: int, environment: str | None = None
 ) -> dict[tuple[str, str], str]:
-    """The blueprint version a test run was of, for each (session, environment) that has its result.
-
-    The wizard records a result again each time the finished run is opened, then under the
-    version the session has by that time, so the earliest result is the one that counts. With ``environment``, only what is stored under it is looked at.
+    """The blueprint version a test run was of, for each (session, environment) that has it
+    (``facts.run_versions``). With ``environment``, only what is stored under it is looked at.
     """
-    found: dict[tuple[str, str], tuple[int, str]] = {}
+    placed: dict[tuple[str, str], list] = {}
     for header in store.traces_naming(ref, around_ms):
-        if environment is not None and job._environment(header) != environment:
+        if not header.session or environment not in (None, job._environment(header)):
             continue
+        spans = placed.setdefault((header.session, job._environment(header)), [])
         for span in store.spans(header.trace_id):
-            if (
-                span.name != facts.SANDBOX_RESULT
-                or span.attributes.get("gaik.sandbox.run_id") != ref
-            ):
-                continue
             version = facts.blueprint_version(span.attributes.get(facts.BLUEPRINT_VERSION))
             version = version or facts.blueprint_version(header.tags.get(facts.BLUEPRINT_VERSION))
-            if header.session and version:
-                key = (header.session, job._environment(header))
-                found[key] = min(found.get(key, (span.end_ns, version)), (span.end_ns, version))
-    return {key: version for key, (_ended, version) in found.items()}
+            spans.append((version, span))
+    found = {key: facts.run_versions(spans).get(ref) for key, spans in placed.items()}
+    return {key: version for key, version in found.items() if version is not None}
 
 
 def find_version(store, run: str) -> tuple[str, str, str]:
@@ -290,8 +283,8 @@ def write_marks(store, judged: dict, now_ms: int) -> str:
         store.log_mark(trace, name, mark, judged["judge"], version)
     for on, assessment_id in old:
         store.delete_score(on, assessment_id)
-    tags = {CASE_TAG: judged["case"], RUN_TAG: judged["test_run"], MODEL_TAG: judged["judge"]}
-    tags[TRACE_TAG] = trace
+    tags = {CASE_TAG: judged["case"], RUN_TAG: run_ref(judged["test_run"]), TRACE_TAG: trace}
+    tags[MODEL_TAG] = judged["judge"]
     store.mark_run(run.info.run_id, tags, metrics, stale, now_ms)
     return run.info.run_name
 

@@ -25,6 +25,8 @@ PLAN_FILES = ("files/use_case.blueprint.json", "files/workflow.bpmn")
 MAX_BYTES = 10_000_000
 #: The characters kept of an output, a plan file, a package file and a message.
 MAX_OUTPUT, MAX_PLAN, MAX_PACKAGE, MAX_MESSAGE = 12_000, 20_000, 40_000, 3_000
+#: The rows and columns read of a workbook's sheet: one cell far away must not cost gigabytes.
+MAX_ROWS, MAX_COLUMNS = 20_000, 256
 #: The wizard's id for a test run: when it started (UTC) and a few characters.
 RUN_ID = re.compile(r"\d{14}-[0-9a-z]{1,8}")
 
@@ -56,14 +58,29 @@ def _xlsx(data: bytes) -> str:
     if size > MAX_BYTES:
         return f"[not read: {size} bytes unpacked]"
     # Twice: a formula's saved result, and the formula where the file has no result.
-    shown, written = (load_workbook(io.BytesIO(data), data_only=only) for only in (True, False))
-    lines = []
+    shown, written = (
+        load_workbook(io.BytesIO(data), read_only=True, data_only=only) for only in (True, False)
+    )
+    lines, length = [], 0
     for sheet in shown.worksheets:
         lines.append(f"[sheet {sheet.title}]")
-        for row, formulas in zip(sheet.iter_rows(), written[sheet.title].iter_rows()):
-            values = [a.value if a.value is not None else b.value for a, b in zip(row, formulas)]
-            if any(value is not None for value in values):
+        cut = (sheet.max_row or 0) > MAX_ROWS or (sheet.max_column or 0) > MAX_COLUMNS
+        both = []
+        for one in (sheet, written[sheet.title]):
+            # The size a file claims for its sheet can be wrong, and would hide cells.
+            one.reset_dimensions()
+            both.append(one.iter_rows(max_row=MAX_ROWS, max_col=MAX_COLUMNS, values_only=True))
+        for row, formulas in zip(*both):
+            values = [a if a is not None else b for a, b in zip(row, formulas)]
+            while values and values[-1] is None:
+                values.pop()
+            if values:
                 lines.append("\t".join("" if value is None else str(value) for value in values))
+                length += len(lines[-1])
+            if length > 2 * MAX_OUTPUT:
+                return "\n".join(lines)  # more than is kept of an output
+        if cut:
+            lines.append(f"[only the first {MAX_ROWS} rows and {MAX_COLUMNS} columns were read]")
     return "\n".join(lines)
 
 

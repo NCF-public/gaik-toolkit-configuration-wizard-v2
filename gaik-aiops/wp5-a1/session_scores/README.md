@@ -94,7 +94,7 @@ session id from two environments is two sessions).
 | On the run | |
 |---|---|
 | tags | `gaik.config.blueprint_version`, `gaik.session.id`, `gaik.session_scores.first_trace` (the trace with the session's scores and feedback), `gaik.session_scores.rated_runs` (its rated test runs), `deployment.environment.name`, `service.version`, `gaik.agent.model`, `gaik.agent.reasoning` |
-| `test_runs_passed`, `test_runs_total` | the package's test runs of that version that settled, each run once by its latest result |
+| `test_runs_passed`, `test_runs_total` | the package's test runs of that version that settled, each run once by its latest result; a run is of the version it was started on |
 | `cost_eur`, `cost_usd` | the version's turns' cost; NaN where none was recorded |
 | `duration_min` | from the version's first span to its last |
 | `thumbs_up`, `thumbs_down` | its test runs' latest ratings |

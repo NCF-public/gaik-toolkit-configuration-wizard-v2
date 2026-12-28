@@ -333,7 +333,7 @@ def write_version(
             facts.BLUEPRINT_VERSION: version,
             SESSION_TAG: session,
             FIRST_TRACE_TAG: carrier.trace_id,
-            RATED_RUNS_TAG: " ".join(sorted(found.ratings)[:MAX_RATED_RUNS]),
+            RATED_RUNS_TAG: " ".join(sorted(found.runs & set(found.ratings))[:MAX_RATED_RUNS]),
             **labels,
         },
         # A number the version no longer has (no cost recorded) is written as NaN, so
