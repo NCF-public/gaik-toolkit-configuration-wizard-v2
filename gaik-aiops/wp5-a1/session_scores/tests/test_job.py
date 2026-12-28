@@ -672,6 +672,7 @@ def test_each_blueprint_version_of_a_session_gets_one_run_with_its_checks_cost_a
         facts.BLUEPRINT_VERSION: "2",
         job.SESSION_TAG: "s",
         job.FIRST_TRACE_TAG: "t1",
+        job.RATED_RUNS_TAG: "run-b",
         **LABELS,
     }
     assert run["metrics"][facts.TEST_RUNS_PASSED] == 1.0

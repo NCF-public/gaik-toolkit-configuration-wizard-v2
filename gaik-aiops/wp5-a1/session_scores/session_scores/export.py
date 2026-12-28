@@ -17,9 +17,9 @@ from pathlib import Path
 TEXT = (
     ".bpmn .csv .html .json .jsonl .log .md .mmd .py .txt .xml .yaml .yml".split()
 )  # read as UTF-8; .pdf and .docx have readers of their own
-#: The package's files a judge needs besides the outputs: what the solution does and how. Its
-#: app.py is not among them: the wizard writes the same test page into every package.
-PACKAGE_FILE = re.compile(r"(README|main|crm|workflow|rules?|run)[^/]*\.(md|py)$", re.I)
+#: The package's files a judge needs besides the outputs: its code and prompts, whatever their
+#: names. Its app.py is not among them: the wizard writes the same test page into every package.
+PACKAGE_FILE = re.compile(r"files/poc/(?!app\.py$|output/|sample_input/).+\.(md|py)", re.I)
 PLAN_FILES = ("files/use_case.blueprint.json", "files/workflow.bpmn")
 #: Larger than this unpacked, a file is not opened.
 MAX_BYTES = 10_000_000
@@ -133,12 +133,14 @@ def read_session(path: Path) -> Session:
                 parts += block(name[len(folder) :], name, MAX_OUTPUT)
         parts.append("\n## The plan and the package")
         listed = [n[len("files/") :] for n in names if n.startswith(("files/poc/", "files/docs/"))]
-        parts.append("Files: " + ", ".join(listed))
+        shown = {n for n in names if n in PLAN_FILES or PACKAGE_FILE.fullmatch(n)}
+        hidden = [n for n in listed if f"files/{n}" not in shown]
+        parts.append("Files not shown here: " + (", ".join(hidden) or "none"))
         for name in PLAN_FILES:
             if name in names:
                 parts += block(name[len("files/") :], name, MAX_PLAN)
         for name in names:
-            if name.startswith("files/poc/") and PACKAGE_FILE.search(name):
+            if PACKAGE_FILE.fullmatch(name):
                 parts += block(name[len("files/") :], name, MAX_PACKAGE)
         parts.append("\n## Conversation")
         for message in (session.get("metadata") or {}).get("messages") or []:

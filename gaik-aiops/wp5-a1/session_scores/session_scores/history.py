@@ -138,15 +138,21 @@ def _marks(feedback: list, version: str) -> list[dict]:
     return [{"check": name, **marks[name]} for name in sorted(marks)]
 
 
-def _ratings(feedback: list) -> list[dict]:
-    """Each rated test run's thumb and comment, as ``session-scores`` wrote them."""
+def _ratings(feedback: list, versions: list) -> list[dict]:
+    """Each rated test run's thumb and comment, as ``session-scores`` wrote them, and the
+    blueprint version it rates: None where the version's run does not name the test run."""
+    version_of = {
+        run: int(found.data.tags[facts.BLUEPRINT_VERSION])
+        for found in versions
+        for run in found.data.tags.get(job.RATED_RUNS_TAG, "").split()
+    }
     ratings = {}
     for a in feedback:
         mark = a.metadata or {}
         run = mark.get(job.RATED_RUN)
         if a.name == facts.USER_RATING and mark.get(job.WRITTEN_BY) == job.SOURCE_ID and run:
             ratings[run] = {"rating": a.value, "comment": _text(a.rationale)}
-    return [{"run": run, **ratings[run]} for run in sorted(ratings)]
+    return [{"run": run, "version": version_of.get(run), **ratings[run]} for run in sorted(ratings)]
 
 
 #: The numbers of a version handed on: its own (``facts.VERSION_METRICS``) and its marks'.
@@ -180,7 +186,7 @@ def history(store, run: str, at_ms: int, environment: str) -> dict | None:
             }
         )
     told.sort(key=lambda one: one["version"])
-    return {"versions": told, "ratings": _ratings(feedback)}
+    return {"versions": told, "ratings": _ratings(feedback, versions)}
 
 
 def server(store, keys: dict[str, bytes], host: str, port: int) -> ThreadingHTTPServer:

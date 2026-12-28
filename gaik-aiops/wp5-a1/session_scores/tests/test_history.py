@@ -29,6 +29,7 @@ def _feedback(name, value, rationale, **metadata):
 def _version(number, **metrics):
     # An earlier trace arrived after version 2 was judged: its marks stayed on t1.
     tags = {facts.BLUEPRINT_VERSION: str(number), job.FIRST_TRACE_TAG: "t0"}
+    tags[job.RATED_RUNS_TAG] = f"run-other {RUN}" if number == 2 else ""
     if number == 2:
         tags[judge.TRACE_TAG] = "t1"
     return SimpleNamespace(data=SimpleNamespace(tags=tags, metrics=metrics))
@@ -115,7 +116,15 @@ def test_the_history_has_each_versions_numbers_marks_and_the_ratings(asked):
         ],
     }
     assert (tenth["version"], tenth["checks"]) == (10, [])
-    assert answer["ratings"] == [{"run": RUN, "rating": "down", "comment": "x" * 1000}]
+    assert answer["ratings"] == [
+        {"run": RUN, "version": 2, "rating": "down", "comment": "x" * 1000}
+    ]
+
+
+def test_a_rating_of_a_run_no_version_names_has_no_version():
+    rated = {job.WRITTEN_BY: job.SOURCE_ID, job.RATED_RUN: "run-old"}
+    [rating] = history._ratings([_feedback(facts.USER_RATING, "up", None, **rated)], [_version(2)])
+    assert (rating["run"], rating["version"]) == ("run-old", None)
 
 
 def test_an_install_gets_no_other_installs_session(asked):

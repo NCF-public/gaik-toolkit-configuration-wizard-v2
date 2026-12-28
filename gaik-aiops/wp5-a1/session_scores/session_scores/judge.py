@@ -72,6 +72,8 @@ Rules:
 conversation only where the check asks for it or where outputs cannot show it (a confirmation \
 step, a guard that stops an export).
 - Something only claimed in the conversation, and not seen in the outputs or the code, fails.
+- Some of the package's files are only named, as not shown. That a file is not shown is no \
+evidence that something is missing from it.
 - If the last test run failed or left no outputs, every check about outputs fails.
 - Be literal about values: numbers, codes, names and dates. A different way of writing the same \
 value is right (EUR 160 and 160 €, 2026-11-27 and 27 November 2026).

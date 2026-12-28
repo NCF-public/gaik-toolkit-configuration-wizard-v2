@@ -93,7 +93,7 @@ session id from two environments is two sessions).
 
 | On the run | |
 |---|---|
-| tags | `gaik.config.blueprint_version`, `gaik.session.id`, `gaik.session_scores.first_trace` (the trace with the session's scores and feedback), `deployment.environment.name`, `service.version`, `gaik.agent.model`, `gaik.agent.reasoning` |
+| tags | `gaik.config.blueprint_version`, `gaik.session.id`, `gaik.session_scores.first_trace` (the trace with the session's scores and feedback), `gaik.session_scores.rated_runs` (its rated test runs), `deployment.environment.name`, `service.version`, `gaik.agent.model`, `gaik.agent.reasoning` |
 | `test_runs_passed`, `test_runs_total` | the package's test runs of that version that settled, each run once by its latest result |
 | `cost_eur`, `cost_usd` | the version's turns' cost; NaN where none was recorded |
 | `duration_min` | from the version's first span to its last |
@@ -150,7 +150,7 @@ curl -u "s4:$KEY" http://127.0.0.1:4330/v1/history \
 `run` is any test run of the session as the wizard's spans name it (its `telemetry.run_ref`), and `at` is
 when it ran, a day either way. The answer has the session's `versions`, each with its
 `numbers` (the metrics above that were recorded) and its `checks` (`check`, `passed`, `reason`), and the
-session's `ratings` (`run`, `rating`, `comment`).
+session's `ratings` (`run`, `version`, `rating`, `comment`).
 
 - An install gets only sessions stored under its own name. Another install's session, an unknown run and
   a session not scored yet all give 404.

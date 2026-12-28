@@ -39,8 +39,10 @@ def exported(tmp_path):
         z.writestr("files/use_case.blueprint.json", '{"name": "Invoices"}')
         z.writestr("files/poc/README.md", "How to run it")
         z.writestr("files/poc/run_poc.py", "def stop_without_a_due_date(): ...")
+        z.writestr("files/poc/validators.py", "def refuse_a_negative_total(): ...")
+        z.writestr("files/poc/sample_input/notes.md", "left out")
         z.writestr("files/poc/app.py", "the test page")
-        z.writestr("files/poc/schemas/fields.json", "not shown")
+        z.writestr("files/poc/schemas/fields.json", "left out")
     return path
 
 
@@ -53,11 +55,13 @@ def test_the_judge_reads_the_last_run_the_plan_and_the_conversation(exported):
         '"Invoices"',
         "How to run it",
         "def stop_without",
+        "def refuse_a_negative_total",
+        "Files not shown here: poc/sample_input/notes.md, poc/app.py, poc/schemas/fields.json",
         "Read my invoices",
     ):
         assert part in session.text
     assert "first answer" not in session.text
-    assert "not shown" not in session.text
+    assert "left out" not in session.text
     assert "the test page" not in session.text
     assert "[not text: 3 bytes]" in session.text
 
