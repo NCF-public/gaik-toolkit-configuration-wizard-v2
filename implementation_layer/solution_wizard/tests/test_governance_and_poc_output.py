@@ -498,9 +498,9 @@ def test_transcript_enhancement_is_off_when_no_external_model_is_allowed(provide
         ),
     ],
 )
-def test_transcript_enhancement_is_off_by_default_on_an_own_server(
-    provider_config, model, config, on
-):
+def test_transcript_enhancement_is_off_by_default_on_an_own_server(request, model, config, on):
+    pytest.importorskip("gaik")  # provider_config.py imports it
+    provider_config = request.getfixturevalue("provider_config")
     assert provider_config.transcript_enhancement(config, {"transcription_model": model}) is on
 
 
