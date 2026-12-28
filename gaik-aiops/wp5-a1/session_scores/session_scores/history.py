@@ -99,13 +99,16 @@ def install_of(header: str | None, keys: dict[str, bytes]) -> str | None:
     if scheme.lower() != "basic":
         return None
     try:
-        name, _, key = base64.b64decode(value.strip(), validate=True).decode().partition(":")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
+        given = base64.b64decode(value.strip(), validate=True)
+    except (binascii.Error, ValueError):
         return None
-    known = keys.get(name)
-    # Compared for an unknown name too, so the time taken does not tell the names apart.
-    same = hmac.compare_digest(key.encode(), known or b"-" * 64)
-    return name if known and same else None
+    # The name as the Secret has it, never as it was sent. Every install is compared, so
+    # the time taken does not tell the names apart.
+    found = None
+    for name, key in keys.items():
+        if hmac.compare_digest(given, name.encode() + b":" + key):
+            found = name
+    return found
 
 
 def read_question(body: bytes) -> tuple[str, int]:
