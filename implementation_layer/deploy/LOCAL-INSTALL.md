@@ -18,6 +18,11 @@ code and run the tests, see [WIZARD-DEV.md](../WIZARD-DEV.md).
   the monitoring stack during it. Disk: about 15 GB free, or 20 GB with the monitoring stack.
 - For the chat: a Microsoft Foundry resource with a Claude model, its name and its key. Without them
   the wizard starts and you can look around, but the agent cannot answer.
+- For use cases that extract data from documents or audio: an Azure OpenAI resource with a deployed
+  model, its address and its key. The wizard makes the schema of the data with it. Without them it
+  cannot finish the package of such a use case.
+- Ports 3000, 5432 and 8100 free. You can move 3000 and 5432
+  ([how](#when-something-is-wrong)), but not 8100.
 
 **What works only on Kubernetes:** test runs of a PoC. Locally the wizard still builds the package,
 and you can download it and run it yourself.
@@ -43,9 +48,16 @@ CLAUDE_CODE_USE_FOUNDRY=1
 ANTHROPIC_FOUNDRY_RESOURCE=<the resource's name, not its address>
 ANTHROPIC_FOUNDRY_API_KEY=<the key>
 ANTHROPIC_MODEL=<the name of the model's deployment>
+AZURE_API_KEY=<the key>
+AZURE_ENDPOINT=https://<resource>.openai.azure.com/
+AZURE_API_VERSION=<version>
+AZURE_DEPLOYMENT=<the name of the model's deployment>
 ```
 
-Git ignores the file. Keep it out of messages and screenshots: whoever has the key can use the model
+The first four are for the chat. The `AZURE_` lines are for use cases that extract data from
+documents or audio; leave them out if you have no Azure OpenAI resource.
+
+Git ignores the file. Keep it out of messages and screenshots: whoever has a key can use the model
 at your cost.
 
 ## 3. Start the wizard
@@ -99,5 +111,7 @@ They run side by side. The local wizard does not send its records to the stack.
 |---|---|
 | `port is already allocated` for 3000 | Set `WIZARD_UI_HOST_PORT` as above |
 | The same for 5432 | Another Postgres is running. Add `POSTGRES_HOST_PORT=5433` to `.env` |
+| The same for 8100 | Stop the program that uses it. The wizard's API has no other port |
+| The agent says `AZURE_API_KEY not found in environment` | Add the `AZURE_` lines of step 2 to `.env`, run `docker compose up -d` and ask the agent to try again |
 | The chat does not answer | Read `docker compose logs wizard-api`. `Not logged in` means the values of step 2 are missing. `There's an issue with the selected model` means the resource has no deployment of the name in `ANTHROPIC_MODEL` |
 | You changed `.env` and nothing happened | Run `docker compose up -d` again |

@@ -35,6 +35,12 @@ services:
       ANTHROPIC_FOUNDRY_API_KEY:
       ANTHROPIC_FOUNDRY_RESOURCE:
       ANTHROPIC_MODEL:
+      # The Azure OpenAI model the agent's schema step calls (generate_schema.py), for a
+      # use case that extracts data from documents or audio. Taken by name, as above.
+      AZURE_API_KEY:
+      AZURE_ENDPOINT:
+      AZURE_API_VERSION:
+      AZURE_DEPLOYMENT:
       # Sessions in progress per user (3 by default); 0 for no limit when importing snapshots.
       WIZARD_MAX_SESSIONS_PER_USER:
       # Estimated spend of a user over all sessions (10.8 USD by default) and of one
