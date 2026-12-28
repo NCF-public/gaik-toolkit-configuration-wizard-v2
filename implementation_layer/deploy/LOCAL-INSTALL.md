@@ -54,7 +54,7 @@ at your cost.
 docker compose up -d --build
 ```
 
-The first start builds the images and takes several minutes. The wizard is ready when
+The first start builds the images and can take 15 minutes or more. The wizard is ready when
 http://localhost:8100/health answers `"status":"ok"`.
 
 ## 4. Sign in

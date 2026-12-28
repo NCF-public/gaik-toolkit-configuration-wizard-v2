@@ -8,6 +8,7 @@ describes what to do, not how any existing installation is set up.
   [keycloak/](keycloak/README.md) instead. Their addresses and image registry are those of
   CSC's Rahti; change them for another cluster. The scripts leave some things of this guide
   to you ([what to add](#on-openshift-after-the-scripts)).
+- **On AWS**, follow this guide. [On AWS](#on-aws) tells what to prepare there.
 - **On one's own computer**, to try the wizard or to develop it, use Docker Compose:
   [LOCAL-INSTALL.md](LOCAL-INSTALL.md). It has built-in accounts and is not a base for an
   installation with real users.
@@ -25,10 +26,10 @@ Each level is an installation of its own. Start from the smallest one that does 
 | 1. Monitoring only | Dashboards, alerts and recorded runs, with Keycloak | None | 4 GB for Docker | 2 GB | [Monitoring stack](../../gaik-aiops/LOCAL-INSTALL.md) |
 | 2. Wizard on one computer | The wizard with built-in accounts. No test runs, no malware scanner | In the cloud | 4 GB for Docker | 0.2 GB, about 0.2 GB for each running agent, and over 3 GB during the build | [Local wizard](LOCAL-INSTALL.md) |
 | 3. Levels 1 and 2 together | Both, side by side | In the cloud | 8 GB for Docker | 2.4 GB, and the agents | [Local wizard](LOCAL-INSTALL.md#together-with-the-monitoring-stack) |
-| 4. Full installation | For real users: Keycloak, malware scanner, agents in pods of their own, test runs, monitoring | In the cloud | 16 GB for the cluster. 8 GB, 4 processors and 60 GB of disk should do for one or two users without the monitoring (an estimate) | 3.1 GB at rest and 3.5 GB in one use case with its test runs, without the monitoring. The scanner alone has taken 2.1 GB at its peak | This guide |
-| 5. Full installation with a model of your own | The same, and no text goes to a cloud model | On your own computer or server | Level 4, and the model's own memory outside the cluster | Muse Glimmer 1.5 30B at 4 bits, with a context of 262,144 tokens: 50 GB, of which the model is 21 GB and most of the rest its context cache. A computer with 96 GB ran it beside the cluster, and is the smallest we suggest for both. 64 GB would need a shorter context, which is not tested | This guide and [A model server of your own](#a-model-server-of-your-own) |
+| 4. Full installation | For real users: Keycloak, malware scanner, agents in pods of their own, test runs, monitoring | In the cloud | 16 GB for the cluster | 3.1 GB at rest and 3.5 GB in one use case with its test runs, without the monitoring. The scanner alone has taken 2.1 GB at its peak | This guide |
+| 5. Full installation with a model of your own | The same, and no text goes to a cloud model | On your own computer or server | Level 4, and the model's own memory outside the cluster | Muse Glimmer 1.5 30B at 4 bits, with a context of 262,144 tokens: 50 GB, of which the model is 21 GB and most of the rest its context cache. A computer with 96 GB ran it beside the cluster, and is the smallest we suggest for both. | This guide and [A model server of your own](#a-model-server-of-your-own) |
 
-The figures come from single installations with one user, not from a load test. Kubernetes reserves
+The figures are for one user. Follow the memory in use as more users join. Kubernetes reserves
 memory too: 3.4 GiB for the wizard and 1.4 GiB for the monitoring, and then for each
 agent and test run ([what you need](#before-you-start)). When the reservations fill the cluster, new
 agents and test runs wait, although memory is free.
@@ -837,6 +838,60 @@ Anthropic API to the agent and the OpenAI API to the test runs, but it takes mor
 4. **The use case.** Tell the wizard that the server is your own and what its host is called.
    The blueprint has to list the host in `models.local_endpoints`. Otherwise a test run of a
    use case that keeps its data in-house stops with `allows no external model API`.
+
+## On AWS
+
+The installation is the same on AWS: follow this guide from step 1. Only what lies under it differs.
+Before the first user, go through [the checks of step 11](#11-check-the-installation), as anywhere else.
+
+| This guide needs | On AWS |
+|---|---|
+| A Kubernetes cluster | EKS, or a virtual machine with k3s |
+| Network policies that are enforced | k3s enforces them. On EKS, turn them on in the VPC CNI add-on, or use another network plugin that has them |
+| A private address for the cluster's API | On EKS, turn on the private endpoint. k3s uses port 6443, which is fine as it is |
+| Encrypted storage | EBS volumes with encryption on: in the storage class on EKS, on the machine's disk with k3s |
+| A container registry | ECR, or any other that the cluster can pull from |
+| A certificate | From cert-manager or your organisation, as elsewhere |
+
+If you open the security group only to your own addresses, the cluster cannot reach its own public
+address either, and the sign-in proxy does not start (step 6). Let in the cluster's own public
+address on port 443 too.
+
+Require IMDSv2 on the machines and set its hop limit to 1, so that no pod gets the machine's own
+AWS rights.
+
+**The model.** Use the same choices as elsewhere: Claude through Azure, a
+[key straight from Anthropic](#a-key-straight-from-anthropic) or a
+[model server of your own](#a-model-server-of-your-own). None of them needs anything from AWS.
+
+**Amazon Bedrock** takes more work than these. Consider it when your organisation requires that the
+model is used through AWS, and try a conversation and a test run on it before you decide.
+
+- *It needs a gateway.* The agents' pods get no AWS credentials or region, so
+  `CLAUDE_CODE_USE_BEDROCK=1` alone does not work. Run a gateway, for example LiteLLM, that offers the
+  Anthropic API to the agent and the OpenAI API to the test runs, and calls Bedrock with its own
+  rights. For the wizard it is [a model server of your own](#a-model-server-of-your-own). Give the
+  AWS rights to the gateway only, and let them cover only the models you use.
+- *Updates can break it.* Claude Code sends the gateway new request headers and fields, and gateways
+  and Bedrock have refused or dropped some of them after an update. Fix the gateway's version, and
+  try a conversation, a test run and prompt caching at every update of the wizard or the gateway.
+- *Check the model first.* An account can lack the newest Claude models although Bedrock lists them:
+  their quota is then 0, and a request to raise it can be turned down. Every call fails, either with
+  `is not available for this account` or with `429` and `Too many tokens`. Make one call to the
+  exact model before you install anything.
+- *Access to the models.* Anthropic's models need a use case form once for each account, and
+  the right to subscribe in AWS Marketplace.
+- *Name the exact model.* Set `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to models that the
+  gateway serves. New models can come to Bedrock later than to Anthropic's own API, and not to every region.
+- *Where the text goes.* A model name that starts with `eu.` keeps the processing in the EU, but it
+  can move between AWS regions there. One that starts with `global.` may be processed anywhere in the world.
+- *What is missing.* Claude Code's web search does not work on Bedrock. Transcription in the test
+  runs needs another service, unless your gateway offers one.
+- *Request settings.* Newer Claude models on Bedrock refuse `temperature` and `top_p` in the same
+  request. Let the gateway drop one of them.
+
+More: [Claude Code on Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock) and
+[Bedrock's regions within a geography](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html).
 
 ## On OpenShift, after the scripts
 

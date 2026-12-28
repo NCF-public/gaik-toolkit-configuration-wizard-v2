@@ -58,7 +58,7 @@ which does no harm. If another program has a port, close it or [use other ports]
 docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/identity.yml up -d --build --wait
 ```
 
-The first start downloads and builds the images and takes a few minutes. The command returns when
+The first start downloads and builds the images and can take 10 minutes or more. The command returns when
 every part is ready.
 
 Without Keycloak, leave out `-f deploy/compose/identity.yml`. You then sign in to Grafana with its
