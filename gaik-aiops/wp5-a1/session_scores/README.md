@@ -106,6 +106,37 @@ A span belongs to the blueprint version it names (`gaik.config.blueprint_version
 version its request's root span names (the trace's tag of that name). Spans of no version, such as
 those before the first blueprint, are in no version's run.
 
+## Marks against right answers
+
+For a test case whose right answers are known, `session-judge` lets a model mark a session: each of
+the case's checks passed or failed, with a reason. It uses MLflow's own judge (`make_judge`) from this
+command, so nothing has to be switched on in the server. The cases, their right answers and the
+sessions' exports are given by path and are kept outside this repository.
+
+```bash
+uv sync --extra judge
+uv run session-judge judge --export export.zip --expected expected.json --case <case> \
+  --inputs inputs/<case> --out marks/<case>/<name>.verdict.json --model anthropic:/<model>
+uv run session-judge compare marks known-marks
+uv run session-judge write marks/<case>/<name>.verdict.json
+```
+
+- `judge` reads the export the wizard downloads: the last test run's outputs, the plan, the package's
+  main files and the conversation, all as text; nothing in it is run. `expected.json` is
+  `{"<case>": [{"id": "total", "check": "The total is 160 euros."}]}`. The marks go into a file. A
+  judge that skips a check is asked once more, and then the session gets no marks.
+- `compare` counts the checks marked the same as in known marks. Do this before trusting a new judge
+  model or new instructions.
+- `write` puts the marks on the run of the blueprint version whose test run was judged, found by the
+  test run: `check.<id>` (1 or 0), `checks_passed`, `checks_total`, `quality_percent`, and tags for
+  the case, the test run and the judge's model. The session must be in MLflow and scored. The reasons
+  quote the session, so they go only on its first trace, as the feedback `check.<id>`, and are deleted
+  with it. Writing again replaces the version's marks.
+
+The model gets the session's text, so judge test sessions only. Its key comes from the provider's own
+variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`). `SESSION_JUDGE_MODEL` and `SESSION_JUDGE_ENDPOINT` (the
+full address, when it is not the provider's own) stand in for `--model` and `--endpoint`.
+
 ## Limits
 
 - The labels are read from the session's first trace. Sessions recorded before the wizard sent its
@@ -154,4 +185,4 @@ uv run --extra dev pytest -q
 ```
 
 `tests/test_stack.py` sends a synthetic session through the collector into the `example-producer`
-experiment and runs the job on it; it is skipped without the stack.
+experiment, runs the job on it and writes a judged session's marks; it is skipped without the stack.

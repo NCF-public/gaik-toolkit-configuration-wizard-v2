@@ -6,10 +6,13 @@ requires-python = ">=3.11"
 dependencies = ["mlflow-skinny==3.17.*"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+# What MLflow's judge needs on top of the skinny client, and a PDF reader for the outputs.
+judge = ["pandas>=2.2", "pypdf>=5"]
+dev = ["pytest>=8.0", "session-scores[judge]"]
 
 [project.scripts]
 session-scores = "session_scores.job:main"
+session-judge = "session_scores.judge:main"
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 
 import pytest
-from session_scores import facts, job
+from session_scores import facts, job, judge
 
 COLLECTOR = "http://127.0.0.1:4318"
 MLFLOW = "http://127.0.0.1:5000"
@@ -350,3 +350,47 @@ def test_the_blueprint_version_has_one_run_with_its_checks_cost_and_feedback(rat
         ratings = json.load(response)
     # The comment is on the first trace's feedback only: the run outlives the traces.
     assert ratings == [{"run": "run-0123456789abcdef", "rating": "down", "commented": True}]
+
+
+def test_a_judged_test_runs_marks_reach_its_blueprint_version(tmp_path):
+    session, wizard = f"session-{secrets.token_hex(6)}", f"test-{secrets.token_hex(4)}"
+    runs = [f"{time.strftime('%Y%m%d%H%M%S', time.gmtime())}-{secrets.token_hex(4)}" for _ in "12"]
+    sent = [
+        _request(
+            session,
+            wizard,
+            facts.SANDBOX_RESULT,
+            {
+                "gaik.sandbox.kind": "run",
+                "gaik.sandbox.phase": "succeeded",
+                "gaik.sandbox.run_id": judge.run_ref(run),
+                facts.BLUEPRINT_VERSION: version,
+            },
+        )
+        for version, run in enumerate(runs, start=1)
+    ]
+    for one in sent:
+        _stored(one["trace_id"])
+    _run_job()
+    marks = tmp_path / "a.verdict.json"
+    checks = {"total": {"pass": True, "reason": "right"}, "sender": {"pass": False, "reason": "no"}}
+    marks.write_text(
+        json.dumps({"judge": "test:/m", "case": "a", "test_run": runs[1], "checks": checks})
+    )
+    for _ in range(2):  # Written again, the marks are replaced, not added to.
+        assert judge.main(["write", str(marks), "--experiment", EXPERIMENT]) == 0
+
+    store = judge.Store(MLFLOW, EXPERIMENT)
+    pseudonym = store._client.get_trace(sent[0]["trace_id"]).info.trace_metadata[job.SESSION_KEY]
+    first, second = (store.version_run(f"{pseudonym}|{v}", "test").data for v in (1, 2))
+    assert judge.CHECKS_TOTAL not in first.metrics
+    assert second.metrics["check.total"] == 1.0
+    assert second.metrics["check.sender"] == 0.0
+    assert second.metrics[judge.QUALITY] == 50.0
+    assert second.tags[judge.RUN_TAG] == runs[1]
+    written = [
+        (a["assessment_name"], a["feedback"]["value"], a["rationale"])
+        for a in _stored(second.tags[job.FIRST_TRACE_TAG])["assessments"]
+        if a["source"]["source_id"] == "test:/m"
+    ]
+    assert sorted(written) == [("check.sender", 0.0, "no"), ("check.total", 1.0, "right")]
