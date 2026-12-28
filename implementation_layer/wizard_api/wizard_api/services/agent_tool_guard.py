@@ -63,6 +63,7 @@ _WIZARD_TOOLS = {
     "mcp__wizard__reopen_gate",
     "mcp__wizard__offer_language",
     "mcp__wizard__review_bpmn",
+    "mcp__wizard__read_history",
 }
 
 #: The session folder of what the user attached to the chat (chat_attachments),

@@ -39,7 +39,13 @@ from pathlib import Path
 
 from wizard_api import agent_bridge, agent_pod, config
 from wizard_api.own_key import OwnAccount, as_account, key_digest
-from wizard_api.services import agent_tool_guard, chat_attachments, opencode_agent, run_context
+from wizard_api.services import (
+    agent_tool_guard,
+    chat_attachments,
+    opencode_agent,
+    run_context,
+    session_history,
+)
 from wizard_api.services.org_settings import Provider
 
 logger = logging.getLogger(__name__)
@@ -537,6 +543,29 @@ def relanguage_prompt(previous: str | None, incoming: str | None) -> str | None:
     )
 
 
+#: How the agent improves a solution from its history (milestone 5). In the first message
+#: only where the deployment reads one (``session_history``).
+HISTORY_RULE = """\
+- IMPROVE THE SOLUTION FROM ITS HISTORY. When the user asks how to make a solution
+  that has been test-run better, or comes back to one in a later session, call the
+  read_history tool before you propose anything. Look for what went wrong in the
+  latest version: checks that failed, ratings of down and their comments, fields a
+  reviewer corrected, failed test runs, and a cost higher than an earlier version's.
+  Compare it with this session's own files, and leave out what a later version has
+  already fixed. Then propose at most three changes, one for each cause and the most
+  important first: say in ordinary words what went wrong and how you know it (the
+  version, and the check, comment or number), what you would change in the blueprint
+  (old and new), and what should get better. Ask the user to accept, edit or refuse
+  each one. Change nothing before they have answered: silence or a refusal keeps the
+  version as it is. For what they accept, follow the rules below for a change to an
+  approved gate: reopen it, update the blueprint first, and rebuild after its approval.
+  In blueprint.change_log write for each change which version's result it comes from,
+  without quoting the user's data. When the history has nothing to improve on, say so
+  and propose nothing. Never say that a new version is better before its test run on
+  the same test files shows it.
+"""
+
+
 def _bootstrap_prompt(
     output_dir: Path, locale: str | None = None, *, skill_command: bool = True
 ) -> str:
@@ -733,6 +762,7 @@ IMPORTANT INSTRUCTIONS FOR THIS WEB SESSION:
   package files) or is an implementation fix (patch the files in poc/
   directly). Then ask the user to look at the changes in the PoC tab, start the
   new test run there, and tell what they think of its result.
+{HISTORY_RULE if session_history.url() else ""}\
 - THE TEST RUN STARTS BY ITSELF ONLY ON THE USER'S OWN SAMPLE. When the package
   is ready, ask for at least one real sample input and tell the user to add it
   in the PoC tab's test data step (in Finnish "Testiaineisto");
@@ -1489,6 +1519,34 @@ async def review_bpmn_for_agent(session_id: str, args: dict) -> tuple[str, bool]
         )
 
 
+#: The agent's name for the history tool. Offered only where the deployment reads one.
+READ_HISTORY_TOOL = "mcp__wizard__read_history"
+
+
+def _read_history(session_id: str) -> tuple[str, bool]:
+    from wizard_api.db import SessionLocal
+    from wizard_api.services import session_service
+
+    with SessionLocal() as db:
+        session = session_service.get_session(db, uuid.UUID(session_id))
+        if session is None:
+            return "The session no longer exists.", True
+        current = session.active_version
+        # Read what is needed and let the connection go: the question can take seconds.
+        db.expunge(session)
+    return session_history.read(session, current)
+
+
+async def read_history_for_agent(session_id: str) -> tuple[str, bool]:
+    """The read_history tool: what the monitoring stack recorded of this session. Nothing
+    is read from the call: the session is the one the tool was made for."""
+    try:
+        return await asyncio.to_thread(_read_history, session_id)
+    except Exception:  # noqa: BLE001 - the agent is told; the cause is in the log
+        logger.exception("the history of session %s could not be read", session_id)
+        return session_history.FAILED, True
+
+
 def _wizard_tools(session_id: str):
     """The in-process tools of one session's agent."""
 
@@ -1535,7 +1593,25 @@ def _wizard_tools(session_id: str):
         text = await reopen_gate_for_agent(session_id, args if isinstance(args, dict) else {})
         return {"content": [{"type": "text", "text": text}]}
 
-    return create_sdk_mcp_server("wizard", tools=[reopen_gate, offer_language, review_bpmn])
+    @tool(
+        "read_history",
+        "What the monitoring stack recorded of this session's blueprint versions: test runs, "
+        "cost, reviewers' corrections, checks against right answers where the session was "
+        "judged, and the user's ratings. Call it before you propose how to improve a solution "
+        "that has been test-run. It only reads.",
+        {},
+    )
+    async def read_history(_args):
+        text, failed = await read_history_for_agent(session_id)
+        answer: dict = {"content": [{"type": "text", "text": text}]}
+        if failed:
+            answer["is_error"] = True
+        return answer
+
+    tools = [reopen_gate, offer_language, review_bpmn]
+    if session_history.url():
+        tools.append(read_history)
+    return create_sdk_mcp_server("wizard", tools=tools)
 
 
 def _agent_budget(budget_usd: float | None) -> float | None:
@@ -1634,6 +1710,8 @@ def _build_options(
         disallowed.append(agent_tool_guard.WEB_SEARCH_TOOL)
     if session_id and create_sdk_mcp_server is not None:
         tools.extend([REOPEN_GATE_TOOL, OFFER_LANGUAGE_TOOL, REVIEW_BPMN_TOOL])
+        if session_history.url():
+            tools.append(READ_HISTORY_TOOL)
         extra["mcp_servers"] = {"wizard": _wizard_tools(session_id)}
     env = _agent_env(own_key, provider)
     if config.agent_has_own_pod():
