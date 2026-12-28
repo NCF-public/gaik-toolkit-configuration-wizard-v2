@@ -25,11 +25,11 @@ Each level is an installation of its own. Start from the smallest one that does 
 | 1. Monitoring only | Dashboards, alerts and recorded runs, with Keycloak | None | 4 GB for Docker | 2 GB | [Monitoring stack](../../gaik-aiops/LOCAL-INSTALL.md) |
 | 2. Wizard on one computer | The wizard with built-in accounts. No test runs, no malware scanner | In the cloud | 4 GB for Docker | 0.2 GB, about 0.2 GB for each running agent, and over 3 GB during the build | [Local wizard](LOCAL-INSTALL.md) |
 | 3. Levels 1 and 2 together | Both, side by side | In the cloud | 8 GB for Docker | 2.4 GB, and the agents | [Local wizard](LOCAL-INSTALL.md#together-with-the-monitoring-stack) |
-| 4. Full installation | For real users: Keycloak, malware scanner, agents in pods of their own, test runs, monitoring | In the cloud | 16 GB for the cluster | 2.7 GB at rest. The scanner alone takes 2.1 GB at its peak | This guide |
-| 5. Full installation with a model of your own | The same, and no text goes to a cloud model | On your own computer or server | Level 4, and the model's own memory outside the cluster | Muse Glimmer 1.5 30B at 4 bits, with a context of 262,144 tokens: 50 GB, of which the model is 21 GB and most of the rest its context cache. It ran on a computer with 96 GB, beside the cluster | This guide and [A model server of your own](#a-model-server-of-your-own) |
+| 4. Full installation | For real users: Keycloak, malware scanner, agents in pods of their own, test runs, monitoring | In the cloud | 16 GB for the cluster. 8 GB, 4 processors and 60 GB of disk should do for one or two users without the monitoring (an estimate) | 3.1 GB at rest and 3.5 GB in one use case with its test runs, without the monitoring. The scanner alone has taken 2.1 GB at its peak | This guide |
+| 5. Full installation with a model of your own | The same, and no text goes to a cloud model | On your own computer or server | Level 4, and the model's own memory outside the cluster | Muse Glimmer 1.5 30B at 4 bits, with a context of 262,144 tokens: 50 GB, of which the model is 21 GB and most of the rest its context cache. A computer with 96 GB ran it beside the cluster, and is the smallest we suggest for both. 64 GB would need a shorter context, which is not tested | This guide and [A model server of your own](#a-model-server-of-your-own) |
 
 The figures come from single installations with one user, not from a load test. Kubernetes reserves
-more than is in use: about 6 GiB for the wizard and 1.4 GiB for the monitoring, and then for each
+memory too: 3.4 GiB for the wizard and 1.4 GiB for the monitoring, and then for each
 agent and test run ([what you need](#before-you-start)). When the reservations fill the cluster, new
 agents and test runs wait, although memory is free.
 
@@ -78,13 +78,13 @@ The optional monitoring stack has a guide of its own:
   test runs may connect to public addresses on port 443, and each run first waits until it
   cannot reach that API. If the API answers on a public address on port 443, as in some
   managed clusters, no test run starts. Turn on the cluster's private API address then.
-- About 2 processors and 6 GiB of memory that the parts reserve together, and room above
+- About 1.25 processors and 3.4 GiB of memory that the parts reserve together, and room above
   that: each live agent reserves 0.15 processors and 384 MiB and may use 1 processor and
   1.5 GiB, and each test run 1 processor and 1 GiB. The agents run on the API's node, so
   that node needs the room for them (at most 20 at once, `WIZARD_MAX_LIVE_AGENTS`).
 - A container registry that the cluster can pull from.
-- On your own computer: `kubectl`, `docker`, `git`, `openssl`, `gpg`, `python3` and a
-  `bash` shell.
+- On your own computer: `kubectl`, `docker` with Buildx (`docker buildx version` prints its
+  version), `git`, `openssl`, `gpg`, `python3` and a `bash` shell. macOS has no `gpg` of its own.
 - From Azure: a Foundry resource with a Claude Sonnet deployment for the agent, and an
   Azure OpenAI deployment for schema generation and the test runs. For models that run in your
   own network, read [A model server of your own](#a-model-server-of-your-own) too.
@@ -416,8 +416,10 @@ import urllib.request
 print(urllib.request.urlopen('https://$KC_HOST/realms/gaik/.well-known/openid-configuration', timeout=10).status)"
 ```
 
-If this does not print `200`, for example because the certificate is your own, leave out the
-first `rollout status` below and run the command after this block at once.
+If this does not print `200`, leave out the first `rollout status` below, which would wait five
+minutes for nothing, and run the command after this block at once. That is so when the
+certificate is your own, or when the name is not in the DNS yet: the check then ends in a long
+Python error.
 
 ```bash
 OUT="https://$KC_HOST/realms/gaik/protocol/openid-connect/logout?client_id=wizard-v2\&amp;post_logout_redirect_uri=https%3A%2F%2F$WEB_HOST%2F"
@@ -814,11 +816,18 @@ Anthropic API to the agent and the OpenAI API to the test runs, but it takes mor
 
    For a server that runs in the cluster, name its pods in place of the `ipBlock`.
 2. **The API and the agents.** Give the API the server's address and its model
-   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`) in place of the Foundry settings. Always set
+   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`) in place of the Foundry settings. Take the
+   Foundry settings away, `CLAUDE_CODE_USE_FOUNDRY` above all: while it is there, the agent
+   ignores your server's address, and the chat waits without an error. If the Secret
+   `gaik-demo-api-keys` already has them, delete it, make it again without them and restart
+   the API, because `kubectl apply` can leave the old keys in it. Always set
    `ANTHROPIC_AUTH_TOKEN` too: the agent does not call a server without a key. If the server
    does not check it, any value will do. Then name the server's host in
    `WIZARD_AGENT_NO_PROXY`, so that the agents go to it directly. The API looks its address
-   up when an agent starts.
+   up when an agent starts. The wizard can count an estimated cost for your own model too, so set
+   its spending limits to suit you, or turn them off with `0`
+   (`WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`).
+   Give the model server a long context: conversations have grown past 200,000 tokens.
 3. **The programs in the pods.** Schema generation and the test runs read their settings from
    the Job manifests, which have the Azure names only. Put your copies of
    [agent-job.yaml](openshift/agent-job.yaml) and
