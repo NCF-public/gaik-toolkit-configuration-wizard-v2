@@ -61,7 +61,7 @@ services:
       args:
         NEXT_PUBLIC_DEV_AUTH: "true"
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${WIZARD_UI_HOST_PORT:-3000}:3000"
     environment:
       WIZARD_API_URL: http://wizard-api:8100
       # The chat goes to wizard-api's agent (which needs the model settings in

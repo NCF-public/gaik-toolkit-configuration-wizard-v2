@@ -8,13 +8,30 @@ describes what to do, not how any existing installation is set up.
   [keycloak/](keycloak/README.md) instead. Their addresses and image registry are those of
   CSC's Rahti; change them for another cluster. The scripts leave some things of this guide
   to you ([what to add](#on-openshift-after-the-scripts)).
-- **On one's own computer, for development**, use Docker Compose:
-  [WIZARD-DEV.md](../WIZARD-DEV.md). It has built-in accounts and is not a base for an
+- **On one's own computer**, to try the wizard or to develop it, use Docker Compose:
+  [LOCAL-INSTALL.md](LOCAL-INSTALL.md). It has built-in accounts and is not a base for an
   installation with real users.
 
 Two guides go with this one, and the steps below point to them where they are needed:
 [ENCRYPTION.md](ENCRYPTION.md) and [SECURITY-SETUP.md](SECURITY-SETUP.md). When the wizard
 is in use, [OPERATIONS.md](OPERATIONS.md) tells how to keep it running.
+
+## Choose the level
+
+Each level is an installation of its own. Start from the smallest one that does what you need.
+
+| Level | What you get | Model | Memory to give it | In use, measured | Guide |
+|---|---|---|---|---|---|
+| 1. Monitoring only | Dashboards, alerts and recorded runs, with Keycloak | None | 4 GB for Docker | 1.8 GB | [Monitoring stack](../../gaik-aiops/LOCAL-INSTALL.md) |
+| 2. Wizard on one computer | The wizard with built-in accounts. No test runs, no malware scanner | In the cloud | 4 GB for Docker | 0.2 GB, and about 0.2 GB for each running agent | [Local wizard](LOCAL-INSTALL.md) |
+| 3. Levels 1 and 2 together | Both, side by side | In the cloud | 8 GB for Docker | 2 GB, and the agents | [Local wizard](LOCAL-INSTALL.md#together-with-the-monitoring-stack) |
+| 4. Full installation | For real users: Keycloak, malware scanner, agents in pods of their own, test runs, monitoring | In the cloud | 16 GB for the cluster | 2.7 GB at rest. The scanner alone takes 2.1 GB at its peak | This guide |
+| 5. Full installation with a model of your own | The same, and no text goes to a cloud model | On your own computer or server | Level 4, and what the model itself needs | Not measured yet | This guide and [A model server of your own](#a-model-server-of-your-own) |
+
+The figures come from single installations with one user, not from a load test. Kubernetes reserves
+more than is in use: about 6 GiB for the wizard and 1.4 GiB for the monitoring, and then for each
+agent and test run ([what you need](#before-you-start)). When the reservations fill the cluster, new
+agents and test runs wait, although memory is free.
 
 ## What you install
 
