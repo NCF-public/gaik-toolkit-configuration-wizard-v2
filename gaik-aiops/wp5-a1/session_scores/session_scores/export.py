@@ -22,7 +22,7 @@ PLAN_FILES = ("files/use_case.blueprint.json", "files/workflow.bpmn")
 #: Larger than this unpacked, a file is not opened.
 MAX_BYTES = 10_000_000
 #: The characters kept of an output, a plan file, a package file and a message.
-MAX_OUTPUT, MAX_PLAN, MAX_PACKAGE, MAX_MESSAGE = 12_000, 20_000, 8_000, 3_000
+MAX_OUTPUT, MAX_PLAN, MAX_PACKAGE, MAX_MESSAGE = 12_000, 20_000, 24_000, 3_000
 #: The wizard's id for a test run: when it started (UTC) and a few characters.
 RUN_ID = re.compile(r"\d{14}-[0-9a-z]{1,8}")
 
