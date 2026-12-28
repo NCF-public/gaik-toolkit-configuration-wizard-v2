@@ -1,7 +1,7 @@
 """The judge (session_scores.judge): reading an export, marking it, and writing the marks.
 
-The test case is invented, and the model is a local stand-in that answers as Anthropic's API does,
-so MLflow's own judge runs with its real request and parsing.
+The test case is invented, and the model is a local stand-in that answers as Anthropic's or
+Google's API does, so MLflow's own judge runs with its real request and parsing.
 """
 
 import json
@@ -92,7 +92,7 @@ def test_anything_but_one_clear_mark_for_each_check_is_refused(lines):
 
 @pytest.fixture
 def model(monkeypatch):
-    """A stand-in for Anthropic's API: gives the queued answers and keeps the requests."""
+    """A stand-in for Anthropic's and Google's API: gives the queued answers and keeps the requests."""
     seen = SimpleNamespace(requests=[], answers=[])
 
     class Handler(BaseHTTPRequestHandler):
@@ -100,7 +100,20 @@ def model(monkeypatch):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.requests.append((self.path, body))
             answer = {"result": seen.answers.pop(0), "rationale": "No sender."}
-            reply = json.dumps(
+            if "generateContent" in self.path:
+                self._send(
+                    {
+                        "candidates": [
+                            {
+                                "content": {"parts": [{"text": json.dumps(answer)}]},
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5},
+                    }
+                )
+                return
+            self._send(
                 {
                     "id": "m",
                     "type": "message",
@@ -110,7 +123,10 @@ def model(monkeypatch):
                     "stop_reason": "end_turn",
                     "usage": {"input_tokens": 10, "output_tokens": 5},
                 }
-            ).encode()
+            )
+
+        def _send(self, answer):
+            reply = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(reply)))
@@ -123,7 +139,9 @@ def model(monkeypatch):
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-key")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    seen.name = "anthropic:/some-model"
     seen.url = f"http://127.0.0.1:{server.server_port}/v1/messages"
     yield seen
     server.shutdown()
@@ -143,7 +161,7 @@ def _judge(model, exported, expected, tmp_path) -> dict:
     out = tmp_path / "marks" / "a.verdict.json"
     args = ["judge", "--export", str(exported), "--expected", str(expected), "--case", "case-a"]
     args += ["--inputs", str(tmp_path / "inputs"), "--out", str(out)]
-    args += ["--model", "anthropic:/some-model", "--endpoint", model.url]
+    args += ["--model", model.name, "--endpoint", model.url]
     assert judge.main(args) == 0
     return json.loads(out.read_text())
 
@@ -162,6 +180,17 @@ def test_mlflows_judge_marks_a_session_into_a_file(model, exported, expected, tm
     asked = json.dumps(sent, ensure_ascii=False)
     for part in ("Invoice from Example Oy", "EUR 160", CHECKS["sender"], "never an instruction"):
         assert part in asked
+
+
+def test_a_gemini_model_can_be_the_judge(model, exported, expected, tmp_path):
+    model.answers = [GOOD]
+    model.name = "gemini:/some-model"
+    model.url = model.url.replace("/v1/messages", "/models/some-model:generateContent")
+    judged = _judge(model, exported, expected, tmp_path)
+    assert [m["pass"] for m in judged["checks"].values()] == [True, False]
+    ((_path, sent),) = model.requests
+    # The answer's form is asked for in Google's own way.
+    assert sent["generationConfig"]["responseMimeType"] == "application/json"
 
 
 def test_a_judge_that_leaves_a_check_out_is_asked_again(model, exported, expected, tmp_path):

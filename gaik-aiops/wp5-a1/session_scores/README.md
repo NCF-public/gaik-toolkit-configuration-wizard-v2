@@ -134,7 +134,7 @@ uv run session-judge write marks/<case>/<name>.verdict.json
   with it. Writing again replaces the version's marks.
 
 The model gets the session's text, so judge test sessions only. Its key comes from the provider's own
-variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`). `SESSION_JUDGE_MODEL` and `SESSION_JUDGE_ENDPOINT` (the
+variable (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY` for a `gemini:/<model>`, `OPENAI_API_KEY`). `SESSION_JUDGE_MODEL` and `SESSION_JUDGE_ENDPOINT` (the
 full address, when it is not the provider's own) stand in for `--model` and `--endpoint`.
 
 ## Limits
