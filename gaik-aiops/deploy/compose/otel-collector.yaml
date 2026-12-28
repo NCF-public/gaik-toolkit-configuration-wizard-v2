@@ -375,6 +375,18 @@ processors:
         - Len(links) > 0
       spanevent:
         - "true"
+  # Labels that no producer may set on a metric, from any way in: the ones Prometheus writes itself (the
+  # metric's name, a histogram's and a summary's own), as it reads their names, and one without a name.
+  # A failed statement refuses the data instead of passing it on unchecked.
+  transform/metrics:
+    error_mode: propagate
+    metric_statements:
+      - context: resource
+        statements:
+          - delete_matching_keys(resource.attributes, "^$$")
+      - context: datapoint
+        statements:
+          - delete_matching_keys(datapoint.attributes, "^(le|quantile|[^A-Za-z0-9]{2}name[^A-Za-z0-9]{2})?$$")
   # Metrics that no producer may send, from any way in. A name with a colon is a recording rule's
   # (prometheus/rules): a producer's series under it would count as the rule's own. Prometheus makes the
   # name it stores of the metric's name and its unit. It leaves out signs at the beginning, and moves the
@@ -389,6 +401,11 @@ processors:
         - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)([^A-Za-z0-9]|$$))*$$")
         - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*(up[^A-Za-z0-9]*$$|otelcol([^A-Za-z0-9]|$$))")
         - type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM
+      # Prometheus takes points up to 10 minutes older than the newest it has (out_of_order_time_window in
+      # prometheus/prometheus.yml). So a point from a clock that is wrong is left out: one more than 5 minutes
+      # old, or more than 1 minute ahead. The rest of the 10 is for the time a point waits in the queue.
+      datapoint:
+        - time < Now() - Duration("5m") or time > Now() + Duration("1m")
   # And from a wizard install only the wizard API's own metrics (wizard_api/ops_metrics.py) and the web
   # server's requests get in. A metric the API gets later under another name has to be added here.
   filter/wizard-metrics:
@@ -530,10 +547,10 @@ service:
       exporters: [spanmetrics, otlphttp/mlflow]
     metrics:
       receivers: [otlp, otlp/wizard-api, spanmetrics, count]
-      processors: [memory_limiter, filter/metrics, deltatocumulative, batch]
+      processors: [memory_limiter, transform/metrics, filter/metrics, deltatocumulative, batch]
       exporters: [otlphttp/prometheus]
     # The wizard installs' metrics, named as their logs are.
     metrics/wizard-installs:
       receivers: [otlp/wizard-installs]
-      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, filter/wizard-metrics, filter/metrics, deltatocumulative, batch]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, filter/wizard-metrics, transform/metrics, filter/metrics, deltatocumulative, batch]
       exporters: [otlphttp/prometheus]

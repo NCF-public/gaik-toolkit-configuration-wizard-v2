@@ -37,13 +37,39 @@ def test_every_metrics_pipeline_refuses_what_belongs_to_prometheus_rules():
     assert CONFIG["processors"]["filter/metrics"] == {
         "error_mode": "propagate",
         "metrics": {"metric": ['IsMatch(name, ":") or IsMatch(unit, ":")', NO_WORD, COLLECTORS_OWN,
-                               "type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM"]}}
+                               "type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM"],
+                    "datapoint": ['time < Now() - Duration("5m") or time > Now() + Duration("1m")']}}
     pipelines = {**CONFIG["service"]["pipelines"], **INGRESS["service"]["pipelines"]}
     metrics = {k: p["processors"] for k, p in pipelines.items() if k.split("/")[0] == "metrics"}
     assert set(metrics) == {"metrics", "metrics/wizard-installs", "metrics/ingress"}
     for key, processors in metrics.items():
-        assert processors[0] == "memory_limiter" and "filter/metrics" in processors, key
+        assert processors[0] == "memory_limiter", key
+        at = processors.index("transform/metrics")
+        assert processors[at:] == ["transform/metrics", "filter/metrics", "deltatocumulative", "batch"], key
     assert "filter/wizard-metrics" in metrics["metrics/wizard-installs"]
+
+
+def test_a_label_prometheus_sets_itself_is_taken_off():
+    rules = CONFIG["processors"]["transform/metrics"]
+    assert rules["error_mode"] == "propagate"
+    [resource, points] = rules["metric_statements"]
+    assert resource == {"context": "resource", "statements": ['delete_matching_keys(resource.attributes, "^$$")']}
+    assert points["context"] == "datapoint"
+    [statement] = points["statements"]
+    pattern = re.fullmatch(r'delete_matching_keys\(datapoint\.attributes, "(.+)"\)', statement).group(1).replace("$$", "$")
+    for taken in ("", "le", "quantile", "__name__", "..name..", "-_name_-"):
+        assert re.search(pattern, taken), taken
+    for kept in ("level", "file", "name", "_name_", "a__name__", "quantiles", "http.route", "gaik.event.class"):
+        assert not re.search(pattern, kept), kept
+
+
+def test_points_that_are_let_in_fit_in_the_time_prometheus_takes():
+    window = yaml.safe_load((DEPLOY / "compose" / "prometheus" / "prometheus.yml").read_text())
+    window = int(window["storage"]["tsdb"]["out_of_order_time_window"].removesuffix("m"))
+    [rule] = CONFIG["processors"]["filter/metrics"]["metrics"]["datapoint"]
+    behind, ahead = (int(m) for m in re.findall(r'Duration\("(\d+)m"\)', rule))
+    # The newest point let in and the oldest one, and time for the oldest to wait in the queue.
+    assert behind + ahead < window
 
 
 def test_a_name_is_judged_as_prometheus_stores_it():
@@ -79,8 +105,17 @@ def test_the_shared_way_in_takes_nothing_under_the_wizard_apis_name():
         assert pipelines[own]["exporters"] == CONFIG["service"]["pipelines"][shared]["exporters"]
     # MLflow takes a root span's traceTag attributes over the resource's.
     naming = INGRESS["processors"]["transform/ingress"]
-    assert naming["trace_statements"][1:] == [
-        {"context": "span", "statements": [r'delete_matching_keys(span.attributes, "^mlflow\\.traceTag\\.")']}]
+    [spans] = naming["trace_statements"][1:]
+    assert spans["context"] == "span"
+    assert spans["statements"][0] == r'delete_matching_keys(span.attributes, "^mlflow\\.traceTag\\.")'
+    # MLflow keeps a trace by its id alone, so an id from here is made one of this way in's own, and a log
+    # record's in the same way.
+    [records] = naming["log_statements"][1:]
+    assert records["context"] == "log"
+    [log_id], [span_id] = records["statements"], spans["statements"][1:]
+    assert span_id == ('set(span.trace_id.string, Substring(SHA256(Concat(["shared-way-in", span.trace_id.string], ":")), '
+                       '0, 32))')
+    assert log_id.split(" where ")[0] == span_id.replace("span.", "log.")
     assert naming["trace_statements"][0] == naming["log_statements"][0] == naming["metric_statements"][0]
     dropped = 'resource.attributes["service.name"] == "wizard-v2-api"'
     refused = INGRESS["processors"]["filter/ingress"]
@@ -170,3 +205,37 @@ def test_a_refused_metric_does_not_take_the_others_with_it():
     while not (found := _series(f'{{__name__=~".*{mark}.*"}}')) and time.time() < deadline:
         time.sleep(1)
     assert {s["metric"]["__name__"] for s in found} == {f"wizard_kept_{mark}"}
+
+
+@pytest.mark.skipif(not _stack_up(), reason="compose stack not running")
+def test_an_odd_point_does_not_hold_up_the_others():
+    mark, now = secrets.token_hex(4), time.time_ns()
+
+    def point(minutes: float = 0, *labels: str) -> dict:
+        at = str(now + int(minutes * 60e9))
+        return {"timeUnixNano": at, "startTimeUnixNano": at,
+                "attributes": [{"key": k, "value": {"stringValue": "x"}} for k in labels]}
+
+    def histogram(name: str, *labels: str) -> dict:
+        counts = {"count": "1", "sum": 1, "bucketCounts": ["1", "0"], "explicitBounds": [1]}
+        return {"name": f"wizard.{name}_{mark}",
+                "histogram": {"aggregationTemporality": 2, "dataPoints": [{**point(0, *labels), **counts}]}}
+
+    def gauge(name: str, minutes: float = 0, *labels: str) -> dict:
+        return {"name": f"wizard.{name}_{mark}", "gauge": {"dataPoints": [{**point(minutes, *labels), "asInt": "1"}]}}
+
+    _post([histogram("le", "le"), histogram("name", "__name__", "kept"), gauge("empty", 0, "", "kept"),
+           gauge("old", -8), gauge("ahead", 3), gauge("late", -4), gauge("good")])
+    names = {f"wizard_{n}_{mark}" for n in ("empty", "late", "good")}
+    names |= {f"wizard_{n}_{mark}_{part}" for n in ("le", "name") for part in ("bucket", "count", "sum")}
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        found = _series(f'{{__name__=~"wizard_.*{mark}.*"}}[20m]')
+        if {s["metric"]["__name__"] for s in found} >= names:
+            break
+        time.sleep(1)
+    assert {s["metric"]["__name__"] for s in found} == names
+    for series in found:
+        labels = series["metric"]
+        assert ("le" in labels) == labels["__name__"].endswith("_bucket"), labels
+        assert labels.get("le") != "x" and ("kept" in labels) == ("_name_" in labels["__name__"] or "empty" in labels["__name__"])

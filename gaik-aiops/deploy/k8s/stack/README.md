@@ -97,7 +97,9 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 The collector keeps the text of chat messages and replies only from spans that come in by the wizard
 API's own way in: the OTLP/HTTP receiver on port 4321 (`otlp/wizard-api`), behind its own bearer token
 in the Secret `aiops-otlp-wizard-api`. From every other way in that
-text is dropped, and the shared one (port 4320) takes nothing from a wizard API at all. On Rahti, `overlays/rahti/otlp-wizard-api.yaml` adds a Route and a router NetworkPolicy
+text is dropped, and the shared one (port 4320) takes nothing from a wizard API at all. That one also
+replaces each trace id by a hash of it, the same in traces and logs, so a trace sent there is not found in
+MLflow by the id its sender shows. On Rahti, `overlays/rahti/otlp-wizard-api.yaml` adds a Route and a router NetworkPolicy
 for that port only.
 
 Switch over in this order:
@@ -216,6 +218,13 @@ oc get secret <name> -n <project> -o go-template='{{.data.OTEL_EXPORTER_OTLP_HEA
 From an install the collector takes only the wizard API's own metrics (`filter/wizard-metrics` in
 `deploy/compose/otel-collector.yaml`). When the API gets a metric whose name does not start with `wizard.` or
 `http.server.`, add it there first.
+
+## When a sender's clock is wrong
+
+From any way in, the collector leaves out a metric's points that are more than 5 minutes old or more than
+1 minute ahead (`filter/metrics` in `deploy/compose/otel-collector.yaml`), without an error to the sender. When an
+application's metrics are missing and its logs arrive, look at the clock of the machine it runs on. The limits
+go with `out_of_order_time_window` in `deploy/compose/prometheus/prometheus.yml`: together they stay below it.
 
 ## When the collector is near its memory limit
 

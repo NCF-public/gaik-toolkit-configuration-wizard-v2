@@ -25,6 +25,9 @@ processors:
   # Prometheus would take a data point's over the resource's, and what carries the wizard API's name, or
   # one of its metrics, is then dropped. The sender gets no error, only the collector's own count of
   # dropped data shows it: move every wizard API to its own way in before rolling this out.
+  # Each trace id is replaced by a hash of itself, the same in traces and logs, as on the toolkit's and the
+  # wizard installs' ways in (filter/toolkit in the shared configuration says why). The id stored is then
+  # not the one the sender's own tools show. A log record written outside a trace has no id and gets none.
   transform/ingress:
     error_mode: propagate
     log_statements:
@@ -34,12 +37,16 @@ processors:
           - set(resource.cache["sender"], resource.attributes["service.name"]) where resource.attributes["service.name"] != nil
           - delete_matching_keys(resource.attributes, "^service[^A-Za-z0-9]+name$$")
           - set(resource.attributes["service.name"], resource.cache["sender"]) where resource.cache["sender"] != nil
+      - context: log
+        statements:
+          - set(log.trace_id.string, Substring(SHA256(Concat(["shared-way-in", log.trace_id.string], ":")), 0, 32)) where log.trace_id != TraceID(0x00000000000000000000000000000000)
     trace_statements:
       - *name
       # MLflow makes these the trace's tags, over the resource's: the service's name is one of them.
       - context: span
         statements:
           - delete_matching_keys(span.attributes, "^mlflow\\.traceTag\\.")
+          - set(span.trace_id.string, Substring(SHA256(Concat(["shared-way-in", span.trace_id.string], ":")), 0, 32))
     metric_statements:
       - *name
       - context: datapoint
@@ -74,5 +81,5 @@ service:
       exporters: [forward/traces]
     metrics/ingress:
       receivers: [otlp/ingress]
-      processors: [memory_limiter, transform/ingress, filter/ingress, filter/metrics, deltatocumulative, batch]
+      processors: [memory_limiter, transform/ingress, filter/ingress, transform/metrics, filter/metrics, deltatocumulative, batch]
       exporters: [otlphttp/prometheus]
