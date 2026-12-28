@@ -37,6 +37,8 @@ def exported(tmp_path):
         z.writestr(f"files/runs/{RUN_2}/output/photo.jpg", b"\xff\xd8\xff")
         z.writestr("files/use_case.blueprint.json", '{"name": "Invoices"}')
         z.writestr("files/poc/README.md", "How to run it")
+        z.writestr("files/poc/run_poc.py", "def stop_without_a_due_date(): ...")
+        z.writestr("files/poc/app.py", "the test page")
         z.writestr("files/poc/schemas/fields.json", "not shown")
     return path
 
@@ -44,10 +46,18 @@ def exported(tmp_path):
 def test_the_judge_reads_the_last_run_the_plan_and_the_conversation(exported):
     session = export.read_session(exported)
     assert (session.last_run, session.last_run_passed) == (RUN_2, True)
-    for part in ("EUR 160", "no key", '"Invoices"', "How to run it", "Read my invoices"):
+    for part in (
+        "EUR 160",
+        "no key",
+        '"Invoices"',
+        "How to run it",
+        "def stop_without",
+        "Read my invoices",
+    ):
         assert part in session.text
     assert "first answer" not in session.text
     assert "not shown" not in session.text
+    assert "the test page" not in session.text
     assert "[not text: 3 bytes]" in session.text
 
 

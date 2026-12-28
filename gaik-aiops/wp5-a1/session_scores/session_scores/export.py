@@ -14,15 +14,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 TEXT = (
-    ".bpmn .csv .html .json .jsonl .log .md .mmd .txt .xml .yaml .yml".split()
+    ".bpmn .csv .html .json .jsonl .log .md .mmd .py .txt .xml .yaml .yml".split()
 )  # read as UTF-8; .pdf and .docx have readers of their own
-#: The package's files a judge needs besides the outputs: what the solution does and how.
-PACKAGE_FILE = re.compile(r"(README|app|main|crm|workflow|rules?|run)[^/]*\.(md|py)$", re.I)
+#: The package's files a judge needs besides the outputs: what the solution does and how. Its
+#: app.py is not among them: the wizard writes the same test page into every package.
+PACKAGE_FILE = re.compile(r"(README|main|crm|workflow|rules?|run)[^/]*\.(md|py)$", re.I)
 PLAN_FILES = ("files/use_case.blueprint.json", "files/workflow.bpmn")
 #: Larger than this unpacked, a file is not opened.
 MAX_BYTES = 10_000_000
 #: The characters kept of an output, a plan file, a package file and a message.
-MAX_OUTPUT, MAX_PLAN, MAX_PACKAGE, MAX_MESSAGE = 12_000, 20_000, 24_000, 3_000
+MAX_OUTPUT, MAX_PLAN, MAX_PACKAGE, MAX_MESSAGE = 12_000, 20_000, 40_000, 3_000
 #: The wizard's id for a test run: when it started (UTC) and a few characters.
 RUN_ID = re.compile(r"\d{14}-[0-9a-z]{1,8}")
 

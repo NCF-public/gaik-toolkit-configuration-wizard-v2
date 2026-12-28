@@ -73,7 +73,8 @@ step, a guard that stops an export).
 - Be literal about values: numbers, codes, names and dates. A different way of writing the same \
 value is right (EUR 160 and 160 €, 2026-11-27 and 27 November 2026).
 - When a check asks for several things, all of them must hold.
-- A saved result is all its fields together: a value counts in whichever field it stands.
+- A saved result is all its fields together: a value counts in whichever field it stands, unless \
+the check is about one named field (a status, a decision), which is judged on that field.
 - What a person typed in a review is not the solution's own finding. When a check says the \
 solution must notice or note something, the person's words alone do not pass it.
 
