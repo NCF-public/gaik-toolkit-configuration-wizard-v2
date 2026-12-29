@@ -297,9 +297,26 @@ _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 #: OpenCode's ACP server runs a new session on the first of the model's variants, its
 #: weakest level ("none" for most GPT models), and a variant's options go over the
 #: model's own: the session's level would never reach the model, and GPT would not
-#: reason at all. It takes a variant called "default" before the first one, and this
-#: one sets nothing, so ``reasoning_options`` stands.
-_NO_VARIANT: dict[str, Any] = {"default": {}}
+#: reason at all. It takes a variant of this name before the first one.
+_DEFAULT_VARIANT = "default"
+
+
+def _variants(account: OwnAccount, options: dict[str, Any]) -> dict[str, Any]:
+    """The variant a session runs on, in place of the model's weakest one.
+
+    It sets nothing, so the model's ``options`` stand. A Claude before generation 5
+    is the exception: it thinks only when asked, and the variant this one replaces
+    asked it (with this budget before 4.6), so this one does where ``options`` do not.
+    """
+    asks: dict[str, Any] = {}
+    if account.provider == "anthropic" and "thinking" not in options:
+        found = _CLAUDE_VERSION.search(account.model_id.lower())
+        version = (int(found[1]), int(found[2] or 0)) if found else (0, 0)
+        if (4, 6) <= version < (5, 0):
+            asks = {"thinking": {"type": "adaptive"}}
+        elif (3, 7) <= version < (4, 6):
+            asks = {"thinking": {"type": "enabled", "budgetTokens": 16_000}}
+    return {_DEFAULT_VARIANT: asks}
 
 
 def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]:
@@ -391,21 +408,21 @@ def opencode_config(
     # from its catalog would otherwise give way to the provider's default without
     # a word, and an Azure deployment is named by its owner. A catalog model
     # listed here keeps its prices and limits.
-    entry: dict[str, Any] = {"variants": _NO_VARIANT}
+    entry: dict[str, Any] = {}
     if account.provider == "azure":
         options["resourceName"] = account.resource
         # A deployment is named by its owner, so OpenCode cannot look up what it
         # reads; without this it would send none of the wizard's attachments.
         entry = {
-            **entry,
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }
     reasoning = reasoning_options(account, effort)
     if thinking:
         reasoning = _with_summaries(account, reasoning)
+    entry["variants"] = _variants(account, reasoning)
     if reasoning:
-        entry = {**entry, "options": reasoning}
+        entry["options"] = reasoning
     provider: dict[str, Any] = {
         "npm": package,
         "options": options,

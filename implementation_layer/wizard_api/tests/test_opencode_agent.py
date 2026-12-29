@@ -179,6 +179,32 @@ def test_without_a_reasoning_level_the_model_keeps_its_providers_default() -> No
     }
 
 
+BUDGET = {"thinking": {"type": "enabled", "budgetTokens": 16_000}}
+ADAPTIVE = {"thinking": {"type": "adaptive"}}
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "effort", "asks"),
+    [
+        # Thinks only when asked, and the level's options do not ask.
+        ("anthropic", "claude-haiku-4-5", "high", BUDGET),
+        ("anthropic", "claude-opus-4-5", "high", BUDGET),
+        ("anthropic", "claude-sonnet-4-20250514", None, BUDGET),
+        ("anthropic", "claude-opus-4-6", None, ADAPTIVE),
+        # The options ask already, or it thinks by itself.
+        ("anthropic", "claude-opus-4-6", "high", {}),
+        ("anthropic", "claude-sonnet-5-6", None, {}),
+        # Cannot think.
+        ("anthropic", "claude-3-5-haiku", "high", {}),
+        ("azure", "gpt-6-luna", None, {}),
+    ],
+)
+def test_an_older_claude_is_still_asked_to_think(provider, model, effort, asks) -> None:
+    account = OwnAccount(provider, "k" * 40, model, OPENCODE, "res")
+    entry = opencode_agent.opencode_config(account, 10, effort)["provider"][provider]["models"]
+    assert entry[model]["variants"] == {"default": asks}
+
+
 @pytest.mark.parametrize(
     ("provider", "model", "carried"),
     [
