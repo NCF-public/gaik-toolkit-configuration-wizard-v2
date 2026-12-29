@@ -164,14 +164,18 @@ def test_an_azure_deployment_is_named_with_its_resource() -> None:
 
 #: What a GPT model's options add so that its reasoning reaches its next step.
 CARRY = {"reasoningSummary": "auto", "include": ["reasoning.encrypted_content"]}
+#: What keeps OpenCode from running every session at the model's weakest level.
+NO_VARIANT = {"default": {}}
 
 
 def test_without_a_reasoning_level_the_model_keeps_its_providers_default() -> None:
     config = opencode_agent.opencode_config(ACCOUNT, 40)
-    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {"options": CARRY}}
+    assert config["provider"]["openai"]["models"] == {
+        "gpt-6.2-sol": {"variants": NO_VARIANT, "options": CARRY}
+    }
     claude = OwnAccount("anthropic", "k" * 40, "claude-sonnet-5-5", OPENCODE)
     assert opencode_agent.opencode_config(claude, 40)["provider"]["anthropic"]["models"] == {
-        "claude-sonnet-5-5": {}
+        "claude-sonnet-5-5": {"variants": NO_VARIANT}
     }
 
 
@@ -304,7 +308,7 @@ def test_claude_is_asked_for_its_reasoning_only_where_it_is_recorded(monkeypatch
         ("anthropic", "claude-opus-4-6", None),
         ("anthropic", "claude-opus-4-5", "low"),
         ("anthropic", "claude-haiku-4-5", "low"),
-        # OpenCode asks, the provider sends them unasked, or might refuse the request.
+        # Asked already, or the provider sends them unasked.
         ("google", "gemini-3-pro", "low"),
         ("openai", "gpt-6.2-sol", "low"),
         ("xai", "grok-4.7", "low"),
@@ -1174,8 +1178,17 @@ def test_a_thought_the_end_of_the_prompt_cut_short_is_not_ended_as_whole(
         ("deepseek/deepseek-v4-pro", False),
         ("groq/openai/gpt-oss-120b", False),
         ("mistral/mistral-large-4", False),
-        ("openrouter/anthropic/claude-sonnet-5-6", False),
+        ("azure/gpt-6-luna", True),
+        ("azure/gpt-oss-120b", False),
+        ("azure/DeepSeek-V4-Pro", False),
         ("azure/our-deployment", False),
+        ("openrouter/anthropic/claude-sonnet-5.6", True),
+        ("openrouter/openai/gpt-6.2-sol", True),
+        ("openrouter/google/gemini-3-pro", True),
+        ("openrouter/anthropic/claude-3.7-sonnet", False),
+        ("openrouter/openai/gpt-oss-120b", False),
+        ("openrouter/google/gemma-4-31b-it", False),
+        ("openrouter/deepseek/deepseek-v4-pro", False),
     ],
 )
 def test_only_a_provider_that_sends_summaries_is_read(model, read) -> None:
@@ -1504,6 +1517,138 @@ def test_the_real_opencode_makes_no_model_call_past_the_limit(tmp_path) -> None:
     assert grant.allowed == set() and [steps for _, steps in asked] == [1]
     # One model call in all: no title, no summary, nothing after the refusal.
     assert len(provider.seen) == 1
+
+
+def _responses_events() -> list[dict]:
+    """One reply of OpenAI's Responses API with a reasoning summary in two parts."""
+    base = {"id": "r1", "object": "response", "created_at": 0, "model": "m", "output": []}
+    thought = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "x"}
+    text = {"type": "output_text", "text": "Done.", "annotations": []}
+    reply = {"type": "message", "id": "m1", "role": "assistant", "content": [text]}
+    events = [
+        {"type": "response.created", "response": {**base, "status": "in_progress"}},
+        {"type": "response.output_item.added", "output_index": 0, "item": thought},
+    ]
+    for index, summary in enumerate(["Weighing the plan.", "Checking it."]):
+        part = {"item_id": "rs_1", "output_index": 0, "summary_index": index}
+        kind = "response.reasoning_summary_"
+        events += [
+            {"type": f"{kind}part.added", **part, "part": {"type": "summary_text", "text": ""}},
+            {"type": f"{kind}text.delta", **part, "delta": summary},
+            {
+                "type": f"{kind}part.done",
+                **part,
+                "part": {"type": "summary_text", "text": summary},
+            },
+        ]
+    usage = {
+        "input_tokens": 10,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens": 9,
+        "output_tokens_details": {"reasoning_tokens": 5},
+        "total_tokens": 19,
+    }
+    return [
+        *events,
+        {"type": "response.output_item.done", "output_index": 0, "item": thought},
+        {
+            "type": "response.output_item.added",
+            "output_index": 1,
+            "item": {**reply, "content": []},
+        },
+        {
+            "type": "response.output_text.delta",
+            "item_id": "m1",
+            "output_index": 1,
+            "content_index": 0,
+            "delta": "Done.",
+        },
+        {"type": "response.output_item.done", "output_index": 1, "item": reply},
+        {
+            "type": "response.completed",
+            "response": {**base, "status": "completed", "output": [reply], "usage": usage},
+        },
+    ]
+
+
+@needs_sdk
+@needs_opencode
+@pytest.mark.parametrize(
+    ("effort", "sent"),
+    [("high", {"effort": "high", "summary": "auto"}), (None, {"summary": "auto"})],
+)
+def test_the_real_opencode_runs_gpt_at_the_sessions_level_and_passes_its_summaries_on(
+    tmp_path, effort, sent
+) -> None:
+    """What OpenCode sends and passes on for GPT on Azure, checked against the OpenCode
+    this image runs. Left to itself it runs a new session on the model's first variant,
+    "none" for GPT, whatever level the options set."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from wizard_api.services.agent_thinking import TurnThinking
+
+    seen: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            seen.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for event in _responses_events():
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+
+    wizard, out = tmp_path / "wizard", tmp_path / "out"
+    wizard.mkdir()
+    out.mkdir()
+    account = OwnAccount("azure", "k" * 40, "gpt-6-luna", OPENCODE, "res")
+    token = opencode_agent.issue_token("s-gpt", ToolGuard(wizard, out, user_id="ann"), wizard)
+    state_dir = opencode_agent.new_state_dir("s-gpt")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    thinking, parts = TurnThinking(), []
+
+    async def go() -> None:
+        async with _callbacks():
+            env = opencode_agent.opencode_env(
+                account, token=token, state_dir=state_dir, max_steps=5, effort=effort
+            )
+            config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+            address = f"http://127.0.0.1:{server.server_address[1]}/openai"
+            config["provider"]["azure"]["options"]["baseURL"] = address
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+            client = opencode_agent.OpenCodeClient(
+                opencode_agent.agent_argv(wizard),
+                agent_bridge.without_emptied(env),
+                str(wizard),
+                model=opencode_agent.model_ref(account),
+                secret=account.key,
+                grant=opencode_agent.grant_for_token(token),
+                max_steps=5,
+            )
+            await client.connect()
+            try:
+                session = {"client": client, "id": "t", "last_active": 0, "turn_thinking": thinking}
+                await client.query("Hello.")
+                async for _ in agent_service._stream_turn(session, parts):
+                    pass
+            finally:
+                await client.disconnect()
+
+    try:
+        asyncio.run(asyncio.wait_for(go(), timeout=120))
+    finally:
+        server.shutdown()
+        opencode_agent.revoke_token(token)
+        opencode_agent.remove_state_dir(state_dir)
+
+    assert [body["reasoning"] for body in seen] == [sent]
+    assert [text for text, *_ in thinking.cleaned()] == ["Weighing the plan.", "Checking it."]
+    assert parts == ["Done."]
 
 
 @pytest.mark.parametrize(

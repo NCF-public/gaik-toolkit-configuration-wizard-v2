@@ -294,6 +294,14 @@ def reasoning_level(account: OwnAccount, effort: str | None) -> str | None:
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 
 
+#: OpenCode's ACP server runs a new session on the first of the model's variants, its
+#: weakest level ("none" for most GPT models), and a variant's options go over the
+#: model's own: the session's level would never reach the model, and GPT would not
+#: reason at all. It takes a variant called "default" before the first one, and this
+#: one sets nothing, so ``reasoning_options`` stands.
+_NO_VARIANT: dict[str, Any] = {"default": {}}
+
+
 def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]:
     """The model options that set the reasoning level (``reasoning_level``), or none.
 
@@ -328,9 +336,24 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
 
 def _returns_summaries(model: str) -> bool:
     """Whether what OpenCode passes on as ``model``'s (``<provider>/<model>``)
-    reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma model) can send
-    the reasoning itself, which the recording question does not name."""
+    reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma or gpt-oss model)
+    can send the reasoning itself, which the recording question does not name.
+
+    An Azure deployment is known only by its name, so it is read when it is named after
+    a GPT model that reasons, the same ones ``reasoning_options`` asks for a summary.
+    OpenRouter passes on what the model's maker sends: a summary from GPT, Gemini and
+    Claude of generation 5 and later.
+    """
     provider, _, name = model.lower().partition("/")
+    if provider == "openrouter":
+        vendor, _, name = name.partition("/")
+        if vendor == "anthropic":
+            return thinks_by_default(name)
+        return (vendor == "openai" and bool(_gpt_levels(name))) or (
+            vendor == "google" and "gemini" in name
+        )
+    if provider == "azure":
+        return bool(_gpt_levels(name))
     return provider in ("anthropic", "openai") or (provider == "google" and "gemini" in name)
 
 
@@ -338,9 +361,8 @@ def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, A
     """``options`` that also ask for summaries of the model's reasoning, where the
     deployment records them (``agent_thinking``).
 
-    Only Claude needs asking. OpenCode itself asks Gemini for them and passes on what
-    a provider sends unasked. OpenAI refuses the whole request when the key's
-    organisation is not verified for summaries, so it is not asked here.
+    Only Claude needs asking here. OpenCode itself asks Gemini for them, a GPT model is
+    asked in every session (``reasoning_options``), and OpenRouter sends them unasked.
     """
     if not config.trace_thinking_enabled() or account.provider != "anthropic":
         return options
@@ -369,12 +391,13 @@ def opencode_config(
     # from its catalog would otherwise give way to the provider's default without
     # a word, and an Azure deployment is named by its owner. A catalog model
     # listed here keeps its prices and limits.
-    entry: dict[str, Any] = {}
+    entry: dict[str, Any] = {"variants": _NO_VARIANT}
     if account.provider == "azure":
         options["resourceName"] = account.resource
         # A deployment is named by its owner, so OpenCode cannot look up what it
         # reads; without this it would send none of the wizard's attachments.
         entry = {
+            **entry,
             "attachment": True,
             "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
         }

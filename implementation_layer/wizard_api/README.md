@@ -956,12 +956,15 @@ model generates and costs stays the same. Which models give them:
 - Claude of generation 5 and later, on Claude Code and on OpenCode. An older Claude and
   a deployment with a name of its own are not asked on Claude Code, and none is where
   `MAX_THINKING_TOKENS` is set: asking would change how the model thinks.
-- On OpenCode, Gemini, which OpenCode asks by itself. OpenAI models are not asked by
-  this switch, since OpenAI refuses the request when the key's organisation is not
-  verified for summaries.
-- Never any other provider's (DeepSeek, Groq, Mistral, Azure, a Gemma model): what
-  OpenCode passes on from them can be the reasoning itself, which no notice
-  names, so it is not read.
+- On OpenCode, Gemini, which OpenCode asks by itself, and the GPT models that reason, on
+  OpenAI and on Azure, which are asked in every session, since the same options carry
+  their reasoning from step to step. An Azure deployment counts as one only when it is
+  named after the model (`gpt-6-luna`, not `our-deployment`).
+- On OpenRouter, Claude of generation 5 and later, GPT and Gemini, when OpenRouter sends
+  a summary.
+- Never any other model's (DeepSeek, Groq, Mistral, Grok, Gemma, gpt-oss, an Azure
+  deployment with a name of its own): what OpenCode passes on from them can be the
+  reasoning itself, which no notice names, so it is not read.
 
 A turn without a summary is not an error: a model decides when to think, and a provider
 may leave a summary out. The web app has to know versions 5 and 7: an older one asks with
