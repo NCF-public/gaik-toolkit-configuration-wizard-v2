@@ -1000,8 +1000,8 @@ request and the `wizard.thinking` spans. It does not take the service name as pr
 when the API sends to the collector's way in for the wizard API alone, with that way
 in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
 port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
-the order of the switch-over). Sent to the way in every producer shares, the API's numbers
-and traces arrive as before and the text is dropped. Only the api container gets that
+the order of the switch-over). The way in other producers share (port 4320) is not for
+the API: the collector drops everything the API sends there, without an error. Only the api container gets that
 token, and the API takes the OTLP header variables out of its environment once its
 exporters have read them, so the agent's processes do not get them as variables.
 The collector also knows those spans by two names the API must keep sending:
