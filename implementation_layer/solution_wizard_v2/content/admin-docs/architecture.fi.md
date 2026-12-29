@@ -1,35 +1,6 @@
 # Arkkitehtuuri
 
-Solution Wizard vie käyttäjän tarpeen kuvauksesta testattuun kokeiluversioon (PoC). Tämä sivu kertoo, mistä osista se koostuu ja miten osat toimivat yhdessä. Kuvaus pätee jokaiseen asennukseen alustasta riippumatta.
-
-## Osat
-
-```mermaid
-flowchart TB
-  user["Käyttäjän selain"] --> web["Web-sovellus"]
-  user --> signin["Kirjautumispalvelu"]
-  web --> api["Wizardin API"]
-  api --> db[("Tietokanta")]
-  api --> files[("Sessioiden tiedostot")]
-  api --> agent["Wizardin agentti"]
-  agent --> model["Kielimalli"]
-  api --> sandbox["Sandbox"]
-  sandbox --> model
-  api -.-> aiops["AIOps-valvonta"]
-  sandbox -.-> aiops
-```
-
-| Osa | Tehtävä |
-|---|---|
-| Web-sovellus | Käyttöliittymä ja kirjautuminen. Selain on yhteydessä web-sovellukseen ja kirjautumisen aikana kirjautumispalveluun. Selain ei koskaan kutsu API:a, vaan web-sovellus tekee sen palvelimelta. |
-| Wizardin API | Sessiot, hyväksynnät, käyttörajat, asetukset ja tiedostot. API päättää, kuka saa tehdä mitä; web-sovellus vain näyttää sen. |
-| Wizardin agentti | Käy keskustelun, valitsee GAIK-komponentit ja kirjoittaa suunnitelman (blueprint) ja PoC-paketin. Sillä on käytössään rajattu joukko työkaluja. |
-| Sandbox | Ajaa tuotetun PoC:n muusta erillään, jokaisen ajon omassa ympäristössään. |
-| Tietokanta | Sessiot, keskustelut, suunnitelman versiot, käyttäjät ja asetukset. |
-| Sessioiden tiedostot | Kunkin session syötteet, paketti ja ajojen tulokset. |
-| Haittaohjelmatarkistus | Tarkistaa ladatut tiedostot ennen tallennusta. Valinnainen. |
-| Sisältötarkistus | Ulkoinen palvelu, joka tarkistaa ladatut kuvat ja asiakirjat haitallisen sisällön varalta ennen tallennusta. Valinnainen. |
-| AIOps-valvonta | Lokit, mittarit ja jäljet. Valinnainen: wizard toimii ilman sitä. |
+Solution Wizard vie käyttäjän tarpeen kuvauksesta testattuun kokeiluversioon (PoC). Tämä sivu kertoo, mistä osista se koostuu ja miten osat toimivat yhdessä. Kaavio näyttää myös, mitä tässä asennuksessa on päällä.
 
 ## Session kulku
 

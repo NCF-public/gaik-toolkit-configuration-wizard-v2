@@ -1258,6 +1258,14 @@ export type ApiSecurityState = {
   agent_network: "listed" | "public" | "shared";
   malware_scan: boolean;
   data_encrypted: boolean;
+  /** The rest is left out by an api from before the architecture page showed it. */
+  content_check?: boolean;
+  /** Whether the api checks the user's own sign-in, not only the web app's word. */
+  user_token?: boolean;
+  test_runs?: "own_key" | "shared_key" | "off";
+  monitoring?: boolean;
+  /** Whether the monitoring stores what users write, when the user allows it. */
+  monitoring_text?: boolean;
 };
 
 export async function apiGetSettings() {

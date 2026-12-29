@@ -27,7 +27,7 @@ from sqlalchemy import cast, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
-from wizard_api import agent_pod, config, data_crypto
+from wizard_api import agent_pod, config, data_crypto, telemetry, user_token
 from wizard_api.models import OrgSetting
 from wizard_api.services import content_safety, malware_scan, personal_data
 
@@ -576,8 +576,26 @@ def security_state() -> dict[str, Any]:
         "agent": agent,
         "agent_network": network,
         "malware_scan": malware_scan.enabled(),
+        "content_check": content_safety.enabled(),
         "data_encrypted": data_crypto.data_keys() is not None and not data_crypto.plain_writes(),
+        "user_token": user_token.enabled(),
+        "test_runs": _test_runs(),
+        "monitoring": telemetry.enabled(),
+        "monitoring_text": telemetry.enabled() and config.trace_text_enabled(),
     }
+
+
+def _test_runs() -> str:
+    """Whether PoC test runs have a sandbox set, and whose model key they use."""
+    from wizard_api.services import sandbox_runner
+
+    if not (
+        sandbox_runner.kubernetes_available()
+        and sandbox_runner.sandbox_namespace()
+        and sandbox_runner.runner_image()
+    ):
+        return "off"
+    return "shared_key" if sandbox_runner.runs_use_shared_key() else "own_key"
 
 
 def view(db: Session) -> dict[str, Any]:
