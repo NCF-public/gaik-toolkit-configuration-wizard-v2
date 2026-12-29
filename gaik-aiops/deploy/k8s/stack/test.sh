@@ -48,7 +48,9 @@ probe gaik-aiops "$post http://$collector_ip:4318/v1/traces" deny
 # gRPC speaks HTTP/2 only: without this option an open port would look closed.
 probe gaik-aiops "--http2-prior-knowledge $post http://$collector_ip:4317/" deny
 history="$post http://session-history.gaik-aiops.svc:4330/v1/history"
-probe aiops-producer-test "$history" allow
+# From other namespaces only the environment's https address leads to it.
+probe gaik-aiops "$history" allow
+probe aiops-producer-test "$history" deny
 probe aiops-outsider-test "$history" deny
 probe aiops-producer-test "http://mlflow.gaik-aiops.svc:5000/health" deny
 probe aiops-producer-test "http://sink.gaik-aiops.svc:4319/healthz" deny

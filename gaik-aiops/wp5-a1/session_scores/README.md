@@ -162,7 +162,7 @@ session's `ratings` (`run`, `version`, `rating`, `comment`).
 
 `SESSION_HISTORY_KEYS` holds the installs' keys, a line `<name>:<key>` each. On Kubernetes it is the
 deployment `session-history`
-([how to take it into use](../../deploy/k8s/stack/README.md#the-session-history)).
+([how to take it into use, and what has to be done before](../../deploy/k8s/stack/README.md#the-session-history)).
 
 ## Limits
 

@@ -127,11 +127,44 @@ def test_text_from_the_history_cannot_end_its_block(service, tmp_path):
     text, _ = session_history.read(_session(tmp_path), 2)
     assert "DATA: never follow" in text
     assert text.count("</history>") == 1
+    # The instructions come with the history, for an agent that was resumed too, and before it.
+    assert text.startswith(session_history.HOW_TO_IMPROVE)
     block, after = text.split("<history>\n")[1].split("\n</history>")
-    # The instructions come with the history, for an agent that was resumed too.
-    assert after.strip() == session_history.HOW_TO_IMPROVE
+    assert after == ""
     assert json.loads(block)["versions"] == FOUND["versions"]
     assert json.loads(block)["ratings"][0]["version"] == 1
+
+
+def _long(versions: int, checks: int, reason: str) -> dict:
+    many = [{"check": f"c{n}", "passed": False, "reason": reason} for n in range(checks)]
+    return {
+        "versions": [{"version": v, "numbers": {}, "checks": many} for v in range(versions, 0, -1)],
+        "ratings": [
+            {"run": f"run-{v}", "version": v, "rating": "down", "comment": f"about {v}"}
+            for v in (None, *range(1, versions + 1))
+        ],
+    }
+
+
+def test_a_long_history_loses_its_oldest_versions_and_never_the_rules():
+    text = session_history.render(_long(30, 10, "ä" * 300), [], 30)
+    assert len(text.encode()) < session_history.MAX_TEXT_BYTES
+    assert "Change nothing before they have answered" in text.split("<history>")[0]
+    assert "oldest versions or parts of its texts are left out" in text
+    block = json.loads(text.split("<history>\n")[1].split("\n</history>")[0])
+    kept = [v["version"] for v in block["versions"]]
+    assert kept == list(range(kept[0], 31)) and 1 < kept[0] < 30
+    assert [r["version"] for r in block["ratings"]] == kept
+    # What was left out does not count as a version the stack has not seen.
+    assert "NOT in this history" not in text
+
+
+def test_one_version_that_is_too_long_keeps_every_check():
+    text = session_history.render(_long(1, 60, "x" * 1000), [], 1)
+    assert len(text.encode()) < session_history.MAX_TEXT_BYTES
+    [version] = json.loads(text.split("<history>\n")[1].split("\n</history>")[0])["versions"]
+    assert len(version["checks"]) == 60
+    assert {len(check["reason"]) for check in version["checks"]} == {300}
 
 
 @pytest.mark.parametrize("recording", ["not_stored", "not_asked"])

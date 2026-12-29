@@ -216,11 +216,33 @@ Each install has a key of its own for it, in the Secret `aiops-session-history` 
 and gets only the sessions stored under its name. It is not the key the install sends with. On Rahti the
 installs use the Route in `overlays/rahti/session-history.yaml`. To take it into use:
 
-1. Create the Secret, then apply the overlay. Without the Secret the pod does not start; nothing else
-   waits for it.
-2. Put the install's header in a Secret in its own project, as for the collector's keys above, with
-   `SECRET=aiops-session-history overlays/rahti/wizard-install-keys.sh header <install>`. The value
-   after `Authorization=` is the header's, percent-encoded.
+1. Finish [the move to a key for each install](#a-key-for-each-wizard-install) first, its step 4 included:
+   every install sends to port 4323, and ports 4321 and 4320 are closed to senders. The service goes by the
+   name a session was stored under, and only port 4323 checks that name. An application that still uses
+   port 4320 needs another way in before that. Give no install its history key before this is done.
+2. Build the image, which has the service: `oc start-build aiops-session-scores --follow`. An image from
+   before it does not start the service.
+3. Create the Secret with `overlays/rahti/create-secrets.sh`, then apply the overlay. Without the Secret the
+   pod does not start; nothing else waits for it.
+4. Put the install's header in a **new** Secret in its own project. Do not use the name of the Secret with
+   the header it sends with: this command would write over that key.
+
+   ```bash
+   header="$(SECRET=aiops-session-history overlays/rahti/wizard-install-keys.sh header <install>)" &&
+     [ -n "$header" ] &&
+     printf '%s' "$header" |
+     oc create secret generic <install>-session-history -n <project> \
+       --from-file=WIZARD_HISTORY_HEADERS=/dev/stdin --dry-run=client -o yaml |
+     oc apply --server-side -n <project> -f -
+   unset header
+   ```
+
+5. On that install's api container only, set `WIZARD_HISTORY_HEADERS` from that Secret and
+   `WIZARD_HISTORY_URL=https://session-history-gaik-aiops.2.rahtiapp.fi`. Without both, its wizard reads no
+   history and works as before.
+
+The service has no way in from other namespaces but the Route, and its pod reaches only MLflow and DNS
+(`base/networkpolicy.yaml`).
 
 After `add`, `rotate` or `remove`, restart `deployment/session-history`. To close the way in, delete the Route.
 

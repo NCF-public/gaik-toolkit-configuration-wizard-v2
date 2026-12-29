@@ -25,6 +25,8 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: session-history}
     spec:
+      # It asks nothing of the cluster.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile: {type: RuntimeDefault}
