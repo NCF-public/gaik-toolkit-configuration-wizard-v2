@@ -334,9 +334,11 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
         if account.provider == "anthropic" and _thinks_when_asked(account.model_id):
             budget = _claude_levels(account.model_id.lower()) == _COMMON
             return {"thinking": _THINKING_BUDGET if budget else {"type": "adaptive"}}
-        vendor, _, name = account.model_id.lower().partition("/")
-        if account.provider == "openrouter" and vendor == "anthropic" and _thinks_when_asked(name):
-            return {"reasoning": {"enabled": True}}
+        # OpenRouter's switch for reasoning at the model's own level: what a model does
+        # there without it is not documented. OpenCode itself asks Gemini.
+        if account.provider == "openrouter" and _levels(account.provider, account.model_id):
+            if not account.model_id.lower().startswith("google/"):
+                return {"reasoning": {"enabled": True}}
         return {}
     if account.provider == "anthropic":
         if _claude_levels(account.model_id.lower()) == _COMMON:
@@ -379,7 +381,8 @@ def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, A
     deployment records them (``agent_thinking``).
 
     Only Claude needs asking here. OpenCode itself asks Gemini for them, a GPT model is
-    asked in every session (``reasoning_options``), and OpenRouter sends them unasked.
+    asked in every session (``reasoning_options``), and OpenRouter sends them of a model
+    that is asked to reason.
     """
     if not config.trace_thinking_enabled() or account.provider != "anthropic":
         return options

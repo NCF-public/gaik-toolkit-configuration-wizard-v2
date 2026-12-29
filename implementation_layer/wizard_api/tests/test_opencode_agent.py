@@ -192,11 +192,13 @@ BUDGET = {"type": "enabled", "budgetTokens": 16_000}
         ("openrouter", "anthropic/claude-opus-4.5", None, {"reasoning": {"enabled": True}}),
         ("openrouter", "anthropic/claude-opus-4.5", "high", {"reasoning": {"effort": "high"}}),
         ("anthropic", "claude-sonnet-5-6", None, None),
-        ("openrouter", "anthropic/claude-sonnet-5.6", None, None),
+        ("openrouter", "anthropic/claude-sonnet-5.6", None, {"reasoning": {"enabled": True}}),
+        ("openrouter", "openai/gpt-6.2-sol", None, {"reasoning": {"enabled": True}}),
+        ("openrouter", "google/gemini-3-pro", None, None),
         ("google", "gemini-3-pro", None, None),
     ],
 )
-def test_a_claude_that_thinks_only_when_asked_is_asked(provider, model, effort, options) -> None:
+def test_a_model_that_thinks_only_when_asked_is_asked(provider, model, effort, options) -> None:
     assert _model_entry(provider, model, effort).get("options") == options
 
 
