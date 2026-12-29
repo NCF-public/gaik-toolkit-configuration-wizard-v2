@@ -174,7 +174,13 @@ test.describe("usage tiers and approvals (stack)", () => {
     await admin.getByRole("link", { name: "Dokumentaatio" }).click();
     const doc = admin.getByTestId("admin-doc");
     await expect(doc.getByRole("heading", { name: "Arkkitehtuuri" })).toBeVisible(AFTER_ACTION);
-    await expect(doc.locator("svg[role]").first()).toBeVisible(AFTER_ACTION);
+    const step = doc.getByTestId("architecture-step");
+    const first = await step.textContent();
+    await doc.getByRole("button", { name: "Seuraava vaihe" }).click();
+    await expect(step).not.toHaveText(first!);
+    await doc.getByTestId("part-agent").click();
+    await expect(doc.getByTestId("architecture-part")).toContainText("WIZARD_AGENT_IMAGE");
+    await expect(doc.getByTestId("part-signin")).toHaveAttribute("data-tone", "warn");
     for (const name of ["Tietoturva", "AIOps-valvonta"]) {
       await admin.getByRole("navigation", { name: "Valitse dokumentti" }).getByRole("link", { name }).click();
       await expect(doc.getByRole("heading", { name, level: 3 })).toBeVisible(AFTER_ACTION);

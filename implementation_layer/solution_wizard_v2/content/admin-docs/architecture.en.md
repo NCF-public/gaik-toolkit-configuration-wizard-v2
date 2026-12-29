@@ -1,35 +1,6 @@
 # Architecture
 
-The Solution Wizard takes a user from a description of a need to a tested proof of concept (PoC). This page describes its parts and how they work together. It applies to every installation, whatever platform it runs on.
-
-## The parts
-
-```mermaid
-flowchart TB
-  user["User's browser"] --> web["Web app"]
-  user --> signin["Sign-in service"]
-  web --> api["Wizard API"]
-  api --> db[("Database")]
-  api --> files[("Session files")]
-  api --> agent["Wizard agent"]
-  agent --> model["Language model"]
-  api --> sandbox["Sandbox"]
-  sandbox --> model
-  api -.-> aiops["AIOps monitoring"]
-  sandbox -.-> aiops
-```
-
-| Part | What it does |
-|---|---|
-| Web app | The user interface and the sign-in. The browser talks to the web app and, when signing in, to the sign-in service. It never calls the API: the web app does that from the server. |
-| Wizard API | Sessions, gates, usage limits, settings and files. It decides who may do what; the web app only shows it. |
-| Wizard agent | Holds the conversation, chooses GAIK components and writes the blueprint and the PoC package. It works with a limited set of tools. |
-| Sandbox | Runs the generated PoC apart from the rest, each run in an environment of its own. |
-| Database | Sessions, conversations, blueprint versions, users and settings. |
-| Session files | Each session's inputs, package and run results. |
-| Malware scanner | Checks uploaded files before they are stored. Optional. |
-| Content check | An outside service that checks uploaded images and documents for harmful content before they are stored. Optional. |
-| AIOps monitoring | Logs, metrics and traces. Optional: the wizard works without it. |
+The Solution Wizard takes a user from a description of a need to a tested proof of concept (PoC). This page describes its parts and how they work together. The diagram also shows what is on in this installation.
 
 ## How a session goes
 
