@@ -129,7 +129,7 @@ def test_the_configuration_names_the_key_only_by_reference() -> None:
     for tool in ("webfetch", "websearch", "task", "skill", "question", "execute"):
         assert config["permission"][tool] == "deny"
     # The chosen model is listed, so OpenCode cannot fall back to another one.
-    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {}}
+    assert list(config["provider"]["openai"]["models"]) == ["gpt-6.2-sol"]
     # Nothing starts beside the agent outside the guard.
     assert config["formatter"] is False and config["lsp"] is False
 
@@ -162,22 +162,53 @@ def test_an_azure_deployment_is_named_with_its_resource() -> None:
     assert config["model"] == "azure/my-deployment"
 
 
+#: What a GPT model's options add so that its reasoning reaches its next step.
+CARRY = {"reasoningSummary": "auto", "include": ["reasoning.encrypted_content"]}
+
+
 def test_without_a_reasoning_level_the_model_keeps_its_providers_default() -> None:
     config = opencode_agent.opencode_config(ACCOUNT, 40)
-    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {}}
+    assert config["provider"]["openai"]["models"] == {"gpt-6.2-sol": {"options": CARRY}}
+    claude = OwnAccount("anthropic", "k" * 40, "claude-sonnet-5-5", OPENCODE)
+    assert opencode_agent.opencode_config(claude, 40)["provider"]["anthropic"]["models"] == {
+        "claude-sonnet-5-5": {}
+    }
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "carried"),
+    [
+        ("azure", "gpt-6-luna", True),
+        ("openai", "gpt-6.2-sol", True),
+        ("openai", "o3", True),
+        ("openai", "gpt-4o", False),  # takes no level: no reasoning to carry
+        ("xai", "grok-4.7", False),  # xAI's package, not OpenAI's Responses API
+    ],
+)
+def test_a_gpt_models_reasoning_reaches_its_next_step(provider, model, carried) -> None:
+    """OpenCode sends GPT's requests with store=false, so without the encrypted
+    reasoning in each reply the model starts its reasoning over at every step."""
+    account = OwnAccount(
+        provider, "a" * 40, model, OPENCODE, "res" if provider == "azure" else None
+    )
+    for effort in (None, "high"):
+        options = opencode_agent.reasoning_options(account, effort)
+        assert (options.get("include") == CARRY["include"]) is carried, (model, effort)
+        if carried:
+            assert options["reasoningSummary"] == "auto"
 
 
 def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it() -> None:
     """The option names OpenCode 1.19.6 itself uses for each package
     (``ProviderTransform.reasoningEffort``)."""
     cases = {
-        ("openai", "gpt-6.2-sol"): {"reasoningEffort": "low"},
+        ("openai", "gpt-6.2-sol"): {"reasoningEffort": "low", **CARRY},
         ("xai", "grok-4.7"): {"reasoningEffort": "low"},
         ("groq", "openai/gpt-oss-120b"): {"reasoningEffort": "low"},
-        ("anthropic", "claude-sonnet-5-5"): {"thinking": {"type": "adaptive"}, "effort": "low"},
+        ("anthropic", "claude-sonnet-5-6"): {"thinking": {"type": "adaptive"}, "effort": "low"},
         ("anthropic", "claude-opus-4-5"): {"effort": "low"},
         ("google", "gemini-4-hydrogen"): {"thinkingConfig": {"thinkingLevel": "low"}},
-        ("openrouter", "anthropic/claude-sonnet-5.5"): {"reasoning": {"effort": "low"}},
+        ("openrouter", "anthropic/claude-sonnet-5.6"): {"reasoning": {"effort": "low"}},
     }
     for (provider, model), options in cases.items():
         account = OwnAccount(provider, "k" * 40, model, OPENCODE)
@@ -189,7 +220,7 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
     ("provider", "model", "chosen", "sent"),
     [
         # Taken as chosen.
-        ("anthropic", "claude-opus-5-5", "max", "max"),
+        ("anthropic", "claude-opus-5-6", "max", "max"),
         ("openai", "gpt-6.2-sol", "xhigh", "xhigh"),
         ("xai", "grok-4.7", "xhigh", "xhigh"),
         # "pro" inside a deployment's name does not make it a Pro model.
@@ -201,7 +232,7 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
         ("xai", "grok-4.3", "xhigh", "medium"),
         ("openai", "gpt-5.2-pro", "low", "medium"),
         ("openai", "gpt-6.2-sol", "max", "xhigh"),
-        ("openrouter", "anthropic/claude-sonnet-5.5", "max", "xhigh"),
+        ("openrouter", "anthropic/claude-sonnet-5.6", "max", "xhigh"),
         ("anthropic", "claude-sonnet-4-6", "xhigh", "high"),
         # Below everything it takes: its lowest.
         ("openai", "gpt-5-pro", "low", "high"),
@@ -238,7 +269,55 @@ def test_an_azure_deployment_named_after_its_model_keeps_its_attachments_beside_
         "gpt-6.2-sol"
     ]
     assert model["attachment"] is True
-    assert model["options"] == {"reasoningEffort": "medium"}
+    assert model["options"] == {"reasoningEffort": "medium", **CARRY}
+
+
+def _model_options(
+    provider: str, model: str, effort: str | None, thinking: bool = True
+) -> dict | None:
+    account = OwnAccount(provider, "k" * 40, model, OPENCODE)
+    config = opencode_agent.opencode_config(account, 10, effort, thinking)
+    return config["provider"][provider]["models"][model].get("options")
+
+
+@pytest.mark.parametrize("effort", [None, "low"])
+def test_claude_is_asked_for_its_reasoning_only_where_it_is_recorded(monkeypatch, effort) -> None:
+    level = {"effort": effort} if effort else {}
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "1")
+    monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
+    without = _model_options("anthropic", "claude-sonnet-5-6", effort)
+    assert without == ({"thinking": {"type": "adaptive"}, **level} if effort else None)
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    assert _model_options("anthropic", "claude-sonnet-5-6", effort) == {
+        "thinking": {"type": "adaptive", "display": "summarized"},
+        **level,
+    }
+    # Not for a session whose user did not allow it.
+    assert _model_options("anthropic", "claude-sonnet-5-6", effort, thinking=False) == without
+
+
+@pytest.mark.parametrize(
+    "provider,model,effort",
+    [
+        # Would start to think, or refuse the request.
+        ("anthropic", "claude-opus-4-6", None),
+        ("anthropic", "claude-opus-4-5", "low"),
+        ("anthropic", "claude-haiku-4-5", "low"),
+        # OpenCode asks, the provider sends them unasked, or might refuse the request.
+        ("google", "gemini-3-pro", "low"),
+        ("openai", "gpt-6.2-sol", "low"),
+        ("xai", "grok-4.7", "low"),
+        ("deepseek", "deepseek-v4-pro", None),
+    ],
+)
+def test_other_models_options_stay_as_they_are_where_reasoning_is_recorded(
+    monkeypatch, provider, model, effort
+) -> None:
+    before = _model_options(provider, model, effort)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "1")
+    assert _model_options(provider, model, effort) == before
 
 
 def test_the_environment_carries_the_reasoning_level_in_the_configuration(tmp_path) -> None:
@@ -247,7 +326,8 @@ def test_the_environment_carries_the_reasoning_level_in_the_configuration(tmp_pa
     )
     config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     assert config["provider"]["openai"]["models"]["gpt-6.2-sol"]["options"] == {
-        "reasoningEffort": "high"
+        "reasoningEffort": "high",
+        **CARRY,
     }
 
 
@@ -1030,6 +1110,90 @@ def _session_turns(out_dir, *messages, account=ACCOUNT):
 
 
 @needs_sdk
+def test_reasoning_is_read_apart_from_the_reply(tmp_path) -> None:
+    from wizard_api.services.agent_thinking import TurnThinking
+
+    client, _ = _client(tmp_path)
+    thinking = TurnThinking()
+    parts: list[str] = []
+
+    async def go():
+        await client.connect()
+        try:
+            session = {"client": client, "id": "t", "last_active": 0, "turn_thinking": thinking}
+            await client.query("scenario:think")
+            return [f async for f in agent_service._stream_turn(session, parts)]
+        finally:
+            await client.disconnect()
+
+    frames = asyncio.run(go())
+
+    assert [text for text, *_ in thinking.cleaned()] == [
+        "First I read the skill.",
+        "And the plan.",
+        "Now I answer.",
+        "Is that all?",
+    ]
+    # Reasoning in the middle of a reply does not split it, and none of it is in it.
+    assert parts == ["Here it is. All of it."]
+    assert not [f for f in frames if "I read" in f or "Is that all" in f]
+
+
+@needs_sdk
+@pytest.mark.parametrize(
+    ("answer", "whole"),
+    [
+        ({"result": {"stopReason": "end_turn"}}, True),
+        ({"result": {"stopReason": "cancelled"}}, False),
+        ({"error": {"message": "overloaded"}}, False),
+        ({}, False),
+    ],
+)
+def test_a_thought_the_end_of_the_prompt_cut_short_is_not_ended_as_whole(
+    tmp_path, answer, whole
+) -> None:
+    client = opencode_agent.OpenCodeClient(["opencode"], {}, str(tmp_path), model="openai/x")
+    client._queue = asyncio.Queue()
+    client._state = {"started": time.monotonic(), "open": False, "steps": 1, "over": None}
+    client._state |= {"thought": None, "text": [], "running": set()}
+    client._think("Call 040 123", "p1")
+    client._finish(answer)
+    events = [client._queue.get_nowait() for _ in range(client._queue.qsize())]
+    kinds = [e.event["type"] for e in events if isinstance(e, agent_service.StreamEvent)]
+    assert ("content_block_stop" in kinds) is whole
+
+
+@pytest.mark.parametrize(
+    ("model", "read"),
+    [
+        ("anthropic/claude-sonnet-5-6", True),
+        ("google/gemini-3-pro", True),
+        ("openai/gpt-6.2-sol", True),
+        # What these send can be the reasoning itself, which the user was not told of.
+        ("google/gemma-4-31b-it", False),
+        ("deepseek/deepseek-v4-pro", False),
+        ("groq/openai/gpt-oss-120b", False),
+        ("mistral/mistral-large-4", False),
+        ("openrouter/anthropic/claude-sonnet-5-6", False),
+        ("azure/our-deployment", False),
+    ],
+)
+def test_only_a_provider_that_sends_summaries_is_read(model, read) -> None:
+    assert opencode_agent._returns_summaries(model) is read
+
+
+@needs_sdk
+def test_another_providers_reasoning_is_not_passed_on(tmp_path) -> None:
+    client = opencode_agent.OpenCodeClient(["opencode"], {}, str(tmp_path), model="deepseek/x")
+    client._queue, client._prompt_id = asyncio.Queue(), 1
+    client._state = {"thought": None}
+    client._on_update(
+        {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Raw."}}
+    )
+    assert client._queue.empty()
+
+
+@needs_sdk
 def test_a_session_on_opencode_answers_and_leaves_nothing_behind(
     opencode_session, monkeypatch
 ) -> None:
@@ -1356,7 +1520,7 @@ def test_an_agent_on_opencode_is_started_with_the_sessions_reasoning_level(
     monkeypatch.setattr(agent_service.config, "agent_effort", lambda: deployments)
     started = {}
 
-    async def fake_start(*args, effort=None):
+    async def fake_start(*args, effort=None, thinking=False):
         started["effort"] = effort
         return {}
 
@@ -1389,10 +1553,21 @@ def test_the_start_hands_the_level_on_to_opencodes_configuration(monkeypatch, tm
     with pytest.raises(StopError):
         asyncio.run(
             agent_service._start_opencode_session(
-                "s1", tmp_path, tmp_path, None, None, "u1", None, ACCOUNT, object(), effort="low"
+                "s1",
+                tmp_path,
+                tmp_path,
+                None,
+                None,
+                "u1",
+                None,
+                ACCOUNT,
+                object(),
+                effort="low",
+                thinking=True,
             )
         )
     assert seen["effort"] == "low"
+    assert seen["thinking"] is True
 
 
 def test_telemetry_names_the_level_opencode_runs_at() -> None:

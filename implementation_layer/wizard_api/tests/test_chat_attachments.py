@@ -18,6 +18,8 @@ from wizard_api.services import (
 )
 from wizard_api.services.agent_service import sse
 
+#: What the listing says of a file with no personal data found in it.
+_CLEAN = {"checked": True, "found": {}}
 _TYPES = b'<?xml version="1.0"?><Types/>'
 _W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 _S = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
@@ -741,7 +743,9 @@ def test_files_not_yet_sent_are_listed_for_the_composer(client, monkeypatch) -> 
     client.post(f"/sessions/{sid}/chat", json={"message": "Eka", "attachments": ["first.txt"]})
 
     listed = client.get(f"/sessions/{sid}/attachments").json()
-    assert listed == {"files": [{"name": "second.txt", "kind": "txt", "bytes": 5}]}
+    assert listed == {
+        "files": [{"name": "second.txt", "kind": "txt", "bytes": 5, "personal_data": _CLEAN}]
+    }
 
 
 @requires_postgres

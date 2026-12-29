@@ -17,10 +17,11 @@ from dataclasses import dataclass, field
 
 #: Raised when ``scores`` would give a session a different result than before, so
 #: that sessions already scored are scored again (the job keeps it in its seen mark).
-VERSION = 4
+VERSION = 5
 
 GATE = "wizard.gate"
 TURN = "wizard.turn"
+SANDBOX_START = "wizard.sandbox.start"
 SANDBOX_RESULT = "wizard.sandbox.result"
 #: A user's thumbs up or down on a test run, with an optional comment.
 RATING = "wizard.rating"
@@ -308,6 +309,8 @@ class Version:
 
     metrics: dict
     ratings: dict
+    #: The test runs known to be this version's, by their start or their result.
+    runs: frozenset = frozenset()
 
 
 def blueprint_version(value) -> str | None:
@@ -344,19 +347,38 @@ def _settled_runs(spans: list[Span]) -> list[Span]:
     return list(latest.values())
 
 
+def run_versions(placed: list[tuple[str | None, Span]]) -> dict[str, str]:
+    """The blueprint version each test run of the package was of, by its run id.
+
+    ``placed`` holds spans with the version each names. The version the run was started
+    on counts. Without its start it is the one of its earliest result: a result is
+    recorded when somebody follows the run, and again each time the finished run is
+    opened, under the version the session has by that time.
+    """
+    first: dict[str, tuple[bool, int, str]] = {}
+    for version, span in placed:
+        run = str(span.attributes.get("gaik.sandbox.run_id") or "")
+        started = span.name == SANDBOX_START and span.attributes.get("gaik.sandbox.kind") == "run"
+        if version is not None and run and (started or _is_settled_run(span)):
+            told = (not started, span.end_ns, version)
+            first[run] = min(first.get(run, told), told)
+    return {run: version for run, (_result, _ended, version) in first.items()}
+
+
 def by_version(traces: list[tuple[object, list[Span]]]) -> dict[str, Version]:
     """A session's numbers for each blueprint version it had, from its traces.
 
     ``traces`` holds each trace's blueprint version tag and its spans. A span
     belongs to the version it names itself, else to its trace's; a span of no
-    version is in none. A rating belongs to the version of the test run it
-    rates, where that run's result is among the spans: the plan may have moved
-    on between the run and the rating. For each version:
+    version is in none. A test run's result and rating belong to the version the
+    run was of (``run_versions``), where that is known: the plan may have moved
+    on between the run and either. For each version:
 
     - ``test_runs_passed`` / ``test_runs_total``: the package's test runs that
       settled, each run counted once by its latest result;
     - ``cost_eur`` / ``cost_usd``: its turns' cost, left out when no turn has it;
-    - ``duration_min``: from its first span to its last;
+    - ``duration_min``: from its first span to its last, results recorded on another
+      version left out;
     - ``thumbs_up`` / ``thumbs_down``: its runs' latest ratings, which also come
       with their comments in ``ratings``;
     - ``cases_approved`` / ``cases_approved_unchanged``: the cases a reviewer
@@ -369,22 +391,24 @@ def by_version(traces: list[tuple[object, list[Span]]]) -> dict[str, Version]:
         for span in spans:
             version = blueprint_version(span.attributes.get(BLUEPRINT_VERSION))
             placed.append((version or blueprint_version(trace_version), span))
-    # The version each settled test run ran on, by its run id.
-    run_version: dict[str, str] = {}
-    for version, span in placed:
-        run = str(span.attributes.get("gaik.sandbox.run_id") or "")
-        if version is not None and run and _is_settled_run(span):
-            run_version[run] = version
+    run_version = run_versions(placed)
     spans_of: dict[str, list[Span]] = {}
+    # Results recorded once the plan had moved on, by the version their run was of.
+    late: dict[str, list[Span]] = {}
     for version, span in placed:
         if span.name == RATING:
             run = str(span.attributes.get("gaik.rating.run_id") or "").strip()
             version = run_version.get(run, version)
+        elif _is_settled_run(span):
+            run = str(span.attributes.get("gaik.sandbox.run_id") or "")
+            if run_version.get(run, version) != version:
+                late.setdefault(run_version[run], []).append(span)
+                continue
         if version is not None:
             spans_of.setdefault(version, []).append(span)
     found = {}
     for version, spans in spans_of.items():
-        runs = _settled_runs(spans)
+        runs = _settled_runs([*spans, *late.get(version, [])])
         rated = ratings(spans)
         metrics = {
             TEST_RUNS_PASSED: float(
@@ -407,5 +431,6 @@ def by_version(traces: list[tuple[object, list[Span]]]) -> dict[str, Version]:
             metrics[VERSION_COST_EUR] = eur
         if usd is not None:
             metrics[VERSION_COST_USD] = usd
-        found[version] = Version(metrics, rated)
+        known = frozenset(run for run, ran_on in run_version.items() if ran_on == version)
+        found[version] = Version(metrics, rated, known)
     return found

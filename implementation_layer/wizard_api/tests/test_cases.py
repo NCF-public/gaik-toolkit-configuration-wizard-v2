@@ -777,6 +777,18 @@ def test_a_markdown_report_is_the_result_when_no_json_is():
     assert case_service.record_problems(result["record"], {"fields": ["executive_summary"]}) == []
 
 
+@pytest.mark.parametrize("name", ["report.md", "roof_report.md", "summary.md", None])
+def test_the_list_of_a_reviewers_changes_is_never_the_result(name):
+    changes = ("report_changes.md", "# Changes made\n\n## Made\n\n### 1. Section: roof\n\nx\n")
+    report = "# Roof\n\n## Findings\n\nIt leaks.\n"
+    files = [changes, (name, report)] if name else [changes]
+    result = case_service.parse_run_output(_files_log(*files), None)
+    if name:
+        assert "It leaks." in str(result["record"]) and "Changes made" not in str(result["record"])
+    else:
+        assert result["record"] is None
+
+
 def test_a_markdown_note_without_sections_is_not_a_result():
     log = _files_log(("notes.md", "Run finished.\nSee the logs."))
     assert case_service.parse_run_output(log, SPEC)["record"] is None
@@ -1282,7 +1294,7 @@ def test_an_approval_over_the_api_sends_its_review_for_a_stored_session(
     sid = _session_with_package(client, db_session)
     answered = client.post(
         f"/sessions/{sid}/recording",
-        json={"aiops_recording": "stored", "notice_version": 3},
+        json={"aiops_recording": "stored", "notice_version": 6},
         # An answer names the user it is given for: the session's own.
         headers={"X-Wizard-User-Id": "case-user"},
     )
@@ -1848,6 +1860,7 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
         kind=None,
         case_id=None,
         user_id=None,
+        transcription_server=None,
         monitored=False,
         blueprint_version=None,
     ):
@@ -2653,6 +2666,30 @@ def test_a_failed_case_run_whose_log_cannot_be_read_settles_with_a_generic_reaso
     assert "backoff" not in settled["run_message"]
 
 
+@requires_postgres
+def test_a_case_run_the_sandbox_did_not_start_says_so(client, db_session, monkeypatch, caplog):
+    from wizard_api.services.sandbox_runner import RUN_NOT_STARTED, RunStatus, SandboxRunner
+
+    sid = _session_with_package(client, db_session)
+    case = _submitted_case(client, sid, monkeypatch)
+
+    def unreadable(self, run_id):
+        raise RuntimeError("PodInitializing")
+
+    failed = lambda self, run_id, **k: RunStatus(run_id, "failed", message="backoff")  # noqa: E731
+    monkeypatch.setattr(SandboxRunner, "status", failed)
+    monkeypatch.setattr(SandboxRunner, "read_log", unreadable)
+    monkeypatch.setattr(
+        SandboxRunner, "why_not_started", lambda self, run_id: "check-network failed"
+    )
+
+    settled = client.get(f"/sessions/{sid}/cases/{case['id']}").json()
+
+    assert settled["status"] == "failed"
+    assert settled["run_message"] == RUN_NOT_STARTED
+    assert "check-network failed" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # A case run of a corpus-based package keeps the corpus (#28)
 # ---------------------------------------------------------------------------
@@ -2750,6 +2787,31 @@ def test_a_manifest_cannot_reach_outside_sample_input(tmp_path):
     )
 
     assert case_service.package_documents(sample) == (set(), {})
+
+
+def test_a_manifest_names_no_file_the_package_does_not_carry(tmp_path):
+    """A case run's package holds only what the package itself carries."""
+    _write_files(
+        tmp_path,
+        {
+            "m.json": {
+                "documents": [
+                    {"file": "a.pdf"},
+                    {"file": ".cache/b.pdf"},
+                    {"file": "node_modules/c.pdf"},
+                    {"file": ".env"},
+                ]
+            },
+            "a.pdf": b"%PDF a",
+            ".cache/b.pdf": b"%PDF b",
+            "node_modules/c.pdf": b"%PDF c",
+            ".env": b"KEY=value",
+        },
+    )
+
+    kept, _ = case_service.package_documents(tmp_path)
+
+    assert kept == {"m.json", "a.pdf"}
 
 
 def test_a_case_input_takes_its_slot_and_cannot_overwrite_a_document(tmp_path):

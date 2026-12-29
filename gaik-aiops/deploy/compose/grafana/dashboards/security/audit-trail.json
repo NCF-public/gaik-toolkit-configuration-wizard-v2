@@ -95,7 +95,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT event_time, service_name, event_name, outcome, actor_pseudo_id, client_address,\n       resource_type, resource_id, trace_id\nFROM collection.audit_events\nWHERE $__timeFilter(event_time)\nORDER BY event_time DESC LIMIT 200"
+          "rawSql": "SELECT event_time, service_name, attributes->>'deployment.environment.name' AS environment, event_name, outcome, actor_pseudo_id, client_address,\n       resource_type, resource_id, trace_id\nFROM collection.audit_events\nWHERE $__timeFilter(event_time)\nORDER BY event_time DESC LIMIT 200"
         }
       ]
     }

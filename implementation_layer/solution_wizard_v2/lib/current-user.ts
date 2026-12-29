@@ -14,6 +14,8 @@ import { ACCESS_TOKEN_HEADER, proxyAuthEnabled, verifyAccessToken } from "@/lib/
 
 export type CurrentUser = {
   email: string;
+  /** The account's own id at the sign-in service (lib/owner-id.ts); the dev login has none. */
+  account?: string;
   /** The sign-in names them the installation's admin (lib/admin.ts). */
   admin: boolean;
 };
@@ -25,7 +27,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   // then signs nobody in.
   if (proxyAuthEnabled()) {
     const user = await verifyAccessToken((await headers()).get(ACCESS_TOKEN_HEADER));
-    return user ? { email: user.email, admin: user.admin } : null;
+    return user ? { email: user.email, account: user.account, admin: user.admin } : null;
   }
 
   if (devAuthActive()) {
@@ -39,7 +41,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   // A Supabase account alone is not enough: only confirmed accounts with access
   // to the wizard (lib/supabase-auth).
   const user = data.user;
-  return user?.email && (await hasWizardAccess(supabase, user))
-    ? { email: user.email, admin: isAdminEmail(user.email) }
+  return user?.id && user.email && (await hasWizardAccess(supabase, user))
+    ? { email: user.email, account: user.id, admin: isAdminEmail(user.email) }
     : null;
 });

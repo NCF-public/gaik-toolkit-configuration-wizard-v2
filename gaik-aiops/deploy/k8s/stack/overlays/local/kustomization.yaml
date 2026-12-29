@@ -28,6 +28,10 @@ secretGenerator:
     literals: [token=wizard-api-local-only]
   - name: aiops-otlp-toolkit
     literals: [token=toolkit-local-only]
+  - name: aiops-otlp-wizard-installs
+    literals: ["installs=local:wizard-install-local-only"]
+  - name: aiops-session-history
+    literals: ["installs=local:session-history-local-only-0123456789"]
   - name: aiops-grafana
     literals: [admin-password=admin-local-only]
 

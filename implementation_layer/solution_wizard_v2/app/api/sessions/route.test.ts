@@ -49,7 +49,7 @@ describe("POST /api/sessions", () => {
     expect(await res.json()).toEqual({ id: "ses_new" });
     // The owner is the signed-in user, never one the request names.
     expect(state.createSession).toHaveBeenCalledTimes(1);
-    expect(state.createSession).toHaveBeenCalledWith("alice@example.test", "Laskujen luokittelu");
+    expect(state.createSession).toHaveBeenCalledWith({ email: "alice@example.test" }, "Laskujen luokittelu");
     expect(state.audit).toHaveBeenCalledWith(
       "session.create",
       expect.objectContaining({ actor: "alice@example.test", outcome: "success" }),
@@ -62,7 +62,7 @@ describe("POST /api/sessions", () => {
       const res = await post(body);
       expect(res.status).toBe(201);
       expect(state.createSession).toHaveBeenCalledWith(
-        "alice@example.test",
+        { email: "alice@example.test" },
         dictionary("fi").untitledSession,
       );
     }

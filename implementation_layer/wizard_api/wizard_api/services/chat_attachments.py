@@ -28,6 +28,7 @@ import re
 import threading
 import zipfile
 import zlib
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -35,7 +36,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from xml.parsers import expat
 
-from wizard_api.services import agent_tool_guard, input_content, poc_service, run_context
+from wizard_api.services import (
+    agent_tool_guard,
+    input_content,
+    personal_data,
+    poc_service,
+    run_context,
+)
 
 #: The agent reads this folder and never writes in it (agent_tool_guard).
 ATTACHMENTS_DIR = agent_tool_guard.ATTACHMENTS_DIR
@@ -278,6 +285,62 @@ def drafts(output_dir: str, taken: set[str]) -> list[dict[str, Any]]:
     return [{"name": name, "kind": kind_of(name), "bytes": size} for _, name, size in files]
 
 
+#: What the check said of a stored file, for the page after a reload: by path, time and size.
+_said: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
+_MAX_SAID = 1024
+_said_lock = threading.Lock()
+
+
+def _said_key(path: Path) -> tuple[str, int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return str(path), stat.st_mtime_ns, stat.st_size
+
+
+def remember_personal_data(output_dir: str, name: str, said: dict[str, Any]) -> None:
+    """Keep what the upload answered, so that a reload does not read the file again."""
+    if (key := _said_key(folder(output_dir) / name)) is None or not personal_data.enabled():
+        return
+    _keep_said(key, said)
+
+
+def _keep_said(key: tuple[str, int, int], said: dict[str, Any]) -> None:
+    with _said_lock:
+        _said[key] = said
+        while len(_said) > _MAX_SAID:
+            _said.popitem(last=False)
+
+
+async def with_personal_data(output_dir: str, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``files`` with what the upload said of each. One it did not keep (the api started
+    again, or another worker took the upload) is read in the input checks' own threads.
+    The caller holds no database connection."""
+    told = []
+    for file in files:
+        said: dict[str, Any] | None = {"checked": False, "found": {}}
+        path = folder(output_dir) / file["name"]
+        if personal_data.enabled() and (key := _said_key(path)) is not None:
+            said = _said.get(key)
+            if said is None:
+                said = await input_content.in_check_pool(_read_personal_data, path, key)
+        told.append({**file, "personal_data": said})
+    return told
+
+
+def _read_personal_data(path: Path, key: tuple[str, int, int]) -> dict[str, Any]:
+    # Another page load may have had it read while this one waited for a thread.
+    if (said := _said.get(key)) is not None:
+        return said
+    try:
+        said = personal_data.report(kind_of(path.name) or "", path.read_bytes(), path.name)
+    except OSError:
+        return {"checked": False, "found": {}}
+    _keep_said(key, said)
+    return said
+
+
 def remove(output_dir: str, name: str) -> bool:
     """Remove an attachment and its text. False when the session has no such file.
 
@@ -336,6 +399,21 @@ def resolve(output_dir: str, names: Iterable[str]) -> list[Attached]:
                 raise AttachmentNotFoundError(name)
         found.append(Attached(safe, kind, read_path(safe)))
     return found
+
+
+def is_attachment_text(relative: str) -> bool:
+    """Whether a session file is the text written beside an attached document.
+
+    Its folder is hidden, but only this module writes there: the agent may not
+    write under ``ATTACHMENTS_DIR``. A copy of the session needs the text, since
+    ``resolve`` refuses a document without it.
+    """
+    parts = PurePosixPath(relative.replace(os.sep, "/")).parts
+    return (
+        len(parts) == 3
+        and parts[:2] == (ATTACHMENTS_DIR, TEXT_DIR)
+        and parts[2].endswith(TEXT_SUFFIX)
+    )
 
 
 def read_path(name: str) -> str:

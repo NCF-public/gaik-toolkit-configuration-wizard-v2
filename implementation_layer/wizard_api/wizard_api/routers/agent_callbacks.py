@@ -115,6 +115,8 @@ async def wizard_tool(name: str, request: Request) -> JSONResponse:
         text, refused = await agent_service.offer_language_for_agent(session_id, data), False
     elif name == "review_bpmn":
         text, refused = await agent_service.review_bpmn_for_agent(session_id, data)
+    elif name == "read_history":
+        text, refused = await agent_service.read_history_for_agent(session_id)
     else:
         return JSONResponse({"text": f"There is no wizard tool {name}.", "error": True})
     return JSONResponse({"text": text, "error": bool(refused)})

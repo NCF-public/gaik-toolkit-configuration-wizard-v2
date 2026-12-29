@@ -30,6 +30,13 @@ metadata:
   annotations:
     image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"aiops-sink:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"sink\")].image"}]'
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: session-history
+  annotations:
+    image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"aiops-session-scores:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"session-history\")].image"}]'
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:

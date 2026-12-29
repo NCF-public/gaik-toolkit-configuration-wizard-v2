@@ -91,6 +91,13 @@ items:
                           find "$old" -mmin +$((14 * 1440 - 60)) -delete
                         done
                       fi
+                      # On some clusters a new pod's network rules take a few seconds to
+                      # apply. Goes on after a minute either way: the next command then
+                      # says what is wrong.
+                      for _ in {1..30}; do
+                        pg_isready -q -h "$PGHOST" -t 2 && break
+                        sleep 2
+                      done
                       echo "database size: $(psql -h "$PGHOST" -d "$PGDATABASE" -Atc 'select pg_size_pretty(pg_database_size(current_database()))')"
                       # The plain dump exists only in memory (/work).
                       plain=/work/wizard.dump

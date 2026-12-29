@@ -19,7 +19,7 @@ describe("the test run that starts by itself", () => {
   });
 
   it("waits for the package's check, and where no check can say it is ready", () => {
-    for (const packageStatus of ["loading", "missing", "incomplete", "checking", "failed", "unfinished", "unchecked"] as const) {
+    for (const packageStatus of ["loading", "preparing", "missing", "incomplete", "checking", "failed", "unfinished", "unchecked"] as const) {
       expect(autoRunDecision({ ...READY, packageStatus })).toBe("wait");
     }
     // The mock store and an older api give no version: nothing to start a run per.
@@ -37,6 +37,14 @@ describe("the test run that starts by itself", () => {
     expect(autoRunDecision({ ...READY, busy: true })).toBe("wait");
   });
 
+  it("waits for the user when an added file seems to hold personal data", () => {
+    expect(autoRunDecision({ ...READY, personalDataHeld: true })).toBe("wait");
+    expect(autoRunDecision({ ...READY, version: "v2", ranVersion: "v1", hasEarlierRun: true, personalDataHeld: true })).toBe("wait");
+    // An earlier run is still taken as this package's: nothing is sent for it.
+    expect(autoRunDecision({ ...READY, hasEarlierRun: true, personalDataHeld: true })).toBe("adopt");
+    expect(autoRunDecision({ ...READY, personalDataHeld: false })).toBe("run");
+  });
+
   it("waits after a gate was reopened until the wizard has changed the package", () => {
     expect(autoRunDecision({ ...READY, heldVersion: "v1" })).toBe("wait");
     expect(autoRunDecision({ ...READY, version: "v2", heldVersion: "v1" })).toBe("run");
@@ -47,6 +55,14 @@ describe("the test run that starts by itself", () => {
     expect(autoRunDecision({ ...READY, ranVersion: "v1", hasEarlierRun: true })).toBe("wait");
     // The wizard fixed the package after the user's feedback: the new one is run.
     expect(autoRunDecision({ ...READY, version: "v2", ranVersion: "v1", hasEarlierRun: true })).toBe("run");
+  });
+
+  it("waits for the user when the package has changed since the run, or that is not known", () => {
+    const changed = { ...READY, version: "v2", ranVersion: "v1", hasEarlierRun: true };
+    expect(autoRunDecision({ ...changed, changesHeld: true })).toBe("wait");
+    expect(autoRunDecision({ ...changed, changesHeld: false })).toBe("run");
+    // A reopened gate takes the earlier run with it, not what the package is compared with.
+    expect(autoRunDecision({ ...READY, changesHeld: true })).toBe("wait");
   });
 
   it("takes a run from before the page was loaded as its package's", () => {

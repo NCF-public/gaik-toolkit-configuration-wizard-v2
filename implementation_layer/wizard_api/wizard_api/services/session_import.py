@@ -61,7 +61,7 @@ _FILES = "files/"
 #: session, which would make the copy impossible to remove.
 #: ``_enc`` is the form an encrypted value is stored in (data_crypto); a
 #: session's own state never has it.
-_NOT_COPIED = _INTERNAL_METADATA | {PROTECTED_KEY, "_enc"}
+_NOT_COPIED = _INTERNAL_METADATA | {PROTECTED_KEY, session_service.STARTED_RUNS_KEY, "_enc"}
 
 #: A text or a pattern, and what it becomes.
 Replacement = tuple[str | re.Pattern[str], str]

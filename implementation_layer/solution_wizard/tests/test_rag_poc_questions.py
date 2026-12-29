@@ -75,6 +75,8 @@ _STUBS = {
         "\n"
         "class RAGWorkflow:\n"
         "    def __init__(self, **settings):\n"
+        "        import os\n"
+        "        print('owner', settings.get('owner'), os.environ.get('GAIK_RAG_REQUIRE_OWNER'))\n"
         "        self.indexed = 0\n"
         "\n"
         "    def index_documents(self, documents):\n"
@@ -129,6 +131,13 @@ def _run(poc_dir: Path, *args: str, stdin: str = "") -> subprocess.CompletedProc
 
 def _results(poc_dir: Path) -> list[dict]:
     return json.loads((poc_dir / "output" / "session_results.json").read_text(encoding="utf-8"))
+
+
+def test_the_index_has_an_owner(poc, monkeypatch):
+    monkeypatch.delenv("RAG_OWNER", raising=False)
+    assert "owner poc 1" in _run(poc, "--query", "What?").stdout
+    monkeypatch.setenv("RAG_OWNER", "user-7")
+    assert "owner user-7 1" in _run(poc, "--query", "What?").stdout
 
 
 def test_a_question_attached_as_a_text_file_is_answered(poc):
@@ -327,3 +336,44 @@ def test_rag_answers_without_citations_still_write_the_result(poc, monkeypatch, 
 
     assert done.returncode == 0, done.stderr
     assert [r["citations"] for r in _results(poc)] == [[]]
+
+
+def test_a_package_built_from_components_requires_an_owner_too(tmp_path):
+    """The wizard prefers separate components for ordinary text documents."""
+    data = json.loads((EXAMPLES / "rag_workflow_blueprint.json").read_text(encoding="utf-8"))
+    *tasks, module = data["workflow"]["steps"]
+    chain, before = [], module["depends_on"]
+    for component in ("VectorStore", "PgVectorStore"):
+        step = {**module, "id": component.lower(), "component": component, "depends_on": before}
+        chain.append({**step, "outputs": [f"{component.lower()}_out"]})
+        before = [step["id"]]
+    data["workflow"]["steps"] = [*tasks, *chain]
+    data["components"]["selected_modules"] = []
+    result = scaffold_poc(Blueprint.model_validate(data), tmp_path)
+    assert result["template_wired"] is False
+    code = (tmp_path / "poc" / "run_poc.py").read_text(encoding="utf-8")
+    setting = code.index('os.environ["GAIK_RAG_REQUIRE_OWNER"] = "1"')
+    assert code.index("load_dotenv(Path(") < setting < code.index("def load_config")
+    constructed = [
+        line
+        for line in code.splitlines()
+        if any(f"= {c}(" in line for c in ("VectorStore", "PgVectorStore"))
+    ]
+    assert len(constructed) == 2 and all("owner='poc'" in line for line in constructed)
+
+
+def test_an_index_filled_without_an_owner_looks_empty_to_one(tmp_path, monkeypatch):
+    """What the cards and the guide say of gaik's index, tried on it."""
+    pytest.importorskip("chromadb")
+    store = pytest.importorskip("gaik.software_components.RAG.vector_store.vector_store")
+    document = pytest.importorskip("langchain_core.documents").Document
+
+    def index(**settings):
+        return store.VectorStore(persist=True, persist_path=str(tmp_path / "index"), **settings)
+
+    monkeypatch.delenv("GAIK_RAG_REQUIRE_OWNER", raising=False)
+    index().add([document(page_content="a", metadata={"source": "a"})], [[1.0, 0.0]])
+    assert index().count() == 1 and index(owner="poc").count() == 0
+    monkeypatch.setenv("GAIK_RAG_REQUIRE_OWNER", "1")
+    with pytest.raises(ValueError, match="owner"):
+        index()

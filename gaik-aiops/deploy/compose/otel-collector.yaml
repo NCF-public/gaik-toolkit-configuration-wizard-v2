@@ -11,14 +11,27 @@ extensions:
   bearertokenauth/toolkit:
     scheme: Bearer
     token: ${env:OTLP_TOOLKIT_TOKEN}
+  # The keys of the wizard installs' way in (otlp/wizard-installs below), one line for each install:
+  # <name>:<key>. The name is the user name of HTTP basic authentication and the key its password.
+  # Compose sets one local-only line; on Kubernetes the lines come from the Secret
+  # aiops-otlp-wizard-installs. The collector reads them when it starts.
+  basicauth/wizard-installs:
+    htpasswd:
+      inline: |
+        ${env:OTLP_WIZARD_INSTALLS}
 
 receivers:
+  # The way in without a token. It listens inside the collector's own container unless OTLP_NO_TOKEN_HOST
+  # says otherwise: compose opens it, and publishes its ports on this machine only. On Kubernetes nothing
+  # sets the variable: only a port-forward to the pod reaches it, and every application sends by a way in
+  # that asks for a token. To keep it closed, leave the variable unset, not empty: an empty value does not
+  # take the default, and the ports then listen on every address.
   otlp:
     protocols:
       grpc:
-        endpoint: 0.0.0.0:4317
+        endpoint: ${env:OTLP_NO_TOKEN_HOST:-127.0.0.1}:4317
       http:
-        endpoint: 0.0.0.0:4318
+        endpoint: ${env:OTLP_NO_TOKEN_HOST:-127.0.0.1}:4318
   # The wizard API's own way in. Only a request with the wizard API's token gets in, and no other
   # producer is given that token: what arrives here is the wizard API's, and the collector goes by
   # that, not by the name the data carries. A request is at most 4 MiB (the receiver's default is
@@ -30,6 +43,18 @@ receivers:
         max_request_body_size: 4194304
         auth:
           authenticator: bearertokenauth/wizard-api
+  # The way in for wizard APIs with a key for each install (s4, staging, ...). The key says which install
+  # sends, and the collector writes that install's name on everything that arrives here, in place of the
+  # name the data carries: an install cannot send as another. The way in above has one key for all the
+  # installs and goes by the data's own word for which one it is; it stays until every install is moved
+  # here.
+  otlp/wizard-installs:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4323
+        max_request_body_size: 4194304
+        auth:
+          authenticator: basicauth/wizard-installs
   # The way in for runs of the GAIK toolkit (the gaik library's modules and components), from wherever
   # they run. Only a request with the toolkit's token gets in. It takes traces only: the toolkit sends
   # nothing else, and the receiver is in no other pipeline.
@@ -45,13 +70,63 @@ processors:
   # First in every pipeline that has a receiver: refuse data while the collector nears its memory
   # limit (the container's cgroup limit on Rahti), so a burst of OTLP, now also from other projects
   # through the ingress Route, is pushed back to the sender instead of getting the collector killed.
+  # A request of 4 MiB can take many times that once it is read, and one that is then refused has been
+  # read already. So the limiter looks ten times a second, and starts to refuse at 20 % of the limit.
+  # It frees memory by itself only above limit_percentage, so that is just above the point where it starts
+  # to refuse: further up, it would go on refusing after a burst until Go happens to free the memory.
+  # GOMEMLIMIT on the container goes with this (base/otel-collector.yaml).
   memory_limiter:
-    check_interval: 1s
-    limit_percentage: 80
-    spike_limit_percentage: 20
+    check_interval: 100ms
+    limit_percentage: 25
+    spike_limit_percentage: 5
   batch: {}
   # Prometheus accepts cumulative series only; producers may send delta.
   deltatocumulative: {}
+  # Bytes that are not text (half a character, say) become a "?" before a span or a log record is counted
+  # or stored, so that every destination can read it and counts it under one name. \x{FFFD} is how the
+  # pattern reads such a byte.
+  transform/text:
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - replace_all_patterns(resource.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(resource.attributes, "value", "\\x{FFFD}", "?")
+      - context: scope
+        statements:
+          - replace_pattern(scope.name, "\\x{FFFD}", "?")
+          - replace_pattern(scope.version, "\\x{FFFD}", "?")
+          - replace_all_patterns(scope.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(scope.attributes, "value", "\\x{FFFD}", "?")
+      - context: span
+        statements:
+          - replace_pattern(span.name, "\\x{FFFD}", "?")
+          - replace_pattern(span.status.message, "\\x{FFFD}", "?")
+          - replace_pattern(span.trace_state, "\\x{FFFD}", "?")
+          - replace_all_patterns(span.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(span.attributes, "value", "\\x{FFFD}", "?")
+      - context: spanevent
+        statements:
+          - replace_pattern(spanevent.name, "\\x{FFFD}", "?")
+          - replace_all_patterns(spanevent.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(spanevent.attributes, "value", "\\x{FFFD}", "?")
+    log_statements:
+      - context: resource
+        statements:
+          - replace_all_patterns(resource.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(resource.attributes, "value", "\\x{FFFD}", "?")
+      - context: scope
+        statements:
+          - replace_pattern(scope.name, "\\x{FFFD}", "?")
+          - replace_pattern(scope.version, "\\x{FFFD}", "?")
+          - replace_all_patterns(scope.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(scope.attributes, "value", "\\x{FFFD}", "?")
+      - context: log
+        statements:
+          - replace_pattern(log.body, "\\x{FFFD}", "?") where IsString(log.body)
+          - replace_pattern(log.severity_text, "\\x{FFFD}", "?")
+          - replace_all_patterns(log.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(log.attributes, "value", "\\x{FFFD}", "?")
   # Pseudonymise the user identity and mask client addresses (WP4 S4). One keyed hash here, before any
   # exporter, so every destination (MLflow, Postgres, Prometheus) sees the same pseudonym.
   # The OpenBao overlay replaces the key with one held in the vault; keep both in step.
@@ -126,9 +201,10 @@ processors:
   # The text of chat messages and replies (mlflow.spanInputs/Outputs on a span), by the way in a trace
   # came. From the shared ways in it is dropped, whatever the data says about itself: a service name is
   # the sender's own word. From the wizard API's own way in, which asks for a token no other producer
-  # is given, it is kept on the two spans the wizard API puts it on, a chat turn and the chat request,
-  # and dropped on any other span and under any other service name. The wizard API sends it only for a
-  # session whose user allowed storing it. Every occurrence of the attribute goes, and a failed
+  # is given, it is kept on the three spans the wizard API puts it on, a chat turn, the chat request and
+  # a summary of the model's reasoning in a turn (wizard.thinking, as its output), and dropped on any
+  # other span and under any other service name. The wizard API sends it only for a session whose user
+  # allowed storing it. Every occurrence of the attribute goes, and a failed
   # statement refuses the data instead of passing it on unchecked.
   # The text and name of a session's file (gaik.file.content, gaik.file.name), which the wizard API puts
   # on its wizard.file spans for a session whose user allowed it, go the same way: kept from the wizard
@@ -154,10 +230,67 @@ processors:
     trace_statements:
       - context: span
         statements:
-          - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")
+          - delete_matching_keys(span.attributes, "^mlflow\\.span(Inputs|Outputs)$$") where resource.attributes["service.name"] != "wizard-v2-api" or (span.name != "wizard.turn" and span.name != "wizard.thinking" and span.name != "POST /sessions/{session_id}/chat")
           - delete_matching_keys(span.attributes, "^gaik\\.request\\.name$$") where resource.attributes["service.name"] != "wizard-v2-api"
           - delete_matching_keys(span.attributes, "^gaik\\.file\\.(content|name)$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.file"
           - delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$") where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.rating"
+  # What comes in by the wizard installs' way in is a wizard API's, and which install's is known from
+  # the key it came with. The two names data is told apart by, the service and the environment, are taken
+  # off here in every place where a sender could write them, and written by the collector: the service
+  # here, the environment in resource/wizard-install.
+  # Besides the resource those places are a log record's attributes, which the sink stores beside the
+  # install's name; a metric's data points, where Prometheus takes an attribute
+  # over the resource's and reads any sign between the words as an underscore, and a root span's
+  # mlflow.traceTag.* attributes, which MLflow takes over the resource's as the trace's tags. The wizard
+  # API sends neither; transform/session writes the tags later. deployment.environment is the older name
+  # of the same attribute. A failed statement refuses the data instead of passing it on under the
+  # sender's name.
+  transform/wizard-install:
+    error_mode: propagate
+    log_statements:
+      - context: resource
+        statements:
+          - delete_matching_keys(resource.attributes, "^(service[^A-Za-z0-9]+name|deployment[^A-Za-z0-9]+environment([^A-Za-z0-9]+name)?)$$")
+          - set(resource.attributes["service.name"], "wizard-v2-api")
+      - context: log
+        statements:
+          - delete_matching_keys(log.attributes, "^(service[^A-Za-z0-9]+name|deployment[^A-Za-z0-9]+environment([^A-Za-z0-9]+name)?)$$")
+    trace_statements:
+      - context: resource
+        statements:
+          - delete_matching_keys(resource.attributes, "^(service[^A-Za-z0-9]+name|deployment[^A-Za-z0-9]+environment([^A-Za-z0-9]+name)?)$$")
+          - set(resource.attributes["service.name"], "wizard-v2-api")
+      - context: span
+        statements:
+          - delete_matching_keys(span.attributes, "^mlflow\\.traceTag\\.")
+    metric_statements:
+      - context: resource
+        statements:
+          - delete_matching_keys(resource.attributes, "^(service[^A-Za-z0-9]+name|deployment[^A-Za-z0-9]+environment([^A-Za-z0-9]+name)?)$$")
+          - set(resource.attributes["service.name"], "wizard-v2-api")
+      - context: datapoint
+        statements:
+          - delete_matching_keys(datapoint.attributes, "^(service[^A-Za-z0-9]+name|deployment[^A-Za-z0-9]+environment([^A-Za-z0-9]+name)?)$$")
+  # The install's name, from the key the request came with. It is known only while the request itself is
+  # handled, so this runs before batch. After transform/wizard-install, which takes the sender's own off.
+  resource/wizard-install:
+    attributes:
+      - {key: deployment.environment.name, from_context: auth.username, action: upsert}
+  # MLflow keeps a trace by its id alone, and the id is the sender's own word (see filter/toolkit). So
+  # each id is replaced by a hash of the install's name and itself: one trace's spans and log records
+  # still share an id, and it is never the id of a trace that came in another way or from another
+  # install. The id stored is then not the one the install's own tools show. A log record written
+  # outside a trace has no id and gets none. This runs after resource/wizard-install, whose name it reads.
+  transform/wizard-install-ids:
+    error_mode: propagate
+    log_statements:
+      - context: log
+        statements:
+          - set(log.trace_id.string, Substring(SHA256(Concat(["wizard-install", resource.attributes["deployment.environment.name"], log.trace_id.string], ":")), 0, 32)) where log.trace_id != TraceID(0x00000000000000000000000000000000)
+    trace_statements:
+      - context: span
+        statements:
+          - set(span.trace_id.string, Substring(SHA256(Concat(["wizard-install", resource.attributes["deployment.environment.name"], span.trace_id.string], ":")), 0, 32))
   # A second net under the wizard API's own cleaning of a rating's comment
   # (wizard_api/services/contact_details.py), for the comment kept above: an e-mail address and a phone
   # number are replaced by the API's own markers, so a comment cleaned there passes unchanged. A phone
@@ -287,6 +420,50 @@ processors:
         - Len(links) > 0
       spanevent:
         - "true"
+  # Labels that no producer may set on a metric, from any way in: the ones Prometheus writes itself (the
+  # metric's name, a histogram's and a summary's own), as it reads their names, and one without a name. On a
+  # metric of another kind le and quantile are labels like any other, and tell its series apart. A value's
+  # bytes that are not text become a "?" (transform/text says why).
+  # A failed statement refuses the data instead of passing it on unchecked.
+  transform/metrics:
+    error_mode: propagate
+    metric_statements:
+      - context: resource
+        statements:
+          - delete_matching_keys(resource.attributes, "^$$")
+          - replace_all_patterns(resource.attributes, "value", "\\x{FFFD}", "?")
+      - context: datapoint
+        statements:
+          - delete_matching_keys(datapoint.attributes, "^([^A-Za-z0-9]{2}name[^A-Za-z0-9]{2})?$$")
+          - delete_matching_keys(datapoint.attributes, "^le$$") where metric.type == METRIC_DATA_TYPE_HISTOGRAM
+          - delete_matching_keys(datapoint.attributes, "^quantile$$") where metric.type == METRIC_DATA_TYPE_SUMMARY
+          - replace_all_patterns(datapoint.attributes, "value", "\\x{FFFD}", "?")
+  # Metrics that no producer may send, from any way in. A name with a colon is a recording rule's
+  # (prometheus/rules): a producer's series under it would count as the rule's own. Prometheus makes the
+  # name it stores of the metric's name and its unit. It leaves out signs at the beginning, and moves the
+  # words total and ratio to the end. So the unit is looked at too, and a name needs a word besides those.
+  # up and otelcol_* are what Prometheus reads from the collector itself, and its alerts go by them.
+  # Prometheus is not set up for exponential histograms, and refuses everything that is sent along with one.
+  filter/metrics:
+    error_mode: propagate
+    metrics:
+      metric:
+        - IsMatch(name, ":") or IsMatch(unit, ":")
+        - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)([^A-Za-z0-9]|$$))*$$")
+        - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*(up[^A-Za-z0-9]*$$|otelcol([^A-Za-z0-9]|$$))")
+        - type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM
+      # Prometheus takes points up to 10 minutes older than the newest it has (out_of_order_time_window in
+      # prometheus/prometheus.yml). So a point from a clock that is wrong is left out: one more than 5 minutes
+      # old, or more than 1 minute ahead. The rest of the 10 is for the time a point waits in the queue.
+      datapoint:
+        - time < Now() - Duration("5m") or time > Now() + Duration("1m")
+  # And from a wizard install only the wizard API's own metrics (wizard_api/ops_metrics.py) and the web
+  # server's requests get in. A metric the API gets later under another name has to be added here.
+  filter/wizard-metrics:
+    error_mode: propagate
+    metrics:
+      metric:
+        - not IsMatch(name, "^(wizard|http\\.server)(\\.[a-z0-9_]+)+$$")
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
@@ -323,7 +500,7 @@ processors:
           - set(span.attributes["mlflow.traceTag.gaik.component.name"], span.attributes["gaik.component.name"]) where span.attributes["gaik.component.name"] != nil and IsRootSpan()
 
 connectors:
-  # Joins the ways in for traces (traces/in, traces/in-wizard-api, traces/in-toolkit) into the one
+  # Joins the ways in for traces (traces/in and the traces/in-* pipelines) into the one
   # traces pipeline.
   forward/traces: {}
   # Request rate, errors and duration from spans (any producer that emits traces).
@@ -376,7 +553,7 @@ exporters:
 
 service:
   # A file merged over this one replaces lists: one that names extensions must name this one too.
-  extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit]
+  extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit, basicauth/wizard-installs]
   # Collector self-monitoring, scraped by Prometheus.
   telemetry:
     metrics:
@@ -389,10 +566,15 @@ service:
   pipelines:
     logs:
       receivers: [otlp, otlp/wizard-api]
-      processors: [memory_limiter, transform/privacy, batch]
+      processors: [memory_limiter, transform/text, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
-    # Traces come in by one of three pipelines, one for each kind of way in, and go on together. Only
-    # the wizard API's keeps message text (see transform/text-drop). A new receiver for traces belongs
+    # The wizard installs' logs, with the install's name set before anything else reads it.
+    logs/wizard-installs:
+      receivers: [otlp/wizard-installs]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, transform/wizard-install-ids, transform/text, transform/privacy, batch]
+      exporters: [otlphttp/sink, count]
+    # Traces come in by one of four pipelines, one for each kind of way in, and go on together. Only
+    # the wizard API's two keep message text (see transform/text-drop). A new receiver for traces belongs
     # in traces/in; the traces pipeline itself takes only what an entry pipeline has been through.
     traces/in:
       receivers: [otlp]
@@ -402,15 +584,24 @@ service:
       receivers: [otlp/wizard-api]
       processors: [memory_limiter, transform/text-wizard-api, transform/rating-comment]
       exporters: [forward/traces]
+    traces/in-wizard-installs:
+      receivers: [otlp/wizard-installs]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, transform/wizard-install-ids, transform/text-wizard-api, transform/rating-comment]
+      exporters: [forward/traces]
     traces/in-toolkit:
       receivers: [otlp/toolkit]
       processors: [memory_limiter, filter/toolkit, transform/text-drop, transform/toolkit]
       exporters: [forward/traces]
     traces:
       receivers: [forward/traces]
-      processors: [transform/privacy, transform/session, batch]
+      processors: [transform/text, transform/privacy, transform/session, batch]
       exporters: [spanmetrics, otlphttp/mlflow]
     metrics:
       receivers: [otlp, otlp/wizard-api, spanmetrics, count]
-      processors: [memory_limiter, deltatocumulative, batch]
+      processors: [memory_limiter, transform/metrics, filter/metrics, deltatocumulative, batch]
+      exporters: [otlphttp/prometheus]
+    # The wizard installs' metrics, named as their logs are.
+    metrics/wizard-installs:
+      receivers: [otlp/wizard-installs]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, filter/wizard-metrics, transform/metrics, filter/metrics, deltatocumulative, batch]
       exporters: [otlphttp/prometheus]

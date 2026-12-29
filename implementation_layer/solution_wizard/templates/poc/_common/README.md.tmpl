@@ -66,6 +66,13 @@ mode shows each answer, since you asked the question there; `--query` prints the
 only with `--verbose`.) An error is printed as one short line; add `--debug` for the full
 traceback.
 
+When the solution writes a report, a model also reviews and corrects it. A report written with
+gaik's `ReportWriter` or `ReportSynthesizer` gets a list of those changes in
+`output/report_changes.md`, each with the text before and after: read them before the report
+is used, and take back the ones that are wrong. `MultiSourceReportGenerator` keeps no record of
+its reviewer's changes, so a report written with it has no list although the model may have
+changed it: check that report against its sources.
+
 The files in `output/` hold the extracted content as plain, unencrypted files. Who may
 read them and how long they are kept is the owner's decision: delete them when they are
 no longer needed, above all when the inputs hold personal data.
@@ -75,6 +82,12 @@ unless the blueprint set `models.allow_provider_fallback: true`; then the run wa
 uses the top-level `provider`. When the blueprint allows no external model API
 (`governance` in `config.yaml`), a stage that would call one stops the run before any
 credential is read, and audio transcripts are not sent for enhancement.
+
+Transcript enhancement sends the text of a recording to the transcription stage's chat
+model. It is off when the recording is transcribed on your own Whisper server;
+`transcript_enhancement: true` at the top level of `config.yaml` turns it on there too, and
+`false` turns it off for every model. The later stages still send the text to the models
+that `config.yaml` names for them.
 
 ---
 

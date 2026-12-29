@@ -45,8 +45,10 @@ items:
           containers:
             - name: postgresql
               # The same image as the wizard stacks' databases (postgres.yaml):
-              # it runs under OpenShift's random UID.
-              image: docker.io/pgvector/pgvector:pg17
+              # it runs under OpenShift's random UID. The tag names the Debian
+              # release so glibc, and with it text sort order, does not change
+              # under the data; postgres.yaml says what to do if it ever must.
+              image: docker.io/pgvector/pgvector:pg17-trixie
               imagePullPolicy: IfNotPresent
               ports:
                 - containerPort: 5432
@@ -149,8 +151,8 @@ items:
                 # theme, so a theme change would otherwise reach browsers a month late.
                 - name: KC_SPI_THEME__STATIC_MAX_AGE
                   value: "3600"
-                # The first admin; deploy.sh made the Secret. Change the password
-                # in the console after the first sign-in.
+                # The first admin; deploy.sh made the Secret. It is for that
+                # script: people get accounts of their own (README).
                 - name: KC_BOOTSTRAP_ADMIN_USERNAME
                   valueFrom:
                     secretKeyRef: { name: gaik-keycloak-admin, key: username }

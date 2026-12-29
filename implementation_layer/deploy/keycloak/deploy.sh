@@ -47,14 +47,18 @@ ensure_secret() {  # <name> <key>=<value>...; created once, left alone afterward
 # /dev/null and the script after it keeps its stdin (a secret, a JSON body).
 # The master admin signs in with a password grant, so it must not get a second
 # factor; it is protected by its long random password and brute-force detection.
-KC_SIGNIN='cfg=/tmp/kcadm.config; k=/opt/keycloak/bin/kcadm.sh
+# Each call keeps its sign-in in a file of its own and removes it: two calls in one
+# pipeline run at the same time, and with a shared file one reads what the other is
+# still writing.
+KC_SIGNIN='cfg=/tmp/kcadm.$$.config; k=/opt/keycloak/bin/kcadm.sh
+trap "rm -f $cfg" EXIT
 KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" "$k" config credentials --config "$cfg" --server http://localhost:8080 \
     --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" </dev/null >/dev/null 2>&1 \
     || { echo "kcadm sign-in failed (was the bootstrap admin password changed? see README)" >&2; exit 1; }'
 
 kcadm() {
     oc exec -n "$PROJECT" "$KC" -- sh -c "$KC_SIGNIN"'
-        exec "$k" "$@" --config "$cfg"' kcadm "$@"
+        "$k" "$@" --config "$cfg"' kcadm "$@"
 }
 
 # A short script run in the pod after the same sign-in ($k is kcadm.sh, $cfg its
@@ -65,6 +69,11 @@ kcadm_script() {  # <script> [args...]
     oc exec -i -n "$PROJECT" "$KC" -- sh -c "$KC_SIGNIN
 $script" kcadm "$@"
 }
+
+# Is <line> one of the lines of <list>? The list is read into a variable first: at the
+# end of a pipeline grep -q stops at its match, the command before it fails on the
+# closed pipe, and with pipefail a line that is there looks like one that is not.
+has_line() { grep -qxF -- "$2" <<<"$1"; }  # <list> <line>
 
 up() {
     ensure_secret gaik-keycloak-db database-user=keycloak "database-password=$(random_secret)"
@@ -101,7 +110,9 @@ setup() {
     # The groups claim (lib/proxy-auth.ts and oauth2-proxy --allowed-group read
     # it). Made here, not in the realm import: a realm file that lists client
     # scopes replaces Keycloak's default ones.
-    if kcadm get client-scopes -r "$REALM" --fields name --format csv --noquotes | grep -qx groups; then
+    local scopes
+    scopes=$(kcadm get client-scopes -r "$REALM" --fields name --format csv --noquotes)
+    if has_line "$scopes" groups; then
         echo "Client scope groups exists."
     else
         local id
@@ -141,13 +152,30 @@ print(json.dumps(profile))' | kcadm_script '
     # account sets one up at its first sign-in; Keycloak's browser flow then asks
     # for it on every sign-in. Existing accounts without one get the same step.
     kcadm update authentication/required-actions/CONFIGURE_TOTP -r "$REALM" -s enabled=true -s defaultAction=true
-    require_totp_for_existing
+    require_totp_for_existing "$REALM"
     echo "Every account signs in with a second factor."
 
     # The master realm (the bootstrap admin) slows down guessing as well.
     kcadm update realms/master -s bruteForceProtected=true -s failureFactor=5 -s waitIncrementSeconds=60 \
         -s maxFailureWaitSeconds=900
     echo "Brute-force detection is on in realm master."
+    # The same second factor in realm master, for new accounts and for those that are
+    # there. Only the bootstrap admin is left without one: this script signs in as it.
+    local first_admin
+    first_admin=$(oc exec -n "$PROJECT" "$KC" -- printenv KC_BOOTSTRAP_ADMIN_USERNAME)
+    kcadm update authentication/required-actions/CONFIGURE_TOTP -r master -s enabled=true -s defaultAction=true
+    require_totp_for_existing master "${first_admin:?the pod names no first admin}"
+    echo "Every account in realm master but the first admin signs in with a second factor."
+    # Where the console has an address of its own, realm master signs in there too,
+    # so the public address need not publish /realms/master/.
+    # Empty clears the address, when the console has none any more.
+    kcadm_script '
+        "$k" update realms/master --config "$cfg" -s "attributes.frontendUrl=${KC_HOSTNAME_ADMIN:-}" || exit 1
+        if [ -n "${KC_HOSTNAME_ADMIN:-}" ]; then
+            echo "Realm master signs in at the admin console'"'"'s own address."
+        else
+            echo "Realm master signs in at the public address: KC_HOSTNAME_ADMIN is not set (see README)."
+        fi' </dev/null
 
     # Groups added after a realm was first imported (the import runs once).
     local g
@@ -173,7 +201,9 @@ print(json.dumps(profile))' | kcadm_script '
 
     # The nightly clean-up's own client: a service account that may only view
     # and manage users here (keycloak-maintenance.yaml).
-    if ! kcadm get clients -r "$REALM" -q clientId=gaik-maintenance --fields id --format csv --noquotes | grep -q .; then
+    local maintenance
+    maintenance=$(kcadm get clients -r "$REALM" -q clientId=gaik-maintenance --fields id --format csv --noquotes)
+    if [ -z "$maintenance" ]; then
         kcadm create clients -r "$REALM" -s clientId=gaik-maintenance -s enabled=true -s protocol=openid-connect \
             -s publicClient=false -s serviceAccountsEnabled=true -s standardFlowEnabled=false \
             -s directAccessGrantsEnabled=false -s implicitFlowEnabled=false >/dev/null
@@ -203,20 +233,22 @@ print(json.dumps(profile))' | kcadm_script '
     echo "Nightly clean-up of pending accounts older than 7 days is scheduled."
 }
 
-require_totp_for_existing() {
+require_totp_for_existing() {  # <realm> [username to leave out]
     # Accounts that have no authenticator app and are not yet asked to set one up.
-    local id username actions types
-    kcadm get users -r "$REALM" -q max=10000 --fields id,username,requiredActions | python3 -c '
+    local realm="$1" id actions types
+    kcadm get users -r "$realm" -q max=10000 --fields id,username,requiredActions | python3 -c '
 import json, sys
+# Keycloak keeps usernames in lower case, whatever the Secret has.
+left_out = sys.argv[1].lower()
 for u in json.load(sys.stdin):
-    if u["username"].startswith("service-account-"):
+    if u["username"].startswith("service-account-") or u["username"].lower() == left_out:
         continue
     if "CONFIGURE_TOTP" not in (u.get("requiredActions") or []):
-        print(u["id"], json.dumps((u.get("requiredActions") or []) + ["CONFIGURE_TOTP"]))' |
+        print(u["id"], json.dumps((u.get("requiredActions") or []) + ["CONFIGURE_TOTP"]))' "${2:-}" |
     while read -r id actions; do
-        types=$(kcadm get "users/$id/credentials" -r "$REALM" --fields type --format csv --noquotes)
-        echo "$types" | grep -qx otp && continue
-        kcadm update "users/$id" -r "$REALM" -s "requiredActions=$actions"
+        types=$(kcadm get "users/$id/credentials" -r "$realm" --fields type --format csv --noquotes)
+        has_line "$types" otp && continue
+        kcadm update "users/$id" -r "$realm" -s "requiredActions=$actions"
     done
 }
 
@@ -279,7 +311,9 @@ add_client() {  # <client-id> <app-url> [callback path, default /oauth2/callback
     local client="${1:?client id}" url="${2:?app URL}" callback="${3:-/oauth2/callback}"
     local ns="${SECRET_NAMESPACE:-$PROJECT}"
     url="${url%/}"
-    if kcadm get clients -r "$REALM" -q clientId="$client" --fields id --format csv --noquotes | grep -q .; then
+    local id secret
+    id=$(kcadm get clients -r "$REALM" -q clientId="$client" --fields id --format csv --noquotes)
+    if [ -n "$id" ]; then
         echo "Client $client exists in realm $REALM."
     else
         kcadm create clients -r "$REALM" -s clientId="$client" -s enabled=true -s protocol=openid-connect \
@@ -290,7 +324,6 @@ add_client() {  # <client-id> <app-url> [callback path, default /oauth2/callback
             -s 'attributes."pkce.code.challenge.method"=S256' >/dev/null
         echo "Client $client created (redirect $url$callback)."
     fi
-    local id secret
     id=$(kcadm get clients -r "$REALM" -q clientId="$client" --fields id --format csv --noquotes)
     secret=$(kcadm get "clients/$id/client-secret" -r "$REALM" --fields value --format csv --noquotes)
     if oc get secret "$client-signin" -n "$ns" >/dev/null 2>&1; then
@@ -306,7 +339,9 @@ add_client() {  # <client-id> <app-url> [callback path, default /oauth2/callback
 add_google() {
     : "${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID (Google Cloud OAuth client, see README)}"
     : "${GOOGLE_CLIENT_SECRET:?set GOOGLE_CLIENT_SECRET}"
-    if kcadm get identity-provider/instances -r "$REALM" --fields alias --format csv --noquotes | grep -qx google; then
+    local providers
+    providers=$(kcadm get identity-provider/instances -r "$REALM" --fields alias --format csv --noquotes)
+    if has_line "$providers" google; then
         echo "Identity provider google exists; change it in the admin console."
         return
     fi
@@ -328,8 +363,9 @@ google_otp_flow() {
     # A sign-in through Google skips Keycloak's own browser flow, and with it the
     # second factor. This flow runs after every Google sign-in and asks for the
     # authenticator app (setting one up the first time).
-    local alias="gaik post broker otp"
-    if ! kcadm get authentication/flows -r "$REALM" --fields alias --format csv --noquotes | grep -qx "$alias"; then
+    local alias="gaik post broker otp" flows
+    flows=$(kcadm get authentication/flows -r "$REALM" --fields alias --format csv --noquotes)
+    if ! has_line "$flows" "$alias"; then
         kcadm create authentication/flows -r "$REALM" -s alias="$alias" -s providerId=basic-flow \
             -s topLevel=true -s builtIn=false -s description="Second factor after an identity provider" >/dev/null
         kcadm create "authentication/flows/gaik%20post%20broker%20otp/executions/execution" -r "$REALM" \

@@ -17,6 +17,7 @@ The ``gaik.*`` attribute names are a draft until the WP5 event schema v1.
 """
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import hashlib
@@ -755,8 +756,11 @@ def name_blueprint_version(version: Any, span: Span | None = None) -> None:
     span.set_attribute(BLUEPRINT_VERSION, int(version))
 
 
-#: The model the deployment's agent is set to and how hard it reasons (WP5:
-#: sessions are compared by them). The model that answered a query is
+#: The model the session's agent runs on and how hard it reasons (WP5: sessions
+#: are compared by them). Every request of a session names its choice
+#: (``name_agent``); a chat message names the model its agent was started with
+#: (``name_agent_model``), which on the user's own account is that account's. The
+#: model that answered each query, a fallback model included, is
 #: ``gen_ai.response.model`` on its ``chat`` span.
 AGENT_MODEL = "gaik.agent.model"
 AGENT_REASONING = "gaik.agent.reasoning"
@@ -772,6 +776,17 @@ def name_agent(model: str, effort: str | None, span: Span | None = None) -> None
     if not span.is_recording():
         return
     span.set_attributes({AGENT_MODEL: model, AGENT_REASONING: effort or DEFAULT_REASONING})
+
+
+def name_agent_model(model: str, span: Span | None = None) -> None:
+    """Put the model a chat message's agent runs on on ``span`` (by default the
+    request's own span), over the session's choice ``name_agent`` put there: on
+    the user's own account the agent runs on that account's model
+    (``agent_service.model_run``), and runs are compared by it."""
+    span = span or request_span()
+    if not span.is_recording():
+        return
+    span.set_attribute(AGENT_MODEL, model)
 
 
 def name_agent_reasoning(level: str | None, span: Span | None = None) -> None:
@@ -833,6 +848,58 @@ def message_attributes(text: str) -> dict:
 def reply_attributes(text: str) -> dict:
     """The span attributes for what the wizard answered in a turn."""
     return _text_attributes(REPLY_TEXT, "assistant", text, REPLY_TRUNCATED)
+
+
+#: One summary of the agent's reasoning, one span each under the turn's
+#: (``services/agent_thinking``). The collector keeps its text from the wizard
+#: API's own way in, on this span as on the turn's.
+THINKING_SPAN = "wizard.thinking"
+THINKING_TRUNCATED = "gaik.content.thinking.truncated"
+#: On the turn's span: how many summaries it has, and whether some were left out.
+THINKING_COUNT = "gaik.turn.thinking.count"
+THINKING_DROPPED = "gaik.turn.thinking.dropped"
+
+
+def thinking_recorded(aiops_recording: str, notice_version: int) -> bool:
+    """Whether summaries of the agent's reasoning are recorded for a session: the
+    deployment switched it on, beside the text, and the session's user allowed
+    storing under the notice that names them."""
+    from wizard_api import config
+    from wizard_api.session_state import thinking_may_be_stored
+
+    return (
+        config.trace_thinking_enabled()
+        and text_recorded(aiops_recording, notice_version)
+        and thinking_may_be_stored(aiops_recording, notice_version)
+    )
+
+
+def record_thinking(turn: Span, thinking: Any) -> None:
+    """Add one ``wizard.thinking`` span under ``turn`` for each summary that
+    ``thinking`` (``agent_thinking.TurnThinking``) read, at the time it was written.
+
+    Nothing without the turn's session: the recording guard goes by it."""
+    session = (getattr(turn, "attributes", None) or {}).get("gaik.session.id")
+    if thinking is None or not session:
+        return
+    count = 0
+    for text, truncated, started, ended in thinking.cleaned():
+        span = tracer.start_span(
+            THINKING_SPAN, context=trace.set_span_in_context(turn), start_time=started
+        )
+        span.set_attributes(
+            {
+                "gaik.session.id": session,
+                **_text_attributes(REPLY_TEXT, "assistant", text, THINKING_TRUNCATED),
+            }
+        )
+        if truncated:
+            span.set_attribute(THINKING_TRUNCATED, True)
+        span.end(end_time=ended)
+        count += 1
+    turn.set_attribute(THINKING_COUNT, count)
+    if thinking.dropped:
+        turn.set_attribute(THINKING_DROPPED, True)
 
 
 def record_on_request(attributes: dict) -> None:
@@ -922,6 +989,8 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("PATCH", _SESSION): "Session details saved",
     ("DELETE", _SESSION): "Session deleted",
     ("POST", _SESSION + "/recording"): "Storing choice answered",
+    ("GET", _SESSION + "/transcription"): "Transcription services read",
+    ("PUT", _SESSION + "/transcription"): "Transcription service chosen",
     ("GET", _SESSION + "/export"): "Session export downloaded",
     ("POST", _SESSION + "/gates/{gate}/reopen"): "Approved step reopened",
     ("POST", _SESSION + "/gates/{gate}/request-approval"): "Step sent for approval",
@@ -944,6 +1013,7 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("GET", _SESSION + "/poc"): "Package downloaded",
     ("GET", _SESSION + "/poc/deployable"): "Deployable package downloaded",
     ("GET", _SESSION + "/poc/files"): "Package files listed",
+    ("GET", _SESSION + "/poc/changes"): "Package changes read",
     ("GET", _SESSION + "/poc/file"): "Package file opened",
     ("PUT", _SESSION + "/poc/file"): "Package file edited",
     ("GET", _SESSION + "/solution/file"): "Solution file opened",
@@ -954,6 +1024,11 @@ REQUEST_NAMES: dict[tuple[str, str], str] = {
     ("POST", _SESSION + "/attachments"): "File attached to the chat",
     ("GET", _SESSION + "/attachments"): "Chat attachments listed",
     ("DELETE", _SESSION + "/attachments"): "Chat attachment removed",
+    (
+        "POST",
+        _SESSION + "/upload-refusals/{reference}/appeal",
+    ): "Review of a refused file requested",
+    ("GET", _SESSION + "/upload-refusals"): "Reviews of refused files listed",
     ("POST", _SESSION + "/poc/check"): "Package check started",
     ("POST", _SESSION + "/runs"): "Test run started",
     ("GET", _RUN): "Test run status read",
@@ -1203,6 +1278,7 @@ async def traced_turn(
     is_error: Callable[[str], bool],
     is_stopped: Callable[[str], bool] | None = None,
     on_cost: Callable[[float], None] | None = None,
+    thinking: Any = None,
 ) -> AsyncIterator[str]:
     """Pass a chat turn's SSE ``frames`` through, inside one ``wizard.turn`` span.
 
@@ -1220,6 +1296,8 @@ async def traced_turn(
     given the turn's whole cost in USD, when the queries reported one, for the
     usage caps (services/usage_caps.py). ``attributes`` is set when the turn
     starts and again when it ends, so the caller can update a value meanwhile.
+    ``thinking`` holds the summaries of the agent's reasoning, for a session whose
+    turn records them (``record_thinking``).
     """
     from wizard_api import ops_metrics
 
@@ -1238,6 +1316,9 @@ async def traced_turn(
             failed = failed or is_error(frame)
             stopped = stopped or (is_stopped is not None and is_stopped(frame))
             yield frame
+        if thinking is not None:
+            with contextlib.suppress(Exception):  # tried again, and logged, below
+                await asyncio.to_thread(thinking.cleaned)
     except (asyncio.CancelledError, GeneratorExit):
         turn.set_attribute("gaik.turn.aborted", True)
         outcome = "aborted"
@@ -1277,4 +1358,8 @@ async def traced_turn(
         # Read again: a value the turn itself changed (the blueprint version the
         # agent's draft became) is recorded as the turn left it.
         turn.set_attributes(attributes)
+        try:
+            record_thinking(turn, thinking)
+        except Exception:  # noqa: BLE001 - never break the reply; no text in the log
+            logger.warning("the reasoning summaries of a turn could not be recorded")
         turn.end()

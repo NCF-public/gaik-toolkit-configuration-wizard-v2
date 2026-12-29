@@ -6,8 +6,8 @@ product in the producer, no direct calls to MLflow, Postgres or Prometheus.
 
 ## 1. Start the stack
 
-Needs Docker (Colima on macOS: the clone must be under your home directory, which is what Colima
-shares with its VM).
+Installing Docker on each system, the memory it needs and sign-in with Keycloak:
+[LOCAL-INSTALL.md](../LOCAL-INSTALL.md). The stack alone, without Keycloak:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
@@ -17,6 +17,7 @@ docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
 |---|---|---|
 | Collector (OTLP/HTTP) | `http://127.0.0.1:4318` | Where producers send |
 | Collector, the wizard API's own way in | `http://127.0.0.1:4321` | Where the wizard API sends, with its token (below) |
+| Collector, the wizard installs' way in | `http://127.0.0.1:4323` | The same with a key for each install: the collector sets the install's name |
 | Collector, the toolkit's own way in | `http://127.0.0.1:4322` | Where a run of the gaik library sends, with the toolkit's token (below) |
 | MLflow | `http://127.0.0.1:5000` | Traces, later evaluations and feedback |
 | Grafana | `http://127.0.0.1:3000` (`admin` / `admin-local-only`) | Service health, alerts |
@@ -71,8 +72,9 @@ So producers send the identity as it is and keep content off by default; the col
 line of defence, not the only one.
 
 One producer is excepted from one rule: `mlflow.spanInputs` and `mlflow.spanOutputs` pass from
-`wizard-v2-api`, on its chat turn span and its chat request span only. The wizard API sends them, the text of a chat message and its reply, only for a
-session whose user allowed storing that text. Its `gen_ai.*` content attributes are dropped like
+`wizard-v2-api`, on its chat turn span, its chat request span and its `wizard.thinking` spans only. The
+wizard API sends them, the text of a chat message and its reply and summaries of the model's
+reasoning, only for a session whose user allowed storing that text. Its `gen_ai.*` content attributes are dropped like
 everyone's.
 
 The collector does not take a producer's word for being the wizard API: `service.name` is whatever

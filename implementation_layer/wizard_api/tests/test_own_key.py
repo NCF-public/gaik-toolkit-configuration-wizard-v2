@@ -317,6 +317,7 @@ def agents(monkeypatch):
         budget_usd=None,
         own_key=None,
         choice=None,
+        thinking=False,
     ):
         started.append(own_key)
         sessions[session_id] = _live(own_key)

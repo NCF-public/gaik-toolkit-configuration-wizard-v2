@@ -364,10 +364,16 @@ def get_stage_config(config: dict, stage: str) -> dict:
     except ValueError as exc:
         # Self-hosted Whisper takes LOCAL_TRANSCRIBER_* constructor arguments; OpenAI/Azure
         # credentials are then needed only for optional transcript enhancement.
-        if stage == "transcription" and settings.get("transcription_model") == "whisper_local":
-            result = {**settings, "provider": provider, "use_azure": provider == "azure"}
-        elif _azure_instead(config, provider, exc):
+        whisper_local = (
+            stage == "transcription" and settings.get("transcription_model") == "whisper_local"
+        )
+        if _azure_instead(config, provider, exc):
             result = _on_azure(stage, provider, settings)
+            if whisper_local:
+                # Only the enhancement moves; the audio still goes to the own server.
+                result["transcription_model"] = "whisper_local"
+        elif whisper_local:
+            result = {**settings, "provider": provider, "use_azure": provider == "azure"}
         else:
             message = _missing_key_message(config, stage, provider, exc)
             if message:
@@ -385,6 +391,23 @@ _CREDENTIAL_VARIABLES = {
 }
 
 
+def transcript_enhancement(config: dict, audio_config: dict) -> bool:
+    """Whether the transcript is enhanced: the ``enhanced_transcript`` of the Transcriber.
+
+    Enhancement sends the transcript to the transcription stage's OpenAI/Azure chat model.
+    So it is off when the blueprint allows no external model API, and off by default on
+    self-hosted Whisper (transcription_model: whisper_local), also when a test run is given
+    the organisation's own server. ``transcript_enhancement: true`` at the top level of
+    config.yaml turns it on there, ``false`` turns it off for every model.
+    """
+    if external_model_forbidden(config):
+        return False
+    wanted = config.get("transcript_enhancement")
+    if isinstance(wanted, bool):
+        return wanted
+    return audio_config.get("transcription_model") != "whisper_local"
+
+
 def local_transcriber_options(
     config: dict, audio_config: dict, *, enhanced_transcript: bool | None = None
 ) -> dict:
@@ -395,10 +418,10 @@ def local_transcriber_options(
     endpoint must be on localhost or on a host listed in governance.local_endpoints in
     config.yaml. Returns {} for any other transcription model.
 
-    ``enhanced_transcript`` is the value the Transcriber gets; by default the PoC's, on
-    unless the blueprint allows no external model API. Enhancement sends the transcript
-    to the stage's OpenAI/Azure chat model, so without its credentials the run stops
-    here, before the audio is uploaded, rather than after the transcription.
+    ``enhanced_transcript`` is the value the Transcriber gets; by default that of
+    ``transcript_enhancement()``. Enhancement sends the transcript to the stage's
+    OpenAI/Azure chat model, so without its credentials the run stops here, before the
+    audio is uploaded, rather than after the transcription.
     """
     if audio_config.get("transcription_model") != "whisper_local":
         return {}
@@ -418,7 +441,7 @@ def local_transcriber_options(
             "in config.yaml."
         )
     if enhanced_transcript is None:
-        enhanced_transcript = not external_model_forbidden(config)
+        enhanced_transcript = transcript_enhancement(config, audio_config)
     if enhanced_transcript and not audio_config.get("api_key"):
         # get_stage_config could not read the stage's credentials (see its whisper_local case).
         provider = audio_config.get("provider") or "openai"

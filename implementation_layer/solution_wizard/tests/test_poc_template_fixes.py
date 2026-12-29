@@ -308,7 +308,9 @@ def test_self_hosted_whisper_keeps_its_own_path(provider_config, monkeypatch):
 
     result = provider_config.get_stage_config(config, "transcription")
 
-    assert result["provider"] == "openai" and result["transcription_model"] == "whisper_local"
+    # The audio keeps its path; only the text's correction runs on the key there is.
+    assert result["transcription_model"] == "whisper_local"
+    assert result["provider"] == "azure"
 
 
 def test_skill_names_azure_as_the_provider_of_a_sandbox_poc():

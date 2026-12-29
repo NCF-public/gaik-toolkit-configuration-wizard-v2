@@ -9,14 +9,14 @@ every other span, and one ``wizard.review`` span per review, with its numbers.
 What a span carries, by what the deployment and the session's user allow:
 
 - nothing at all, for a session whose user did not allow storing;
-- otherwise the file's kind, size and SHA-256 hash, and whether it is text;
+- otherwise the file's kind, size and SHA-256 hash, and whether it is text; a run's
+  output and a review send the hash only where their text may go;
 - its name, except for a test file the user uploaded and a run's output or package
   file, which can be named after one: that name is the user's own words
   (``cv-matti-virtanen.pdf``), so it goes only where its text may;
 - its text only where the deployment switched on both chat text
   (``WIZARD_AIOPS_RECORD_TEXT``) and file text (``WIZARD_AIOPS_RECORD_FILE_CONTENT``,
-  off by default until the data controller has decided that the storing notice
-  covers files), and the user allowed storing under a notice that names the text.
+  off by default), and the user allowed storing under a notice that names the files.
 
 A binary file never sends its content. Text has its keys and passwords
 (``key_removal``), phone numbers, e-mail addresses and personal identity codes
@@ -49,7 +49,7 @@ from typing import Any
 from wizard_api import config, telemetry
 from wizard_api.services.contact_details import remove_contact_details
 from wizard_api.services.key_removal import names_a_credential, remove_keys
-from wizard_api.session_state import RECORDING_STORED
+from wizard_api.session_state import RECORDING_STORED, files_may_be_stored
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,8 @@ KINDS = ("plan", "input", "run_log", "run_output", "package", "review")
 #: output file is often named after the test file it was made from, and so can a file
 #: of the package be (an expected answer in ``evals/ground_truth``).
 _NAMED_BY_USER = frozenset({"input", "run_output", "package"})
+#: Kinds whose hash, like their text, goes only where the text may.
+_HASH_WITH_TEXT = frozenset({"run_output", "review"})
 
 #: The most text one file sends, in characters (at most 4 bytes each in UTF-8).
 CONTENT_MAX_CHARS = 32_000
@@ -86,7 +88,7 @@ class SentFile:
     kind: str
     name: str | None
     size: int
-    sha256: str
+    sha256: str | None
     is_text: bool
     content_chars: int
     truncated: bool
@@ -99,15 +101,19 @@ def session_stored(session: Any) -> bool:
 
 def content_allowed(session: Any) -> bool:
     """Whether a file's text may go with it for this session."""
-    return config.trace_file_content_enabled() and telemetry.text_recorded(
+    return config.trace_file_content_enabled() and files_may_be_stored(
         getattr(session, "aiops_recording", None) or "",
         getattr(session, "aiops_notice_version", None) or 0,
     )
 
 
 def _as_text(data: bytes) -> str | None:
-    """``data`` as text, or None when it is not UTF-8 text (a PDF, an image)."""
-    if b"\x00" in data:
+    """``data`` as text, or None when it is not UTF-8 text (a PDF, an image).
+
+    A PDF written without compression can be valid UTF-8 with its words readable in
+    it, so a PDF is told by how it starts, as the upload check tells it.
+    """
+    if data.startswith(b"%PDF-") or b"\x00" in data:
         return None
     try:
         return data.decode("utf-8")
@@ -143,18 +149,19 @@ def _without_contact_details(text: str) -> str:
     return "".join(parts)
 
 
-def _content(text: str, limit: int) -> tuple[str, bool]:
-    """``text`` cleaned of keys and contact details and cut at ``limit`` characters."""
+def cleaned_text(text: str, limit: int, marker: str = CUT_MARKER) -> tuple[str, bool]:
+    """``text`` cleaned of keys and contact details and cut at ``limit`` characters,
+    with ``marker`` after a text that was cut, and whether it was."""
     size = limit + _CLEAN_MARGIN
     # Six characters of an escape become one.
     written = _UNICODE_ESCAPE.sub(_written_out, text[: 6 * size])
     window = written[:size]
     cleaned = _without_contact_details(remove_keys(window))
     if len(window) == len(written) and len(text) <= 6 * size:
-        return (cleaned, False) if len(cleaned) <= limit else (cleaned[:limit] + CUT_MARKER, True)
+        return (cleaned, False) if len(cleaned) <= limit else (cleaned[:limit] + marker, True)
     # The window's end can hold the first half of a number, which the filter keeps:
     # cleaning made the text shorter, so that end is cut by its own length.
-    return cleaned[: max(0, min(limit, len(cleaned) - _CLEAN_MARGIN))] + CUT_MARKER, True
+    return cleaned[: max(0, min(limit, len(cleaned) - _CLEAN_MARGIN))] + marker, True
 
 
 def record_file(
@@ -191,7 +198,7 @@ def record_file(
     # A file past the call's budget sends no text, and says it was cut.
     content, truncated = ("", allowed and bool(text) and not with_content)
     if with_content:
-        content, truncated = _content(text, min(content_budget, CONTENT_MAX_CHARS))
+        content, truncated = cleaned_text(text, min(content_budget, CONTENT_MAX_CHARS))
     # The session is allowed here as on a request (``name_session``): a run's result
     # is sent from a task outside any request, and the guard drops a span whose
     # session it does not know as stored.
@@ -200,9 +207,11 @@ def record_file(
         "gaik.session.id": session_id,
         telemetry.FILE_KIND: kind,
         telemetry.FILE_SIZE: len(data),
-        telemetry.FILE_SHA256: hashlib.sha256(data).hexdigest(),
         telemetry.FILE_IS_TEXT: text is not None,
     }
+    digest = None
+    if may_show or kind not in _HASH_WITH_TEXT:
+        digest = attributes[telemetry.FILE_SHA256] = hashlib.sha256(data).hexdigest()
     if shown is not None:
         attributes[telemetry.FILE_NAME] = shown
     if with_content:
@@ -223,7 +232,7 @@ def record_file(
         kind=kind,
         name=shown,
         size=len(data),
-        sha256=attributes[telemetry.FILE_SHA256],
+        sha256=digest,
         is_text=text is not None,
         content_chars=len(content),
         truncated=truncated,

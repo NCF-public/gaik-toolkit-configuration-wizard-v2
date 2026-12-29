@@ -60,11 +60,15 @@ if args[:1] == ["get"] and args[1].startswith("deployment/"):
         out("")
     if "WIZARD_POC_RUNNER_IMAGE" in jsonpath:
         out(d.get("runner", ""))
+    if variable := re.search(r'name=="(WIZARD_AGENT_[A-Z]+)"', jsonpath):
+        out(d.get("env", {}).get(variable.group(1), ""))
     if "containers[0]" in jsonpath:
         out(next(iter(d["containers"].values())))
     if "[*]" in jsonpath:
         out("".join(f"{c}={image}\n" for c, image in d["containers"].items()))
     out(d["containers"].get(named.group(1), ""))
+if args[:2] == ["get", "networkpolicy"]:
+    out(f"networkpolicy/{args[2]}\n" if args[2] in state.get("networkpolicies", []) else "")
 if args[:1] == ["apply"]:
     with open(os.environ["FAKE_OC_LOG"] + ".applied", "a") as applied:
         applied.write("---\n" + sys.stdin.read() + "\n")
@@ -236,6 +240,28 @@ def test_the_api_is_left_alone_when_the_web_apps_digest_cannot_be_found(
     result, calls = run_deploy(tmp_path, state, *args)
     assert result.returncode != 0
     assert changes(calls) == []
+
+
+@pytest.mark.parametrize(
+    ("env", "public_rule", "applied"),
+    [
+        ({}, False, True),
+        ({"WIZARD_AGENT_IMAGE": "api"}, False, False),
+        ({"WIZARD_AGENT_IMAGE": "api"}, True, True),
+        ({"WIZARD_AGENT_IMAGE": "api", "WIZARD_AGENT_PROXY": "http://p:3128"}, False, True),
+    ],
+)
+def test_agent_pods_are_not_left_without_a_way_to_the_model(
+    tmp_path: Path, env: dict, public_rule: bool, applied: bool
+) -> None:
+    """networkpolicy-agent.yaml closes public addresses for the pods that already run."""
+    state = s4_project()
+    state["deployments"]["wizard-v2-s4-api"]["env"] = env
+    state["networkpolicies"] = ["wizard-v2-s4-agent-public"] if public_rule else []
+    result, _ = run_deploy(tmp_path, state, "manifests")
+    assert (result.returncode == 0) is applied, result.stderr
+    assert (tmp_path / "oc.log.applied").exists() is applied
+    assert ("no way to the model provider" in result.stderr) is not applied
 
 
 def test_applying_the_manifests_keeps_the_digests_the_live_stack_names(tmp_path: Path) -> None:

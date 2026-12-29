@@ -1,6 +1,7 @@
 # GAIK Solution Wizard V2 — Rahti 2 deployment (staging)
 
-OpenShift/Rahti 2 manifests + deploy script for the V2 stack:
+OpenShift/Rahti 2 manifests + deploy script for the V2 stack. On another Kubernetes
+cluster, install with [INSTALL.md](../INSTALL.md), which uses the same manifests.
 
 - **wizard-v2-web** — `solution_wizard_v2` (Next.js), public HTTPS route.
 - **wizard-v2-api** — `wizard_api` (FastAPI) + live V1 agent, ClusterIP only.
@@ -201,6 +202,46 @@ in-memory volume to start the CLI there, and relays its pipes
 run in the api. Without `WIZARD_AGENT_BRIDGE_SOCKET` the api starts the CLI
 itself, as before, which is how local development runs.
 
+### A pod per session instead
+
+With `WIZARD_AGENT_IMAGE` on the api, each session's agent gets a pod of its own from
+`agent-job.yaml` (`wizard_api/agent_pod.py`). It mounts the session's folder and the
+agent's state folder, and no other session's; its network rules are in
+`networkpolicy-agent.yaml`. `api` as the value stands for the image the api runs.
+The api starts it as a Job, which its Role allows already. The volume can stay
+ReadWriteOnce: the pods run on the api's node, so that node needs room for them (each
+asks for 150m and 384Mi, and may use 1 processor and 1.5Gi). An agent starts some
+seconds later than in the container.
+
+```bash
+render() { sed -e "s/NAME_PLACEHOLDER/wizard-v2-s4/g" "$1"; }
+render networkpolicy-agent.yaml | oc apply -n "$PROJECT" -f -
+render networkpolicy-agent-public.yaml | oc apply -n "$PROJECT" -f -   # not with the proxy below
+render networkpolicy-app.yaml | oc apply -n "$PROJECT" -f -     # only where it is in use
+oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c wizard-v2-s4-api WIZARD_AGENT_IMAGE=api
+# Back to the container: conversations started since continue from the stored messages.
+oc set env deployment/wizard-v2-s4-api -n "$PROJECT" -c wizard-v2-s4-api WIZARD_AGENT_IMAGE-
+```
+
+`WIZARD_AGENT_IMAGE` goes before `WIZARD_AGENT_BRIDGE_SOCKET`, so the `agent` container
+can stay for the trial. It is then unused; remove it once the pods stay in use.
+
+### The agents' way out
+
+`networkpolicy-agent.yaml` lets the agents' pods reach no public address. They get to the
+model provider in one of two ways. `deploy.sh manifests` and `all` stop when an instance with
+agent pods has neither:
+
+- **Through the proxy** (`egress-proxy.yaml`, image `../egress-proxy/`), which opens
+  connections only to the hosts in the ConfigMap `<name>-egress-hosts`. The api needs
+  `WIZARD_AGENT_PROXY=http://<name>-egress-proxy:3128`. This is what the
+  [installation guide](../INSTALL.md) does; `deploy.sh` does not install it.
+- **Directly**, to every public address on 443: `networkpolicy-agent-public.yaml`. Delete
+  it when the proxy is in use: policies add up, and an agent that has the proxy does not
+  start while a public address is open to it.
+
+### The cluster token
+
 The ServiceAccount token is no longer mounted into every container
 (`automountServiceAccountToken: false`); the api container gets it through the
 `cluster-token` volume at the path the Kubernetes client reads.
@@ -265,8 +306,35 @@ connections are limited too: DNS, its own database and scanner, the cluster
 API (it starts the sandbox runs; allowed on 6443, the port of the API's
 endpoints) and TCP 443 to public addresses (model providers, the telemetry
 collector's public address). Other stacks, Keycloak and the cloud metadata
-address are not reachable from it. As with the sandbox runs, any public host on
+address are not reachable from it. Only where the api checks users' own tokens
+(`user-tokens`) does `networkpolicy-user-tokens.yaml` open Keycloak's port 8080 to it. An
+agent in the api's pod can open the same connection, so give the agents pods of their own
+there. As with the sandbox runs, any public host on
 443 stays reachable; limiting that needs an egress proxy.
+
+The organisation's own Whisper server (Settings, "Transcription") is reached from the
+api only. One at an internal address, or on another port than 443, needs a policy of
+its own beside these, for that address and port. Name its host in
+`WIZARD_TRANSCRIPTION_HOSTS` too when the address is internal or the server uses
+plain `http`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: wizard-v2-api-transcription
+spec:
+  podSelector:
+    matchLabels:
+      app: wizard-v2-api          # wizard-v2-<INSTANCE>-api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.20/32    # the server's address
+      ports:
+        - {protocol: TCP, port: 8443}
+```
 
 Probes, `oc exec` and `oc port-forward` go through the node and keep working.
 
@@ -355,11 +423,19 @@ the web app's `WIZARD_AUTH_MODE=proxy` and `WIZARD_OIDC_*`; `signin-off` undoes
 it. The web app does not take the proxy's word for who the user is: it checks the
 forwarded access token itself (`lib/proxy-auth.ts`).
 
+`./deploy.sh user-tokens` has the api check the same token on every call
+(`wizard_api/user_token.py`), so that the service token alone acts for nobody. Update
+both images first. The api gets the `WIZARD_OIDC_*` settings the running web app has, so
+run the command again after changing one there, such as the admin group. Where the stack has
+its network policies, the command also opens the api's way to Keycloak's public keys
+(`networkpolicy-user-tokens.yaml`). `user-tokens-off` takes the check and that rule away,
+and `signin-off` does so too: after a later `signin`, run `user-tokens` again.
+
 ## Sign-in through the GAIK demo's Supabase
 
 A stack whose users make their accounts in the GAIK demo signs them in through
 the demo's Supabase project instead (`solution_wizard_v2/README.md`,
-"Supabase-kirjautuminen"). The mode is chosen at run time, so the stack's usual
+"Supabase sign-in"). The mode is chosen at run time, so the stack's usual
 web image serves it. To move a stack from the Keycloak sign-in to it:
 
 1. Put the project's URL and **public** key in a Secret of the stack's own (the
@@ -388,11 +464,16 @@ web image serves it. To move a stack from the Keycloak sign-in to it:
    `WIZARD_SUPABASE_PENDING_HOURS` is set), and the sign-in page links to the demo's
    sign-up.
 
-Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-` and
-`./deploy.sh signin`. The sessions are kept either way; they belong to the
+Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-`,
+`./deploy.sh signin`, and `./deploy.sh user-tokens` if the api checked the users' tokens
+before. The sessions are kept either way; they belong to the
 e-mail address.
 
 ## Encryption at rest
+
+What an installation has to encrypt on any platform, and where the keys belong:
+[ENCRYPTION.md](../ENCRYPTION.md). The other security settings:
+[SECURITY-SETUP.md](../SECURITY-SETUP.md). This section has the commands for OpenShift.
 
 The api stores the conversations and blueprints encrypted in the database
 (`wizard_api/data_crypto.py`), with keys from the Secret `<name>-data-key`
@@ -569,16 +650,19 @@ replaced, nothing answers, and the Rahti router shows its own error page.
 | `WIZARD_MAX_SESSION_INPUT_MB` | deployment | input of one session's open cases and its PoC test files together; default `1024`. Size it to the sessions PVC, which every session shares |
 | `WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`, `WIZARD_MAX_SESSIONS_PER_USER`, `WIZARD_COST_WARN_RATIO`, `WIZARD_CAP_RESET`, `WIZARD_CAP_RESET_WEEKDAY`, `WIZARD_CAP_RESET_DAY` | deployment (`oc set env`) | usage caps, on by default (5.4 / 10.8 / 2000 USD, 3 sessions, 0.8); `0` turns a cap off. See the API README, "Usage caps" |
 | `WIZARD_ADVANCED_SESSION_MAX_COST_USD`, `WIZARD_ADVANCED_USER_MAX_COST_USD` | deployment (`oc set env`) | the Advanced tier's caps, 21.6 / 54 USD unless set |
-| `WIZARD_GATE_APPROVAL`, `WIZARD_ALLOWED_MODELS`, `WIZARD_NORMAL_MODELS`, `WIZARD_EFFORT_MODELS`, `WIZARD_OWN_KEYS`, `WIZARD_WEB_SEARCH`, `WIZARD_DEFAULT_TIER`, `WIZARD_LOCKED_SETTINGS` | deployment (`oc set env`) | defaults and bounds of what an admin changes in the interface. See the API README, "Usage tiers and settings" |
+| `WIZARD_GATE_APPROVAL`, `WIZARD_ALLOWED_MODELS`, `WIZARD_NORMAL_MODELS`, `WIZARD_EFFORT_MODELS`, `WIZARD_OWN_KEYS`, `WIZARD_WEB_SEARCH`, `WIZARD_DEFAULT_TIER`, `WIZARD_LOCKED_SETTINGS`, `WIZARD_TRANSCRIPTION_HOSTS` | deployment (`oc set env`) | defaults and bounds of what an admin changes in the interface. See the API README, "Usage tiers and settings" |
 | `WIZARD_USD_EUR_RATE` | deployment (`oc set env`) | euros per US dollar for the cost on traces (`gaik.cost.eur`), a fixed rate changed by hand; unset leaves traces in USD. See the API README, "Telemetry for the WP5 stack" |
 | `WIZARD_AIOPS_RECORD_TEXT` | deployment (`oc set env`) | `1` also sends the text of chat messages and replies on a turn's spans, for sessions whose user allowed storing under the question that names the text; unset, no text is sent. See the API README, "Message and reply text on a turn's spans" |
+| `WIZARD_AIOPS_RECORD_THINKING` | deployment (`oc set env`) | `1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also sends summaries of the model's reasoning, for sessions whose user allowed storing under the question that names them; needs a web app and a collector of the same version. See the API README, "The model's reasoning" |
+| `WIZARD_AIOPS_RECORD_FILE_CONTENT` | deployment (`oc set env`) | `1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also sends the content of a session's text files, the PoC's answers and a reviewer's decisions, for sessions whose user allowed storing under the question that names the files; needs a web app and a collector of the same version. See the API README, "A session's files" |
+| `WIZARD_HISTORY_URL`, `WIZARD_HISTORY_HEADERS` | deployment and secret | the monitoring stack's history service (`https://session-history-gaik-aiops.2.rahtiapp.fi`) and this install's key for it, for the api container only; the agent then reads its own session's history before it proposes improvements. Unset, nothing is read. See the API README, "Reading it back", and `gaik-aiops/deploy/k8s/stack/README.md`, "The session history" |
 | `WIZARD_API_TOKEN` | secret `wizard-v2-token` | service token, same value on web (#135) |
 | `WIZARD_DATA_KEYS` | secret `wizard-v2-data-key` | keys for encryption at rest ("Encryption at rest") |
 | `WIZARD_DATA_WRITE_PLAIN` | deployment (unset) | see the operations guide |
 | `CLAUDE_CODE_USE_FOUNDRY` | secret `gaik-demo-api-keys` | `1` in prod |
 | `ANTHROPIC_FOUNDRY_API_KEY` | secret `gaik-demo-api-keys` | Azure Foundry key |
 | `ANTHROPIC_FOUNDRY_RESOURCE` | secret `gaik-demo-api-keys` | `haagahelia-poc-gaik` |
-| `ANTHROPIC_DEFAULT_SONNET_MODEL` | secret `gaik-demo-api-keys` | e.g. `claude-sonnet-5-5` |
+| `ANTHROPIC_DEFAULT_SONNET_MODEL` | secret `gaik-demo-api-keys` | e.g. `claude-sonnet-5-6` |
 | `AZURE_API_KEY` | secret `gaik-demo-api-keys` | Azure OpenAI key for the agent's own tool calls (Phase 4 `generate_schema.py` → GAIK SchemaGenerator) |
 | `AZURE_ENDPOINT` | secret `gaik-demo-api-keys` | `https://<resource>.openai.azure.com/` |
 | `AZURE_API_VERSION` | secret `gaik-demo-api-keys` | optional, gaik default otherwise |
@@ -597,7 +681,7 @@ chosen at run time: `WIZARD_AUTH_MODE=supabase`, `WIZARD_SUPABASE_URL` and
 `WIZARD_SUPABASE_KEY` (the public key only), and who gets in: a confirmed address
 listed in `WIZARD_ALLOWED_EMAILS`, or, with `WIZARD_SUPABASE_ACCESS=access_requests`,
 one whose row in the demo's `access_requests` is approved
-(solution_wizard_v2/README.md, "Supabase-kirjautuminen"). Without either nobody
+(solution_wizard_v2/README.md, "Supabase sign-in"). Without either nobody
 gets in, since anyone can create an account in the project with its public key.
 `WIZARD_SUPABASE_PENDING_HOURS=<hours>` (at most 720) also lets in a row still
 `pending`, that long after sign-up: for an event, set it with `oc set env` and unset

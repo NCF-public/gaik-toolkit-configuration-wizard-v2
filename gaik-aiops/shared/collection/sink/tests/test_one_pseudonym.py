@@ -46,7 +46,8 @@ WIZARD_API_FILE_SPAN = ' where resource.attributes["service.name"] != "wizard-v2
 RATING_COMMENT = r'delete_matching_keys(span.attributes, "^gaik\\.rating\\.comment$$")'
 WIZARD_API_RATING_SPAN = ' where resource.attributes["service.name"] != "wizard-v2-api" or span.name != "wizard.rating"'
 WIZARD_API_SPANS = (' where resource.attributes["service.name"] != "wizard-v2-api"'
-                    ' or (span.name != "wizard.turn" and span.name != "POST /sessions/{session_id}/chat")')
+                    ' or (span.name != "wizard.turn" and span.name != "wizard.thinking"'
+                    ' and span.name != "POST /sessions/{session_id}/chat")')
 
 
 def test_content_is_dropped_for_every_producer_but_the_wizard_apis_span_inputs_and_outputs():
@@ -59,7 +60,7 @@ def test_content_is_dropped_for_every_producer_but_the_wizard_apis_span_inputs_a
     # On span events nothing is excepted, the wizard API's span inputs and outputs neither.
     assert r'- delete_matching_keys(spanevent.attributes, "^mlflow\\.span(Inputs|Outputs)$$")' in content
     # No privacy rule has an exception. Span inputs and outputs on a span are decided where a trace
-    # comes in: dropped by the shared ways in, kept by the wizard API's own on its two chat spans.
+    # comes in: dropped by the shared ways in, kept by the wizard API's own on its chat and reasoning spans.
     assert [s for s in content if " where " in s] == []
     processors = yaml.safe_load((COMPOSE / "otel-collector.yaml").read_text())["processors"]
     for name, statements in (("transform/text-drop", [TEXT, REQUEST_NAME, FILE_TEXT, RATING_COMMENT]),
@@ -89,7 +90,7 @@ def test_the_session_id_is_pseudonymised_before_it_names_the_mlflow_session():
             first = statements.index(steps[0])
             assert statements[first:first + 3] == steps, (context, name)
     # The copy to session.id runs after the privacy processor, so it copies the pseudonym.
-    assert "processors: [transform/privacy, transform/session, batch]" in base
+    assert "processors: [transform/text, transform/privacy, transform/session, batch]" in base
     # The overlay overrides transform/privacy only; the session rule lives in the base config.
     assert "transform/session" not in (COMPOSE / "openbao" / "otel-collector.openbao.yaml").read_text()
 
@@ -159,15 +160,23 @@ def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     # The traces pipeline takes only what an entry pipeline has been through.
     assert pipelines["traces"]["receivers"] == ["forward/traces"]
     entries = {key: p for key, p in pipelines.items() if "forward/traces" in p.get("exporters", [])}
-    assert set(entries) == {"traces/in", "traces/in-wizard-api", "traces/in-toolkit"}
-    # The pipeline with the exception has the token-checked receiver alone; every other way in drops.
-    assert entries["traces/in-wizard-api"]["receivers"] == ["otlp/wizard-api"]
-    assert "transform/text-wizard-api" in entries["traces/in-wizard-api"]["processors"]
-    assert "otlp/wizard-api" not in entries["traces/in"]["receivers"]
+    # Rahti's shared way in has a pipeline of its own too.
+    shared = {"traces/in-ingress"} & set(entries)
+    assert shared == ({"traces/in-ingress"} if name == RAHTI_INGRESS.name else set())
+    assert set(entries) - shared == {
+        "traces/in", "traces/in-wizard-api", "traces/in-wizard-installs", "traces/in-toolkit"}
+    # The pipelines with the exception have the wizard API's two token-checked receivers, one each; every
+    # other way in drops.
+    keeping = {"traces/in-wizard-api": "otlp/wizard-api", "traces/in-wizard-installs": "otlp/wizard-installs"}
+    for key, receiver in keeping.items():
+        assert entries[key]["receivers"] == [receiver]
+        assert "transform/text-wizard-api" in entries[key]["processors"]
+        assert receiver not in entries["traces/in"]["receivers"]
     assert "transform/text-drop" in entries["traces/in"]["processors"]
-    assert "transform/text-drop" in entries["traces/in-toolkit"]["processors"]
+    for key in ("traces/in-toolkit", *shared):
+        assert "transform/text-drop" in entries[key]["processors"]
     assert not [key for key, p in pipelines.items()
-                if key != "traces/in-wizard-api" and "transform/text-wizard-api" in p.get("processors", [])]
+                if key not in keeping and "transform/text-wizard-api" in p.get("processors", [])]
     # Nothing takes spans around the two: no other pipeline of traces has a receiver of its own.
     receivers = set(config["receivers"])
     assert not [key for key, p in pipelines.items()
@@ -372,7 +381,10 @@ def test_the_tokens_on_rahti_come_from_a_secret_each():
                 if variable["name"].startswith("OTLP_") and variable["name"].endswith("_TOKEN"):
                     ref = variable["valueFrom"]["secretKeyRef"]
                     sources[variable["name"]] = (ref["name"], ref["key"])
-    assert set(sources) == {"OTLP_WIZARD_API_TOKEN", "OTLP_TOOLKIT_TOKEN", "OTLP_INGRESS_TOKEN"}
+                if variable["name"] == "OTLP_WIZARD_INSTALLS":
+                    ref = variable["valueFrom"]["secretKeyRef"]
+                    sources[variable["name"]] = (ref["name"], ref["key"])
+    assert set(sources) == {"OTLP_WIZARD_API_TOKEN", "OTLP_TOOLKIT_TOKEN", "OTLP_INGRESS_TOKEN", "OTLP_WIZARD_INSTALLS"}
     assert len({name for name, _ in sources.values()}) == len(sources)
 
 
@@ -672,9 +684,11 @@ def test_a_ratings_comment_never_reaches_a_log_record_or_a_span_event(name, conf
 @pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
 def test_a_ratings_comment_is_checked_again_after_it_is_kept_and_nowhere_else(name, config):
     pipelines = config["service"]["pipelines"]
-    processors = pipelines["traces/in-wizard-api"]["processors"]
-    assert processors.index("transform/text-wizard-api") < processors.index(RATING_SCRUB)
-    assert [key for key, p in pipelines.items() if RATING_SCRUB in p.get("processors", [])] == ["traces/in-wizard-api"]
+    keeping = ["traces/in-wizard-api", "traces/in-wizard-installs"]
+    for key in keeping:
+        processors = pipelines[key]["processors"]
+        assert processors.index("transform/text-wizard-api") < processors.index(RATING_SCRUB)
+    assert [key for key, p in pipelines.items() if RATING_SCRUB in p.get("processors", [])] == keeping
     # A statement that fails refuses the data instead of passing an unchecked comment on.
     assert config["processors"][RATING_SCRUB]["error_mode"] == "propagate"
 

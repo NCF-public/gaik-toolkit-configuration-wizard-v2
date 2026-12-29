@@ -1,7 +1,7 @@
 // The files for the next chat message (wizard_api `chat_attachments`): POST
 // adds one, GET lists those no message took yet (the field's chips after a
 // reload), DELETE takes one off before it is sent. wizard_api owns the rules
-// (the name, the type from its bytes, the malware check, an image's metadata,
+// (the name, the type from its bytes, the malware and content checks, an image's metadata,
 // the session's limit); this route checks the size before the body is read and
 // words a refusal in the page's language. A file's name travels in a body,
 // never in a path, which is logged. Without wizard_api (local development) a
@@ -11,6 +11,7 @@ import { NextRequest } from "next/server";
 import { getI18n } from "@/lib/i18n";
 import { CASE_STRINGS } from "@/lib/case-strings";
 import { requireOwnedSession } from "@/lib/session-access";
+import { maintenanceRefusal } from "@/lib/maintenance-route";
 import { withLogging } from "@/lib/with-logging";
 import { audit } from "@/lib/audit";
 import { logger } from "@/lib/logger";
@@ -22,6 +23,8 @@ import {
   apiUploadAttachment,
 } from "@/lib/wizard-api-client";
 import { declaredLengthProblem, fileSizeProblem } from "@/lib/upload-limits";
+import { personalDataFound } from "@/lib/personal-data";
+import { refusalReference } from "@/lib/upload-review";
 import { isCrossSiteWrite } from "@/lib/same-origin";
 import { unreachableResponse } from "@/lib/safe-error";
 import {
@@ -40,6 +43,10 @@ export const POST = withLogging(
     // check it does for every other write happens here.
     if (isCrossSiteWrite(req)) return new Response("Cross-site request refused", { status: 403 });
     const { id } = await params;
+    // Maintenance mode, which the proxy cannot apply here: before the session
+    // lookup, which asks wizard_api (lib/maintenance-route).
+    const closed = await maintenanceRefusal(req.nextUrl.pathname);
+    if (closed) return closed;
     const owned = await requireOwnedSession(id);
     if (!owned) {
       return new Response("Session not found", { status: 404 });
@@ -47,11 +54,18 @@ export const POST = withLogging(
     setContextUserId(owned.user.email);
     const { locale, t } = await getI18n();
     const s = CASE_STRINGS[locale];
-    const refuse = (status: number, body: unknown) =>
-      Response.json(
-        { error: "attachment_refused", message: attachmentRefusalText(status, body, s, t.chatAttach) },
+    const refuse = (status: number, body: unknown) => {
+      // A content check refusal's reference: the user can ask for a review by it.
+      const reference = refusalReference(body);
+      return Response.json(
+        {
+          error: "attachment_refused",
+          message: attachmentRefusalText(status, body, s, t.chatAttach),
+          ...(reference ? { reference } : {}),
+        },
         { status },
       );
+    };
 
     // Settled before the body is read, since formData() buffers it whole (#297).
     const declared = declaredLengthProblem(req.headers.get("content-length"), MAX_ATTACHMENT_BYTES);
@@ -86,13 +100,17 @@ export const POST = withLogging(
         return refuse(upstream.status >= 500 && upstream.status !== 503 ? 502 : upstream.status, body);
       }
       const body = (await upstream.json().catch(() => ({}))) as { name?: unknown; bytes?: unknown };
+      const found = personalDataFound(body);
       audit("chat.attachment.upload", {
         actor: owned.user.email,
         resource: { type: "session", id },
         outcome: "success",
         action: `${file.size} B`,
       });
-      return Response.json({ name: body.name, bytes: body.bytes }, { status: 201 });
+      return Response.json(
+        { name: body.name, bytes: body.bytes, ...(found ? { personal_data: { found } } : {}) },
+        { status: 201 },
+      );
     } catch (err) {
       logger.error({ traceId: getTraceId(), err, sessionId: id }, "chat.attachment.upload failed");
       return unreachableResponse();
@@ -102,8 +120,11 @@ export const POST = withLogging(
 
 export const GET = withLogging(
   "chat.attachment.list",
-  async (_req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
+  async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
     const { id } = await params;
+    // Maintenance mode, as for the upload.
+    const closed = await maintenanceRefusal(req.nextUrl.pathname);
+    if (closed) return closed;
     const owned = await requireOwnedSession(id);
     if (!owned) {
       return new Response("Session not found", { status: 404 });
@@ -129,6 +150,9 @@ export const DELETE = withLogging(
     // The proxy does not see this path (see its matcher).
     if (isCrossSiteWrite(req)) return new Response("Cross-site request refused", { status: 403 });
     const { id } = await params;
+    // Maintenance mode, as for the upload.
+    const closed = await maintenanceRefusal(req.nextUrl.pathname);
+    if (closed) return closed;
     const owned = await requireOwnedSession(id);
     if (!owned) {
       return new Response("Session not found", { status: 404 });

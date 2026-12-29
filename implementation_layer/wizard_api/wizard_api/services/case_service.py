@@ -787,7 +787,7 @@ def finish_run(
                 reason = (
                     message or "the run finished but wrote no result matching the output fields"
                     if phase == "succeeded"
-                    else run_failure_message(phase, log, message)
+                    else run_failure_message(phase, log, message, case.get("run_id"))
                 )
             case.update(status="failed", run_message=reason)
             _event(case, "ai", "failed", reason)
@@ -880,37 +880,127 @@ def _changes(before: Any, after: Any) -> str:
     return ", ".join(changed)
 
 
-def _leaves(node: Any, at: str = "") -> dict[str, str]:
-    """Each value of a record by its path (``site``, ``records[0].quantity``),
-    written as JSON so two values compare as the record stores them."""
+#: The most row pairs two tables are matched by; larger ones are compared by position.
+_ROW_PAIRS_MAX = 10_000
+
+
+def _same_numbers(node: Any) -> Any:
+    """``node`` with whole floats as integers: a browser sends 5.0 back as 5."""
+    if isinstance(node, dict):
+        return {key: _same_numbers(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_same_numbers(value) for value in node]
+    if isinstance(node, float) and node.is_integer():
+        return int(node)
+    return node
+
+
+def _written(node: Any) -> str:
+    """As JSON, so ``true`` and ``1`` stay apart, which Python's ``==`` does not do."""
+    return json.dumps(node, sort_keys=True)
+
+
+def _leaves(node: Any, at: str) -> list[str]:
+    """The path of each value under ``node`` (``site``, ``records[0].quantity``)."""
     if isinstance(node, dict) and node:
-        found: dict[str, str] = {}
-        for key, value in node.items():
-            found.update(_leaves(value, f"{at}.{key}" if at else str(key)))
-        return found
+        return [p for k, v in node.items() for p in _leaves(v, f"{at}.{k}" if at else str(k))]
     if isinstance(node, list) and node:
-        found = {}
-        for i, value in enumerate(node):
-            found.update(_leaves(value, f"{at}[{i}]"))
+        return [p for i, v in enumerate(node) for p in _leaves(v, f"{at}[{i}]")]
+    return [at]
+
+
+def _match_rows(before: list[Any], after: list[Any]) -> list[tuple[int | None, int | None]]:
+    """Which row of ``before`` became which of ``after``, in order, so that the fewest
+    fields changed; None on one side for a row taken out or added."""
+    old, new = [_written(row) for row in before], [_written(row) for row in after]
+    start = 0
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    end = 0
+    while end < min(len(old), len(new)) - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    n, m = len(old) - start - end, len(new) - start - end
+    middle: list[tuple[int | None, int | None]] = []
+    if not n or not m or n * m > _ROW_PAIRS_MAX:
+        for k in range(max(n, m)):
+            middle.append((start + k if k < n else None, start + k if k < m else None))
+    else:
+        out = [len(_leaves(before[start + i], "")) for i in range(n)]
+        added = [len(_leaves(after[start + j], "")) for j in range(m)]
+        # cost[i][j]: the fewest changed fields from row i of the one and j of the other on.
+        cost = [[0] * (m + 1) for _ in range(n + 1)]
+        step = [[""] * (m + 1) for _ in range(n + 1)]
+        for i in range(n, -1, -1):
+            for j in range(m, -1, -1):
+                ways = []
+                if i < n and j < m:
+                    pair = 0
+                    if old[start + i] != new[start + j]:
+                        compared = _compare(before[start + i], after[start + j], "row")
+                        pair = sum(changed for _path, changed in compared)
+                    ways.append((pair + cost[i + 1][j + 1], "pair"))
+                if i < n:
+                    ways.append((out[i] + cost[i + 1][j], "out"))
+                if j < m:
+                    ways.append((added[j] + cost[i][j + 1], "added"))
+                if ways:
+                    # The first of equals: rows are paired where that costs no more.
+                    cost[i][j], step[i][j] = min(ways, key=lambda way: way[0])
+        i = j = 0
+        while i < n or j < m:
+            way = step[i][j]
+            middle.append(
+                (start + i if way != "added" else None, start + j if way != "out" else None)
+            )
+            i, j = i + (way != "added"), j + (way != "out")
+    head = [(k, k) for k in range(start)]
+    tail = [(len(old) - k, len(new) - k) for k in range(end, 0, -1)]
+    return [*head, *middle, *tail]
+
+
+def _compare(before: Any, after: Any, at: str = "") -> list[tuple[str, bool]]:
+    """Each field of two records by its path in ``after``, and whether it differs."""
+    if isinstance(before, list) and after is None:
+        after = [] if before else after
+    elif isinstance(after, list) and before is None:
+        before = [] if after else before
+    if isinstance(before, list) and isinstance(after, list) and (before or after):
+        found = []
+        for i, j in _match_rows(before, after):
+            if j is None:
+                found += [(f"{p} (removed)", True) for p in _leaves(before[i], f"{at}[{i}]")]
+            elif i is None:
+                found += [(p, True) for p in _leaves(after[j], f"{at}[{j}]")]
+            else:
+                found += _compare(before[i], after[j], f"{at}[{j}]")
         return found
-    if node is None and not at:
-        return {}  # no record at all, not a record of one empty value
-    return {at: json.dumps(node, sort_keys=True)}
+    old = before if isinstance(before, dict) else {} if before is None else None
+    new = after if isinstance(after, dict) else {} if after is None else None
+    if old is not None and new is not None and (old or new):
+        return [
+            field
+            for key in [*old, *(k for k in new if k not in old)]
+            for field in _compare(old.get(key), new.get(key), f"{at}.{key}" if at else str(key))
+        ]
+    if any(isinstance(node, dict | list) and node for node in (before, after)):
+        # A table or a group in place of a single value, or the other way round.
+        return [(path, True) for path in dict.fromkeys(_leaves(before, at) + _leaves(after, at))]
+    if not at and all(node is None or node in ({}, []) for node in (before, after)):
+        return []  # an empty record has no field to get right
+    return [(at, _written(before) != _written(after))]
 
 
 def field_changes(before: Any, after: Any) -> tuple[int, list[str]]:
     """How many fields two records have between them, and the paths of those whose
     value differs: the AI's record against the one a reviewer approved.
 
-    A field one record has and the other lacks (a row added or taken out) counts as
-    changed. A path is the record's own field names, so it says nothing a reviewer
-    wrote; it can still say what the solution is about, and goes where text may.
+    Numbers are compared by value. A table's rows are matched to each other, so a row
+    added or taken out counts as changed and the rows after it do not. A field that is
+    empty in one record and absent from the other is the same. The paths come from the
+    records' own keys, one of which a client sent, so they go only where text may.
     """
-    old, new = _leaves(before), _leaves(after)
-    paths = list(old) + [path for path in new if path not in old]
-    missing = json.dumps(None)
-    changed = [path for path in paths if old.get(path, missing) != new.get(path, missing)]
-    return len(paths), changed
+    fields = _compare(_same_numbers(before), _same_numbers(after))
+    return len(fields), [path for path, changed in fields if changed]
 
 
 def approval_changes(ai_record: Any, approved: Any) -> tuple[int, list[str]]:
@@ -1187,13 +1277,17 @@ def package_documents(sample_dir: str | os.PathLike) -> tuple[set[str], dict[str
     which is not kept is a slot: a case input of that file name takes its place
     (the case's ``query_set.json`` at ``poc_input/query_set.json``).
 
+    Only a file the package itself carries counts (``poc_service.package_files``):
+    none in a hidden, package or environment folder, nor an environment file
+    with keys.
+
     Returns the kept files and the slots by file name, both relative to
     ``sample_dir``.
     """
     root = Path(sample_dir)
     if not root.is_dir():
         return set(), {}
-    files = set(poc_service.regular_files(root))
+    files = set(poc_service.package_files(root))
     by_name: dict[str, list[str]] = {}
     for rel in sorted(files):
         by_name.setdefault(os.path.basename(rel), []).append(rel)
@@ -1437,16 +1531,25 @@ def nothing_processed_message(given: int, log: str) -> str:
     return f"The run processed none of its {given} test input(s), so nothing was tested.{why}"
 
 
-def run_failure_message(phase: str, log: str | None, message: str | None) -> str:
+def run_failure_message(
+    phase: str, log: str | None, message: str | None, run_id: str | None = None
+) -> str:
     """What to tell about a run that did not succeed.
 
     A stopped run says so in the runner's words (its ten-minute limit); a
     failed one says what its log says, before the Job's own words ("reached
     the specified backoff limit"), which name no cause. Only the end of the
     log is read, and the reason carries no path of the sandbox's own.
+
+    When the last recording of run ``run_id`` was not transcribed, the relay's
+    words come first: the run's log has only an HTTP status and this api's address.
     """
+    from wizard_api.services import transcription_relay
+
     if phase == "timeout" and message:
         return message
+    if run_id and (told := transcription_relay.notes(run_id).get("reason")):
+        return told
     reason = failure_reason(failure_log_tail(log or ""))
     if reason:
         return without_internal_paths(reason)
@@ -1523,6 +1626,9 @@ def output_downloads(log: str, run_id: str) -> tuple[dict[str, bytes], list[dict
 PENDING_REVIEW_FILE = "pending_review.json"
 REVIEW_TEMPLATE_FILE = "review_decision.template.json"
 _REVIEW_FILES = frozenset({PENDING_REVIEW_FILE, REVIEW_TEMPLATE_FILE})
+#: What the reviewing model changed in a report (the package's poc_output.py), beside the
+#: report and never the report itself.
+REPORT_CHANGES_FILE = "report_changes.md"
 
 
 #: How many of a run's questions and conflicts are kept, and how long each may be.
@@ -1735,6 +1841,8 @@ def parse_run_output(
                 candidates.append((overlap, -len(candidates), chosen, name))
         elif "transcript" in name and name.endswith(".txt"):
             transcript = body
+        elif name.rsplit("/", 1)[-1] == REPORT_CHANGES_FILE:
+            continue
         elif name.endswith(".md") and not document:
             document = body
     record, record_files = _all_records(candidates) if candidates else (None, [])

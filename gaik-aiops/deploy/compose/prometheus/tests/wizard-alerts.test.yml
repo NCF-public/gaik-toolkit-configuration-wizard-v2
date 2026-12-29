@@ -348,6 +348,119 @@ tests:
             exp_annotations:
               summary: "wizard-v2-api: 1 uploads refused as unsafe in 15 minutes"
 
+  # The counters start from different values and are scraped at different moments, as
+  # after a restart of the collector: neither may show in the other check's alert.
+  - name: content check outages alert on their own, whatever the counters start from
+    interval: 1m
+    input_series:
+      - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="scanner_unavailable"}'
+        values: '7x12'
+      - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="content_check_unavailable"}'
+        values: '2x3 5x8'
+      - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="unavailable"}'
+        values: '41x3 44x8'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WizardContentCheckUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: WizardContentCheckUnavailable
+        exp_alerts:
+          - exp_labels: {service_name: wizard-v2-api, severity: warning}
+            exp_annotations:
+              summary: "wizard-v2-api: 3 uploads refused in 10 minutes because the content check did not answer"
+      - eval_time: 6m
+        alertname: WizardUploadsScannerUnavailable
+        exp_alerts: []
+
+  - name: a scanner outage alerts with its own count while the content check fails too
+    interval: 1m
+    input_series:
+      - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="scanner_unavailable"}'
+        values: '0x3 3x5'
+      - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="unavailable"}'
+        values: '90x3 97x5'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: WizardUploadsScannerUnavailable
+        exp_alerts:
+          - exp_labels: {service_name: wizard-v2-api, severity: warning}
+            exp_annotations:
+              summary: "wizard-v2-api: 3 uploads refused in 10 minutes because they could not be checked"
+
+  - name: content refusals never fire the unsafe upload alert, whatever the counters start from
+    interval: 1m
+    input_series:
+      - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="input_unsafe"}'
+        values: '3x20'
+      - series: 'wizard_refusals_total{service_name="wizard-v2-api", code="content_refused"}'
+        values: '0 0 2 2 6 6+1x14'
+      - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="refused"}'
+        values: '_ _ 12 12 16 16+1x14'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: WizardUnsafeUploadRefused
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: WizardUnsafeUploadRefused
+        exp_alerts: []
+
+  - name: a content refusal alerts and clears, an outage is not one
+    interval: 1m
+    input_series:
+      - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="refused"}'
+        values: '0x5 1x30'
+      - series: 'wizard_uploads_content_checked_total{service_name="wizard-v2-api", result="unavailable"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: WizardContentRefused
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: WizardContentRefused
+        exp_alerts:
+          - exp_labels: {service_name: wizard-v2-api, severity: info}
+            exp_annotations:
+              summary: "wizard-v2-api: the content check refused 1 uploads in 15 minutes"
+      - eval_time: 30m
+        alertname: WizardContentRefused
+        exp_alerts: []
+
+  - name: a review alerts until it is decided
+    interval: 1m
+    input_series:
+      - series: 'wizard_uploads_reviews_waiting{service_name="wizard-v2-api"}'
+        values: '0x4 2x5 0x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: WizardContentReviewWaiting
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: WizardContentReviewWaiting
+        exp_alerts:
+          - exp_labels: {service_name: wizard-v2-api, severity: warning}
+            exp_annotations:
+              summary: "wizard-v2-api: 2 refused uploads wait for an admin's review (Settings, Refused files)"
+      - eval_time: 12m
+        alertname: WizardContentReviewWaiting
+        exp_alerts: []
+
+  - name: the content check turned off for ten minutes
+    interval: 1m
+    input_series:
+      - series: 'wizard_config_content_safety{service_name="wizard-v2-api"}'
+        values: '1x5 0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: WizardUploadsNotContentChecked
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: WizardUploadsNotContentChecked
+        exp_alerts:
+          - exp_labels: {service_name: wizard-v2-api, severity: info}
+            exp_annotations:
+              summary: "wizard-v2-api: uploads are not checked for harmful content"
+
   - name: signatures older than two days for an hour
     interval: 1m
     input_series:

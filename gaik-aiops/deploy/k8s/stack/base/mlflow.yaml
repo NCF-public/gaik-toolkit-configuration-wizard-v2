@@ -44,7 +44,7 @@ spec:
             # periodic jobs (online scoring with registered scorers, trace archival), which therefore
             # never run. The stack uses none of them and scores sessions with its own CronJob
             # (session-scores.yaml). Left on, the server starts eight more Python processes for them,
-            # about 200 MiB each, which takes the container over its memory limit, and every start
+            # about 200 MiB each, which took the container over its earlier 2 GiB limit, and every start
             # leaves a job queue behind in the pod's 64 MiB /dev/shm.
             - {name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false"}
           args:
@@ -55,7 +55,8 @@ spec:
             - --backend-store-uri=postgresql://mlflow:$(MLFLOW_DB_PASSWORD)@postgres:5432/mlflow
             - --artifacts-destination=/mlartifacts
             - --allowed-hosts=mlflow:5000,localhost:5000,127.0.0.1:5000
-            # The default four workers exceed the memory limit; two are enough for a pilot.
+            # The default is four workers, which exceeded the earlier 2 GiB limit; two are enough for a
+            # pilot, and leave the rest of the 4 GiB for reading large traces.
             - --workers=2
           ports: [{containerPort: 5000}]
           volumeMounts: [{name: artifacts, mountPath: /mlartifacts}]
@@ -64,8 +65,8 @@ spec:
             periodSeconds: 5
             failureThreshold: 60
           resources:
-            requests: {cpu: 100m, memory: 512Mi}
-            limits: {cpu: "1", memory: 2Gi}
+            requests: {cpu: 100m, memory: 1Gi}
+            limits: {cpu: "1", memory: 4Gi}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}

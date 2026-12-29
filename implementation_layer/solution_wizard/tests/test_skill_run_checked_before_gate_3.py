@@ -39,6 +39,24 @@ def test_a_decision_file_alone_is_never_an_approval() -> None:
     assert "every output the blueprint names is written" in phase_10
 
 
+def test_a_decision_from_the_chat_is_written_as_the_person_gave_it() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+    rule = phase_10[phase_10.index("Write a decision from the chat as the person gave it") :]
+    rule = rule[: rule.index("**Never change the package")]
+
+    assert "are `approve` with empty `corrections` and `answers`" in rule
+    assert "`correct` is only for a change the person asked for" in rule
+    assert "never a value you worked out, found in an input or think they meant" in rule
+    # A missing required field is the person's to settle: asked for, not filled in.
+    # It comes first: an agent that read the approval rule first approved the empty field.
+    missing = rule.index("required fields of the output schema that an item leaves empty")
+    assert missing < rule.index("For an item with every required field")
+    assert 'leave its `"decision": ""`' in rule and "ask for the value in one question" in rule
+
+    check = _section("### 11.2 Check the run", "### 11.3 Refinement loop")
+    assert "a plain approval is never written as a correction" in check
+
+
 def test_a_pending_run_is_only_half_of_gate_3s_test_run() -> None:
     phase_10 = _section("## Phase 10", "## Phase 11")
 
@@ -199,6 +217,14 @@ def test_earlier_decisions_are_carried_over_after_a_package_change() -> None:
     assert "Without their yes, write nothing" in phase_10
 
 
+def test_the_package_stays_as_it_is_from_the_decision_to_the_second_pass() -> None:
+    phase_10 = _section("## Phase 10", "## Phase 11")
+
+    assert "Never change the package in the reply in which you save a decision" in phase_10
+    assert "wait until the second pass is done" in phase_10
+    assert "mend the package first and do not save the decision" in phase_10
+
+
 def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     check = _section("### 11.2", "### 11.3")
 
@@ -206,7 +232,10 @@ def test_a_pending_run_is_half_a_test_and_the_decision_is_asked_for() -> None:
     assert "in the same reply say which items wait and what each one asks" in check
     assert "When that first pass is as agreed, ask for the decision there and then" in check
     assert "mend the package and have it run again first" in check
-    assert "the new run starts by itself on the user's own sample while the PoC tab" in check
+    assert (
+        "the PoC tab shows the user what changed in the package, and they start the new run"
+        in check
+    )
     assert "does not hold the decision back: say so and ask for it" in check
     assert "pasted into the chat or attached to it" in check
     assert "in the wizard's web app never through the test data step" in check

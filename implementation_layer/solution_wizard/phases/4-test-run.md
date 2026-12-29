@@ -60,7 +60,12 @@ Gate 3, or call a run passed, check its output yourself:
    business rule and decision point with its branches, each `human_review` step, each
    output the solution delivers (`technical_spec.output_types`, integration targets) and
    each exception path the test material covers.
-2. **Check every input.** Read the run's log and its output files. In a package you wired,
+2. **Check every input.** Read the run's log and its output files. When the log has a
+   `REPORT CHANGES:` line, tell the user how many passages the reviewing model changed and
+   ask them to read `output/report_changes.md` before they approve Gate 3; nobody else has
+   approved those changes, so never say that somebody has. A package with
+   `MultiSourceReportGenerator` prints no such line although its reviewer changes the report
+   too: say that those changes cannot be listed, not that there were none. In a package you wired,
    the `INPUTS:` line must show every test file processed (Phase 10), and so must a fixed
    package you have changed; a fixed audio or document package left as generated reads
    one file a run, so see from the log which one, and a fixed RAG package indexes every
@@ -109,8 +114,8 @@ Gate 3, or call a run passed, check its output yourself:
    `PENDING REVIEW` is the first half of the test, never its end: in the same reply say
    which items wait and what each one asks. When that first pass is as agreed, ask for the
    decision there and then; when something in it is `not met`, mend the package and have
-   it run again first (in the wizard's web app the new run starts by itself on the user's
-   own sample while the PoC tab is open; when none starts, they press "Run the test again"), and ask for the decision after a
+   it run again first (in the wizard's web app the PoC tab shows the user what changed in the
+   package, and they start the new run with "Run the test again"), and ask for the decision after a
    first pass that is as agreed. What is still `not met` after two fixes, or can only be
    `not tested`, does not hold the decision back: say so and ask for it, since a correction
    may be what the review is for. When the user has the
@@ -130,7 +135,8 @@ Gate 3, or call a run passed, check its output yourself:
    into the test data step or `sample_input/`, whatever their type, where the run would take
    them for an input: when the user names a file that lies there as their notes, ask them
    to take it out and give its text instead. Show what you wrote, item by item (approved, corrected with which
-   values, rejected), so the user can check it before they start the run; name a corrected
+   values, rejected), so the user can check it before they start the run (Phase 10 says how their words become a
+   decision: a plain approval is never written as a correction); name a corrected
    field that holds personal data without its value, and point to the file for it. The package is settled first because a change after a decision makes the decision
    stale; when you do change the package after a decision, follow Phase 10 (a first pass
    again, then the carry-over rule there). While

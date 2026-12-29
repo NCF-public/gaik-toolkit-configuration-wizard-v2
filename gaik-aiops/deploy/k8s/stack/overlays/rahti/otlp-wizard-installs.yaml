@@ -1,0 +1,34 @@
+# The wizard installs' public OTLP/HTTP address: https://otlp-wizard-installs-gaik-aiops.2.rahtiapp.fi.
+# The Route reaches only the collector's receiver on port 4323, which asks for an install's name and key
+# (the Secret aiops-otlp-wizard-installs). What comes in here the collector stores as that install's
+# wizard API's, so each install gets its own key and no other's.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: otlp-wizard-installs
+  labels: {app.kubernetes.io/name: otel-collector}
+  annotations:
+    haproxy.router.openshift.io/hsts_header: "max-age=31536000;includeSubDomains"
+spec:
+  host: otlp-wizard-installs-gaik-aiops.2.rahtiapp.fi
+  to: {kind: Service, name: otel-collector, weight: 100}
+  port: {targetPort: otlp-wizard-installs}
+  tls:
+    termination: edge
+    # Plain HTTP is refused, not redirected: the key would go in clear before any redirect.
+    insecureEdgeTerminationPolicy: None
+---
+# The OpenShift router may reach that receiver too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-router-to-otlp-wizard-installs
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: otel-collector}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {policy-group.network.openshift.io/ingress: ""}
+      ports: [{protocol: TCP, port: 4323}]

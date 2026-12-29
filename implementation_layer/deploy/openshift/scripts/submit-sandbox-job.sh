@@ -5,6 +5,8 @@
 #
 # WIZARD_USER_ID is the session owner's user id: the package fetch sends it as
 # X-Wizard-User-Id, which the api requires once WIZARD_REQUIRE_USER_HEADER=1.
+# Where the api checks users' own tokens (WIZARD_AUTH_MODE=proxy there), only the
+# api's runner can give a run its ticket for the fetch: start it in the web app.
 #
 # Renders sandbox-job.yaml's placeholders and applies it with `oc`. #91
 # (SandboxRunner) will call this same path from wizard_api; keeping the

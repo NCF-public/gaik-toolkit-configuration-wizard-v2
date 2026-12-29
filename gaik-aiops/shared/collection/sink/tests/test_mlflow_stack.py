@@ -7,6 +7,7 @@ Sends one synthetic llm_call span to the collector's OTLP/HTTP endpoint and read
 Skipped when the stack (collector and MLflow) is not reachable.
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -22,6 +23,9 @@ COLLECTOR = "http://127.0.0.1:4318"
 # The wizard API's own way in, and the token it asks for (the compose stack's local-only value).
 WIZARD_API_WAY_IN = "http://127.0.0.1:4321"
 WIZARD_API_TOKEN = os.environ.get("OTLP_WIZARD_API_TOKEN", "wizard-api-local-only")
+# The wizard installs' way in, and the one install the compose stack knows, <name>:<key>.
+WIZARD_INSTALLS_WAY_IN = "http://127.0.0.1:4323"
+WIZARD_INSTALL = os.environ.get("OTLP_WIZARD_INSTALLS", "local:wizard-install-local-only")
 # The toolkit's own way in, and its token (the compose stack's local-only value).
 TOOLKIT_WAY_IN = "http://127.0.0.1:4322"
 TOOLKIT_TOKEN = os.environ.get("OTLP_TOOLKIT_TOKEN", "toolkit-local-only")
@@ -103,6 +107,17 @@ def _post_spans(service: str | None, spans: list[dict], *more_resource: dict,
     elif toolkit:
         way_in, headers["Authorization"] = TOOLKIT_WAY_IN, f"Bearer {TOOLKIT_TOKEN}"
     req = urllib.request.Request(f"{way_in}/v1/traces", data=json.dumps(body).encode(), headers=headers)
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert resp.status == 200
+
+
+def _post_as_install(spans: list[dict]) -> None:
+    """Send the spans as the compose stack's one wizard install does, with its own key."""
+    body = {"resourceSpans": [{"resource": {"attributes": [_attr("service.name", "wizard-v2-api")]},
+                               "scopeSpans": [{"scope": {"name": "test"}, "spans": spans}]}]}
+    credentials = base64.b64encode(WIZARD_INSTALL.encode()).decode()
+    req = urllib.request.Request(f"{WIZARD_INSTALLS_WAY_IN}/v1/traces", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": f"Basic {credentials}"})
     with urllib.request.urlopen(req, timeout=5) as resp:
         assert resp.status == 200
 
@@ -208,6 +223,48 @@ def test_the_wizard_apis_message_and_reply_text_reach_mlflow():
                       for key, value in _span_attributes(trace, name).items()}
         assert "What is on the café’s invoice?" in attributes["mlflow.spanInputs"]
         assert "Three lines, 12,50 € in all." in attributes["mlflow.spanOutputs"]
+
+
+def _with_reasoning(spans: list[dict]) -> list[dict]:
+    """The chat's spans and a summary of the model's reasoning under its turn, as the wizard API sends one."""
+    [turn] = [s for s in spans if s["name"] == "wizard.turn"]
+    return [*spans, {**turn, "spanId": secrets.token_hex(8), "parentSpanId": turn["spanId"], "name": "wizard.thinking",
+                     "attributes": [_attr("mlflow.spanOutputs", _conversation("assistant", "Weighing the invoice’s totals."))]}]
+
+
+def test_a_summary_of_the_models_reasoning_reaches_mlflow_on_a_span_of_its_own():
+    trace_id, spans = _wizard_chat_trace()
+    _post_spans("wizard-v2-api", _with_reasoning(spans), own_way_in=True)
+    trace = _find_trace(trace_id)
+    thinking = json.dumps(_span_attributes(trace, "wizard.thinking")["mlflow.spanOutputs"], ensure_ascii=False)
+    assert "Weighing the invoice’s totals." in thinking
+    # The trace's response is still the reply.
+    assert trace["trace_info"]["response_preview"] == "Three lines, 12,50 € in all."
+
+
+@pytest.mark.parametrize("service,own_way_in", [("wizard-v2-api", False), ("other-app", True)])
+def test_a_summary_of_reasoning_that_is_not_the_wizard_apis_is_dropped(service, own_way_in):
+    trace_id, spans = _wizard_chat_trace()
+    _post_spans(service, _with_reasoning(spans), own_way_in=own_way_in)
+    trace = _find_trace(trace_id)
+    assert "Weighing" not in json.dumps(trace, ensure_ascii=False)
+    assert "mlflow.spanOutputs" not in _span_attributes(trace, "wizard.thinking")
+
+
+def test_an_install_cannot_add_to_a_trace_that_came_in_another_way():
+    trace_id, spans = _wizard_chat_trace()
+    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    before = _find_trace(trace_id)
+    # The same trace id, sent with an install's own key: a trace of that install's, beside the first.
+    [turn] = [s for s in spans if s["name"] == "wizard.turn"]
+    _post_as_install([{**turn, "spanId": secrets.token_hex(8), "parentSpanId": "", "name": "added later"}])
+    install = WIZARD_INSTALL.split(":")[0]
+    own = hashlib.sha256(f"wizard-install:{install}:{trace_id.removeprefix('tr-')}".encode()).hexdigest()[:32]
+    added = _find_trace(f"tr-{own}")
+    assert added["trace_info"]["tags"]["deployment.environment.name"] == install
+    after = _find_trace(trace_id)
+    names = [[s["name"] for s in t["spans"]] for t in (before, after)]
+    assert names[0] == names[1] and "added later" not in names[1]
 
 
 def test_the_same_text_from_another_producer_is_dropped():

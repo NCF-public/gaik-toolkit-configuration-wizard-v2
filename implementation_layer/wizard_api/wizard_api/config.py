@@ -6,9 +6,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 from uuid import UUID
 
 from dotenv import load_dotenv
+
+from wizard_api import agent_pod
 
 load_dotenv()
 
@@ -36,7 +39,23 @@ load_dotenv()
 #: The keys the database's user content is encrypted with (data_crypto).
 DATA_KEYS_ENV = "WIZARD_DATA_KEYS"
 
-API_SECRET_ENV = ("WIZARD_API_TOKEN", "WIZARD_DATABASE_URL", DATA_KEYS_ENV)
+#: The key of the upload content check's service (services/content_safety).
+CONTENT_SAFETY_KEY_ENV = "WIZARD_CONTENT_SAFETY_KEY"
+
+#: The web app's key for owner ids (owner_id), here for the check of users'
+#: tokens (user_token) and the operator commands.
+OWNER_KEY_ENVS = ("WIZARD_PSEUDONYM_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY")
+
+HISTORY_HEADERS_ENV = "WIZARD_HISTORY_HEADERS"
+
+API_SECRET_ENV = (
+    HISTORY_HEADERS_ENV,
+    "WIZARD_API_TOKEN",
+    "WIZARD_DATABASE_URL",
+    DATA_KEYS_ENV,
+    CONTENT_SAFETY_KEY_ENV,
+    *OWNER_KEY_ENVS,
+)
 
 _consumed: dict[str, str] = {}
 
@@ -77,6 +96,30 @@ consume_api_secrets()
 def get_data_keys_raw() -> str | None:
     """``WIZARD_DATA_KEYS`` as set; data_crypto parses it."""
     return _consume_secret(DATA_KEYS_ENV)
+
+
+def get_owner_key() -> str | None:
+    """The web app's key for owner ids, or None where this process has none."""
+    for name in OWNER_KEY_ENVS:
+        value = (_consume_secret(name) or "").strip()
+        if value:
+            return value
+    return None
+
+
+def get_content_safety_key() -> str:
+    """The content check service's key; read when a file is sent."""
+    return (_consume_secret(CONTENT_SAFETY_KEY_ENV) or "").strip()
+
+
+def history_authorization() -> str | None:
+    """The ``Authorization`` header for the history service (``services/session_history``).
+
+    ``WIZARD_HISTORY_HEADERS`` is written as the OTLP header variables are, which is
+    what the monitoring stack's key script prints: ``Authorization=Basic%20<value>``.
+    """
+    name, _, value = (_consume_secret(HISTORY_HEADERS_ENV) or "").strip().partition("=")
+    return unquote(value).strip() or None if name.strip().lower() == "authorization" else None
 
 
 def get_database_url() -> str:
@@ -126,17 +169,30 @@ def trace_text_enabled() -> bool:
     return os.getenv("WIZARD_AIOPS_RECORD_TEXT", "").strip() == "1"
 
 
+def trace_thinking_enabled() -> bool:
+    """When set, summaries of the agent's reasoning go on spans of their own (WP5).
+
+    The agent of a session that records them is then started so that its model
+    returns them. Off by default, and on only beside ``trace_text_enabled``. The
+    session has the last word here too:
+    its user must have allowed storing under the notice that names the reasoning
+    (``session_state.thinking_may_be_stored``).
+    """
+    return trace_text_enabled() and os.getenv("WIZARD_AIOPS_RECORD_THINKING", "").strip() == "1"
+
+
 def trace_file_content_enabled() -> bool:
     """When set, the text of the session's files goes on their spans too (WP5).
 
     The files are the approved blueprint, the test files, a test run's log and
-    output files and the package's files (``services/aiops_files``). Off by
-    default, and on only beside ``trace_text_enabled``: the storing notice was
-    written for chat text, and whether it also covers files is for the data
-    controller to decide before this is switched on for real users. Without it a
-    file's span carries its kind, size and hash, never its text.
+    output files, the package's files and a reviewer's decisions
+    (``services/aiops_files``). Off by default, and on only beside
+    ``trace_text_enabled``. The session has the last word here too: its user must
+    have allowed storing under a notice that names the files
+    (``session_state.files_may_be_stored``). Without it a file's span carries its
+    kind, size and hash, never its text.
     """
-    return os.getenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "").strip() == "1"
+    return trace_text_enabled() and os.getenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "").strip() == "1"
 
 
 #: What an admin changed in the interface, by setting name, as last read from the
@@ -234,6 +290,16 @@ def max_ratings_per_minute() -> int:
 def agent_bridge_socket() -> str | None:
     """The agent container's socket, when the agent runs there (agent_bridge.py)."""
     return os.getenv("WIZARD_AGENT_BRIDGE_SOCKET", "").strip() or None
+
+
+def agent_has_own_pod() -> bool:
+    """Whether each session's agent runs in a pod of its own (agent_pod.py)."""
+    return agent_pod.image() is not None
+
+
+def agent_outside_api() -> bool:
+    """Whether the agent runs outside this container, reached with wizard-agent-cli."""
+    return agent_has_own_pod() or agent_bridge_socket() is not None
 
 
 def agent_max_turns() -> int:
