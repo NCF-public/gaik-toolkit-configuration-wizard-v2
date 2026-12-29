@@ -16,7 +16,7 @@ its ``tool.execute.before`` hook sends each call's tool and arguments to
 ``POST /agent/guard`` (``routers/agent_callbacks.py``) with the agent's token,
 and a refusal comes back to the model as the tool's error. ``guard_calls``
 translates a call into the tool names and inputs the guard knows. The wizard's
-own tools (reopen_gate, offer_language, review_bpmn) are custom OpenCode tools
+own tools (reopen_gate, offer_language, review_bpmn, read_history) are custom OpenCode tools
 from the same folder that call ``POST /agent/tools/{name}``.
 
 The user's key reaches OpenCode only in its environment (``KEY_ENV``), which its
@@ -580,6 +580,7 @@ WIZARD_TOOLS = {
     "reopen_gate": "mcp__wizard__reopen_gate",
     "offer_language": "mcp__wizard__offer_language",
     "review_bpmn": "mcp__wizard__review_bpmn",
+    "read_history": "mcp__wizard__read_history",
 }
 
 #: Claude Code's names for OpenCode's tools, for the chat's progress line.

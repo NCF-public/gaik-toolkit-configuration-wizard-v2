@@ -29,7 +29,7 @@ echo "== apply"
 kubectl kustomize --load-restrictor LoadRestrictionsNone "$here/overlays/local" | k apply -f - >/dev/null || exit 1
 k apply -f "$here/overlays/local/test-namespaces.yaml" >/dev/null || exit 1
 k -n gaik-aiops rollout status statefulset/postgres --timeout=300s >/dev/null || exit 1
-for d in sink mlflow otel-collector prometheus alertmanager grafana grafana-setup; do
+for d in sink mlflow session-history otel-collector prometheus alertmanager grafana grafana-setup; do
   k -n gaik-aiops rollout status "deploy/$d" --timeout=300s >/dev/null || { echo "FAIL  $d did not become ready"; exit 1; }
 done
 echo "ok    all workloads ready as UID $(k -n gaik-aiops get pod postgres-0 -o jsonpath='{.spec.securityContext.runAsUser}')"
@@ -57,6 +57,11 @@ probe gaik-aiops "$post http://$collector_ip:4321/v1/traces" allow
 probe gaik-aiops "$post http://$collector_ip:4318/v1/traces" deny
 # gRPC speaks HTTP/2 only: without this option an open port would look closed.
 probe gaik-aiops "--http2-prior-knowledge $post http://$collector_ip:4317/" deny
+history="$post http://session-history.gaik-aiops.svc:4330/v1/history"
+# From other namespaces only the environment's https address leads to it.
+probe gaik-aiops "$history" allow
+probe aiops-producer-test "$history" deny
+probe aiops-outsider-test "$history" deny
 probe aiops-producer-test "http://mlflow.gaik-aiops.svc:5000/health" deny
 probe aiops-producer-test "http://sink.gaik-aiops.svc:4319/healthz" deny
 probe aiops-outsider-test "$otlp" deny

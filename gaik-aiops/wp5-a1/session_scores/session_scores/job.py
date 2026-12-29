@@ -67,6 +67,11 @@ SESSION_TAG = "gaik.session.id"
 #: The run's artifact with its test runs' ratings, and whether each has a comment (the
 #: comment itself is on the first trace's feedback only).
 RATINGS_FILE = "ratings.json"
+#: On the same run: its rated test runs, separated by spaces, so that a rating on the first
+#: trace can be told to be this version's.
+RATED_RUNS_TAG = "gaik.session_scores.rated_runs"
+#: How many it names at most: MLflow keeps 8,000 characters of a tag.
+MAX_RATED_RUNS = 200
 SESSION_KEY = "mlflow.trace.session"
 
 #: The install a trace came from. A session is one install's: the same session id from
@@ -328,6 +333,7 @@ def write_version(
             facts.BLUEPRINT_VERSION: version,
             SESSION_TAG: session,
             FIRST_TRACE_TAG: carrier.trace_id,
+            RATED_RUNS_TAG: " ".join(sorted(found.runs & set(found.ratings))[:MAX_RATED_RUNS]),
             **labels,
         },
         # A number the version no longer has (no cost recorded) is written as NaN, so

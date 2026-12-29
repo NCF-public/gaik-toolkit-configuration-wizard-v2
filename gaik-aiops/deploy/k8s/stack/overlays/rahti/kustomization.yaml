@@ -22,6 +22,7 @@ resources:
   - otlp-wizard-api.yaml
   - otlp-wizard-installs.yaml
   - otlp-toolkit.yaml
+  - session-history.yaml
 
 images:
   # Built on Rahti into the project's own image streams.

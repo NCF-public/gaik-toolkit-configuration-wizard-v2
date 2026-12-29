@@ -68,6 +68,12 @@ s4="$(openssl rand -hex 32)"
 staging="$(openssl rand -hex 32)"
 printf '  installs: "s4:%s\\nstaging:%s\\n"\n' "$s4" "$staging" | create aiops-otlp-wizard-installs
 
+# The wizard installs' keys for reading their own sessions' history (session-history.yaml), in the same
+# form and with other keys: the key an install sends with does not let anyone read.
+s4="$(openssl rand -hex 32)"
+staging="$(openssl rand -hex 32)"
+printf '  installs: "s4:%s\\nstaging:%s\\n"\n' "$s4" "$staging" | create aiops-session-history
+
 # The toolkit's token, for its own way in (port 4322): handed to the people who run GAIK toolkit
 # modules against this stack, and to nobody's deployment. It lets in traces only.
 value="$(openssl rand -hex 32)"

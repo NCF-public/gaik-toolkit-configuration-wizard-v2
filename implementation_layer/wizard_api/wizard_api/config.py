@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 from uuid import UUID
 
 from dotenv import load_dotenv
@@ -45,7 +46,10 @@ CONTENT_SAFETY_KEY_ENV = "WIZARD_CONTENT_SAFETY_KEY"
 #: tokens (user_token) and the operator commands.
 OWNER_KEY_ENVS = ("WIZARD_PSEUDONYM_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY")
 
+HISTORY_HEADERS_ENV = "WIZARD_HISTORY_HEADERS"
+
 API_SECRET_ENV = (
+    HISTORY_HEADERS_ENV,
     "WIZARD_API_TOKEN",
     "WIZARD_DATABASE_URL",
     DATA_KEYS_ENV,
@@ -106,6 +110,16 @@ def get_owner_key() -> str | None:
 def get_content_safety_key() -> str:
     """The content check service's key; read when a file is sent."""
     return (_consume_secret(CONTENT_SAFETY_KEY_ENV) or "").strip()
+
+
+def history_authorization() -> str | None:
+    """The ``Authorization`` header for the history service (``services/session_history``).
+
+    ``WIZARD_HISTORY_HEADERS`` is written as the OTLP header variables are, which is
+    what the monitoring stack's key script prints: ``Authorization=Basic%20<value>``.
+    """
+    name, _, value = (_consume_secret(HISTORY_HEADERS_ENV) or "").strip().partition("=")
+    return unquote(value).strip() or None if name.strip().lower() == "authorization" else None
 
 
 def get_database_url() -> str:

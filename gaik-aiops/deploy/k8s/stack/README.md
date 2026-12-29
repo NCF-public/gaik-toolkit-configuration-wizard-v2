@@ -236,6 +236,48 @@ included. The collector counts it, in Prometheus:
 The limits are `memory_limiter` in `deploy/compose/otel-collector.yaml` and `GOMEMLIMIT` in
 `base/otel-collector.yaml`, which goes with the container's memory limit: change the two together.
 
+## The session history
+
+The wizard proposes a better blueprint from what happened to the last one, and that is in MLflow, which
+no other project reaches. `base/session-history.yaml` is a small service that answers one question, about
+one session: `POST /v1/history` with a test run of the session
+([what it answers](../../../wp5-a1/session_scores/README.md#a-sessions-history-for-the-wizard)). It runs the
+`session-scores` image, keeps nothing and writes nothing.
+
+Each install has a key of its own for it, in the Secret `aiops-session-history` (`create-secrets.sh`),
+and gets only the sessions stored under its name. It is not the key the install sends with. On Rahti the
+installs use the Route in `overlays/rahti/session-history.yaml`. To take it into use:
+
+1. Finish [the move to a key for each install](#a-key-for-each-wizard-install) first, its step 5 included:
+   every install sends to port 4323, and ports 4321 and 4320 are closed to senders. The service goes by the
+   name a session was stored under, and only port 4323 checks that name. An application that still uses
+   port 4320 needs another way in before that. Give no install its history key before this is done.
+2. Build the image, which has the service: `oc start-build aiops-session-scores --follow`. An image from
+   before it does not start the service.
+3. Create the Secret with `overlays/rahti/create-secrets.sh`, then apply the overlay. Without the Secret the
+   pod does not start; nothing else waits for it.
+4. Put the install's header in a **new** Secret in its own project. Do not use the name of the Secret with
+   the header it sends with: this command would write over that key.
+
+   ```bash
+   header="$(SECRET=aiops-session-history overlays/rahti/wizard-install-keys.sh header <install>)" &&
+     [ -n "$header" ] &&
+     printf '%s' "$header" |
+     oc create secret generic <install>-session-history -n <project> \
+       --from-file=WIZARD_HISTORY_HEADERS=/dev/stdin --dry-run=client -o yaml |
+     oc apply --server-side -n <project> -f -
+   unset header
+   ```
+
+5. On that install's api container only, set `WIZARD_HISTORY_HEADERS` from that Secret and
+   `WIZARD_HISTORY_URL=https://session-history-gaik-aiops.2.rahtiapp.fi`. Without both, its wizard reads no
+   history and works as before.
+
+The service has no way in from other namespaces but the Route, and its pod reaches only MLflow and DNS
+(`base/networkpolicy.yaml`).
+
+After `add`, `rotate` or `remove`, restart `deployment/session-history`. To close the way in, delete the Route.
+
 ## Removing one session's traces
 
 For a user's request to have what was stored of a session removed, `overlays/rahti/remove_session_traces.py`

@@ -1004,6 +1004,17 @@ the order of the switch-over). The way in other producers share (port 4320) is n
 the API: the collector drops everything the API sends there, without an error. Only the api container gets that
 token, and the API takes the OTLP header variables out of its environment once its
 exporters have read them, so the agent's processes do not get them as variables.
+**Reading it back.** With `WIZARD_HISTORY_URL` and `WIZARD_HISTORY_HEADERS` set, the agent has a tool,
+`read_history`, that asks the stack's history service
+(`gaik-aiops/wp5-a1/session_scores/README.md`, "A session's history, for the wizard") what it has of
+the agent's own session: each blueprint version's numbers, its checks where it was judged, and the
+ratings. The agent proposes improvements from it, and the user accepts, edits or refuses each
+one before anything changes (`HOW_TO_IMPROVE` in `services/session_history.py`, sent before the history so that a resumed
+agent gets it too; a history over 40,000 bytes loses its oldest versions first). The session is found by a test run the server
+started for it, named as the spans name it: no session or user id is sent. A session whose user did not allow storing is not asked
+about. The header holds a key, so the API takes it out of its environment at start, and the address
+must be `https://` (or this machine).
+
 The collector also knows those spans by two names the API must keep sending:
 the service name `wizard-v2-api` and the request span's name
 `POST /sessions/{session_id}/chat`. On port 4321 an `OTEL_SERVICE_NAME` set to something else

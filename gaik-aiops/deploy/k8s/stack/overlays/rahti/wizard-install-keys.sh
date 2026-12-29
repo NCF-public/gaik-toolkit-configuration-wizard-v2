@@ -11,13 +11,21 @@
 #   ./wizard-install-keys.sh header NAME | <what stores it>
 #                                            # the value of the install's OTEL_EXPORTER_OTLP_HEADERS
 #
+# With SECRET=aiops-session-history in front it does the same for the keys the installs read their
+# sessions' history with, which the deployment session-history reads.
+#
 # The collector reads the keys when it starts: after add, rotate and remove, restart it and wait until
 # the new pod is ready (oc rollout restart, then oc rollout status). Until then the old keys still work. A key goes only through pipes: it is never written to
 # disk (no here-strings, which older bash keeps in temporary files) or put on a command line, and header refuses to show it on a terminal.
 set -euo pipefail
 
 NAMESPACE="${NAMESPACE:-gaik-aiops}"
-SECRET=aiops-otlp-wizard-installs
+SECRET="${SECRET:-aiops-otlp-wizard-installs}"
+case "$SECRET" in
+  aiops-otlp-wizard-installs) reader=otel-collector ;;
+  aiops-session-history) reader=session-history ;;
+  *) echo "SECRET is aiops-otlp-wizard-installs or aiops-session-history" >&2; exit 2 ;;
+esac
 
 usage() { echo "usage: $0 list | add NAME | rotate NAME | remove NAME | header NAME" >&2; exit 2; }
 
@@ -92,5 +100,5 @@ fi
 encoded="$(printf '%s' "$others" | openssl base64 -A)"
 printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  resourceVersion: "%s"\n  labels: {app.kubernetes.io/part-of: gaik-aiops}\ntype: Opaque\ndata:\n  installs: %s\n' \
   "$SECRET" "$version" "$encoded" | oc replace -n "$NAMESPACE" -f - >/dev/null
-echo "$action $name: saved. It takes effect, and an old key stops working, when the collector's new pod is ready:"
-echo "  oc rollout restart deployment/otel-collector -n $NAMESPACE && oc rollout status deployment/otel-collector -n $NAMESPACE"
+echo "$action $name: saved. It takes effect, and an old key stops working, when the new pod of $reader is ready:"
+echo "  oc rollout restart deployment/$reader -n $NAMESPACE && oc rollout status deployment/$reader -n $NAMESPACE"
