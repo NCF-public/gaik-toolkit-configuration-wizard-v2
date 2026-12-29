@@ -53,11 +53,7 @@ deploy/k8s/          Local Kubernetes (k3s) manifests and instructions
 
 ## Running locally
 
-Docker Compose (Colima):
-
-```bash
-docker compose -f deploy/compose/docker-compose.yml up -d
-```
+With Docker Compose, on Windows, macOS or Linux: [LOCAL-INSTALL.md](LOCAL-INSTALL.md).
 
 Sending traces from your own code: see `wp5-a1/quickstart-producers.md`.
 
