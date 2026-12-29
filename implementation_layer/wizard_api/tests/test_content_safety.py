@@ -234,7 +234,10 @@ def test_a_long_text_is_sent_in_pieces_and_a_late_piece_is_found(service):
         _check("txt", text.encode())
     assert len(service.texts) >= 5
     assert all(len(p) <= content_safety.TEXT_PIECE_CHARS for p in service.texts)
-    assert "".join(service.texts).replace(" ", "") == " ".join(text.split()).replace(" ", "")
+    # The pieces go side by side, so they arrive in any order.
+    sent = content_safety.pieces(" ".join(text.split()))
+    assert sorted(service.texts) == sorted(sent)
+    assert "".join(sent).replace(" ", "") == text.replace(" ", "")
 
 
 def test_more_text_than_can_be_checked_is_refused_before_any_request(service):
