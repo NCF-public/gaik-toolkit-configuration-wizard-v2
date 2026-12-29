@@ -179,30 +179,48 @@ def test_without_a_reasoning_level_the_model_keeps_its_providers_default() -> No
     }
 
 
-BUDGET = {"thinking": {"type": "enabled", "budgetTokens": 16_000}}
-ADAPTIVE = {"thinking": {"type": "adaptive"}}
+BUDGET = {"type": "enabled", "budgetTokens": 16_000}
 
 
 @pytest.mark.parametrize(
-    ("provider", "model", "effort", "asks"),
+    ("provider", "model", "effort", "options"),
     [
-        # Thinks only when asked, and the level's options do not ask.
-        ("anthropic", "claude-haiku-4-5", "high", BUDGET),
-        ("anthropic", "claude-opus-4-5", "high", BUDGET),
-        ("anthropic", "claude-sonnet-4-20250514", None, BUDGET),
-        ("anthropic", "claude-opus-4-6", None, ADAPTIVE),
-        # The options ask already, or it thinks by itself.
-        ("anthropic", "claude-opus-4-6", "high", {}),
-        ("anthropic", "claude-sonnet-5-6", None, {}),
-        # Cannot think.
-        ("anthropic", "claude-3-5-haiku", "high", {}),
-        ("azure", "gpt-6-luna", None, {}),
+        ("anthropic", "claude-opus-4-5", None, {"thinking": BUDGET}),
+        ("anthropic", "claude-opus-4-5", "high", {"thinking": BUDGET, "effort": "high"}),
+        ("anthropic", "claude-opus-4-6", None, {"thinking": {"type": "adaptive"}}),
+        ("anthropic", "claude-opus-4-8", None, {"thinking": {"type": "adaptive"}}),
+        ("openrouter", "anthropic/claude-opus-4.5", None, {"reasoning": {"enabled": True}}),
+        ("openrouter", "anthropic/claude-opus-4.5", "high", {"reasoning": {"effort": "high"}}),
+        ("anthropic", "claude-sonnet-5-6", None, None),
+        ("openrouter", "anthropic/claude-sonnet-5.6", None, None),
+        ("google", "gemini-3-pro", None, None),
     ],
 )
-def test_an_older_claude_is_still_asked_to_think(provider, model, effort, asks) -> None:
+def test_a_claude_that_thinks_only_when_asked_is_asked(provider, model, effort, options) -> None:
+    assert _model_entry(provider, model, effort).get("options") == options
+
+
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("anthropic", "claude-haiku-4-5"),
+        ("anthropic", "claude-sonnet-4-5"),
+        ("openrouter", "anthropic/claude-sonnet-4.5"),
+        ("google", "gemini-2.5-flash-lite"),
+        ("openrouter", "google/gemini-2.5-flash"),
+        ("deepseek", "deepseek-v4-pro"),
+    ],
+)
+def test_a_model_the_wizard_sets_no_level_for_keeps_opencodes_variant(provider, model) -> None:
+    """That variant may be all that asks the model to think."""
+    assert _model_entry(provider, model, "high") == {}
+    assert _model_entry("azure", "gpt-6-luna", None)["variants"] == NO_VARIANT
+
+
+def _model_entry(provider: str, model: str, effort: str | None) -> dict:
     account = OwnAccount(provider, "k" * 40, model, OPENCODE, "res")
-    entry = opencode_agent.opencode_config(account, 10, effort)["provider"][provider]["models"]
-    assert entry[model]["variants"] == {"default": asks}
+    config = opencode_agent.opencode_config(account, 10, effort)
+    return config["provider"][provider]["models"][model]
 
 
 @pytest.mark.parametrize(
@@ -236,7 +254,7 @@ def test_the_sessions_reasoning_level_reaches_the_model_as_its_package_names_it(
         ("xai", "grok-4.7"): {"reasoningEffort": "low"},
         ("groq", "openai/gpt-oss-120b"): {"reasoningEffort": "low"},
         ("anthropic", "claude-sonnet-5-6"): {"thinking": {"type": "adaptive"}, "effort": "low"},
-        ("anthropic", "claude-opus-4-5"): {"effort": "low"},
+        ("anthropic", "claude-opus-4-5"): {"thinking": BUDGET, "effort": "low"},
         ("google", "gemini-4-hydrogen"): {"thinkingConfig": {"thinkingLevel": "low"}},
         ("openrouter", "anthropic/claude-sonnet-5.6"): {"reasoning": {"effort": "low"}},
     }
@@ -327,11 +345,18 @@ def test_claude_is_asked_for_its_reasoning_only_where_it_is_recorded(monkeypatch
     assert _model_options("anthropic", "claude-sonnet-5-6", effort, thinking=False) == without
 
 
+def test_an_older_claude_with_adaptive_thinking_is_asked_for_summaries_too(monkeypatch) -> None:
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "1")
+    assert _model_options("anthropic", "claude-opus-4-8", None) == {
+        "thinking": {"type": "adaptive", "display": "summarized"}
+    }
+
+
 @pytest.mark.parametrize(
     "provider,model,effort",
     [
-        # Would start to think, or refuse the request.
-        ("anthropic", "claude-opus-4-6", None),
+        # Refuses adaptive thinking.
         ("anthropic", "claude-opus-4-5", "low"),
         ("anthropic", "claude-haiku-4-5", "low"),
         # Asked already, or the provider sends them unasked.

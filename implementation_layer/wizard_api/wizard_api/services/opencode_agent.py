@@ -297,26 +297,19 @@ _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 #: OpenCode's ACP server runs a new session on the first of the model's variants, its
 #: weakest level ("none" for most GPT models), and a variant's options go over the
 #: model's own: the session's level would never reach the model, and GPT would not
-#: reason at all. It takes a variant of this name before the first one.
-_DEFAULT_VARIANT = "default"
+#: reason at all. It takes a variant called "default" before the first one, and this
+#: one sets nothing, so ``reasoning_options`` stands. Only for a model whose level the
+#: wizard sets (``_levels``): any other keeps the variant OpenCode gives it, which may
+#: be all that asks it to think.
+_NO_VARIANT: dict[str, Any] = {"default": {}}
+#: What asks Claude Opus 4.5, which takes no adaptive thinking, to think: the budget of
+#: OpenCode's own variants.
+_THINKING_BUDGET = {"type": "enabled", "budgetTokens": 16_000}
 
 
-def _variants(account: OwnAccount, options: dict[str, Any]) -> dict[str, Any]:
-    """The variant a session runs on, in place of the model's weakest one.
-
-    It sets nothing, so the model's ``options`` stand. A Claude before generation 5
-    is the exception: it thinks only when asked, and the variant this one replaces
-    asked it (with this budget before 4.6), so this one does where ``options`` do not.
-    """
-    asks: dict[str, Any] = {}
-    if account.provider == "anthropic" and "thinking" not in options:
-        found = _CLAUDE_VERSION.search(account.model_id.lower())
-        version = (int(found[1]), int(found[2] or 0)) if found else (0, 0)
-        if (4, 6) <= version < (5, 0):
-            asks = {"thinking": {"type": "adaptive"}}
-        elif (3, 7) <= version < (4, 6):
-            asks = {"thinking": {"type": "enabled", "budgetTokens": 16_000}}
-    return {_DEFAULT_VARIANT: asks}
+def _thinks_when_asked(model: str) -> bool:
+    """Whether ``model`` is a Claude with levels that does not think unasked."""
+    return bool(_claude_levels(model.lower())) and not thinks_by_default(model)
 
 
 def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]:
@@ -337,10 +330,17 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
         carry = {"reasoningSummary": "auto", "include": [_ENCRYPTED_REASONING]}
         return {"reasoningEffort": level, **carry} if level else carry
     if level is None:
+        # A Claude before generation 5 thinks only when asked, at any level.
+        if account.provider == "anthropic" and _thinks_when_asked(account.model_id):
+            budget = _claude_levels(account.model_id.lower()) == _COMMON
+            return {"thinking": _THINKING_BUDGET if budget else {"type": "adaptive"}}
+        vendor, _, name = account.model_id.lower().partition("/")
+        if account.provider == "openrouter" and vendor == "anthropic" and _thinks_when_asked(name):
+            return {"reasoning": {"enabled": True}}
         return {}
     if account.provider == "anthropic":
         if _claude_levels(account.model_id.lower()) == _COMMON:
-            return {"effort": level}  # Opus 4.5: the level without adaptive thinking
+            return {"thinking": _THINKING_BUDGET, "effort": level}  # Opus 4.5
         # As OpenCode's own variants send it: adaptive thinking with the level. Claude
         # 5.1 and later think adaptively anyway; Opus 4.6 to 5 would not think without it.
         return {"thinking": {"type": "adaptive"}, "effort": level}
@@ -383,6 +383,8 @@ def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, A
     """
     if not config.trace_thinking_enabled() or account.provider != "anthropic":
         return options
+    if options.get("thinking") == _THINKING_BUDGET:
+        return options  # Opus 4.5 refuses adaptive thinking
     if "thinking" not in options and not thinks_by_default(account.model_id):
         return options
     return {**options, "thinking": {"type": "adaptive", "display": "summarized"}}
@@ -420,7 +422,8 @@ def opencode_config(
     reasoning = reasoning_options(account, effort)
     if thinking:
         reasoning = _with_summaries(account, reasoning)
-    entry["variants"] = _variants(account, reasoning)
+    if _levels(account.provider, account.model_id):
+        entry["variants"] = _NO_VARIANT
     if reasoning:
         entry["options"] = reasoning
     provider: dict[str, Any] = {
