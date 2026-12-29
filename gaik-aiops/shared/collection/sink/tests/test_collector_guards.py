@@ -3,6 +3,7 @@
 The first tests read the configuration. The last one sends to the compose stack, and is skipped without it.
 """
 
+import hashlib
 import json
 import re
 import secrets
@@ -49,17 +50,44 @@ def test_every_metrics_pipeline_refuses_what_belongs_to_prometheus_rules():
     assert "filter/wizard-metrics" in metrics["metrics/wizard-installs"]
 
 
+def _text_only(attributes: str, part: str) -> str:
+    return rf'replace_all_patterns({attributes}, "{part}", "\\x{{FFFD}}", "?")'
+
+
+def test_spans_and_log_records_are_made_text_before_anything_counts_them():
+    rules = CONFIG["processors"]["transform/text"]
+    assert rules["error_mode"] == "propagate"
+    for signal, contexts in (("trace_statements", ["resource", "scope", "span", "spanevent"]),
+                             ("log_statements", ["resource", "scope", "log"])):
+        assert [g["context"] for g in rules[signal]] == contexts
+        for group in rules[signal]:
+            for part in ("key", "value"):
+                assert _text_only(f"{group['context']}.attributes", part) in group["statements"], (signal, group)
+    openbao = yaml.safe_load((DEPLOY / "compose" / "openbao" / "otel-collector.openbao.yaml").read_text())
+    pipelines = {k: p for c in (CONFIG, INGRESS, openbao) for k, p in c["service"]["pipelines"].items()}
+    counted = {k: p["processors"] for k, p in pipelines.items() if {"count", "spanmetrics"} & set(p.get("exporters", []))}
+    assert set(counted) == {"logs", "logs/wizard-installs", "logs/ingress", "logs/openbao", "traces"}
+    for key, processors in counted.items():
+        assert processors.index("transform/text") == processors.index("transform/privacy") - 1, key
+
+
 def test_a_label_prometheus_sets_itself_is_taken_off():
     rules = CONFIG["processors"]["transform/metrics"]
     assert rules["error_mode"] == "propagate"
     [resource, points] = rules["metric_statements"]
-    assert resource == {"context": "resource", "statements": ['delete_matching_keys(resource.attributes, "^$$")']}
-    assert points["context"] == "datapoint"
-    [statement] = points["statements"]
+    assert resource["context"] == "resource" and points["context"] == "datapoint"
+    assert resource["statements"] == ['delete_matching_keys(resource.attributes, "^$$")',
+                                      _text_only("resource.attributes", "value")]
+    # A label that Prometheus writes on one kind of metric tells the series of the others apart.
+    [statement, *of_one_kind, text] = points["statements"]
+    assert of_one_kind == [
+        'delete_matching_keys(datapoint.attributes, "^le$$") where metric.type == METRIC_DATA_TYPE_HISTOGRAM',
+        'delete_matching_keys(datapoint.attributes, "^quantile$$") where metric.type == METRIC_DATA_TYPE_SUMMARY']
+    assert text == _text_only("datapoint.attributes", "value")
     pattern = re.fullmatch(r'delete_matching_keys\(datapoint\.attributes, "(.+)"\)', statement).group(1).replace("$$", "$")
-    for taken in ("", "le", "quantile", "__name__", "..name..", "-_name_-"):
+    for taken in ("", "__name__", "..name..", "-_name_-"):
         assert re.search(pattern, taken), taken
-    for kept in ("level", "file", "name", "_name_", "a__name__", "quantiles", "http.route", "gaik.event.class"):
+    for kept in ("le", "quantile", "name", "_name_", "a__name__", "http.route", "gaik.event.class"):
         assert not re.search(pattern, kept), kept
 
 
@@ -162,11 +190,18 @@ def test_the_cluster_test_reaches_every_way_in_that_the_stack_tests_send_to():
     assert set(re.findall(r"deploy/otel-collector:(\d+):\1\b", script)) == ports
 
 
+CUT, NOT_TEXT = "cut-in-half", b"cut\xe2\x82"
+
+
 def _post(metrics: list[dict]) -> int:
-    body = {"resourceMetrics": [{"resource": {"attributes": []}, "scopeMetrics": [{"metrics": metrics}]}]}
+    return _send("metrics", {"resourceMetrics": [
+        {"resource": {"attributes": []}, "scopeMetrics": [{"metrics": metrics}]}]})
+
+
+def _send(kind: str, body: dict) -> int:
     key = b64encode(b"local:wizard-install-local-only").decode()
     request = urllib.request.Request(
-        "http://127.0.0.1:4323/v1/metrics", json.dumps(body).encode(),
+        f"http://127.0.0.1:4323/v1/{kind}", json.dumps(body).encode().replace(CUT.encode(), NOT_TEXT),
         {"Content-Type": "application/json", "Authorization": f"Basic {key}"})
     with urllib.request.urlopen(request, timeout=5) as answer:
         return answer.status
@@ -239,3 +274,49 @@ def test_an_odd_point_does_not_hold_up_the_others():
         labels = series["metric"]
         assert ("le" in labels) == labels["__name__"].endswith("_bucket"), labels
         assert labels.get("le") != "x" and ("kept" in labels) == ("_name_" in labels["__name__"] or "empty" in labels["__name__"])
+
+
+@pytest.mark.skipif(not _stack_up(), reason="compose stack not running")
+def test_series_told_apart_by_a_label_named_le_are_all_kept():
+    mark, now = secrets.token_hex(4), str(time.time_ns())
+    _post([{"name": f"wizard.sizes_{mark}", "gauge": {"dataPoints": [
+        {"timeUnixNano": now, "asInt": value, "attributes": [{"key": "le", "value": {"stringValue": value}}]}
+        for value in ("1", "5")]}}])
+    deadline = time.time() + 30
+    while len(found := _series(f"wizard_sizes_{mark}")) < 2 and time.time() < deadline:
+        time.sleep(1)
+    assert {s["metric"]["le"]: s["value"][1] for s in found} == {"1": "1", "5": "5"}
+
+
+@pytest.mark.skipif(not _stack_up(), reason="compose stack not running")
+def test_a_value_that_is_not_text_does_not_hold_up_the_others():
+    mark, now = secrets.token_hex(4), time.time_ns()
+    odd = [{"key": "mark", "value": {"stringValue": mark}}, {"key": "odd", "value": {"stringValue": CUT}}]
+    times = {"startTimeUnixNano": str(now - 10**8), "endTimeUnixNano": str(now)}
+    trace = secrets.token_hex(16)
+    _send("traces", {"resourceSpans": [{"resource": {"attributes": []}, "scopeSpans": [{"spans": [
+        {"traceId": secrets.token_hex(16), "spanId": secrets.token_hex(8), "name": f"{mark} {CUT}", "attributes": odd, **times},
+        {"traceId": trace, "spanId": secrets.token_hex(8), "name": f"{mark} good", **times}]}]}]})
+    _post([{"name": f"wizard.odd_{mark}", "gauge": {"dataPoints": [
+              {"timeUnixNano": str(now), "asInt": "1", "attributes": odd}]}},
+           {"name": f"wizard.good_{mark}", "gauge": {"dataPoints": [{"timeUnixNano": str(now), "asInt": "1"}]}}])
+    names = {f"wizard_odd_{mark}", f"wizard_good_{mark}"}
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        found = _series(f'{{__name__=~"wizard_.*_{mark}"}}')
+        spans = _series(f'{{__name__=~"traces_span_metrics_calls.*", span_name=~"{mark}.*"}}')
+        if {s["metric"]["__name__"] for s in found} == names and len(spans) == 2:
+            break
+        time.sleep(1)
+    assert {s["metric"]["__name__"]: s["metric"].get("odd") for s in found} == {
+        f"wizard_odd_{mark}": "cut??", f"wizard_good_{mark}": None}
+    assert {s["metric"]["span_name"] for s in spans} == {f"{mark} cut??", f"{mark} good"}
+    # The span sent along with it is stored in MLflow too, under the install's own id.
+    own = hashlib.sha256(f"wizard-install:local:{trace}".encode()).hexdigest()[:32]
+    while True:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:5000/api/3.0/mlflow/traces/get?trace_id=tr-{own}", timeout=5)
+            break
+        except urllib.error.HTTPError:
+            assert time.time() < deadline + 15, "the good trace did not reach MLflow"
+            time.sleep(1)

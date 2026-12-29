@@ -72,7 +72,7 @@ service:
   pipelines:
     logs/ingress:
       receivers: [otlp/ingress]
-      processors: [memory_limiter, transform/ingress, filter/ingress, transform/privacy, batch]
+      processors: [memory_limiter, transform/ingress, filter/ingress, transform/text, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
     # Traces from this receiver come in like the in-project receiver's, not like the wizard API's own.
     traces/in-ingress:

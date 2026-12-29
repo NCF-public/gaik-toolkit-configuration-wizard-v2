@@ -155,8 +155,9 @@ another one, gets the sessions that are open during its move split in two in the
 1. **Before the collector is rolled out, no install may send to port 4320.** From that rollout on the port
    drops everything a wizard API sends, and still answers 200, so the install notices nothing. Look at
    `OTEL_EXPORTER_OTLP_ENDPOINT` on the api container of every install, staging included. Move one that points
-   at the shared way in to port 4321 first (steps 2 and 3 of "The wizard API's own way in" above), and check in
-   Grafana that its data arrives.
+   at the shared way in to port 4321 first (step 3 of "The wizard API's own way in" above), and check in
+   Grafana that its data arrives. When the running collector has no port 4321 yet, first update it to a version
+   that has the port and still takes a wizard API's data on port 4320 (step 2 there names one).
 2. Create the Secret, then roll out the collector and the sink. Port 4321 works as before; port 4320 takes
    nothing from a wizard API any more.
 3. Move one install at a time. Put its header in a Secret in its own project. This stores nothing when the

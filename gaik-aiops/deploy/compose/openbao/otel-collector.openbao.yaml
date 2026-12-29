@@ -129,5 +129,5 @@ service:
   pipelines:
     logs/openbao:
       receivers: [filelog/openbao]
-      processors: [filter/openbao, transform/openbao, transform/privacy, batch]
+      processors: [filter/openbao, transform/openbao, transform/text, transform/privacy, batch]
       exporters: [otlphttp/sink, count]

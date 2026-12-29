@@ -90,7 +90,7 @@ def test_the_session_id_is_pseudonymised_before_it_names_the_mlflow_session():
             first = statements.index(steps[0])
             assert statements[first:first + 3] == steps, (context, name)
     # The copy to session.id runs after the privacy processor, so it copies the pseudonym.
-    assert "processors: [transform/privacy, transform/session, batch]" in base
+    assert "processors: [transform/text, transform/privacy, transform/session, batch]" in base
     # The overlay overrides transform/privacy only; the session rule lives in the base config.
     assert "transform/session" not in (COMPOSE / "openbao" / "otel-collector.openbao.yaml").read_text()
 
