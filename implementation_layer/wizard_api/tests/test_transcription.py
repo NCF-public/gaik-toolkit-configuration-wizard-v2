@@ -210,6 +210,11 @@ def test_the_connection_test_says_what_is_wrong(client, data_key, whisper):
     whisper.handler.status = 302
     assert tried(good) == "failed"
     assert [seen[0] for seen in whisper.seen].count("/elsewhere") == 0
+    whisper.handler.status = 500
+    assert tried(good) == "failed"
+    for from_a_proxy in (502, 503, 504):
+        whisper.handler.status = from_a_proxy
+        assert tried(good) == "unreachable"
     gone = add(client, "http://127.0.0.1:1", name="Gone").json()["saved"]
     assert tried(gone) == "unreachable"
 
