@@ -22,7 +22,9 @@ describe("privacy notice", () => {
 
   it("is a draft until the deployment names the controller, contact and legal basis", () => {
     for (const locale of ["fi", "en"] as const) {
-      expect(privacyNotice(locale, {}).draftNote).not.toBeNull();
+      expect(privacyNotice(locale, {}).draftNote).toMatch(
+        locale === "fi" ? /^Versio [\d.]+, ei lopullinen\./ : /^Version [\d.]+, not final\./,
+      );
       expect(
         privacyNotice(locale, { ...COMPLETE, WIZARD_PRIVACY_CONTACT: " " }).draftNote,
       ).not.toBeNull();
