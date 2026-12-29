@@ -29,13 +29,13 @@ def recorded(monkeypatch):
     monkeypatch.delenv("MAX_THINKING_TOKENS", raising=False)
 
 
-def _thought(*pieces: str) -> list[dict]:
+def _thought(*pieces: str, **marks) -> list[dict]:
     """The stream events of one thinking block, as Claude Code passes them on."""
     return [
         {
             "type": "content_block_start",
             "index": 0,
-            "content_block": {"type": "thinking", "thinking": "", "signature": ""},
+            "content_block": {"type": "thinking", "thinking": "", "signature": "", **marks},
         },
         *(
             {
@@ -335,7 +335,7 @@ def test_a_declined_turn_keeps_no_summary():
 # --- the spans -------------------------------------------------------------------------
 
 
-def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fail=False):
+def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fail=False, **marks):
     """One chat message to a session whose agent thinks twice; what the browser got."""
 
     async def fake_get_or_create_session(session_id, output_dir, locale=None, **kwargs):
@@ -346,7 +346,7 @@ def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fa
     async def fake_stream_turn_for(agent, message, parts):
         thinking = agent["turn_thinking"]
         if thinking is not None:
-            for event in (*_thought("Pondering first."), *_thought("Pondering again.")):
+            for event in (*_thought("Pondering first."), *_thought("Pondering again.", **marks)):
                 thinking.read(event)
         agent["turn_results"].append(("turn", _result()))
         parts.append("Vastaus.")
@@ -387,6 +387,22 @@ def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fa
 LEFT_OVER = TurnThinking()
 #: Whether each agent started by ``_chat`` was to ask for summaries.
 ASKED: list[bool] = []
+
+
+@requires_postgres
+@pytest.mark.parametrize("notice,spans_sent", [(5, 1), (7, 1), (8, 2), (9, 2)])
+def test_reasoning_that_is_no_summary_needs_the_notice_that_names_it(
+    client,
+    monkeypatch,
+    recorded,
+    spans,  # noqa: F811
+    notice,
+    spans_sent,
+):
+    _chat(client, monkeypatch, notice=notice, **{agent_thinking.FULL: True})
+    sent = [json.loads(s.attributes["mlflow.spanOutputs"]) for s in spans("wizard.thinking")]
+    texts = [one["messages"][0]["content"] for one in sent]
+    assert texts == ["Pondering first.", "Pondering again."][:spans_sent]
 
 
 @requires_postgres

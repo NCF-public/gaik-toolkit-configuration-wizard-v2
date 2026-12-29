@@ -123,7 +123,7 @@ Switch over in this order:
    both are on encrypted storage:
    [ENCRYPTION.md](../../../../implementation_layer/deploy/ENCRYPTION.md#the-monitoring-stack).
 5. **Turn text on** with `WIZARD_AIOPS_RECORD_TEXT=1` on that api container, on a test instance first.
-   `WIZARD_AIOPS_RECORD_THINKING=1` beside it adds summaries of the model's reasoning, and
+   `WIZARD_AIOPS_RECORD_THINKING=1` beside it adds the model's reasoning or its summaries, and
    `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` the names and content of a session's files. Roll out the
    collector and the web app first. An older collector removes the summaries' text, and one from before
    15 Dec 2026 has no rule for file text, so it does not limit that text to the wizard API's own way in.

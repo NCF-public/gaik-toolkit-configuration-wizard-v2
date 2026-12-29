@@ -1252,14 +1252,31 @@ def test_only_a_provider_that_sends_summaries_is_read(model, read) -> None:
 
 
 @needs_sdk
-def test_another_providers_reasoning_is_not_passed_on(tmp_path) -> None:
-    client = opencode_agent.OpenCodeClient(["opencode"], {}, str(tmp_path), model="deepseek/x")
+@pytest.mark.parametrize(
+    "model,full,read",
+    [
+        ("deepseek/deepseek-v4-pro", False, []),
+        ("deepseek/deepseek-v4-pro", True, ["Thought."]),
+        ("google/gemini-4-hydrogen", False, ["Thought."]),
+        ("google/gemini-4-hydrogen", True, ["Thought."]),
+    ],
+)
+def test_reasoning_that_is_no_summary_is_read_only_where_it_was_named(
+    tmp_path, model, full, read
+) -> None:
+    client = opencode_agent.OpenCodeClient(["opencode"], {}, str(tmp_path), model=model)
+    from wizard_api.services.agent_thinking import TurnThinking
+
     client._queue, client._prompt_id = asyncio.Queue(), 1
     client._state = {"thought": None}
     client._on_update(
-        {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Raw."}}
+        {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Thought."}}
     )
-    assert client._queue.empty()
+    client._close_thought()
+    thinking = TurnThinking(full=full)
+    while not client._queue.empty():
+        thinking.read(client._queue.get_nowait().event)
+    assert [text for text, *_ in thinking.cleaned()] == read
 
 
 @needs_sdk

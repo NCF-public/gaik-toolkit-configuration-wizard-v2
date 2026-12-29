@@ -48,6 +48,7 @@ from typing import Any
 
 from wizard_api import agent_bridge, config
 from wizard_api.own_key import OwnAccount
+from wizard_api.services.agent_thinking import FULL
 
 logger = logging.getLogger(__name__)
 
@@ -361,7 +362,8 @@ _GROK_SUMMARIES = re.compile(r"grok-4[.-]7(?:-|$)")
 def _returns_summaries(model: str) -> bool:
     """Whether what OpenCode passes on as ``model``'s (``<provider>/<model>``)
     reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma or gpt-oss model)
-    can send the reasoning itself, which the recording question does not name.
+    can send the reasoning itself, which is read only for a user whose recording
+    question named it (``agent_thinking.FULL``).
 
     An Azure deployment is known only by its name, so it is read when it is named after
     a GPT model that reasons, the same ones ``reasoning_options`` asks for a summary.
@@ -1237,7 +1239,11 @@ class OpenCodeClient:
                 {
                     "type": "content_block_start",
                     "index": 0,
-                    "content_block": {"type": "thinking", "thinking": ""},
+                    "content_block": {
+                        "type": "thinking",
+                        "thinking": "",
+                        **({} if _returns_summaries(self.model) else {FULL: True}),
+                    },
                 }
             )
         self._event(
@@ -1288,8 +1294,6 @@ class OpenCodeClient:
                 }
             )
         elif kind == "agent_thought_chunk":
-            if not _returns_summaries(self.model):
-                return
             content = update.get("content") or {}
             text = content.get("text") if isinstance(content, dict) else None
             if isinstance(text, str) and text:

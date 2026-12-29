@@ -888,17 +888,19 @@ all of these hold:
 
 - the session's answer is `stored`;
 - the answer was given to a notice that names the text: `aiops_notice_version` is 2,
-  3, 5, 6 or 7. Version 1 is the first wording of the question, which said the text of messages
+  3 or 5 to 9. Version 1 is the first wording of the question, which said the text of messages
   and replies is not stored; a session that answered it never has its text sent.
   Version 3 says of the text what version 2 says, and adds that audit records are kept
   with either answer. Version 4 says the text is not stored, and the same of the audit
   records. Version 5 says what version 3 says, and that summaries of the model's
   reasoning are stored too ("The model's reasoning" below). Versions 6 and 7 say what 3
   and 5 say, and that the content of the session's files is stored too ("A session's
-  files" below). The session detail's `aiops_notice_offered` is 3 where
-  `WIZARD_AIOPS_RECORD_TEXT=1`; beside it, 5 where `WIZARD_AIOPS_RECORD_THINKING=1` is
-  set, 6 where `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is and 7 where both are; and 4
-  elsewhere. The web app asks with that one. What
+  files" below). Versions 8 and 9 say what 5 and 7 say, but that the model's reasoning is
+  stored, not only summaries of it. The session detail's `aiops_notice_offered` is 3 where
+  `WIZARD_AIOPS_RECORD_TEXT=1`; beside it, 8 where `WIZARD_AIOPS_RECORD_THINKING=1` is
+  set, 6 where `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is and 9 where both are; and 4
+  elsewhere. The web app asks with that one; 5 and 7 stay for the sessions that
+  answered them. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
@@ -933,20 +935,22 @@ spans: not a tool's input or output or the reason given for reopening a gate, an
 ### The model's reasoning
 
 `WIZARD_AIOPS_RECORD_THINKING=1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also records what
-the model thought before it answered: a readable summary, as no provider of the Claude,
-GPT or Gemini models returns the reasoning itself. Each summary is a `wizard.thinking`
+the model thought before it answered: a readable summary from the Claude, GPT and Gemini
+models, whose providers do not return the reasoning itself, and what the provider sends
+from the others, which can be the reasoning itself. Each is a `wizard.thinking`
 span under its `wizard.turn`, at the time it was written, with the text as
 `mlflow.spanOutputs`. The turn has their number (`gaik.turn.thinking.count`).
 
 A session's summaries are recorded only when all the conditions for message text above
-hold and its user answered notice version 5 or 7, which name them. They are never in the
+hold and its user answered notice version 5, 7, 8 or 9, which name them; what is not
+known to be a summary only under 8 or 9, which name the reasoning. They are never in the
 chat, the transcript, a log line or an error message (`services/agent_thinking.py`).
 A model can repeat a file's content in its reasoning, so keys and passwords, phone
 numbers, email addresses and personal identity codes are removed as from a file's text.
 That is a filter for their usual forms, not a guarantee: one written another way stays,
 and so do names and other personal data.
-A summary is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
-sends at most 300 summaries and about 200 000 characters (`gaik.turn.thinking.dropped`).
+A summary or thought is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
+sends at most 300 of them and about 200 000 characters (`gaik.turn.thinking.dropped`).
 A reply the provider declined records none.
 
 An agent asks its model for summaries only for a session whose are recorded, since
@@ -963,13 +967,16 @@ model generates and costs stays the same. Which models give them:
 - On OpenCode, Grok 4.7, whose readable reasoning is a summary.
 - On OpenRouter, Claude of generation 5 and later, GPT, Gemini and Grok 4.7, when
   OpenRouter sends a summary.
-- Never any other model's (DeepSeek, Groq, Mistral, older Grok, Gemma, gpt-oss, an Azure
-  deployment with a name of its own): what OpenCode passes on from them can be the
-  reasoning itself, which no notice names, so it is not read.
+
+From any other model on OpenCode (DeepSeek, Groq, Mistral, older Grok, Gemma, gpt-oss, an
+Azure deployment with a name of its own), what OpenCode passes on can be the reasoning
+itself. It is recorded the same way, but only for a session answered under version 8 or 9.
+A model that sends no readable reasoning leaves nothing to record.
 
 A turn without a summary is not an error: a model decides when to think, and a provider
-may leave a summary out. The web app has to know versions 5 and 7: an older one asks with
-version 1, under which no text is stored. The collector has to know the span: an older
+may leave a summary out. The web app has to know versions 8 and 9: an older one asks with
+version 1, under which no text is stored, so roll the web app out before the API or with it.
+The collector has to know the span: an older
 one removes its text.
 
 ### A session's files

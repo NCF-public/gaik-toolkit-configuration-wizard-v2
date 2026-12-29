@@ -1,8 +1,12 @@
 """Summaries of the agent's reasoning, for AIOps.
 
-A model's own reasoning never leaves its provider; most return a readable summary
-of it when asked. For a session that records them (``telemetry.thinking_recorded``)
-the agent is started so that its model returns them (``agent_service._build_options``,
+Most providers keep a model's own reasoning and return a readable summary of it when
+asked. Others (DeepSeek, Mistral, an open model) send the reasoning itself, which
+``opencode_agent`` marks as ``FULL``: it is read only for a session whose user answered
+a notice that names it (``session_state.full_thinking_may_be_stored``).
+
+For a session that records them (``telemetry.thinking_recorded``) the agent is
+started so that its model returns them (``agent_service._build_options``,
 ``opencode_agent.opencode_config``), ``_stream_turn`` gives a turn's stream events to a
 ``TurnThinking``, and ``telemetry.traced_turn`` sends each summary as a
 ``wizard.thinking`` span, for a session whose user allowed it.
@@ -23,6 +27,8 @@ SUMMARY_MAX_CHARS = 16_000
 TURN_MAX_CHARS = 200_000
 #: The most summaries one turn sends: a long turn makes one per model call.
 TURN_MAX_SUMMARIES = 300
+#: The key a thinking block has when its text is, or may be, the reasoning itself.
+FULL = "wizard_full_reasoning"
 #: Put after a summary that was cut.
 CUT_MARKER = "\n[cut: the rest was not sent]"
 #: How much of a summary is kept past its limit, for the cleaning to see whole
@@ -52,7 +58,9 @@ class TurnThinking:
     ``opencode_agent`` makes for the other models. Bounded, whatever is streamed.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, full: bool = False) -> None:
+        #: Whether reasoning that is not a summary is read too.
+        self._full = full
         self._summaries: list[Summary] = []
         self._open: Summary | None = None
         self._size = 0
@@ -68,7 +76,11 @@ class TurnThinking:
         if kind == "content_block_start":
             self.close()
             block = event.get("content_block")
-            if isinstance(block, dict) and block.get("type") == "thinking":
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "thinking"
+                and (self._full or not block.get(FULL))
+            ):
                 self._open = Summary(started=time.time_ns())
                 self._add(block.get("thinking"))
         elif kind == "content_block_delta":

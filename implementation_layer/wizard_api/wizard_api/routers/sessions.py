@@ -79,6 +79,7 @@ from wizard_api.session_state import (
     NOTICE_WITHOUT_TEXT,
     RECORDING_STORED,
     GateNotApprovedError,
+    full_thinking_may_be_stored,
     furthest_step_before_pending_gate,
 )
 
@@ -2297,7 +2298,11 @@ async def _answer(
         # Summaries of the agent's reasoning, only where all of that holds and the
         # notice named them too. Set on every turn: an agent outlives the answer.
         thinking = (
-            agent_thinking.TurnThinking()
+            agent_thinking.TurnThinking(
+                full=full_thinking_may_be_stored(
+                    session.aiops_recording, session.aiops_notice_version
+                )
+            )
             if records_text
             and telemetry.thinking_recorded(session.aiops_recording, session.aiops_notice_version)
             else None

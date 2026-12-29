@@ -570,7 +570,7 @@ def test_the_same_answer_to_a_later_notice_does_not_change_what_was_agreed(clien
 
 
 @requires_postgres
-@pytest.mark.parametrize("version", [0, 8, 9])
+@pytest.mark.parametrize("version", [0, 10, 11])
 def test_a_notice_version_nobody_was_shown_is_refused(client, version):
     # Below the first, or later than the newest notice there is.
     headers = {"X-Wizard-User-Id": "rec-user"}
@@ -870,6 +870,7 @@ def test_the_notice_naming_the_reasoning_is_offered_only_beside_the_text(monkeyp
     from wizard_api.session_state import (
         NOTICE_WITH_AUDIT,
         NOTICE_WITH_AUDIT_WITHOUT_TEXT,
+        NOTICE_WITH_FULL_THINKING,
         NOTICE_WITH_THINKING,
         audit_records_were_named,
         notice_offered,
@@ -881,17 +882,26 @@ def test_the_notice_naming_the_reasoning_is_offered_only_beside_the_text(monkeyp
     monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
     assert notice_offered() == NOTICE_WITH_AUDIT_WITHOUT_TEXT
     monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
-    assert notice_offered() == NOTICE_WITH_THINKING
+    assert notice_offered() == NOTICE_WITH_FULL_THINKING
     monkeypatch.setenv("WIZARD_AIOPS_RECORD_THINKING", "0")
     assert notice_offered() == NOTICE_WITH_AUDIT
 
     # It names the text and the audit records too; no earlier one names the reasoning.
-    assert text_may_be_stored("stored", NOTICE_WITH_THINKING)
-    assert audit_records_were_named("not_stored", NOTICE_WITH_THINKING)
-    assert thinking_may_be_stored("stored", NOTICE_WITH_THINKING)
-    assert not thinking_may_be_stored("not_stored", NOTICE_WITH_THINKING)
+    for notice in (NOTICE_WITH_THINKING, NOTICE_WITH_FULL_THINKING):
+        assert text_may_be_stored("stored", notice)
+        assert audit_records_were_named("not_stored", notice)
+        assert thinking_may_be_stored("stored", notice)
+        assert not thinking_may_be_stored("not_stored", notice)
     for notice in range(NOTICE_WITH_THINKING):
         assert not thinking_may_be_stored("stored", notice)
+
+
+def test_only_the_newest_notices_allow_the_reasoning_itself():
+    from wizard_api.session_state import NOTICE_LATEST, full_thinking_may_be_stored
+
+    allowing = [n for n in range(NOTICE_LATEST + 2) if full_thinking_may_be_stored("stored", n)]
+    assert allowing == [8, 9]
+    assert not full_thinking_may_be_stored("not_stored", 9)
 
 
 @pytest.mark.parametrize(
@@ -900,9 +910,9 @@ def test_the_notice_naming_the_reasoning_is_offered_only_beside_the_text(monkeyp
         ("0", "0", "1", 4),
         ("0", "1", "1", 4),
         ("1", "0", "0", 3),
-        ("1", "1", "0", 5),
+        ("1", "1", "0", 8),
         ("1", "0", "1", 6),
-        ("1", "1", "1", 7),
+        ("1", "1", "1", 9),
     ],
 )
 def test_the_notice_offered_names_what_this_deployment_stores(

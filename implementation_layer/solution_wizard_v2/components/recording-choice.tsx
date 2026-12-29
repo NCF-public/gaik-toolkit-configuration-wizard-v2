@@ -19,6 +19,9 @@ export type RecordingChoiceLabels = {
   inForceStoredFiles: string;
   /** It stands, and was given to a wording that names both. */
   inForceStoredThinkingAndFiles: string;
+  /** The same two, given to a wording that says the reasoning may be stored in full. */
+  inForceStoredFullThinking: string;
+  inForceStoredFullThinkingAndFiles: string;
   /** It stands, and was given to a wording this app does not know: nothing is said of the text. */
   inForceStoredUnknown: string;
   inForceNotStored: string;

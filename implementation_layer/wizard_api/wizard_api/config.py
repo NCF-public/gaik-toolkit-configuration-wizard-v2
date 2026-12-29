@@ -170,7 +170,7 @@ def trace_text_enabled() -> bool:
 
 
 def trace_thinking_enabled() -> bool:
-    """When set, summaries of the agent's reasoning go on spans of their own (WP5).
+    """When set, the agent's reasoning, as a rule its summary, goes on spans of their own (WP5).
 
     The agent of a session that records them is then started so that its model
     returns them. Off by default, and on only beside ``trace_text_enabled``. The
