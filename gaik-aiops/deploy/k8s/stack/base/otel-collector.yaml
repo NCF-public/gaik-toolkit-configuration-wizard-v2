@@ -56,6 +56,9 @@ spec:
           env:
             - name: PSEUDONYM_KEY
               valueFrom: {secretKeyRef: {name: aiops-pseudonym, key: key}}
+            # About 80 % of the memory limit below: near it Go frees memory more often. Without it a burst
+            # gets the container killed before memory_limiter has an effect. Change the two together.
+            - {name: GOMEMLIMIT, value: 1600MiB}
             # The token the wizard API's own way in (port 4321) asks for.
             - name: OTLP_WIZARD_API_TOKEN
               valueFrom: {secretKeyRef: {name: aiops-otlp-wizard-api, key: token}}
@@ -82,7 +85,8 @@ spec:
             periodSeconds: 5
           resources:
             requests: {cpu: 100m, memory: 128Mi}
-            limits: {cpu: "1", memory: 512Mi}
+            # A single request of 4 MiB can take several hundred MiB while it is read, and several come at once.
+            limits: {cpu: "1", memory: 2Gi}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}

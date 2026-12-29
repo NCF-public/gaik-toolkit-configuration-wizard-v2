@@ -2,6 +2,7 @@
 # Deploys the stack to the local k3s cluster with an OpenShift-like arbitrary UID, checks the network
 # policies, and runs the stack tests against it through port-forwards.
 # Usage: test.sh [--keep]   (default deletes the namespaces afterwards)
+# It stops without changing anything when one of the namespaces exists already.
 # The compose stack must be stopped first: the port-forwards use the same local ports.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -9,6 +10,15 @@ root=$(cd "$here/../../.." && pwd)
 ctx=${KUBE_CONTEXT:-colima-k8s}
 k() { kubectl --context "$ctx" "$@"; }
 fail=0
+
+# This deploys a test version over the stack's namespace and deletes the namespace at the end, so it never
+# starts on a cluster that has one already: that could be a stack in use.
+existing=$(k get namespace gaik-aiops aiops-producer-test aiops-outsider-test --ignore-not-found -o name) || exit 1
+if [ -n "$existing" ]; then
+  echo "On '$ctx' there is already:" $existing
+  echo "Nothing was changed. If it is left from an earlier test run (--keep), delete it by hand first."
+  exit 1
+fi
 
 echo "== images (built inside the k3s VM)"
 docker --context "$ctx" build -q -t gaik-aiops/collection-sink:local "$root/shared/collection/sink" >/dev/null || exit 1
@@ -60,7 +70,8 @@ probe gaik-aiops "http://sink:4319/healthz" allow
 
 echo "== stack tests through port-forwards"
 pids=""
-for m in svc/postgres:55432:5432 deploy/otel-collector:4318:4318 svc/mlflow:5000:5000 svc/prometheus:9090:9090 \
+for m in svc/postgres:55432:5432 deploy/otel-collector:4318:4318 deploy/otel-collector:4321:4321 \
+         deploy/otel-collector:4322:4322 deploy/otel-collector:4323:4323 svc/mlflow:5000:5000 svc/prometheus:9090:9090 \
          svc/alertmanager:9093:9093 svc/grafana:3000:3000; do
   target=${m%%:*}; ports=${m#*:}
   k -n gaik-aiops port-forward "$target" "$ports" >/dev/null 2>&1 &
