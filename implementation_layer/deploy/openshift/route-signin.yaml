@@ -35,3 +35,11 @@ spec:
   tls:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
+  # The sign-in proxy matches its open pages (--skip-auth-route) against this
+  # header when it is there, so only the address itself may decide.
+  httpHeaders:
+    actions:
+      request:
+        - name: X-Forwarded-Uri
+          action:
+            type: Delete

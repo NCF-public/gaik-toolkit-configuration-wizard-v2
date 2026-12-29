@@ -421,7 +421,9 @@ Google). `PROJECT=<project> INSTANCE=<name> ./deploy.sh signin` runs an
 oauth2-proxy in front of the web app, points the stack's Route at it and sets
 the web app's `WIZARD_AUTH_MODE=proxy` and `WIZARD_OIDC_*`; `signin-off` undoes
 it. The web app does not take the proxy's word for who the user is: it checks the
-forwarded access token itself (`lib/proxy-auth.ts`).
+forwarded access token itself (`lib/proxy-auth.ts`). The privacy notice (`/privacy`) and
+the security contact open without signing in; a stack that already runs the proxy gets
+this by running `signin` again.
 
 `./deploy.sh user-tokens` has the api check the same token on every call
 (`wizard_api/user_token.py`), so that the service token alone acts for nobody. Update
