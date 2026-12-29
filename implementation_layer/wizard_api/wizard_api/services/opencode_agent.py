@@ -306,6 +306,8 @@ _NO_VARIANT: dict[str, Any] = {"default": {}}
 #: think, but not the one that tells it not to: DeepSeek on OpenRouter and Mistral Medium
 #: and Small have "none" first, and take the next one without it.
 _NO_NONE_VARIANT: dict[str, Any] = {"none": {"disabled": True}}
+#: Gemma only turns thinking on or off, and its first variant, "minimal", is off.
+_GEMMA_VARIANT: dict[str, Any] = {**_NO_NONE_VARIANT, "minimal": {"disabled": True}}
 #: What asks Claude Opus 4.5, which takes no adaptive thinking, to think: the budget of
 #: OpenCode's own variants.
 _THINKING_BUDGET = {"type": "enabled", "budgetTokens": 16_000}
@@ -438,8 +440,11 @@ def opencode_config(
     reasoning = reasoning_options(account, effort)
     if thinking:
         reasoning = _with_summaries(account, reasoning)
-    leveled = _levels(account.provider, account.model_id)
-    entry["variants"] = _NO_VARIANT if leveled else _NO_NONE_VARIANT
+    if _levels(account.provider, account.model_id):
+        entry["variants"] = _NO_VARIANT
+    else:
+        gemma = "gemma" in account.model_id.lower()
+        entry["variants"] = _GEMMA_VARIANT if gemma else _NO_NONE_VARIANT
     if reasoning:
         entry["options"] = reasoning
     provider: dict[str, Any] = {

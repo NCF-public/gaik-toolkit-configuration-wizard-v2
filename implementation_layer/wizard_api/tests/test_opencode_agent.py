@@ -219,6 +219,14 @@ def test_a_model_the_wizard_sets_no_level_for_keeps_opencodes_variant(provider, 
     """That variant may be all that asks the model to think; only "none" is taken away."""
     entry = _model_entry(provider, model, "high")
     assert entry == {"variants": {"none": {"disabled": True}}}
+
+
+def test_gemma_loses_the_variant_that_turns_its_thinking_off() -> None:
+    entry = _model_entry("google", "gemma-4-31b-it", None)
+    assert entry == {"variants": {"none": {"disabled": True}, "minimal": {"disabled": True}}}
+
+
+def test_a_model_with_levels_gets_the_variant_that_sets_nothing() -> None:
     assert _model_entry("azure", "gpt-6-luna", None)["variants"] == NO_VARIANT
 
 
