@@ -300,9 +300,12 @@ _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 #: model's own: the session's level would never reach the model, and GPT would not
 #: reason at all. It takes a variant called "default" before the first one, and this
 #: one sets nothing, so ``reasoning_options`` stands. Only for a model whose level the
-#: wizard sets (``_levels``): any other keeps the variant OpenCode gives it, which may
-#: be all that asks it to think.
+#: wizard sets (``_levels``).
 _NO_VARIANT: dict[str, Any] = {"default": {}}
+#: Any other model keeps the variant OpenCode gives it, which may be all that asks it to
+#: think, but not the one that tells it not to: DeepSeek on OpenRouter and Mistral Medium
+#: and Small have "none" first, and take the next one without it.
+_NO_NONE_VARIANT: dict[str, Any] = {"none": {"disabled": True}}
 #: What asks Claude Opus 4.5, which takes no adaptive thinking, to think: the budget of
 #: OpenCode's own variants.
 _THINKING_BUDGET = {"type": "enabled", "budgetTokens": 16_000}
@@ -435,8 +438,8 @@ def opencode_config(
     reasoning = reasoning_options(account, effort)
     if thinking:
         reasoning = _with_summaries(account, reasoning)
-    if _levels(account.provider, account.model_id):
-        entry["variants"] = _NO_VARIANT
+    leveled = _levels(account.provider, account.model_id)
+    entry["variants"] = _NO_VARIANT if leveled else _NO_NONE_VARIANT
     if reasoning:
         entry["options"] = reasoning
     provider: dict[str, Any] = {

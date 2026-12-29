@@ -211,11 +211,14 @@ def test_a_model_that_thinks_only_when_asked_is_asked(provider, model, effort, o
         ("google", "gemini-2.5-flash-lite"),
         ("openrouter", "google/gemini-2.5-flash"),
         ("deepseek", "deepseek-v4-pro"),
+        ("mistral", "mistral-medium-latest"),
+        ("openrouter", "deepseek/deepseek-v4-pro"),
     ],
 )
 def test_a_model_the_wizard_sets_no_level_for_keeps_opencodes_variant(provider, model) -> None:
-    """That variant may be all that asks the model to think."""
-    assert _model_entry(provider, model, "high") == {}
+    """That variant may be all that asks the model to think; only "none" is taken away."""
+    entry = _model_entry(provider, model, "high")
+    assert entry == {"variants": {"none": {"disabled": True}}}
     assert _model_entry("azure", "gpt-6-luna", None)["variants"] == NO_VARIANT
 
 
@@ -1499,13 +1502,13 @@ class _Provider:
         self.server.shutdown()
 
 
-def _real_opencode(tmp_path, *, max_steps):
+def _real_opencode(tmp_path, *, max_steps, provider_id="deepseek", model="deepseek-v4-pro"):
     """One prompt to the image's OpenCode against ``_Provider``, with the real guard."""
     wizard, out = tmp_path / "wizard", tmp_path / "out"
     wizard.mkdir()
     out.mkdir()
     (wizard / "SKILL.md").write_text("# wizard")
-    account = OwnAccount("deepseek", "sk-" + "a1" * 16, "deepseek-v4-pro", OPENCODE)
+    account = OwnAccount(provider_id, "sk-" + "a1" * 16, model, OPENCODE)
     guard = ToolGuard(wizard, out, user_id="ann")
     token = opencode_agent.issue_token("s-real", guard, wizard)
     grant = opencode_agent.grant_for_token(token)
@@ -1518,7 +1521,7 @@ def _real_opencode(tmp_path, *, max_steps):
                 account, token=token, state_dir=state_dir, max_steps=max_steps
             )
             config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
-            config["provider"]["deepseek"]["options"]["baseURL"] = provider.url
+            config["provider"][provider_id]["options"]["baseURL"] = provider.url
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
             client = opencode_agent.OpenCodeClient(
                 opencode_agent.agent_argv(wizard),
@@ -1590,6 +1593,20 @@ def test_the_real_opencode_makes_no_model_call_past_the_limit(tmp_path) -> None:
     assert grant.allowed == set() and [steps for _, steps in asked] == [1]
     # One model call in all: no title, no summary, nothing after the refusal.
     assert len(provider.seen) == 1
+
+
+@needs_sdk
+@needs_opencode
+@pytest.mark.parametrize(
+    ("provider_id", "model"),
+    [("openrouter", "deepseek/deepseek-v4-pro"), ("mistral", "mistral-medium-latest")],
+)
+def test_the_real_opencode_does_not_tell_a_model_not_to_think(tmp_path, provider_id, model) -> None:
+    """The first variant of these is "none", which OpenCode would send unasked."""
+    *_, provider, _ = _real_opencode(tmp_path, max_steps=1, provider_id=provider_id, model=model)
+    sent = provider.seen[0]
+    level = (sent.get("reasoning") or {}).get("effort") or sent.get("reasoning_effort")
+    assert level in ("low", "medium", "high")
 
 
 def _responses_events() -> list[dict]:

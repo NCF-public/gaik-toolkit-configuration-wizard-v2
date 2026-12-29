@@ -972,6 +972,8 @@ From any other model on OpenCode (DeepSeek, Groq, Mistral, older Grok, Gemma, gp
 Azure deployment with a name of its own), what OpenCode passes on can be the reasoning
 itself. It is recorded the same way, but only for a session answered under version 8 or 9.
 A model that sends no readable reasoning leaves nothing to record.
+OpenCode's setting "none", which it would give some of them (DeepSeek on OpenRouter,
+Mistral Medium and Small), is taken away, so those think at the next level it has.
 
 A turn without a summary is not an error: a model decides when to think, and a provider
 may leave a summary out. The web app has to know versions 8 and 9: an older one asks with
