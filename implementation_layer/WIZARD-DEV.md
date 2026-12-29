@@ -1,3 +1,7 @@
+> **To only run the wizard on your own computer**, on Windows, macOS or Linux, follow
+> [deploy/LOCAL-INSTALL.md](deploy/LOCAL-INSTALL.md). This page is for changing the code and running
+> the tests.
+
 ## Quick start
 
 ### Option A — Docker (full stack) — **suositus (persistenssi + BPMN)**

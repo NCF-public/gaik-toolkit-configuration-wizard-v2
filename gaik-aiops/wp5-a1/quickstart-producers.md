@@ -6,8 +6,8 @@ product in the producer, no direct calls to MLflow, Postgres or Prometheus.
 
 ## 1. Start the stack
 
-Needs Docker (Colima on macOS: the clone must be under your home directory, which is what Colima
-shares with its VM).
+Installing Docker on each system, the memory it needs and sign-in with Keycloak:
+[LOCAL-INSTALL.md](../LOCAL-INSTALL.md). The stack alone, without Keycloak:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up -d --build --wait

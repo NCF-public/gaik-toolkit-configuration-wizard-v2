@@ -713,6 +713,10 @@ set, runs use the model in the package's `config.yaml`, as before.
   every `Transcriber` (or in the `transcriber_ctor` of `AudioToStructuredData`) and
   names no hosted model. `ParallelTranscriber`, `SourceNormalizer`, `ReportWriter` and
   `MultiSourceReportGenerator` cannot use one.
+- Transcript enhancement sends the text to a chat model, so the package's
+  `transcript_enhancement()` keeps it off on an own server unless its `config.yaml`
+  says `transcript_enhancement: true`. A package made before this keeps its own rule
+  until the wizard makes it again. The later stages still send the text to their models.
 - Every file of `sample_input/` that goes into the run counts, those in its folders
   too, and in a case the package's own documents.
 - A run's code is the agent's: the api chooses where the recordings it is sent go,
@@ -996,8 +1000,8 @@ request and the `wizard.thinking` spans. It does not take the service name as pr
 when the API sends to the collector's way in for the wizard API alone, with that way
 in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
 port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
-the order of the switch-over). Sent to the way in every producer shares, the API's numbers
-and traces arrive as before and the text is dropped. Only the api container gets that
+the order of the switch-over). The way in other producers share (port 4320) is not for
+the API: the collector drops everything the API sends there, without an error. Only the api container gets that
 token, and the API takes the OTLP header variables out of its environment once its
 exporters have read them, so the agent's processes do not get them as variables.
 The collector also knows those spans by two names the API must keep sending:

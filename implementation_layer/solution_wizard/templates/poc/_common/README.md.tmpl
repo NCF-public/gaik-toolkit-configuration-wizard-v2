@@ -83,6 +83,12 @@ uses the top-level `provider`. When the blueprint allows no external model API
 (`governance` in `config.yaml`), a stage that would call one stops the run before any
 credential is read, and audio transcripts are not sent for enhancement.
 
+Transcript enhancement sends the text of a recording to the transcription stage's chat
+model. It is off when the recording is transcribed on your own Whisper server;
+`transcript_enhancement: true` at the top level of `config.yaml` turns it on there too, and
+`false` turns it off for every model. The later stages still send the text to the models
+that `config.yaml` names for them.
+
 ---
 
 ${page_section}## Input

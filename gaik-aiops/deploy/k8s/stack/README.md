@@ -96,8 +96,10 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 
 The collector keeps the text of chat messages and replies only from spans that come in by the wizard
 API's own way in: the OTLP/HTTP receiver on port 4321 (`otlp/wizard-api`), behind its own bearer token
-in the Secret `aiops-otlp-wizard-api`. Everything sent to the shared way in arrives as before, with that
-text dropped. On Rahti, `overlays/rahti/otlp-wizard-api.yaml` adds a Route and a router NetworkPolicy
+in the Secret `aiops-otlp-wizard-api`. From every other way in that
+text is dropped, and the shared one (port 4320) takes nothing from a wizard API at all. That one also
+replaces each trace id by a hash of it, the same in traces and logs, so a trace sent there is not found in
+MLflow by the id its sender shows. On Rahti, `overlays/rahti/otlp-wizard-api.yaml` adds a Route and a router NetworkPolicy
 for that port only.
 
 Switch over in this order:
@@ -109,11 +111,13 @@ Switch over in this order:
    When the running collector's Service still has ports 4317 and 4318, first do step 3 for every instance
    that sends to them, and move the other applications too ("Network policies" above): this rollout closes
    those ports. The running collector needs port 4321 for that. One without it is first updated to a version
-   that has both (commit `0c31660a4` is one).
+   that has both (commit `0c31660a4` is one). An instance that sends to port 4320 is moved first in the same
+   way: after this rollout that port drops everything a wizard API sends.
 3. **Move one wizard API instance at a time** to its own way in: copy the token, without printing it,
    into a Secret in that instance's project as `OTEL_EXPORTER_OTLP_HEADERS`
    (`Authorization=Bearer%20<token>`), and point `OTEL_EXPORTER_OTLP_ENDPOINT` at the way in's address.
-   Set both on the api container only. Until an instance is moved, its message text is dropped.
+   Set both on the api container only. Until an instance is moved, its message text is dropped, and once
+   the collector is rolled out (step 2), everything from an instance that still sends to port 4320.
 4. **Check the storage.** Neither MLflow nor Postgres encrypts what it stores, and the wizard's data key
    does not cover text once it is here. Before any text is recorded, make sure that the volumes of
    both are on encrypted storage:
@@ -125,9 +129,10 @@ Switch over in this order:
    15 Dec 2026 has no rule for file text, so it does not limit that text to the wizard API's own way in.
    An older web app asks with a wording under which no text is stored at all.
 
-To go back, point the instance at the shared way in (port 4320, which only the Rahti overlay has) and its
-earlier Secret again, then roll out the collector. Without that overlay there is no other way in to go
-back to: leave the instance on this one, and turn text off with `WIZARD_AIOPS_RECORD_TEXT=0`. The Secret, the Route and the NetworkPolicy stay until they are deleted by hand.
+There is no way back to the shared way in: port 4320 drops what comes under the wizard API's name, and
+metrics whose names start with `wizard`, without an error to the sender. So before a collector with that rule
+is rolled out, every wizard API has to be on a way in of its own. To store no text, leave the instance on
+this way in and set `WIZARD_AIOPS_RECORD_TEXT=0`.
 
 Only the wizard API may hold this token: the collector takes what arrives with it as the wizard API's,
 whatever name the data carries. Keep it in a Secret that only the api container reads.
@@ -147,8 +152,15 @@ The keys are lines `<name>:<key>` in the Secret `aiops-otlp-wizard-installs`, ma
 alerts and dashboards show, so give an install the name it has had. An install that sent no name before, or
 another one, gets the sessions that are open during its move split in two in the scores.
 
-1. Create the Secret, then roll out the collector and the sink. Port 4321 works as before.
-2. Move one install at a time. Put its header in a Secret in its own project. This stores nothing when the
+1. **Before the collector is rolled out, no install may send to port 4320.** From that rollout on the port
+   drops everything a wizard API sends, and still answers 200, so the install notices nothing. Look at
+   `OTEL_EXPORTER_OTLP_ENDPOINT` on the api container of every install, staging included. Move one that points
+   at the shared way in to port 4321 first (step 3 of "The wizard API's own way in" above), and check in
+   Grafana that its data arrives. When the running collector has no port 4321 yet, first update it to a version
+   that has the port and still takes a wizard API's data on port 4320 (step 2 there names one).
+2. Create the Secret, then roll out the collector and the sink. Port 4321 works as before; port 4320 takes
+   nothing from a wizard API any more.
+3. Move one install at a time. Put its header in a Secret in its own project. This stores nothing when the
    header could not be read, and the same command puts a rotated key in place of the old one:
 
    ```bash
@@ -160,12 +172,12 @@ another one, gets the sessions that are open during its move split in two in the
    unset header
    ```
 
-   Use a new Secret for this, and keep the one with the header for port 4321 until step 4: it is the way back.
+   Use a new Secret for this, and keep the one with the header for port 4321 until step 5: it is the way back.
 
    Point `OTEL_EXPORTER_OTLP_ENDPOINT` at `https://otlp-wizard-installs-gaik-aiops.2.rahtiapp.fi` in the
    same change, on the api container only. The two go together: neither port takes the other's key.
-3. Check in Grafana that the install still sends under its name.
-4. When every install is moved, close port 4321. The move is not finished before that: until then whoever holds
+4. Check in Grafana that the install still sends under its name.
+5. When every install is moved, close port 4321. The move is not finished before that: until then whoever holds
    the shared token can still send under any install's name. These go in one change, since the collector does
    not start with a pipeline or an extension that names a missing part:
    - `deploy/compose/otel-collector.yaml`: the receiver `otlp/wizard-api`, the extension
@@ -182,7 +194,7 @@ another one, gets the sessions that are open during its move split in two in the
    Then roll out the collector, and delete by hand what applying leaves in the cluster: the Route, the
    NetworkPolicy and last the Secret `aiops-otlp-wizard-api`.
 
-**To go back** before step 4, first point the install at port 4321's address again with its earlier header, and
+**To go back** before step 5, first point the install at port 4321's address again with its earlier header, and
 check that its data arrives. Only then roll the collector back: an earlier collector has no port 4323, and what
 is sent there is lost.
 
@@ -194,7 +206,7 @@ oc rollout restart deployment/otel-collector -n gaik-aiops &&
 ```
 
 The old key works until the new pod is ready. From then on the install's data is lost until it has the new
-header, so store that (step 2) and restart its api container right away. Before you do, check with the old
+header, so store that (step 3) and restart its api container right away. Before you do, check with the old
 header, which the install's Secret still has, that the old key is refused. The answer has to be 401:
 
 ```bash
@@ -203,6 +215,26 @@ oc get secret <name> -n <project> -o go-template='{{.data.OTEL_EXPORTER_OTLP_HEA
   curl -sS -o /dev/null -w '%{http_code}\n' -H @- -H 'Content-Type: application/json' \
     -d '{"resourceLogs":[]}' https://otlp-wizard-installs-gaik-aiops.2.rahtiapp.fi/v1/logs
 ```
+
+From an install the collector takes only the wizard API's own metrics (`filter/wizard-metrics` in
+`deploy/compose/otel-collector.yaml`). When the API gets a metric whose name does not start with `wizard.` or
+`http.server.`, add it there first.
+
+## When a sender's clock is wrong
+
+From any way in, the collector leaves out a metric's points that are more than 5 minutes old or more than
+1 minute ahead (`filter/metrics` in `deploy/compose/otel-collector.yaml`), without an error to the sender. When an
+application's metrics are missing and its logs arrive, look at the clock of the machine it runs on. The limits
+go with `out_of_order_time_window` in `deploy/compose/prometheus/prometheus.yml`: together they stay below it.
+
+## When the collector is near its memory limit
+
+It then answers 503, to every sender, until it has caught up. The wizard API tries again for 2 seconds at most
+(more with `OTEL_EXPORTER_OTLP_TIMEOUT`), so what it sends during a longer refusal is lost, audit events
+included. The collector counts it, in Prometheus:
+`sum by (receiver) (increase(otelcol_receiver_refused_log_records_total[1h]))`.
+The limits are `memory_limiter` in `deploy/compose/otel-collector.yaml` and `GOMEMLIMIT` in
+`base/otel-collector.yaml`, which goes with the container's memory limit: change the two together.
 
 ## Removing one session's traces
 
@@ -233,6 +265,6 @@ and a restart of the collector and of each producer. One wizard install's key is
 ## Not yet covered
 
 - OpenBao on Kubernetes; the pseudonymisation key comes from a Secret here
-- MLflow runs two workers within a 2 GiB limit. Without the job processes the rest add up to about
+- MLflow runs two workers within a 4 GiB limit. Without the job processes the rest add up to about
   0.9 GiB at rest, going by their sizes on Rahti before the change; the container has not been read
   after it, nor with many users at once

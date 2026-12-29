@@ -70,13 +70,63 @@ processors:
   # First in every pipeline that has a receiver: refuse data while the collector nears its memory
   # limit (the container's cgroup limit on Rahti), so a burst of OTLP, now also from other projects
   # through the ingress Route, is pushed back to the sender instead of getting the collector killed.
+  # A request of 4 MiB can take many times that once it is read, and one that is then refused has been
+  # read already. So the limiter looks ten times a second, and starts to refuse at 20 % of the limit.
+  # It frees memory by itself only above limit_percentage, so that is just above the point where it starts
+  # to refuse: further up, it would go on refusing after a burst until Go happens to free the memory.
+  # GOMEMLIMIT on the container goes with this (base/otel-collector.yaml).
   memory_limiter:
-    check_interval: 1s
-    limit_percentage: 80
-    spike_limit_percentage: 20
+    check_interval: 100ms
+    limit_percentage: 25
+    spike_limit_percentage: 5
   batch: {}
   # Prometheus accepts cumulative series only; producers may send delta.
   deltatocumulative: {}
+  # Bytes that are not text (half a character, say) become a "?" before a span or a log record is counted
+  # or stored, so that every destination can read it and counts it under one name. \x{FFFD} is how the
+  # pattern reads such a byte.
+  transform/text:
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - replace_all_patterns(resource.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(resource.attributes, "value", "\\x{FFFD}", "?")
+      - context: scope
+        statements:
+          - replace_pattern(scope.name, "\\x{FFFD}", "?")
+          - replace_pattern(scope.version, "\\x{FFFD}", "?")
+          - replace_all_patterns(scope.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(scope.attributes, "value", "\\x{FFFD}", "?")
+      - context: span
+        statements:
+          - replace_pattern(span.name, "\\x{FFFD}", "?")
+          - replace_pattern(span.status.message, "\\x{FFFD}", "?")
+          - replace_pattern(span.trace_state, "\\x{FFFD}", "?")
+          - replace_all_patterns(span.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(span.attributes, "value", "\\x{FFFD}", "?")
+      - context: spanevent
+        statements:
+          - replace_pattern(spanevent.name, "\\x{FFFD}", "?")
+          - replace_all_patterns(spanevent.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(spanevent.attributes, "value", "\\x{FFFD}", "?")
+    log_statements:
+      - context: resource
+        statements:
+          - replace_all_patterns(resource.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(resource.attributes, "value", "\\x{FFFD}", "?")
+      - context: scope
+        statements:
+          - replace_pattern(scope.name, "\\x{FFFD}", "?")
+          - replace_pattern(scope.version, "\\x{FFFD}", "?")
+          - replace_all_patterns(scope.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(scope.attributes, "value", "\\x{FFFD}", "?")
+      - context: log
+        statements:
+          - replace_pattern(log.body, "\\x{FFFD}", "?") where IsString(log.body)
+          - replace_pattern(log.severity_text, "\\x{FFFD}", "?")
+          - replace_all_patterns(log.attributes, "key", "\\x{FFFD}", "?")
+          - replace_all_patterns(log.attributes, "value", "\\x{FFFD}", "?")
   # Pseudonymise the user identity and mask client addresses (WP4 S4). One keyed hash here, before any
   # exporter, so every destination (MLflow, Postgres, Prometheus) sees the same pseudonym.
   # The OpenBao overlay replaces the key with one held in the vault; keep both in step.
@@ -370,6 +420,50 @@ processors:
         - Len(links) > 0
       spanevent:
         - "true"
+  # Labels that no producer may set on a metric, from any way in: the ones Prometheus writes itself (the
+  # metric's name, a histogram's and a summary's own), as it reads their names, and one without a name. On a
+  # metric of another kind le and quantile are labels like any other, and tell its series apart. A value's
+  # bytes that are not text become a "?" (transform/text says why).
+  # A failed statement refuses the data instead of passing it on unchecked.
+  transform/metrics:
+    error_mode: propagate
+    metric_statements:
+      - context: resource
+        statements:
+          - delete_matching_keys(resource.attributes, "^$$")
+          - replace_all_patterns(resource.attributes, "value", "\\x{FFFD}", "?")
+      - context: datapoint
+        statements:
+          - delete_matching_keys(datapoint.attributes, "^([^A-Za-z0-9]{2}name[^A-Za-z0-9]{2})?$$")
+          - delete_matching_keys(datapoint.attributes, "^le$$") where metric.type == METRIC_DATA_TYPE_HISTOGRAM
+          - delete_matching_keys(datapoint.attributes, "^quantile$$") where metric.type == METRIC_DATA_TYPE_SUMMARY
+          - replace_all_patterns(datapoint.attributes, "value", "\\x{FFFD}", "?")
+  # Metrics that no producer may send, from any way in. A name with a colon is a recording rule's
+  # (prometheus/rules): a producer's series under it would count as the rule's own. Prometheus makes the
+  # name it stores of the metric's name and its unit. It leaves out signs at the beginning, and moves the
+  # words total and ratio to the end. So the unit is looked at too, and a name needs a word besides those.
+  # up and otelcol_* are what Prometheus reads from the collector itself, and its alerts go by them.
+  # Prometheus is not set up for exponential histograms, and refuses everything that is sent along with one.
+  filter/metrics:
+    error_mode: propagate
+    metrics:
+      metric:
+        - IsMatch(name, ":") or IsMatch(unit, ":")
+        - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)([^A-Za-z0-9]|$$))*$$")
+        - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*(up[^A-Za-z0-9]*$$|otelcol([^A-Za-z0-9]|$$))")
+        - type == METRIC_DATA_TYPE_EXPONENTIAL_HISTOGRAM
+      # Prometheus takes points up to 10 minutes older than the newest it has (out_of_order_time_window in
+      # prometheus/prometheus.yml). So a point from a clock that is wrong is left out: one more than 5 minutes
+      # old, or more than 1 minute ahead. The rest of the 10 is for the time a point waits in the queue.
+      datapoint:
+        - time < Now() - Duration("5m") or time > Now() + Duration("1m")
+  # And from a wizard install only the wizard API's own metrics (wizard_api/ops_metrics.py) and the web
+  # server's requests get in. A metric the API gets later under another name has to be added here.
+  filter/wizard-metrics:
+    error_mode: propagate
+    metrics:
+      metric:
+        - not IsMatch(name, "^(wizard|http\\.server)(\\.[a-z0-9_]+)+$$")
   # MLflow groups traces into a session by the OTel name session.id; the wizard sends its session
   # (one wizard case) as gaik.session.id. Both are pseudonymised above; a producer's own session.id wins.
   # Not a privacy rule, so not in transform/privacy, and the same with or without the OpenBao overlay.
@@ -472,12 +566,12 @@ service:
   pipelines:
     logs:
       receivers: [otlp, otlp/wizard-api]
-      processors: [memory_limiter, transform/privacy, batch]
+      processors: [memory_limiter, transform/text, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
     # The wizard installs' logs, with the install's name set before anything else reads it.
     logs/wizard-installs:
       receivers: [otlp/wizard-installs]
-      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, transform/wizard-install-ids, transform/privacy, batch]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, transform/wizard-install-ids, transform/text, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
     # Traces come in by one of four pipelines, one for each kind of way in, and go on together. Only
     # the wizard API's two keep message text (see transform/text-drop). A new receiver for traces belongs
@@ -500,14 +594,14 @@ service:
       exporters: [forward/traces]
     traces:
       receivers: [forward/traces]
-      processors: [transform/privacy, transform/session, batch]
+      processors: [transform/text, transform/privacy, transform/session, batch]
       exporters: [spanmetrics, otlphttp/mlflow]
     metrics:
       receivers: [otlp, otlp/wizard-api, spanmetrics, count]
-      processors: [memory_limiter, deltatocumulative, batch]
+      processors: [memory_limiter, transform/metrics, filter/metrics, deltatocumulative, batch]
       exporters: [otlphttp/prometheus]
     # The wizard installs' metrics, named as their logs are.
     metrics/wizard-installs:
       receivers: [otlp/wizard-installs]
-      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, deltatocumulative, batch]
+      processors: [memory_limiter, transform/wizard-install, resource/wizard-install, filter/wizard-metrics, transform/metrics, filter/metrics, deltatocumulative, batch]
       exporters: [otlphttp/prometheus]

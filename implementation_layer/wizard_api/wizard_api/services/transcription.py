@@ -781,6 +781,9 @@ def transcribe(
             ) as answer:
                 if answer.status_code in (401, 403):
                     raise ServerError("refused")
+                if answer.status_code in (502, 503, 504):
+                    # A proxy or gateway in front of it: the server itself is not there.
+                    raise ServerError("unreachable")
                 if answer.status_code != 200:
                     raise ServerError("failed")
                 if answer.headers.get("Content-Encoding", "identity") != "identity":

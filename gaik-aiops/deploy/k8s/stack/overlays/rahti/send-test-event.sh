@@ -13,6 +13,8 @@ set -euo pipefail
 
 ENDPOINT="${OTLP_ENDPOINT:-http://127.0.0.1:4318}"
 TRACE_ID="$(openssl rand -hex 16)"
+# The collector stores another id for what comes in by the shared way in (transform/ingress).
+SHARED_ID="$(printf 'shared-way-in:%s' "$TRACE_ID" | openssl dgst -sha256 -r | cut -c1-32)"
 RUN_SPAN="$(openssl rand -hex 8)"
 CALL_SPAN="$(openssl rand -hex 8)"
 NOW="$(date +%s)"
@@ -64,6 +66,7 @@ EOF
 cat <<EOF
 Sent to $ENDPOINT
 trace id: $TRACE_ID
+  by the shared way in (port 4320) it is stored as $SHARED_ID
 
 Expect, in MLflow (Default experiment, Traces) and in Grafana (Security org, Audit trail):
   enduser.pseudo.id / actor  a 64-character hash, and no enduser.id

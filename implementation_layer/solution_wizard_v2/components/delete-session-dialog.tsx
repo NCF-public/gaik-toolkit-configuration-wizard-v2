@@ -2,6 +2,7 @@
 
 import { useActionState, useEffect, useRef, useState } from "react";
 import { removeSession, type RemoveSessionState } from "@/app/actions";
+import { dropFirstMessage } from "@/lib/first-message";
 import { discardUnsentBlueprint } from "@/lib/unsent-blueprint";
 
 export type DeleteSessionLabels = {
@@ -18,6 +19,10 @@ export type DeleteSessionLabels = {
 };
 
 const INITIAL: RemoveSessionState = { error: null };
+
+/** How Next.js hands a server action's redirect to the page that called it. */
+const isRedirect = (err: unknown) =>
+  err instanceof Error && "digest" in err && String(err.digest).startsWith("NEXT_REDIRECT");
 
 /**
  * Asks for a session's name before deleting it. The sidebar renders one for
@@ -40,7 +45,19 @@ export function DeleteSessionDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [typed, setTyped] = useState("");
-  const [state, action, pending] = useActionState(removeSession, INITIAL);
+  // The first message kept in this browser (lib/first-message) goes with the
+  // session, once it is deleted: a refused deletion leaves both.
+  const [state, action, pending] = useActionState(async (previous: RemoveSessionState, form: FormData) => {
+    try {
+      const next = await removeSession(previous, form);
+      if (next.deleted) dropFirstMessage(sessionId);
+      return next;
+    } catch (err) {
+      // The session open on the page was deleted: the answer is a redirect.
+      if (isRedirect(err)) dropFirstMessage(sessionId);
+      throw err;
+    }
+  }, INITIAL);
   const error = state.error ? labels[state.error] : null;
 
   useEffect(() => {

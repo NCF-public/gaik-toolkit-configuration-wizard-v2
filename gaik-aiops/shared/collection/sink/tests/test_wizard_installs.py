@@ -47,7 +47,9 @@ def test_everything_from_an_install_is_named_before_anything_else_reads_it():
     # The rest is what the wizard API's older way in goes through.
     assert takers["traces/in-wizard-installs"]["processors"][4:] == pipelines["traces/in-wizard-api"]["processors"][1:]
     for kind in ("logs", "metrics"):
-        after = [p for p in takers[f"{kind}/wizard-installs"]["processors"] if p not in (*NAMING, IDS)]
+        # An install's metrics are also held to a list of names of their own (test_collector_guards.py).
+        own = (*NAMING, IDS, "filter/wizard-metrics")
+        after = [p for p in takers[f"{kind}/wizard-installs"]["processors"] if p not in own]
         assert after == pipelines[kind]["processors"][1:]
         assert takers[f"{kind}/wizard-installs"]["exporters"] == pipelines[kind]["exporters"]
     # And no other way in gets an install's name.

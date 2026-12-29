@@ -551,9 +551,9 @@ def test_self_hosted_whisper_stage_needs_no_cloud_audio_credentials(tmp_path, mo
 def test_self_hosted_whisper_with_enhancement_and_no_credentials_stops_before_the_upload(
     tmp_path, monkeypatch
 ):
-    """External model APIs allowed: the PoC enhances the transcript with the stage's
-    Azure chat model, so a missing key stops the run before any audio is sent, not
-    after the transcription."""
+    """Enhancement turned on for an own server: the PoC enhances the transcript with the
+    stage's Azure chat model, so a missing key stops the run before any audio is sent,
+    not after the transcription. Off, as it is by default, the run goes on."""
     from gaik.software_components.transcriber import Transcriber
 
     sent = []
@@ -576,6 +576,13 @@ def test_self_hosted_whisper_with_enhancement_and_no_credentials_stops_before_th
     monkeypatch.setenv("LOCAL_TRANSCRIBER_API_KEY", "fake-whisper")
     monkeypatch.setattr(sys, "argv", [str(poc / "run_poc.py")])
 
+    config = runner.load_config()
+    audio_config = runner.get_stage_config(config, "transcription")
+    assert not runner.transcript_enhancement(config, audio_config)
+    assert runner.local_transcriber_options(config, audio_config)
+
+    with (poc / "config.yaml").open("a", encoding="utf-8") as settings:
+        settings.write("\ntranscript_enhancement: true\n")
     with pytest.raises(ValueError, match=r"not set \(AZURE_API_KEY and AZURE_ENDPOINT\)"):
         runner.main()
     assert sent == []
