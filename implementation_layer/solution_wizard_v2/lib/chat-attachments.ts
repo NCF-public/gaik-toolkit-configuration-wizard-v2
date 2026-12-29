@@ -10,6 +10,7 @@
 import type { CaseStrings } from "@/lib/case-strings";
 import { caseErrorText, type AcceptedInput } from "@/lib/case-error";
 import { personalDataFound, type PersonalDataFound } from "@/lib/personal-data";
+import { isReference } from "@/lib/upload-review";
 
 /** wizard_api `chat_attachments.MAX_BYTES`, `MAX_PER_MESSAGE`, `MAX_FILES`, `MAX_TOTAL_BYTES`. */
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -68,6 +69,67 @@ export type ChatAttachLabels = {
 export function attachmentSizeProblem(size: number, tooLarge: string): string | null {
   if (size <= MAX_ATTACHMENT_BYTES) return null;
   return tooLarge.replace("{mb}", String(MAX_ATTACHMENT_BYTES / (1024 * 1024)));
+}
+
+/** What became of one upload (`postAttachment`). */
+export type UploadOutcome =
+  | {
+      /** The name the session keeps the file under. */
+      name: string;
+      /** What the api found in it that looks like personal data. */
+      personalData: PersonalDataFound | null;
+    }
+  | {
+      /** Why it was refused: the route's own words, else the caller's. */
+      error: string;
+      /** A content check refusal's: a review can be asked for by it. */
+      reference?: string;
+    };
+
+/**
+ * How long an upload may take before it counts as failed: the api's checks of
+ * the file (a malware scan of up to a minute and a content check of a minute
+ * and a half), and `bytes` over a line of 1 Mbit/s. Files sent together share
+ * the line, so each gets the time of them all (`bytesTogether`).
+ */
+export const uploadTimeoutMs = (bytes: number) => 180_000 + Math.ceil(bytes / 125);
+
+/** The bytes that leave when these files are sent at once: one that is too large stays. */
+export const bytesTogether = (files: { size: number }[]) =>
+  files.reduce((sum, { size }) => sum + (size > MAX_ATTACHMENT_BYTES ? 0 : size), 0);
+
+/**
+ * Uploads one file to the session's attachments. `failed`: the words for a
+ * failure the route did not explain, an upload that stalled included.
+ * `together`: the bytes of all the files sent at once with it.
+ */
+export async function postAttachment(
+  sessionId: string,
+  file: File,
+  failed: string,
+  together: number,
+): Promise<UploadOutcome> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  try {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(uploadTimeoutMs(together)),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      name?: unknown;
+      message?: unknown;
+      reference?: unknown;
+    } | null;
+    if (res.ok && typeof body?.name === "string") return { name: body.name, personalData: personalDataFound(body) };
+    return {
+      error: typeof body?.message === "string" ? body.message : failed,
+      ...(isReference(body?.reference) ? { reference: body.reference } : {}),
+    };
+  } catch {
+    return { error: failed };
+  }
 }
 
 /** A file the session holds that no message took yet (GET .../attachments). */

@@ -8,13 +8,31 @@ describes what to do, not how any existing installation is set up.
   [keycloak/](keycloak/README.md) instead. Their addresses and image registry are those of
   CSC's Rahti; change them for another cluster. The scripts leave some things of this guide
   to you ([what to add](#on-openshift-after-the-scripts)).
-- **On one's own computer, for development**, use Docker Compose:
-  [WIZARD-DEV.md](../WIZARD-DEV.md). It has built-in accounts and is not a base for an
+- **On AWS**, follow this guide. [On AWS](#on-aws) tells what to prepare there.
+- **On one's own computer**, to try the wizard or to develop it, use Docker Compose:
+  [LOCAL-INSTALL.md](LOCAL-INSTALL.md). It has built-in accounts and is not a base for an
   installation with real users.
 
 Two guides go with this one, and the steps below point to them where they are needed:
 [ENCRYPTION.md](ENCRYPTION.md) and [SECURITY-SETUP.md](SECURITY-SETUP.md). When the wizard
 is in use, [OPERATIONS.md](OPERATIONS.md) tells how to keep it running.
+
+## Choose the level
+
+Each level is an installation of its own. Start from the smallest one that does what you need.
+
+| Level | What you get | Model | Memory to give it | In use, measured | Guide |
+|---|---|---|---|---|---|
+| 1. Monitoring only | Dashboards, alerts and recorded runs, with Keycloak | None | 4 GB for Docker | 2 GB | [Monitoring stack](../../gaik-aiops/LOCAL-INSTALL.md) |
+| 2. Wizard on one computer | The wizard with built-in accounts. No test runs, no malware scanner | In the cloud | 4 GB for Docker | 0.2 GB, about 0.2 GB for each running agent, and over 3 GB during the build | [Local wizard](LOCAL-INSTALL.md) |
+| 3. Levels 1 and 2 together | Both, side by side | In the cloud | 8 GB for Docker | 2.4 GB, and the agents | [Local wizard](LOCAL-INSTALL.md#together-with-the-monitoring-stack) |
+| 4. Full installation | For real users: Keycloak, malware scanner, agents in pods of their own, test runs, monitoring | In the cloud | 16 GB for the cluster | 3.1 GB at rest and 3.5 GB in one use case with its test runs, without the monitoring. The scanner alone has taken 2.1 GB at its peak | This guide |
+| 5. Full installation with a model of your own | The same, and no text goes to a cloud model | On your own computer or server | Level 4, and the model's own memory outside the cluster | Muse Glimmer 1.5 30B at 4 bits, with a context of 262,144 tokens: 50 GB, of which the model is 21 GB and most of the rest its context cache. A computer with 96 GB ran it beside the cluster, and is the smallest we suggest for both. | This guide and [A model server of your own](#a-model-server-of-your-own) |
+
+The figures are for one user. Follow the memory in use as more users join. Kubernetes reserves
+memory too: 3.4 GiB for the wizard and 1.4 GiB for the monitoring, and then for each
+agent and test run ([what you need](#before-you-start)). When the reservations fill the cluster, new
+agents and test runs wait, although memory is free.
 
 ## What you install
 
@@ -61,13 +79,13 @@ The optional monitoring stack has a guide of its own:
   test runs may connect to public addresses on port 443, and each run first waits until it
   cannot reach that API. If the API answers on a public address on port 443, as in some
   managed clusters, no test run starts. Turn on the cluster's private API address then.
-- About 2 processors and 6 GiB of memory that the parts reserve together, and room above
+- About 1.25 processors and 3.4 GiB of memory that the parts reserve together, and room above
   that: each live agent reserves 0.15 processors and 384 MiB and may use 1 processor and
   1.5 GiB, and each test run 1 processor and 1 GiB. The agents run on the API's node, so
   that node needs the room for them (at most 20 at once, `WIZARD_MAX_LIVE_AGENTS`).
 - A container registry that the cluster can pull from.
-- On your own computer: `kubectl`, `docker`, `git`, `openssl`, `gpg`, `python3` and a
-  `bash` shell.
+- On your own computer: `kubectl`, `docker` with Buildx (`docker buildx version` prints its
+  version), `git`, `openssl`, `gpg`, `python3` and a `bash` shell. macOS has no `gpg` of its own.
 - From Azure: a Foundry resource with a Claude Sonnet deployment for the agent, and an
   Azure OpenAI deployment for schema generation and the test runs. For models that run in your
   own network, read [A model server of your own](#a-model-server-of-your-own) too.
@@ -399,8 +417,10 @@ import urllib.request
 print(urllib.request.urlopen('https://$KC_HOST/realms/gaik/.well-known/openid-configuration', timeout=10).status)"
 ```
 
-If this does not print `200`, for example because the certificate is your own, leave out the
-first `rollout status` below and run the command after this block at once.
+If this does not print `200`, leave out the first `rollout status` below, which would wait five
+minutes for nothing, and run the command after this block at once. That is so when the
+certificate is your own, or when the name is not in the DNS yet: the check then ends in a long
+Python error.
 
 ```bash
 OUT="https://$KC_HOST/realms/gaik/protocol/openid-connect/logout?client_id=wizard-v2\&amp;post_logout_redirect_uri=https%3A%2F%2F$WEB_HOST%2F"
@@ -801,11 +821,18 @@ Anthropic API to the agent and the OpenAI API to the test runs, but it takes mor
 
    For a server that runs in the cluster, name its pods in place of the `ipBlock`.
 2. **The API and the agents.** Give the API the server's address and its model
-   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`) in place of the Foundry settings. Always set
+   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`) in place of the Foundry settings. Take the
+   Foundry settings away, `CLAUDE_CODE_USE_FOUNDRY` above all: while it is there, the agent
+   ignores your server's address, and the chat waits without an error. If the Secret
+   `gaik-demo-api-keys` already has them, delete it, make it again without them and restart
+   the API, because `kubectl apply` can leave the old keys in it. Always set
    `ANTHROPIC_AUTH_TOKEN` too: the agent does not call a server without a key. If the server
    does not check it, any value will do. Then name the server's host in
    `WIZARD_AGENT_NO_PROXY`, so that the agents go to it directly. The API looks its address
-   up when an agent starts.
+   up when an agent starts. The wizard can count an estimated cost for your own model too, so set
+   its spending limits to suit you, or turn them off with `0`
+   (`WIZARD_SESSION_MAX_COST_USD`, `WIZARD_USER_MAX_COST_USD`, `WIZARD_DEPLOYMENT_MAX_COST_USD`).
+   Give the model server a long context: conversations have grown past 200,000 tokens.
 3. **The programs in the pods.** Schema generation and the test runs read their settings from
    the Job manifests, which have the Azure names only. Put your copies of
    [agent-job.yaml](openshift/agent-job.yaml) and
@@ -815,6 +842,60 @@ Anthropic API to the agent and the OpenAI API to the test runs, but it takes mor
 4. **The use case.** Tell the wizard that the server is your own and what its host is called.
    The blueprint has to list the host in `models.local_endpoints`. Otherwise a test run of a
    use case that keeps its data in-house stops with `allows no external model API`.
+
+## On AWS
+
+The installation is the same on AWS: follow this guide from step 1. Only what lies under it differs.
+Before the first user, go through [the checks of step 11](#11-check-the-installation), as anywhere else.
+
+| This guide needs | On AWS |
+|---|---|
+| A Kubernetes cluster | EKS, or a virtual machine with k3s |
+| Network policies that are enforced | k3s enforces them. On EKS, turn them on in the VPC CNI add-on, or use another network plugin that has them |
+| A private address for the cluster's API | On EKS, turn on the private endpoint. k3s uses port 6443, which is fine as it is |
+| Encrypted storage | EBS volumes with encryption on: in the storage class on EKS, on the machine's disk with k3s |
+| A container registry | ECR, or any other that the cluster can pull from |
+| A certificate | From cert-manager or your organisation, as elsewhere |
+
+If you open the security group only to your own addresses, the cluster cannot reach its own public
+address either, and the sign-in proxy does not start (step 6). Let in the cluster's own public
+address on port 443 too.
+
+Require IMDSv2 on the machines and set its hop limit to 1, so that no pod gets the machine's own
+AWS rights.
+
+**The model.** Use the same choices as elsewhere: Claude through Azure, a
+[key straight from Anthropic](#a-key-straight-from-anthropic) or a
+[model server of your own](#a-model-server-of-your-own). None of them needs anything from AWS.
+
+**Amazon Bedrock** takes more work than these. Consider it when your organisation requires that the
+model is used through AWS, and try a conversation and a test run on it before you decide.
+
+- *It needs a gateway.* The agents' pods get no AWS credentials or region, so
+  `CLAUDE_CODE_USE_BEDROCK=1` alone does not work. Run a gateway, for example LiteLLM, that offers the
+  Anthropic API to the agent and the OpenAI API to the test runs, and calls Bedrock with its own
+  rights. For the wizard it is [a model server of your own](#a-model-server-of-your-own). Give the
+  AWS rights to the gateway only, and let them cover only the models you use.
+- *Updates can break it.* Claude Code sends the gateway new request headers and fields, and gateways
+  and Bedrock have refused or dropped some of them after an update. Fix the gateway's version, and
+  try a conversation, a test run and prompt caching at every update of the wizard or the gateway.
+- *Check the model first.* An account can lack the newest Claude models although Bedrock lists them:
+  their quota is then 0, and a request to raise it can be turned down. Every call fails, either with
+  `is not available for this account` or with `429` and `Too many tokens`. Make one call to the
+  exact model before you install anything.
+- *Access to the models.* Anthropic's models need a use case form once for each account, and
+  the right to subscribe in AWS Marketplace.
+- *Name the exact model.* Set `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to models that the
+  gateway serves. New models can come to Bedrock later than to Anthropic's own API, and not to every region.
+- *Where the text goes.* A model name that starts with `eu.` keeps the processing in the EU, but it
+  can move between AWS regions there. One that starts with `global.` may be processed anywhere in the world.
+- *What is missing.* Claude Code's web search does not work on Bedrock. Transcription in the test
+  runs needs another service, unless your gateway offers one.
+- *Request settings.* Newer Claude models on Bedrock refuse `temperature` and `top_p` in the same
+  request. Let the gateway drop one of them.
+
+More: [Claude Code on Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock) and
+[Bedrock's regions within a geography](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html).
 
 ## On OpenShift, after the scripts
 

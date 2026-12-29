@@ -1,7 +1,9 @@
 "use client";
 
 import { createContext, useContext, useEffect, type ReactNode } from "react";
+import { dropFirstMessages } from "@/lib/first-message";
 import {
+  onUnsentBlueprintsStopped,
   resumeKeepingUnsentBlueprints,
   stopKeepingUnsentBlueprints,
   sweepUnsentBlueprints,
@@ -23,6 +25,8 @@ export function UnsentDraftsOwner({ owner, children }: { owner: string; children
   useEffect(() => {
     resumeKeepingUnsentBlueprints(owner);
     sweepUnsentBlueprints(owner);
+    // Signed out in another tab: a first message kept in this one goes too.
+    return onUnsentBlueprintsStopped(owner, dropFirstMessages);
   }, [owner]);
   return <Owner.Provider value={owner}>{children}</Owner.Provider>;
 }
@@ -35,7 +39,8 @@ export function useUnsentDraftsOwner(): string | null {
  * The sign-out form's button. Before the sign-out is sent, the drafts kept in
  * this browser go, and no form in any tab keeps `owner`'s again until they
  * sign in: the page that goes as the sign-out lands would otherwise keep its
- * form's draft once more.
+ * form's draft once more. A first message kept for its session
+ * (lib/first-message) goes with them.
  */
 export function SignOutSubmit({
   owner,
@@ -47,7 +52,14 @@ export function SignOutSubmit({
   children: ReactNode;
 }) {
   return (
-    <button type="submit" className={className} onClick={() => stopKeepingUnsentBlueprints(owner)}>
+    <button
+      type="submit"
+      className={className}
+      onClick={() => {
+        stopKeepingUnsentBlueprints(owner);
+        dropFirstMessages();
+      }}
+    >
       {children}
     </button>
   );

@@ -253,6 +253,6 @@ and a restart of the collector and of each producer. One wizard install's key is
 ## Not yet covered
 
 - OpenBao on Kubernetes; the pseudonymisation key comes from a Secret here
-- MLflow runs two workers within a 2 GiB limit. Without the job processes the rest add up to about
+- MLflow runs two workers within a 4 GiB limit. Without the job processes the rest add up to about
   0.9 GiB at rest, going by their sizes on Rahti before the change; the container has not been read
   after it, nor with many users at once

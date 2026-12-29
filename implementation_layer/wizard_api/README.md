@@ -713,6 +713,10 @@ set, runs use the model in the package's `config.yaml`, as before.
   every `Transcriber` (or in the `transcriber_ctor` of `AudioToStructuredData`) and
   names no hosted model. `ParallelTranscriber`, `SourceNormalizer`, `ReportWriter` and
   `MultiSourceReportGenerator` cannot use one.
+- Transcript enhancement sends the text to a chat model, so the package's
+  `transcript_enhancement()` keeps it off on an own server unless its `config.yaml`
+  says `transcript_enhancement: true`. A package made before this keeps its own rule
+  until the wizard makes it again. The later stages still send the text to their models.
 - Every file of `sample_input/` that goes into the run counts, those in its folders
   too, and in a case the package's own documents.
 - A run's code is the agent's: the api chooses where the recordings it is sent go,
