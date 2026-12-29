@@ -353,6 +353,11 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     return {"reasoningEffort": level}
 
 
+#: The Grok whose readable reasoning xAI's guide calls a summary. Of the others it
+#: says that the reasoning comes encrypted.
+_GROK_SUMMARIES = re.compile(r"grok-4[.-]7(?:-|$)")
+
+
 def _returns_summaries(model: str) -> bool:
     """Whether what OpenCode passes on as ``model``'s (``<provider>/<model>``)
     reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma or gpt-oss model)
@@ -369,10 +374,13 @@ def _returns_summaries(model: str) -> bool:
         if vendor == "anthropic":
             return thinks_by_default(name)
         return (vendor == "openai" and bool(_gpt_levels(name))) or (
-            vendor == "google" and "gemini" in name
+            (vendor == "google" and "gemini" in name)
+            or (vendor == "x-ai" and _GROK_SUMMARIES.match(name) is not None)
         )
     if provider == "azure":
         return bool(_gpt_levels(name))
+    if provider == "xai":
+        return _GROK_SUMMARIES.match(name) is not None
     return provider in ("anthropic", "openai") or (provider == "google" and "gemini" in name)
 
 

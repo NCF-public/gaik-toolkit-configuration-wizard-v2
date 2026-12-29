@@ -960,9 +960,10 @@ model generates and costs stays the same. Which models give them:
   OpenAI and on Azure, which are asked in every session, since the same options carry
   their reasoning from step to step. An Azure deployment counts as one only when it is
   named after the model (`gpt-6-luna`, not `our-deployment`).
-- On OpenRouter, Claude of generation 5 and later, GPT and Gemini, when OpenRouter sends
-  a summary.
-- Never any other model's (DeepSeek, Groq, Mistral, Grok, Gemma, gpt-oss, an Azure
+- On OpenCode, Grok 4.7, whose readable reasoning is a summary.
+- On OpenRouter, Claude of generation 5 and later, GPT, Gemini and Grok 4.7, when
+  OpenRouter sends a summary.
+- Never any other model's (DeepSeek, Groq, Mistral, older Grok, Gemma, gpt-oss, an Azure
   deployment with a name of its own): what OpenCode passes on from them can be the
   reasoning itself, which no notice names, so it is not read.
 
