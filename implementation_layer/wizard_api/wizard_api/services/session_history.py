@@ -41,10 +41,9 @@ CONNECT_S = 5.0
 #: question's own time it stays under what OpenCode gives the tool
 #: (``opencode/tools/read_history.ts``).
 TOTAL_S = 60.0
-#: How long a busy service is left alone before it is asked again, in seconds, and how many
-#: times. It answers one question of an install at a time.
+#: How long a busy service is left alone before it is asked again, in seconds. It answers one
+#: question of an install at a time, so another user's is waited for until ``TOTAL_S``.
 BUSY_WAIT_S = 2.0
-BUSY_TRIES = 4
 #: The longest answer read, in bytes.
 MAX_ANSWER = 256 * 1024
 #: The longest text given to the agent, in bytes, as for the diagram review
@@ -154,9 +153,7 @@ def ask(address: str, runs: Iterable[str]) -> dict[str, Any] | None:
                 raise HistoryUnavailableError("the questions took too long")
             try:
                 status, body = _post(http, address, question, headers)
-                for _ in range(BUSY_TRIES):
-                    if status != 503 or time.monotonic() + BUSY_WAIT_S > until:
-                        break
+                while status == 503 and time.monotonic() + BUSY_WAIT_S <= until:
                     time.sleep(BUSY_WAIT_S)
                     status, body = _post(http, address, question, headers)
                 if status == 404:

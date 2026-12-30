@@ -20,6 +20,7 @@ from session_scores.judge import Mark
 
 RUN_1, RUN_2 = "20270104101500-0a1b2c3d", "20270104103000-4e5f6a7b"
 CHECKS = {"total": "The total is 160 euros.", "sender": "The sender is Example Oy."}
+NO_PARTS = "(no parts)"
 GOOD = ["total | pass | The output says EUR 160.", "sender | fail | The output names nobody."]
 
 
@@ -152,11 +153,12 @@ def model(monkeypatch):
             if not isinstance(answer, str):
                 answer = json.dumps({"result": answer, "rationale": "No sender."})
             if "generateContent" in self.path:
+                parts = [] if answer == NO_PARTS else [{"text": answer}]
                 self._send(
                     {
                         "candidates": [
                             {
-                                "content": {"parts": [{"text": answer}]},
+                                "content": {"parts": parts},
                                 "finishReason": "STOP",
                             }
                         ],
@@ -272,6 +274,17 @@ def test_an_answer_that_is_not_the_json_asked_for_is_asked_again(
     model, exported, expected, tmp_path, answer
 ):
     model.answers = [answer, GOOD]
+    assert len(_judge(model, exported, expected, tmp_path)["checks"]) == 2
+    assert len(model.requests) == 2
+
+
+@pytest.mark.parametrize("answer", ["", NO_PARTS, '{"result": ["total | pa'])
+def test_an_empty_or_cut_off_gemini_answer_is_asked_again(
+    model, exported, expected, tmp_path, answer
+):
+    model.answers = [answer, GOOD]
+    model.name = "gemini:/some-model"
+    model.url = model.url.replace("/v1/messages", "/models/some-model:generateContent")
     assert len(_judge(model, exported, expected, tmp_path)["checks"]) == 2
     assert len(model.requests) == 2
 
@@ -468,6 +481,13 @@ def test_compare_counts_what_is_missing_on_either_side(tmp_path, capsys):
     )
 
 
-def test_compare_with_nothing_known_fails(tmp_path, capsys):
-    code, _ = _compare(tmp_path, capsys, {"a": {"total": True}}, {})
-    assert code == 1
+@pytest.mark.parametrize(
+    "ours, known",
+    [
+        ({"a": {"total": True}}, {}),
+        ({}, {"a": {"total": True}}),
+        ({"a": {"new": True}}, {"a": {"total": True}}),
+    ],
+)
+def test_compare_with_nothing_on_both_sides_fails(tmp_path, capsys, ours, known):
+    assert _compare(tmp_path, capsys, ours, known)[0] == 1

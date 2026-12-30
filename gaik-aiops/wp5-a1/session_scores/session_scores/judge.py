@@ -147,7 +147,9 @@ def _answer(judge, **asked):
     try:
         return judge(**asked)
     except MlflowException as error:
-        if not isinstance(error.__cause__, json.JSONDecodeError):
+        # MLflow gives an answer without any text (Gemini's when it is cut off) no kind of its own.
+        empty = "Empty choices" in str(error)
+        if not empty and not isinstance(error.__cause__, json.JSONDecodeError):
             raise
     except (KeyError, TypeError, AttributeError):
         # MLflow takes the JSON apart without checking its form.
@@ -370,7 +372,7 @@ def _write(args) -> int:
 def _compare(args) -> int:
     """Every known check counts, also one we have no mark for and one in a file we do not have."""
     none = {"checks": {}}
-    same = total = missing = unknown = 0
+    same = total = missing = unknown = 0  # total: the known checks
     names = {path.relative_to(top) for top in (args.ours, args.known) for path in _marks_in(top)}
     for name in sorted(names):
         here, there = args.ours / name, args.known / name
@@ -398,7 +400,8 @@ def _compare(args) -> int:
         + f"; {missing} not marked" * bool(missing)
         + f"; {unknown} marked but not known" * bool(unknown)
     )
-    return 0 if total else 1
+    # Known marks alone are no comparison: a mistyped folder must not pass for one.
+    return 0 if total > missing else 1
 
 
 def main(argv: list[str] | None = None) -> int:

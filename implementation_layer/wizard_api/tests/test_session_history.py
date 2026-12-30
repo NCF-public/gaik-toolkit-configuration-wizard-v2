@@ -119,12 +119,22 @@ def test_only_a_run_the_server_started_here_is_asked_about(service, tmp_path):
     assert session_service.STARTED_RUNS_KEY in session_service.SERVER_OWNED_METADATA_KEYS
 
 
-def test_a_busy_service_is_asked_a_few_times(service, tmp_path, monkeypatch):
-    monkeypatch.setattr(session_history, "BUSY_WAIT_S", 0)
+def test_a_busy_service_is_waited_for(service, tmp_path, monkeypatch):
+    # Longer than another user's question takes: MLflow can need well over ten seconds.
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(seconds):
+        clock.now += seconds
+        if clock.now >= 40:
+            service.status = 200
+
+    monkeypatch.setattr(
+        session_history, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+    )
     service.status = 503
     session = _session(tmp_path, started_runs=[OLD])
-    assert session_history.read(session, 1) == (session_history.FAILED, True)
-    assert len(service.asked) == 1 + session_history.BUSY_TRIES
+    text, failed = session_history.read(session, 1)
+    assert not failed and "Summa väärin" in text
 
 
 @pytest.mark.parametrize("status, asked", [(404, 3), (503, 3)])
