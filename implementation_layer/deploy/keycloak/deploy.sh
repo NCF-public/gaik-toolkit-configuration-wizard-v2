@@ -8,12 +8,18 @@
 #   PROJECT=<project> ./deploy.sh add-client <id> <url> [callback]
 #                                                         register an app; Secret <id>-signin (in SECRET_NAMESPACE)
 #   PROJECT=<project> ./deploy.sh add-google             "Sign in with Google" (GOOGLE_CLIENT_ID/SECRET from env)
-#   PROJECT=<project> ./deploy.sh add-users <file>       accounts from a file, one "email[,group]" per line
-#   PROJECT=<project> ./deploy.sh approve <email>        pending -> wizard-user
+#   PROJECT=<project> ./deploy.sh mail <from> <host> [port]
+#                                                         the mail server for invitations and reset links
+#   PROJECT=<project> ./deploy.sh invite <email|file> [--no-mail]
+#                                                         accounts whose owner sets the password from a mailed link
+#   PROJECT=<project> ./deploy.sh remind [days] [--dry-run]
+#                                                         a new link to those mailed over [7] days ago and not in yet
+#   PROJECT=<project> ./deploy.sh add-users <file>       accounts with a temporary password, one "email[,group]" per line
+#   PROJECT=<project> ./deploy.sh approve <email>        pending -> wizard-user, and a mail about it
 #   PROJECT=<project> ./deploy.sh join <email> <group>   add an account to one more group
 #   PROJECT=<project> ./deploy.sh users                  list accounts and their groups
 #   PROJECT=<project> ./deploy.sh prune-pending [days] [--dry-run]
-#                                                         delete unapproved accounts now (nightly: 7 days)
+#                                                         delete unapproved accounts now (nightly: 30 days)
 #   PROJECT=<project> ./deploy.sh backup-key <file>      the public key the backups are encrypted for (Secret)
 #   PROJECT=<project> ./deploy.sh backup                 nightly database backup (keycloak-backup.yaml); one now
 #   PROJECT=<project> ./deploy.sh backups                the latest backup run and the dumps kept
@@ -28,6 +34,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REALM=gaik
 KC=deployment/gaik-keycloak
 KEYCLOAK_HOST="gaik-keycloak-${PROJECT}.2.rahtiapp.fi"
+# How long the links in the mails work. The invitation's days are in its text too
+# (theme/gaik/email).
+INVITE_DAYS=14; VERIFY_DAYS=3; RESET_DAYS=1
+# The app an invitation leads to once the password is set (add-client's id).
+SIGNIN_CLIENT="${SIGNIN_CLIENT:-wizard-v2}"
+# The groups whose members always sign in with a second factor.
+ADMIN_GROUPS=(admin wizard-admin aiops-admin)
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 
 random_secret() { python3 -c 'import base64,secrets;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'; }
@@ -103,6 +116,9 @@ theme() {  # the sign-in pages' GAIK look (theme/gaik); keycloak.yaml maps the f
         --from-file=gaik-wordmark.svg="$t/resources/img/gaik-wordmark.svg" \
         --from-file=messages_fi.properties="$t/messages/messages_fi.properties" \
         --from-file=messages_en.properties="$t/messages/messages_en.properties" \
+        --from-file=email-theme.properties="$t/../email/theme.properties" \
+        --from-file=email-messages_fi.properties="$t/../email/messages/messages_fi.properties" \
+        --from-file=email-messages_en.properties="$t/../email/messages/messages_en.properties" \
         --dry-run=client -o yaml | oc apply -n "$PROJECT" -f -
     rm -f "$props"
 }
@@ -136,6 +152,10 @@ profile = json.load(sys.stdin)
 for attr in profile.get("attributes", []):
     if attr.get("name") in ("firstName", "lastName"):
         attr.pop("required", None)
+# When the last invitation went out (seconds), for deploy.sh remind. Admins only.
+if not any(a.get("name") == "invited" for a in profile.get("attributes", [])):
+    profile.setdefault("attributes", []).append(
+        {"name": "invited", "displayName": "Invited", "permissions": {"view": ["admin"], "edit": ["admin"]}})
 print(json.dumps(profile))' | kcadm_script '
         cat > /tmp/profile-optional.json
         "$k" update users/profile --config "$cfg" -r "$1" -f /tmp/profile-optional.json >/dev/null
@@ -146,15 +166,24 @@ print(json.dumps(profile))' | kcadm_script '
     # signed in when, for the audit trail (the apps behind the proxy see no
     # sign-in of their own).
     kcadm update "realms/$REALM" -s eventsEnabled=true -s eventsExpiration=2592000 \
-        -s 'enabledEventTypes=["LOGIN","LOGIN_ERROR","LOGOUT","UPDATE_PASSWORD","UPDATE_TOTP","REMOVE_TOTP","IDENTITY_PROVIDER_FIRST_LOGIN"]'
+        -s 'enabledEventTypes=["LOGIN","LOGIN_ERROR","LOGOUT","UPDATE_PASSWORD","RESET_PASSWORD","VERIFY_EMAIL","UPDATE_TOTP","REMOVE_TOTP","IDENTITY_PROVIDER_FIRST_LOGIN"]'
     echo "Sign-in events are recorded (30 days)."
 
-    # A second factor for everyone: an authenticator app (TOTP). Every new
-    # account sets one up at its first sign-in; Keycloak's browser flow then asks
-    # for it on every sign-in. Existing accounts without one get the same step.
-    kcadm update authentication/required-actions/CONFIGURE_TOTP -r "$REALM" -s enabled=true -s defaultAction=true
-    require_totp_for_existing "$REALM"
-    echo "Every account signs in with a second factor."
+    # A second factor: an authenticator app (TOTP). For everyone, unless this
+    # installation has chosen SECOND_FACTOR=admins; the choice is kept in the realm, so
+    # a later run without the variable does not change it. Every new account then sets
+    # one up at its first sign-in, and existing accounts without one get the same step.
+    local factor="${SECOND_FACTOR:-$(second_factor)}"
+    case "$factor" in all|admins) ;; *) echo -e "${RED}SECOND_FACTOR is all or admins${NC}"; exit 1 ;; esac
+    if [ "$factor" = all ]; then
+        kcadm update authentication/required-actions/CONFIGURE_TOTP -r "$REALM" -s enabled=true -s defaultAction=true
+        require_totp_for_existing "$REALM"
+        echo "Every account signs in with a second factor."
+    else
+        kcadm update authentication/required-actions/CONFIGURE_TOTP -r "$REALM" -s enabled=true -s defaultAction=false
+        drop_totp_request
+    fi
+    kcadm update "realms/$REALM" -s "attributes.gaikSecondFactor=$factor"
 
     # The master realm (the bootstrap admin) slows down guessing as well.
     kcadm update realms/master -s bruteForceProtected=true -s failureFactor=5 -s waitIncrementSeconds=60 \
@@ -186,6 +215,10 @@ print(json.dumps(profile))' | kcadm_script '
             echo "Group $g created."
         fi
     done
+
+    # Needs the groups. A member of the admin groups cannot sign in without a second factor.
+    signin_flow "$factor"
+    echo "Members of ${ADMIN_GROUPS[*]} always sign in with a second factor$([ "$factor" = all ] || echo '; for others it is optional')."
 
     # Approvers: members of the realm's group admin may view and manage users
     # (approve, disable, delete) in realm gaik and nowhere else, in the console
@@ -231,7 +264,7 @@ print(json.dumps(profile))' | kcadm_script '
     oc create configmap gaik-keycloak-scripts -n "$PROJECT" \
         --from-file=prune-pending.sh="$SCRIPT_DIR/prune-pending.sh" --dry-run=client -o yaml | oc apply -n "$PROJECT" -f -
     oc apply -n "$PROJECT" -f "$SCRIPT_DIR/keycloak-maintenance.yaml"
-    echo "Nightly clean-up of pending accounts older than 7 days is scheduled."
+    echo "Nightly clean-up of pending accounts older than 30 days is scheduled."
 }
 
 require_totp_for_existing() {  # <realm> [username to leave out]
@@ -253,9 +286,99 @@ for u in json.load(sys.stdin):
     done
 }
 
+second_factor() {  # all (the default) or admins
+    kcadm get "realms/$REALM" | python3 -c '
+import json, sys
+print((json.load(sys.stdin).get("attributes") or {}).get("gaikSecondFactor") or "all")'
+}
+
+drop_totp_request() {
+    # Accounts asked to set up an app before this installation made it optional, and
+    # which have not done so yet. The admin groups are asked by the sign-in flow.
+    local id actions
+    kcadm get users -r "$REALM" -q max=10000 --fields id,requiredActions | python3 -c '
+import json, sys
+for u in json.load(sys.stdin):
+    actions = u.get("requiredActions") or []
+    if "CONFIGURE_TOTP" in actions:
+        print(u["id"], json.dumps([a for a in actions if a != "CONFIGURE_TOTP"]))' |
+    while read -r id actions; do
+        kcadm update "users/$id" -r "$REALM" -s "requiredActions=$actions"
+    done
+}
+
+flow_execution() {  # <flow> <display name> <JSON of what to change>
+    local execution
+    execution=$(kcadm get "authentication/flows/${1// /%20}/executions" -r "$REALM" | python3 -c '
+import json, sys
+found = [e for e in json.load(sys.stdin) if e.get("displayName") == sys.argv[1]]
+if len(found) != 1:
+    sys.exit(f"{len(found)} steps named {sys.argv[1]} in the sign-in flow")
+print(json.dumps({**found[0], **json.loads(sys.argv[2])}))' "$2" "$3")
+    kcadm update "authentication/flows/${1// /%20}/executions" -r "$REALM" -b "$execution" >/dev/null
+}
+
+signin_flow() {  # <all or admins>
+    # Keycloak's own browser flow asks for a second factor only from those who have one.
+    # This copy of it also asks the members of the admin groups, who then set one up, and
+    # takes a recovery code in place of the app. Bound last, so a run that stopped halfway
+    # leaves the sign-in as it was, and the next run starts the copy over.
+    local flow="gaik browser" sub="gaik admin second factor" bound flows id role g step client
+    kcadm update authentication/required-actions/CONFIGURE_RECOVERY_AUTHN_CODES -r "$REALM" -s enabled=true
+    kcadm update authentication/required-actions/CONFIGURE_TOTP/config -r "$REALM" \
+        -b '{"config":{"add-recovery-codes":"true"}}' >/dev/null
+    role=$(kcadm get roles -r "$REALM" --fields name --format csv --noquotes)
+    has_line "$role" mfa-required || kcadm create roles -r "$REALM" -s name=mfa-required \
+        -s 'description=Signs in only with a second factor' >/dev/null
+    for g in "${ADMIN_GROUPS[@]}"; do
+        kcadm add-roles -r "$REALM" --gname "$g" --rolename mfa-required
+    done
+    # Every account has the realm's default role, so with "all" the flow also asks those
+    # whose app was removed after they had set it up.
+    if [ "$1" = all ]; then
+        kcadm add-roles -r "$REALM" --rname "default-roles-$REALM" --rolename mfa-required
+    else
+        kcadm remove-roles -r "$REALM" --rname "default-roles-$REALM" --rolename mfa-required
+    fi
+    # People sign in to this realm on its pages only, where this flow runs. (kcadm in
+    # this script signs in to realm master.)
+    client=$(kcadm get clients -r "$REALM" -q clientId=admin-cli --fields id --format csv --noquotes)
+    [ -z "$client" ] || kcadm update "clients/$client" -r "$REALM" -s directAccessGrantsEnabled=false
+    bound=$(kcadm get "realms/$REALM" --fields browserFlow --format csv --noquotes)
+    [ "$bound" = "$flow" ] && return
+    flows=$(kcadm get authentication/flows -r "$REALM" --fields id,alias --format csv --noquotes)
+    id=$(awk -F, -v f="$flow" '$2==f{print $1}' <<<"$flows")
+    [ -z "$id" ] || kcadm delete "authentication/flows/$id" -r "$REALM" >/dev/null
+    kcadm create authentication/flows/browser/copy -r "$REALM" -s newName="$flow" >/dev/null
+    flow_execution "$flow" "Recovery Authentication Code Form" '{"requirement":"ALTERNATIVE"}'
+    kcadm create "authentication/flows/gaik%20browser%20forms/executions/flow" -r "$REALM" \
+        -s alias="$sub" -s type=basic-flow -s provider=registration-page-form \
+        -s description="Asks the admin groups for a second factor they do not have yet" >/dev/null
+    for step in conditional-user-role conditional-sub-flow-executed auth-otp-form; do
+        kcadm create "authentication/flows/gaik%20admin%20second%20factor/executions/execution" -r "$REALM" \
+            -s provider="$step" >/dev/null
+    done
+    flow_config "$sub" conditional-user-role '{"alias":"gaik admin role","config":{"condUserRole":"mfa-required"}}'
+    # Not asked twice: the part before this one has asked those who have a second factor.
+    flow_config "$sub" conditional-sub-flow-executed \
+        '{"alias":"gaik second factor not asked","config":{"flow_to_check":"gaik browser Browser - Conditional 2FA","check_result":"not-executed"}}'
+    for step in "Condition - user role" "Condition - sub-flow executed" "OTP Form"; do
+        flow_execution "$sub" "$step" '{"requirement":"REQUIRED"}'
+    done
+    flow_execution "$flow" "$sub" '{"requirement":"CONDITIONAL"}'
+    kcadm update "realms/$REALM" -s browserFlow="$flow"
+}
+
+flow_config() {  # <flow> <provider> <JSON>
+    local id
+    id=$(kcadm get "authentication/flows/${1// /%20}/executions" -r "$REALM" --fields id,providerId \
+        --format csv --noquotes | awk -F, -v p="$2" '$2==p{print $1}')
+    kcadm create "authentication/executions/$id/config" -r "$REALM" -b "$3" >/dev/null
+}
+
 prune_pending() {  # [days] [--dry-run]: the nightly clean-up, run now
     oc exec -i -n "$PROJECT" "$KC" -- sh -c 'cat > /tmp/prune-pending.sh' < "$SCRIPT_DIR/prune-pending.sh"
-    oc exec -n "$PROJECT" "$KC" -- bash /tmp/prune-pending.sh "${1:-7}" ${2:+"$2"}
+    oc exec -n "$PROJECT" "$KC" -- bash /tmp/prune-pending.sh "${1:-30}" ${2:+"$2"}
 }
 
 backup_key() {  # <public key file>: the OpenPGP public key the dumps are encrypted for
@@ -316,10 +439,14 @@ add_client() {  # <client-id> <app-url> [callback path, default /oauth2/callback
     id=$(kcadm get clients -r "$REALM" -q clientId="$client" --fields id --format csv --noquotes)
     if [ -n "$id" ]; then
         echo "Client $client exists in realm $REALM."
+        # Where the page after an invitation leads; clients made earlier have none.
+        if [ -z "$(kcadm get "clients/$id" -r "$REALM" --fields baseUrl --format csv --noquotes)" ]; then
+            kcadm update "clients/$id" -r "$REALM" -s "baseUrl=$url"
+        fi
     else
         kcadm create clients -r "$REALM" -s clientId="$client" -s enabled=true -s protocol=openid-connect \
             -s publicClient=false -s standardFlowEnabled=true -s directAccessGrantsEnabled=false \
-            -s serviceAccountsEnabled=false -s implicitFlowEnabled=false \
+            -s serviceAccountsEnabled=false -s implicitFlowEnabled=false -s "baseUrl=$url" \
             -s "redirectUris=[\"$url$callback\"]" -s "webOrigins=[\"$url\"]" \
             -s "attributes.\"post.logout.redirect.uris\"=$url/*" \
             -s 'attributes."pkce.code.challenge.method"=S256' >/dev/null
@@ -382,12 +509,207 @@ google_otp_flow() {
 user_id() { kcadm get users -r "$REALM" -q email="$1" -q exact=true --fields id --format csv --noquotes | head -1; }
 group_id() { kcadm get groups -r "$REALM" -q search="$1" --fields id,name --format csv --noquotes | awk -F, -v g="$1" '$2==g{print $1}' | head -1; }
 
+move_from_pending() {  # <user id> <group>: into the group, out of pending
+    local gid pending
+    gid=$(group_id "$2"); [ -n "$gid" ] || return 1
+    kcadm update "users/$1/groups/$gid" -r "$REALM" -s realm="$REALM" -s userId="$1" -s groupId="$gid" -n >/dev/null
+    pending=$(group_id pending)
+    if [ -n "$pending" ] && [ "$2" != pending ]; then
+        kcadm delete "users/$1/groups/$pending" -r "$REALM" >/dev/null 2>&1 || true
+    fi
+}
+
+first_actions() {  # what a new account does at its first sign-in
+    if [ "$(second_factor)" = all ]; then
+        echo '["UPDATE_PASSWORD","CONFIGURE_TOTP"]'
+    else
+        echo '["UPDATE_PASSWORD"]'
+    fi
+}
+
+mail() {  # <from> <host> [port]: the mail server; SMTP_USER and SMTP_PASSWORD from env
+    local from="${1:?the address the mails come from}" host="${2:?mail server}" port="${3:-25}"
+    if ! oc exec -n "$PROJECT" "$KC" -- test -f /opt/keycloak/themes/gaik/email/theme.properties; then
+        echo -e "${RED}Keycloak does not have the mails' texts yet: update it first (README, Mail).${NC}"; exit 1
+    fi
+    # The password goes on stdin and into a Secret, never into an argument or on the screen.
+    local server
+    server=$(MAIL_FROM="$from" MAIL_HOST="$host" MAIL_PORT="$port" python3 -c '
+import json, os
+e = os.environ
+server = {"from": e["MAIL_FROM"], "fromDisplayName": "GAIK", "host": e["MAIL_HOST"], "port": e["MAIL_PORT"],
+          "starttls": e.get("SMTP_STARTTLS", "true"), "ssl": "false", "auth": "false"}
+if e.get("SMTP_USER"):
+    server.update(auth="true", user=e["SMTP_USER"], password=e.get("SMTP_PASSWORD", ""))
+print(json.dumps(server))')
+    printf '%s' "$server" | python3 -c '
+import json, sys
+print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "gaik-keycloak-mail"},
+                  "stringData": {"server.json": sys.stdin.read()}}))' | oc apply -n "$PROJECT" -f - >/dev/null
+    printf '{"smtpServer": %s}' "$server" | kcadm_script '
+        umask 077; cat > /tmp/mail.$$.json
+        "$k" update "realms/$1" --config "$cfg" -f /tmp/mail.$$.json; rc=$?
+        rm -f /tmp/mail.$$.json; exit $rc' "$REALM"
+    unset server
+    # A reset link proves the mailbox, not the second factor: after a reset the user signs in
+    # as usual, with the app they have, and the link does not replace the app.
+    flow_execution "reset credentials" "Reset - Conditional OTP" '{"requirement":"DISABLED"}'
+    if [ -z "$(kcadm get "authentication/flows/reset%20credentials/executions" -r "$REALM" \
+        --fields authenticationConfig --format csv --noquotes | tr -d '[:space:]')" ]; then
+        flow_config "reset credentials" reset-credential-email '{"alias":"gaik reset","config":{"force-login":"true"}}'
+    fi
+    kcadm update "realms/$REALM" -s emailTheme=gaik -s verifyEmail=true -s resetPasswordAllowed=true \
+        -s actionTokenGeneratedByAdminLifespan=$((INVITE_DAYS * 86400)) \
+        -s "attributes.\"actionTokenGeneratedByUserLifespan.verify-email\"=$((VERIFY_DAYS * 86400))" \
+        -s "attributes.\"actionTokenGeneratedByUserLifespan.reset-credentials\"=$((RESET_DAYS * 86400))"
+    echo -e "${GREEN}Keycloak sends its mails from $from through $host:$port.${NC}"
+}
+
+tell_approved() {  # <email>: Keycloak sends no mail of its own about a group
+    # From a pod of its own: the mail server may take mail from the cluster only.
+    { oc get secret gaik-keycloak-mail -n "$PROJECT" -o jsonpath='{.data.server\.json}' | python3 -c '
+import base64, sys
+print(base64.b64decode(sys.stdin.read()).decode())'
+      echo "$1"; app_url; } | oc run "gaik-keycloak-mail-$(date +%H%M%S)" -n "$PROJECT" --rm -i --quiet --restart=Never \
+        --image=python:3.11-slim --labels=app=gaik-keycloak-mail --command -- python -c "$(cat "$SCRIPT_DIR/tell-approved.py")"
+}
+
+app_url() {
+    kcadm get clients -r "$REALM" -q clientId="$SIGNIN_CLIENT" --fields baseUrl --format csv --noquotes
+}
+
+needs_mail_and_app() {
+    if ! oc get secret gaik-keycloak-mail -n "$PROJECT" >/dev/null 2>&1; then
+        echo -e "${RED}No mail server is set: run ./deploy.sh mail first.${NC}"; exit 1
+    fi
+    # Not grep -q: it stops reading early, and pipefail then takes the match for a failure.
+    if ! kcadm get users/profile -r "$REALM" | grep '"invited"' >/dev/null; then
+        echo -e "${RED}The realm does not record invitations yet: run ./deploy.sh setup first.${NC}"; exit 1
+    fi
+    if [ -z "$(app_url)" ]; then
+        echo -e "${RED}Client $SIGNIN_CLIENT has no address: run ./deploy.sh add-client, or set SIGNIN_CLIENT.${NC}"; exit 1
+    fi
+}
+
+send_link() {  # <user id>: the invitation, whose link sets the password and proves the address
+    # VERIFY_EMAIL is named too: without it Keycloak stops at a page that sends a second mail.
+    kcadm update "users/$1/execute-actions-email" -r "$REALM" -q client_id="$SIGNIN_CLIENT" \
+        -q lifespan=$((INVITE_DAYS * 86400)) -b '["VERIFY_EMAIL","UPDATE_PASSWORD"]' >/dev/null || return 1
+    # The mail is on its way: a failure here only makes remind count from the time before.
+    kcadm update "users/$1" -r "$REALM" -s "attributes.invited=[\"$(date +%s)\"]" >/dev/null || true
+}
+
+not_in_yet() {  # accounts whose owner has not set a password: "<id> <email> <days since the last mail, or ->"
+    # An account from add-users has its temporary password. Whether the address is verified
+    # says nothing here: opening the link does that, before the password is set.
+    local id email days types
+    kcadm get users -r "$REALM" -q max=10000 --fields 'id,email,requiredActions,attributes(*)' | python3 -c '
+import json, sys, time
+for u in json.load(sys.stdin):
+    if u.get("email") and "UPDATE_PASSWORD" in (u.get("requiredActions") or []):
+        sent = ((u.get("attributes") or {}).get("invited") or [None])[0]
+        print(u["id"], u["email"], int((time.time() - int(sent)) // 86400) if sent else "-")' |
+    while read -r id email days; do
+        types=$(kcadm get "users/$id/credentials" -r "$REALM" --fields type --format csv --noquotes)
+        has_line "$types" password || echo "$id $email $days"
+    done
+}
+
+invite() {  # <email|file> [--no-mail]: one address, or a file of "email[,group]" lines (default wizard-user)
+    local what="${1:?email address or a file of email[,group] lines}" mail=1
+    case "${2:-}" in '') ;; --no-mail) mail=0 ;; *) echo -e "${RED}Unknown option $2${NC}"; exit 1 ;; esac
+    local lines="$what"
+    if [ -f "$what" ]; then
+        lines=$(cat "$what")
+    elif [[ "$what" != *@*.* ]]; then
+        echo -e "${RED}No file $what, and it is not an email address${NC}"; exit 1
+    fi
+    [ "$mail" = 0 ] || needs_mail_and_app
+    local line email group uid actions waiting accounts groups pending unapproved seen="" made=0 sent=0 failed=0
+    # Read once: each call to Keycloak takes seconds, and the list can be long.
+    actions=$(first_actions); waiting=$(not_in_yet)
+    accounts=$(kcadm get users -r "$REALM" -q max=10000 --fields id,email --format csv --noquotes)
+    groups=$(kcadm get groups -r "$REALM" -q max=1000 --fields id,name --format csv --noquotes)
+    pending=$(awk -F, '$2=="pending"{print $1}' <<<"$groups")
+    unapproved=$(kcadm get "groups/$pending/members" -r "$REALM" -q max=10000 --fields id,emailVerified --format csv --noquotes)
+    while IFS= read -r line; do
+        line="${line%%#*}"; line="$(echo "$line" | tr -d '[:space:]')"
+        [ -z "$line" ] && continue
+        email="$(echo "${line%%,*}" | tr '[:upper:]' '[:lower:]')"
+        has_line "$seen" "$email" && continue  # listed twice
+        seen+=$'\n'"$email"
+        group="wizard-user"; [[ "$line" == *,* ]] && group="${line#*,}"
+        uid=$(awk -F, -v e="$email" '$2==e{print $1}' <<<"$accounts")
+        if ! awk -F, -v g="$group" '$2==g{f=1} END{exit !f}' <<<"$groups"; then
+            echo -e "${YELLOW}$email: no group $group; not invited.${NC}"; failed=$((failed + 1)); continue
+        fi
+        if [ -z "$uid" ]; then
+            # The address is not marked as verified: the link does it, when its owner opens it.
+            if ! uid=$(kcadm create users -r "$REALM" -i -s username="$email" -s email="$email" -s emailVerified=false \
+                -s enabled=true -s "requiredActions=$actions" -s "groups=[\"/$group\"]"); then
+                echo -e "${YELLOW}$email: the account was not made.${NC}"; failed=$((failed + 1)); continue
+            fi
+            # Keycloak also puts every new account in the default group.
+            [ "$group" = pending ] || kcadm delete "users/$uid/groups/$pending" -r "$REALM" >/dev/null
+            made=$((made + 1)); echo "$email: account made ($group)."
+        elif ! has_line "$(cut -d' ' -f1 <<<"$waiting")" "$uid"; then
+            # Someone who signed up and waits for approval: the invitation is that approval.
+            if [ "$group" != pending ] && has_line "$unapproved" "$uid,true"; then
+                move_from_pending "$uid" "$group"
+                echo "$email had signed up already: approved ($group)."
+                if [ "$mail" = 1 ] && ! tell_approved "$email" </dev/null; then
+                    echo -e "${YELLOW}$email: the mail about it was not sent; tell them yourself.${NC}"
+                fi
+            elif has_line "$unapproved" "$uid,false"; then
+                # Nobody has shown yet that the address is theirs.
+                echo -e "${YELLOW}$email has signed up but not verified the address; not approved.${NC}"
+                failed=$((failed + 1))
+            else
+                echo "$email has an account in use; left as it is."
+            fi
+            continue
+        elif [ "$group" != pending ] && grep -q "^$uid," <<<"$unapproved"; then
+            move_from_pending "$uid" "$group"
+        fi
+        [ "$mail" = 1 ] || continue
+        if send_link "$uid"; then
+            sent=$((sent + 1)); echo "$email: invitation sent."
+        else
+            failed=$((failed + 1)); echo -e "${YELLOW}$email: the invitation was not sent.${NC}"
+        fi
+    done <<<"$lines"
+    echo -e "${GREEN}$made account(s) made, $sent invitation(s) sent, $failed failed.${NC}"
+    [ "$failed" = 0 ]
+}
+
+remind() {  # [days] [--dry-run]
+    local days="${1:-7}" dry="${2:-}" waiting id email since sent=0 failed=0
+    [ "$days" = --dry-run ] && { days=7; dry=--dry-run; }
+    case "$days" in *[!0-9]*) echo -e "${RED}days must be a whole number${NC}"; exit 1 ;; esac
+    case "$dry" in ''|--dry-run) ;; *) echo -e "${RED}Unknown option $dry${NC}"; exit 1 ;; esac
+    [ -n "$dry" ] || needs_mail_and_app
+    waiting=$(not_in_yet)
+    while read -r id email since; do
+        [ -n "$id" ] && [ "$since" != - ] && [ "$since" -ge "$days" ] || continue
+        if [ -n "$dry" ]; then
+            echo "would remind $email (last mail $since days ago)"
+        elif send_link "$id"; then
+            sent=$((sent + 1)); echo "$email: reminded (last mail $since days ago)."
+        else
+            failed=$((failed + 1)); echo -e "${YELLOW}$email: the reminder was not sent.${NC}"
+        fi
+    done <<<"$waiting"
+    [ -n "$dry" ] || echo -e "${GREEN}$sent reminder(s) sent, $failed failed.${NC}"
+    [ "$failed" = 0 ]
+}
+
 add_users() {  # <file>: one "email[,group]" per line (group defaults to wizard-user)
     local file="${1:?file of email[,group] lines}"
     local out
     out="$(dirname "$file")/$(basename "$file" .txt)-passwords-$(date +%Y%m%d-%H%M%S).csv"
     ( umask 077; : > "$out" )
-    local line email group uid gid pw n=0
+    local line email group uid gid pw actions n=0
+    actions=$(first_actions)
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%%#*}"; line="$(echo "$line" | tr -d '[:space:]')"
         [ -z "$line" ] && continue
@@ -398,22 +720,15 @@ add_users() {  # <file>: one "email[,group]" per line (group defaults to wizard-
             echo "$email exists; skipped."
             continue
         fi
-        # A new password and an authenticator app at the first sign-in.
+        # A new password, and an authenticator app where everyone has one, at the first sign-in.
         kcadm create users -r "$REALM" -s username="$email" -s email="$email" -s emailVerified=true \
-            -s enabled=true -s 'requiredActions=["UPDATE_PASSWORD","CONFIGURE_TOTP"]' >/dev/null
+            -s enabled=true -s "requiredActions=$actions" >/dev/null
         uid=$(user_id "$email")
         pw=$(random_secret | cut -c1-20)
         printf '%s' "$pw" | kcadm_script '
             pw=$(cat)
             "$k" set-password --config "$cfg" -r "$1" --userid "$2" --new-password "$pw" --temporary' "$REALM" "$uid"
-        gid=$(group_id "$group")
-        if [ -n "$gid" ]; then
-            kcadm update "users/$uid/groups/$gid" -r "$REALM" -s realm="$REALM" -s userId="$uid" -s groupId="$gid" -n >/dev/null
-            pending=$(group_id pending)
-            [ -n "$pending" ] && [ "$group" != pending ] && kcadm delete "users/$uid/groups/$pending" -r "$REALM" >/dev/null 2>&1 || true
-        else
-            echo -e "${YELLOW}$email: group $group not found; left in pending.${NC}"
-        fi
+        move_from_pending "$uid" "$group" || echo -e "${YELLOW}$email: group $group not found; left in pending.${NC}"
         echo "$email,$pw" >> "$out"
         n=$((n + 1))
         echo "$email added ($group)."
@@ -423,13 +738,18 @@ add_users() {  # <file>: one "email[,group]" per line (group defaults to wizard-
 }
 
 approve() {  # <email>: pending -> wizard-user
-    local email uid gid pending
+    local email uid
     email="$(echo "${1:?email}" | tr '[:upper:]' '[:lower:]')"
     uid=$(user_id "$email"); [ -n "$uid" ] || { echo -e "${RED}No account $email${NC}"; exit 1; }
-    gid=$(group_id wizard-user); pending=$(group_id pending)
-    kcadm update "users/$uid/groups/$gid" -r "$REALM" -s realm="$REALM" -s userId="$uid" -s groupId="$gid" -n >/dev/null
-    [ -n "$pending" ] && kcadm delete "users/$uid/groups/$pending" -r "$REALM" >/dev/null 2>&1 || true
+    move_from_pending "$uid" wizard-user
     echo -e "${GREEN}$email approved (wizard-user).${NC}"
+    if ! oc get secret gaik-keycloak-mail -n "$PROJECT" >/dev/null 2>&1; then
+        echo "No mail server is set (./deploy.sh mail), so tell them yourself."
+    elif tell_approved "$email"; then
+        echo "A mail about it was sent to $email."
+    else
+        echo -e "${YELLOW}The mail about it was not sent; tell them yourself.${NC}"
+    fi
 }
 
 join_group() {  # <email> <group>: add an account to one more group
@@ -454,13 +774,16 @@ case "${1:-}" in
     theme)      theme; oc rollout restart deployment/gaik-keycloak -n "$PROJECT" ;;
     add-client) add_client "${2:-}" "${3:-}" "${4:-}" ;;
     add-google) add_google ;;
+    mail)       mail "${2:-}" "${3:-}" "${4:-}" ;;
+    invite)     invite "${2:-}" "${3:-}" ;;
+    remind)     remind "${2:-7}" "${3:-}" ;;
     add-users)  add_users "${2:-}" ;;
     approve)    approve "${2:-}" ;;
     join)       join_group "${2:-}" "${3:-}" ;;
     users)      users ;;
-    prune-pending) prune_pending "${2:-7}" "${3:-}" ;;
+    prune-pending) prune_pending "${2:-30}" "${3:-}" ;;
     backup-key) backup_key "${2:-}" ;;
     backup)     backup ;;
     backups)    backups ;;
-    *) sed -n '2,23p' "$0"; exit 1 ;;
+    *) sed -n '2,/^# ====/p' "$0"; exit 1 ;;
 esac

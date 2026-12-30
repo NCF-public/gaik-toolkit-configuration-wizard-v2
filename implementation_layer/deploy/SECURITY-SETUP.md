@@ -38,7 +38,7 @@ Choose one with `WIZARD_AUTH_MODE`:
 | How | oauth2-proxy in front of the web app; the app checks the token itself too | The web app signs users in to a Supabase project |
 | Who gets in | Members of one group (`WIZARD_OIDC_GROUP`, `wizard-user` unless set) | A confirmed address that is listed in `WIZARD_ALLOWED_EMAILS`, or approved in the project's `access_requests` table (`WIZARD_SUPABASE_ACCESS`) |
 | Admins | Members of a group (`WIZARD_OIDC_ADMIN`, `wizard-admin` unless set) | Addresses in `WIZARD_ADMIN_EMAILS` |
-| Second factor | Required of everyone after `deploy.sh setup` in [keycloak/](keycloak/README.md#second-factor-and-sign-in-events); set the same in a Keycloak of your own | The wizard does not ask for or check one |
+| Second factor | Required of everyone after `deploy.sh setup` in [keycloak/](keycloak/README.md#second-factor-and-sign-in-events), which we recommend; the organisation can require it of admins only. Set the same in a Keycloak of your own | The wizard does not ask for or check one |
 
 With either one:
 
