@@ -163,7 +163,8 @@ items:
                 - name: realm
                   mountPath: /opt/keycloak/data/import
                   readOnly: true
-                # The GAIK look of the sign-in pages (theme/gaik, realm loginTheme).
+                # The GAIK look of the sign-in pages (theme/gaik, realm loginTheme) and
+                # the text of the invitation (realm emailTheme).
                 # Keycloak caches themes: restart the pod after changing them.
                 - name: theme
                   mountPath: /opt/keycloak/themes/gaik
@@ -195,6 +196,9 @@ items:
                   - { key: gaik-wordmark.svg, path: login/resources/img/gaik-wordmark.svg }
                   - { key: messages_fi.properties, path: login/messages/messages_fi.properties }
                   - { key: messages_en.properties, path: login/messages/messages_en.properties }
+                  - { key: email-theme.properties, path: email/theme.properties }
+                  - { key: email-messages_fi.properties, path: email/messages/messages_fi.properties }
+                  - { key: email-messages_en.properties, path: email/messages/messages_en.properties }
 
   - apiVersion: v1
     kind: Service

@@ -52,5 +52,6 @@
   "defaultGroups": [
     "/pending"
   ],
-  "loginTheme": "gaik"
+  "loginTheme": "gaik",
+  "emailTheme": "gaik"
 }

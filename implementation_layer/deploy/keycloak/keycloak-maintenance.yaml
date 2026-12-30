@@ -1,5 +1,5 @@
 # Nightly clean-up of accounts nobody approved: an account that has waited in
-# the group `pending` for more than 7 days is deleted (prune-pending.sh). Such
+# the group `pending` for more than 30 days is deleted (prune-pending.sh). Such
 # accounts come from signing in with Google; keeping them would keep the
 # addresses of people who never got in, for no use.
 #
@@ -34,7 +34,7 @@ spec:
               # The same image as Keycloak: it has kcadm.sh.
               image: quay.io/keycloak/keycloak:26.8.1
               imagePullPolicy: IfNotPresent
-              command: ["/bin/bash", "/scripts/prune-pending.sh", "7"]
+              command: ["/bin/bash", "/scripts/prune-pending.sh", "30"]
               env:
                 - name: KC_SERVER
                   value: http://gaik-keycloak:8080

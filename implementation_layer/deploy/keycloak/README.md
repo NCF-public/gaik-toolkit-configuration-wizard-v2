@@ -23,8 +23,10 @@ browser ──> Route ──> oauth2-proxy (<stack>-signin) ──> web app ─�
 - `../openshift/signin-proxy.yaml`, `route-signin.yaml`: the proxy for one wizard
   stack, turned on with `../openshift/deploy.sh signin`.
 
+- `tell-approved.py`: the mail `approve` sends.
 - `theme/gaik`: the sign-in pages in the Solution Wizard's look (logo, colours,
-  card), on top of Keycloak's own theme. After changing it:
+  card) and the text of the invitation (`email/`), on top of Keycloak's own theme.
+  After changing it:
   `PROJECT=gaik ./deploy.sh theme` (updates it and restarts Keycloak). The
   stylesheet's address carries a digest of its content, so browsers fetch a
   changed one at once; other theme files are cached an hour
@@ -77,10 +79,27 @@ sign-in as it is.
 Every account signs in with a password and an authenticator app (TOTP: Google
 Authenticator, Microsoft Authenticator, 1Password and the like). A new account
 sets the app up at its first sign-in; `setup` asks the same of existing accounts
-that have none. A sign-in through Google skips Keycloak's password form, so a
+that have none. We recommend it for everyone: a password alone can be guessed,
+reused or phished.
+
+An organisation that decides otherwise can require it of admins only:
+
+```bash
+PROJECT=gaik SECOND_FACTOR=admins ./deploy.sh setup   # or all, the default
+```
+
+The choice is kept in the realm, so later runs of `setup` need no variable. Members
+of `admin`, `wizard-admin` and `aiops-admin` always need the app, also when they are
+added in the console: the sign-in flow `gaik browser` asks them. Others may still set
+one up in their account (`/realms/gaik/account`), and are then asked for it.
+
+After the app the user saves twelve recovery codes. Each works once in place of the app
+(*Try another way* on the sign-in page).
+
+A sign-in through Google skips Keycloak's password form, so a
 flow after it (`gaik post broker otp`) asks for the app as well. Someone who
-loses their phone: an approver removes the app in the console (Users → the user →
-Credentials → delete OTP), and the next sign-in sets up a new one.
+loses both their phone and the recovery codes: an approver removes the app in the
+console (Users → the user → Credentials → delete OTP), and the next sign-in sets up a new one.
 
 The master admin (the first admin) has no second factor: the scripts sign in with
 it by password grant. It has a long random password, and brute-force detection is
@@ -96,9 +115,67 @@ address.
 Sign-ins, failed sign-ins and second-factor changes are kept 30 days (Realm
 settings → Events → User events), admin changes 90 days.
 
+## Mail
+
+Invitations, password resets and address checks need a mail server and an address to
+send from:
+
+```bash
+PROJECT=gaik ./deploy.sh theme                                   # the mails' texts
+PROJECT=gaik ./deploy.sh mail gaik@example.org smtp.example.org 587
+```
+
+A Keycloak installed before the mails' texts were part of `keycloak.yaml` needs the
+new manifest first (`up`); `mail` says so.
+
+A server that asks for a sign-in: read `SMTP_USER` and `SMTP_PASSWORD` into the
+environment first (`read -rs`, so the password is not in the shell history). They go
+to Keycloak and to the Secret `gaik-keycloak-mail`. The connection uses STARTTLS;
+`SMTP_STARTTLS=false` turns it off, for a server inside the cluster only.
+
+The sender's domain has to allow the mail server (SPF, and DKIM where the server signs),
+or the mails can end up as spam. Send yourself an invitation before inviting others.
+
+`mail` also turns on *Forgot password?* and the check of a new address. How long the
+links work:
+
+| Link | Works for |
+|---|---|
+| Invitation | 14 days |
+| Checking an address | 3 days |
+| Resetting a password | 1 day |
+
+A reset link does not replace the second factor: after a reset the user signs in with the
+new password and the app they have.
+
 ## Accounts
 
-### Adding accounts (own Keycloak accounts)
+### Inviting users
+
+Needs [mail](#mail). One address, or a file with one address per line and optionally a
+group (`wizard-user` unless given):
+
+```bash
+PROJECT=gaik ./deploy.sh invite ada@example.org
+PROJECT=gaik ./deploy.sh invite users.txt
+PROJECT=gaik ./deploy.sh remind --dry-run   # who has not set a password in 7 days
+PROJECT=gaik ./deploy.sh remind             # send those a new link
+```
+
+An invitation is the approval as well: the account is in its group at once and never in
+`pending`. The link in the mail sets the password and shows that the address is its
+owner's, and the page after it leads to the app (`SIGNIN_CLIENT`, `wizard-v2` unless set;
+its address comes from `add-client`). Invite the same address again to send a new link; an
+account in use is left as it is. An earlier unused link still works until it expires.
+
+`--no-mail` makes the accounts without sending anything. That is the way to move the users of
+an earlier sign-in service: make the accounts ahead of time, and run `invite` again with the
+same file when the service changes. Passwords cannot be moved. Check the addresses first,
+because whoever owns an address gets what belongs to it in the app.
+
+### Adding accounts with a temporary password
+
+Without a mail server.
 
 A file with one address per line, optionally with a group:
 
@@ -127,7 +204,7 @@ users of realm `gaik`, and nothing else: no realm settings, no other realm. They
 use their own account in the realm console,
 `https://gaik-keycloak-<project>.2.rahtiapp.fi/admin/gaik/console/`, so the
 master admin's password is needed only to repair Keycloak itself. Make an
-approver with `add-users` (`someone@example.org,admin`). Every change is in the
+approver with `invite` or `add-users` (`someone@example.org,admin`). Every change is in the
 realm's admin events (Realm settings → Events → Admin events), with who made it,
 kept 90 days; the changed objects' contents are not stored there.
 
@@ -136,7 +213,7 @@ An approver can also add someone to `admin`; keep the group small.
 ### Approving someone who signed in with Google
 
 They land in `pending` and see a page saying their account awaits approval.
-Approve them:
+Approve them; when [mail](#mail) is set, they are told by mail:
 
 ```bash
 PROJECT=gaik ./deploy.sh approve someone@gmail.com
@@ -144,20 +221,20 @@ PROJECT=gaik ./deploy.sh users        # every account and its groups
 ```
 
 Or in the console: Users → the user → Groups → Join group `wizard-user`, Leave
-`pending`.
+`pending`. The console sends no mail about it.
 
-### Unapproved accounts are deleted after 7 days
+### Unapproved accounts are deleted after 30 days
 
 Every night at 03:15 (Helsinki) the CronJob `gaik-keycloak-prune-pending`
 (`keycloak-maintenance.yaml`, script `prune-pending.sh`) deletes accounts that
-have been in `pending` for more than 7 days, so the addresses of people who never
+have been in `pending` for more than 30 days, so the addresses of people who never
 got in are not kept. It runs as the realm's own maintenance client
 (`gaik-maintenance`, users of this realm only), logs counts and account ids, not
 addresses, and never touches a client's service account. By hand:
 
 ```bash
-PROJECT=gaik ./deploy.sh prune-pending 7 --dry-run   # what would go
-PROJECT=gaik ./deploy.sh prune-pending 7
+PROJECT=gaik ./deploy.sh prune-pending 30 --dry-run   # what would go
+PROJECT=gaik ./deploy.sh prune-pending 30
 ```
 
 ### Closing an account

@@ -51,7 +51,7 @@ Keep the answers where they can be read when the service is down.
 | Daily | Last night's jobs succeeded | `k get cronjobs` and `k get jobs`: the backups and the removal of old sessions |
 | Daily | Alerts | Grafana's *Active alerts*, when the [AIOps stack](../../gaik-aiops/README.md) is in use |
 | Weekly | Room for the sessions | `k exec deployment/wizard-v2-api -c wizard-v2-api -- df -h /data/sessions`. Above 80 %: [make room](#the-sessions-volume-fills) |
-| Weekly | Accounts that wait for approval | [keycloak/README.md](keycloak/README.md#accounts). Those not approved are deleted after 7 days, where that job is installed |
+| Weekly | Accounts that wait for approval | [keycloak/README.md](keycloak/README.md#accounts). Those not approved are deleted after 30 days, where that job is installed |
 | Weekly | Refused files that wait for an admin | In the wizard: Settings, *Refused files*, when the content check is in use |
 | Monthly | Spending | The model provider's bill against the wizard's own figures, which are estimates |
 | Monthly | New releases | The wizard's, and the images of Postgres, Keycloak and the scanner |
