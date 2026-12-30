@@ -1,5 +1,5 @@
-# The way in for producers in other Rahti projects, except the wizard API, which has its own: a second
-# OTLP/HTTP receiver on port 4320 that accepts only requests with the bearer token from the
+# The way in for producers in other Rahti projects, except the wizard API and the toolkit, which have their
+# own: a second OTLP/HTTP receiver on port 4320 that accepts only requests with the bearer token from the
 # aiops-otlp-ingress Secret. The collector reads this file after the shared configuration and the generated MLflow routes.
 # Maps merge, lists are replaced, so the extension list is given in full with the base configuration's.
 # The receiver has pipelines of its own, which end where the base's do: everything from it goes through
@@ -14,17 +14,19 @@ receivers:
     protocols:
       http:
         endpoint: 0.0.0.0:4320
+        include_metadata: true  # for batch/sender
         # A request from outside the project is at most 4 MiB (the receiver's default is 20 MiB).
         max_request_body_size: 4194304
         auth:
           authenticator: bearertokenauth/ingress
 
 processors:
-  # This way in is not for the wizard API, which has ways in of its own: here anyone with the shared token
-  # could send under its name. So the service's name is made one attribute in one spelling, also where
-  # Prometheus would take a data point's over the resource's, and what carries the wizard API's name, or
-  # one of its metrics, is then dropped. The sender gets no error, only the collector's own count of
-  # dropped data shows it: move every wizard API to its own way in before rolling this out.
+  # This way in is not for the wizard API or the toolkit, which have ways in of their own: here anyone with
+  # the shared token could send under their names. So the service's name is made one attribute in one
+  # spelling, also where Prometheus would take a data point's over the resource's, and what carries either
+  # name, or one of the wizard API's metrics, is then dropped. The sender gets no error, only the collector's own count of
+  # dropped data shows it, and for logs an alert (SharedWayInDropsLogRecords): move every wizard API and
+  # toolkit application to its own way in before rolling this out.
   # Each trace id is replaced by a hash of itself, the same in traces and logs, as on the toolkit's and the
   # wizard installs' ways in (filter/toolkit in the shared configuration says why). The id stored is then
   # not the one the sender's own tools show. A log record written outside a trace has no id and gets none.
@@ -37,8 +39,10 @@ processors:
           - set(resource.cache["sender"], resource.attributes["service.name"]) where resource.attributes["service.name"] != nil
           - delete_matching_keys(resource.attributes, "^service[^A-Za-z0-9]+name$$")
           - set(resource.attributes["service.name"], resource.cache["sender"]) where resource.cache["sender"] != nil
+      # The sink stores a log record's own attributes beside the resource's.
       - context: log
         statements:
+          - delete_matching_keys(log.attributes, "^(service[^A-Za-z0-9]+name|deployment[^A-Za-z0-9]+environment([^A-Za-z0-9]+name)?)$$")
           - set(log.trace_id.string, Substring(SHA256(Concat(["shared-way-in", log.trace_id.string], ":")), 0, 32)) where log.trace_id != TraceID(0x00000000000000000000000000000000)
     trace_statements:
       - *name
@@ -56,13 +60,13 @@ processors:
     error_mode: propagate
     logs:
       log_record:
-        - resource.attributes["service.name"] == "wizard-v2-api"
+        - resource.attributes["service.name"] == "wizard-v2-api" or resource.attributes["service.name"] == "gaik-toolkit"
     traces:
       span:
-        - resource.attributes["service.name"] == "wizard-v2-api"
+        - resource.attributes["service.name"] == "wizard-v2-api" or resource.attributes["service.name"] == "gaik-toolkit"
     metrics:
       metric:
-        - resource.attributes["service.name"] == "wizard-v2-api"
+        - resource.attributes["service.name"] == "wizard-v2-api" or resource.attributes["service.name"] == "gaik-toolkit"
         # As Prometheus reads a name (filter/metrics in the shared configuration): signs before it and the
         # words total and ratio are left out there, and the unit is added at its end.
         - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*wizard([^A-Za-z0-9]|$$)")
@@ -72,14 +76,14 @@ service:
   pipelines:
     logs/ingress:
       receivers: [otlp/ingress]
-      processors: [memory_limiter, transform/ingress, filter/ingress, transform/text, transform/privacy, batch]
+      processors: [memory_limiter, transform/text, transform/ingress, filter/ingress, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
     # Traces from this receiver come in like the in-project receiver's, not like the wizard API's own.
     traces/in-ingress:
       receivers: [otlp/ingress]
-      processors: [memory_limiter, transform/ingress, filter/ingress, transform/text-drop]
+      processors: [memory_limiter, transform/text, transform/ingress, filter/ingress, transform/text-drop]
       exporters: [forward/traces]
     metrics/ingress:
       receivers: [otlp/ingress]
-      processors: [memory_limiter, transform/ingress, filter/ingress, transform/metrics, filter/metrics, deltatocumulative, batch]
+      processors: [memory_limiter, transform/ingress, filter/ingress, transform/metrics, filter/metrics, deltatocumulative]
       exporters: [otlphttp/prometheus]

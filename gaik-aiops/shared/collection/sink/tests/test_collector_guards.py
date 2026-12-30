@@ -27,7 +27,7 @@ OPS_METRICS = ROOT / "implementation_layer" / "wizard_api" / "wizard_api" / "ops
 PROM = "http://127.0.0.1:9090"
 NO_WORD = 'IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)([^A-Za-z0-9]|$$))*$$")'
 COLLECTORS_OWN = ('IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*'
-                  '(up[^A-Za-z0-9]*$$|otelcol([^A-Za-z0-9]|$$))")')
+                  '(up[^A-Za-z0-9]*$$|(otelcol|ALERTS)([^A-Za-z0-9]|$$))")')
 
 
 def _matches(rule: str, name: str) -> bool:
@@ -46,7 +46,7 @@ def test_every_metrics_pipeline_refuses_what_belongs_to_prometheus_rules():
     for key, processors in metrics.items():
         assert processors[0] == "memory_limiter", key
         at = processors.index("transform/metrics")
-        assert processors[at:] == ["transform/metrics", "filter/metrics", "deltatocumulative", "batch"], key
+        assert processors[at:] == ["transform/metrics", "filter/metrics", "deltatocumulative"], key
     assert "filter/wizard-metrics" in metrics["metrics/wizard-installs"]
 
 
@@ -61,14 +61,19 @@ def test_spans_and_log_records_are_made_text_before_anything_counts_them():
                              ("log_statements", ["resource", "scope", "log"])):
         assert [g["context"] for g in rules[signal]] == contexts
         for group in rules[signal]:
+            on_attributes = [s for s in group["statements"] if f"{group['context']}.attributes" in s]
+            assert on_attributes[0].startswith(f"flatten({group['context']}.attributes) where "), group
             for part in ("key", "value"):
                 assert _text_only(f"{group['context']}.attributes", part) in group["statements"], (signal, group)
     openbao = yaml.safe_load((DEPLOY / "compose" / "openbao" / "otel-collector.openbao.yaml").read_text())
     pipelines = {k: p for c in (CONFIG, INGRESS, openbao) for k, p in c["service"]["pipelines"].items()}
     counted = {k: p["processors"] for k, p in pipelines.items() if {"count", "spanmetrics"} & set(p.get("exporters", []))}
     assert set(counted) == {"logs", "logs/wizard-installs", "logs/ingress", "logs/openbao", "traces"}
-    for key, processors in counted.items():
-        assert processors.index("transform/text") == processors.index("transform/privacy") - 1, key
+    # It can change an attribute's name, so it comes before every rule that goes by one: first at each way in.
+    ways = {k: p["processors"] for k, p in pipelines.items() if k.startswith(("logs", "traces/in")) and k != "logs/openbao"}
+    assert len(ways) == 8
+    for key, processors in ways.items():
+        assert processors[:2] == ["memory_limiter", "transform/text"], key
 
 
 def test_a_label_prometheus_sets_itself_is_taken_off():
@@ -104,9 +109,11 @@ def test_a_name_is_judged_as_prometheus_stores_it():
     """Prometheus leaves out signs at the beginning, and puts the words total and ratio at the end."""
     for name in ("", "_", "total", "ratio", ".total.", "total.ratio", "total total"):
         assert _matches(NO_WORD, name), name
-    for name in ("up", ".up", "total.up", "up_", "otelcol", "otelcol_exporter_queue_size", "total.otelcol.x"):
+    for name in ("up", ".up", "total.up", "up_", "otelcol", "otelcol_exporter_queue_size", "total.otelcol.x", "ALERTS",
+                 "ALERTS_FOR_STATE", ".ALERTS"):
         assert _matches(COLLECTORS_OWN, name), name
-    for name in ("wizard.up", "upload.count", "up.time", "total.count", "totals", "otelcollector.x", "http.up"):
+    for name in ("wizard.up", "upload.count", "up.time", "total.count", "totals", "otelcollector.x", "http.up", "alerts",
+                 "ALERTSx"):
         assert not _matches(NO_WORD, name) and not _matches(COLLECTORS_OWN, name), name
 
 
@@ -121,15 +128,17 @@ def test_an_install_can_send_every_metric_the_wizard_api_has_and_no_others():
         assert not re.search(pattern, name), name
 
 
-def test_the_shared_way_in_takes_nothing_under_the_wizard_apis_name():
+def test_the_shared_way_in_takes_nothing_under_the_wizard_apis_or_the_toolkits_name():
     pipelines = INGRESS["service"]["pipelines"]
     assert {k: p["receivers"] for k, p in pipelines.items()} == {
         k: ["otlp/ingress"] for k in ("logs/ingress", "traces/in-ingress", "metrics/ingress")}
     for key, pipeline in pipelines.items():
-        assert pipeline["processors"][:3] == ["memory_limiter", "transform/ingress", "filter/ingress"], key
+        own_steps = [p for p in pipeline["processors"] if p != "transform/text"]
+        assert own_steps[:3] == ["memory_limiter", "transform/ingress", "filter/ingress"], key
     # After that it goes the way everything without a pipeline of its own does.
     for own, shared in (("logs/ingress", "logs"), ("traces/in-ingress", "traces/in"), ("metrics/ingress", "metrics")):
-        assert pipelines[own]["processors"][3:] == CONFIG["service"]["pipelines"][shared]["processors"][1:]
+        added = ("transform/ingress", "filter/ingress")
+        assert [p for p in pipelines[own]["processors"] if p not in added] == CONFIG["service"]["pipelines"][shared]["processors"]
         assert pipelines[own]["exporters"] == CONFIG["service"]["pipelines"][shared]["exporters"]
     # MLflow takes a root span's traceTag attributes over the resource's.
     naming = INGRESS["processors"]["transform/ingress"]
@@ -140,12 +149,17 @@ def test_the_shared_way_in_takes_nothing_under_the_wizard_apis_name():
     # record's in the same way.
     [records] = naming["log_statements"][1:]
     assert records["context"] == "log"
-    [log_id], [span_id] = records["statements"], spans["statements"][1:]
+    own_name, log_id = records["statements"]
+    taken = re.fullmatch(r'delete_matching_keys\(log.attributes, "(.+)"\)', own_name).group(1).replace("$$", "$")
+    for key in ("service.name", "service_name", "deployment.environment.name", "deployment.environment"):
+        assert re.search(taken, key), key
+    assert not re.search(taken, "service.version")
+    [span_id] = spans["statements"][1:]
     assert span_id == ('set(span.trace_id.string, Substring(SHA256(Concat(["shared-way-in", span.trace_id.string], ":")), '
                        '0, 32))')
     assert log_id.split(" where ")[0] == span_id.replace("span.", "log.")
     assert naming["trace_statements"][0] == naming["log_statements"][0] == naming["metric_statements"][0]
-    dropped = 'resource.attributes["service.name"] == "wizard-v2-api"'
+    dropped = " or ".join(f'resource.attributes["service.name"] == "{n}"' for n in ("wizard-v2-api", "gaik-toolkit"))
     refused = INGRESS["processors"]["filter/ingress"]
     assert refused["logs"]["log_record"] == refused["traces"]["span"] == [dropped]
     [by_service, by_name] = refused["metrics"]["metric"]
@@ -180,7 +194,25 @@ def test_the_cluster_test_stops_when_a_namespace_is_there_already(tmp_path):
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "Nothing was changed" in done.stdout
     [call] = (tmp_path / "calls").read_text().splitlines()
-    assert " get namespace gaik-aiops " in call
+    assert " get namespace gaik-aiops aiops-producer-test aiops-outsider-test " in call
+
+
+def test_no_sender_shares_a_batch_with_another_key():
+    """MLflow and Prometheus take a request whole or not at all, so senders are kept apart."""
+    pipelines = {**CONFIG["service"]["pipelines"], **INGRESS["service"]["pipelines"]}
+    assert CONFIG["processors"]["batch/sender"] == {"metadata_keys": ["authorization"]}
+    batching = {k: [p for p in v["processors"] if p.split("/")[0] == "batch"] for k, v in pipelines.items()}
+    assert batching["traces"] == ["batch/sender"]
+    assert not [k for k, found in batching.items() if found and k.startswith(("metrics", "traces/"))]
+    # A receiver that asks for a key has to pass it on, or the batches cannot be told apart.
+    for name, receiver in {**CONFIG["receivers"], **INGRESS["receivers"]}.items():
+        http = receiver["protocols"]["http"]
+        assert http.get("include_metadata", False) == ("auth" in http), name
+
+
+def test_a_quiet_series_is_forgotten_only_after_the_dashboards_day():
+    kept = CONFIG["connectors"]["spanmetrics"]["metrics_expiration"]
+    assert 24 < int(kept.removesuffix("h")) <= 48
 
 
 def test_the_cluster_test_reaches_every_way_in_that_the_stack_tests_send_to():
@@ -198,11 +230,11 @@ def _post(metrics: list[dict]) -> int:
         {"resource": {"attributes": []}, "scopeMetrics": [{"metrics": metrics}]}]})
 
 
-def _send(kind: str, body: dict) -> int:
-    key = b64encode(b"local:wizard-install-local-only").decode()
+def _send(kind: str, body: dict, port: int = 4323) -> int:
+    key = f"Basic {b64encode(b'local:wizard-install-local-only').decode()}" if port == 4323 else ""
     request = urllib.request.Request(
-        f"http://127.0.0.1:4323/v1/{kind}", json.dumps(body).encode().replace(CUT.encode(), NOT_TEXT),
-        {"Content-Type": "application/json", "Authorization": f"Basic {key}"})
+        f"http://127.0.0.1:{port}/v1/{kind}", json.dumps(body).encode().replace(CUT.encode(), NOT_TEXT),
+        {"Content-Type": "application/json", "Authorization": key})
     with urllib.request.urlopen(request, timeout=5) as answer:
         return answer.status
 
@@ -291,14 +323,15 @@ def test_series_told_apart_by_a_label_named_le_are_all_kept():
 @pytest.mark.skipif(not _stack_up(), reason="compose stack not running")
 def test_a_value_that_is_not_text_does_not_hold_up_the_others():
     mark, now = secrets.token_hex(4), time.time_ns()
-    odd = [{"key": "mark", "value": {"stringValue": mark}}, {"key": "odd", "value": {"stringValue": CUT}}]
+    odd = [{"key": "mark", "value": {"stringValue": mark}}, {"key": "odd", "value": {"stringValue": CUT}},
+           {"key": "list", "value": {"arrayValue": {"values": [{"stringValue": CUT}]}}}]
     times = {"startTimeUnixNano": str(now - 10**8), "endTimeUnixNano": str(now)}
     trace = secrets.token_hex(16)
     _send("traces", {"resourceSpans": [{"resource": {"attributes": []}, "scopeSpans": [{"spans": [
         {"traceId": secrets.token_hex(16), "spanId": secrets.token_hex(8), "name": f"{mark} {CUT}", "attributes": odd, **times},
         {"traceId": trace, "spanId": secrets.token_hex(8), "name": f"{mark} good", **times}]}]}]})
     _post([{"name": f"wizard.odd_{mark}", "gauge": {"dataPoints": [
-              {"timeUnixNano": str(now), "asInt": "1", "attributes": odd}]}},
+              {"timeUnixNano": str(now), "asInt": "1", "attributes": odd[:2]}]}},
            {"name": f"wizard.good_{mark}", "gauge": {"dataPoints": [{"timeUnixNano": str(now), "asInt": "1"}]}}])
     names = {f"wizard_odd_{mark}", f"wizard_good_{mark}"}
     deadline = time.time() + 30
@@ -320,3 +353,30 @@ def test_a_value_that_is_not_text_does_not_hold_up_the_others():
         except urllib.error.HTTPError:
             assert time.time() < deadline + 15, "the good trace did not reach MLflow"
             time.sleep(1)
+
+
+@pytest.mark.skipif(not _stack_up(), reason="compose stack not running")
+def test_two_values_for_one_time_do_not_hold_up_another_sender():
+    mark = secrets.token_hex(4)
+
+    def gauge(name: str, value: str, now: str) -> dict:
+        return {"name": name, "gauge": {"dataPoints": [{"timeUnixNano": now, "asInt": value}]}}
+
+    names = {f"other_{mark}_{n}" for n in range(5)}
+    for n in range(5):
+        now = str(time.time_ns())
+        for value in ("1", "2"):
+            try:
+                _post([gauge(f"wizard.twice_{mark}_{n}", value, now)])
+            except urllib.error.HTTPError as refused:  # the sender itself may be told
+                assert refused.code < 500 or refused.code == 503
+        body = {"resourceMetrics": [{"resource": {"attributes": []}, "scopeMetrics": [
+            {"metrics": [gauge(f"other.{mark}_{n}", "1", now)]}]}]}
+        assert _send("metrics", body, port=4318) == 200
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        found = {s["metric"]["__name__"] for s in _series(f'{{__name__=~"other_{mark}.*"}}')}
+        if found == names:
+            break
+        time.sleep(1)
+    assert found == names

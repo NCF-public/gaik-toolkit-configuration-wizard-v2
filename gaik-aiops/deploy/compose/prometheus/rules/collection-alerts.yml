@@ -66,3 +66,33 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.exporter }}: the collector fails to deliver spans, so traces are incomplete"
+
+      # Prometheus did not take metric points, or not in time: the dashboards and the alerts that go by
+      # metrics may miss something.
+      - alert: MetricDeliveryFailing
+        expr: sum(rate(otelcol_exporter_send_failed_metric_points_total[5m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: The collector fails to deliver metric points, so dashboards and alerts may miss some
+
+      # The collector refused records at a way in, mostly near its memory limit. A sender tries again for a
+      # short time only, so audit events may be lost.
+      - alert: LogRecordsRefused
+        expr: sum by (receiver) (rate(otelcol_receiver_refused_log_records_total[5m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.receiver }}: the collector refuses log and audit records"
+
+      # The shared way in leaves out what comes under the name of the wizard API or the toolkit, without an
+      # error to the sender: something still sends there that has a way in of its own.
+      - alert: SharedWayInDropsLogRecords
+        expr: sum(rate({"otelcol_processor_filter_logs.filtered_ratio_total", filter="filter/ingress"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Log records sent to the shared way in under the wizard API's or the toolkit's name are dropped

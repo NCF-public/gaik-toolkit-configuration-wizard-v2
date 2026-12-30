@@ -97,7 +97,8 @@ Always pass `--context` explicitly; never apply with whatever context happens to
 The collector keeps the text of chat messages and replies only from spans that come in by the wizard
 API's own way in: the OTLP/HTTP receiver on port 4321 (`otlp/wizard-api`), behind its own bearer token
 in the Secret `aiops-otlp-wizard-api`. From every other way in that
-text is dropped, and the shared one (port 4320) takes nothing from a wizard API at all. That one also
+text is dropped, and the shared one (port 4320) takes nothing from a wizard API at all, and nothing under
+the toolkit's name (`gaik-toolkit`), which has port 4322. That one also
 replaces each trace id by a hash of it, the same in traces and logs, so a trace sent there is not found in
 MLflow by the id its sender shows. On Rahti, `overlays/rahti/otlp-wizard-api.yaml` adds a Route and a router NetworkPolicy
 for that port only.

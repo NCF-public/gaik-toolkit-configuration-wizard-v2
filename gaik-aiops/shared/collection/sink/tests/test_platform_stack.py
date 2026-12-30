@@ -62,6 +62,9 @@ def test_alert_rules_loaded_and_healthy():
         "EventDeliveryBacklog",
         "EventDeliveryFailing",
         "TraceDeliveryFailing",
+        "MetricDeliveryFailing",
+        "LogRecordsRefused",
+        "SharedWayInDropsLogRecords",
     } <= set(rules)
     assert all(r["health"] in ("ok", "unknown") and not r.get("lastError") for r in rules.values())
 

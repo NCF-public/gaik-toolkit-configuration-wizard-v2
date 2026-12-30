@@ -232,10 +232,15 @@ groups:
         annotations:
           summary: "{{ $labels.service_name }}: owner {{ $labels.owner }} created {{ $value | printf `%.0f` }} sessions in 10 minutes"
 
+      # The series appears with its first failure already counted, also when it has been forgotten since the
+      # last one (metrics_expiration in otel-collector.yaml), so one that did not exist 10 minutes ago counts.
       - alert: WizardSessionCreateFailing
         expr: |
           sum by (service_name, deployment_environment_name) (
-            increase(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER", span_name="POST /sessions", status_code="STATUS_CODE_ERROR"}[10m])
+            increase(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER", span_name="POST /sessions", status_code="STATUS_CODE_ERROR"}[10m]) > 0
+            or
+            (traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER", span_name="POST /sessions", status_code="STATUS_CODE_ERROR"}
+              unless traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER", span_name="POST /sessions", status_code="STATUS_CODE_ERROR"} offset 10m)
           ) > 0
         labels:
           severity: warning
