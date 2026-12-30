@@ -41,8 +41,9 @@ CONNECT_S = 5.0
 #: question's own time it stays under what OpenCode gives the tool
 #: (``opencode/tools/read_history.ts``).
 TOTAL_S = 60.0
-#: How long a busy service is left alone before it is asked again, in seconds. It answers one
-#: question of an install at a time, so another user's is waited for until ``TOTAL_S``.
+#: How long the service is left alone after a 503 before it is asked again, in seconds. It answers
+#: one question of an install at a time, so another user's is waited for until ``TOTAL_S``. One that
+#: does not say it is busy (``Retry-After``) may be down, and is asked only once more.
 BUSY_WAIT_S = 2.0
 #: The longest answer read, in bytes.
 MAX_ANSWER = 256 * 1024
@@ -125,7 +126,10 @@ def _started(run: str) -> str | None:
         return None
 
 
-def _post(http: httpx.Client, address: str, question: dict, headers: dict) -> tuple[int, bytes]:
+def _post(
+    http: httpx.Client, address: str, question: dict, headers: dict
+) -> tuple[int, bytes, bool]:
+    """The answer's status and body, and whether the service says it is busy."""
     body = b""
     until = time.monotonic() + TIMEOUT_S
     with http.stream("POST", address, json=question, headers=headers) as response:
@@ -136,7 +140,7 @@ def _post(http: httpx.Client, address: str, question: dict, headers: dict) -> tu
             # httpx's own limit starts again at every part.
             if time.monotonic() > until:
                 raise HistoryUnavailableError("the answer took too long")
-    return response.status_code, body
+    return response.status_code, body, "retry-after" in response.headers
 
 
 def ask(address: str, runs: Iterable[str]) -> dict[str, Any] | None:
@@ -152,10 +156,12 @@ def ask(address: str, runs: Iterable[str]) -> dict[str, Any] | None:
             if time.monotonic() > until:
                 raise HistoryUnavailableError("the questions took too long")
             try:
-                status, body = _post(http, address, question, headers)
-                while status == 503 and time.monotonic() + BUSY_WAIT_S <= until:
+                status, body, busy = _post(http, address, question, headers)
+                again = True
+                while status == 503 and again and time.monotonic() + BUSY_WAIT_S <= until:
                     time.sleep(BUSY_WAIT_S)
-                    status, body = _post(http, address, question, headers)
+                    again = busy
+                    status, body, busy = _post(http, address, question, headers)
                 if status == 404:
                     continue
                 if status != 200:

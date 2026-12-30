@@ -57,6 +57,12 @@ WAITING = 128
 AT_ONCE = 2
 #: Of them for one install, so that a busy install leaves room for another.
 AT_ONCE_EACH = 1
+#: No MLflow call is begun after this many seconds of one question. With the last call's own
+#: limit (``main``) the place is free again when the wizard stops waiting, after 20 seconds.
+ANSWER_S = 12
+#: What a busy service asks a caller to wait, in seconds. Only its own 503 carries it: the one a
+#: Route gives for a service that is down does not.
+RETRY_AFTER_S = 2
 #: The longest reason or comment handed on, in characters.
 MAX_TEXT = 1000
 
@@ -200,6 +206,19 @@ def history(store, run: str, at_ms: int, environment: str) -> dict | None:
     return {"versions": told, "ratings": _ratings(feedback, versions)}
 
 
+class _InTime:
+    """The store, until ``ANSWER_S`` from now."""
+
+    def __init__(self, store):
+        self._store = store
+        self._until = time.monotonic() + ANSWER_S
+
+    def __getattr__(self, name: str):
+        if time.monotonic() > self._until:
+            raise TimeoutError("the answer took too long")
+        return getattr(self._store, name)
+
+
 class _Question(io.RawIOBase):
     """What a caller sends, until ``READ_TIMEOUT_S`` from the start. The socket's own time
     limit starts again at every byte, so it does not end a question sent slowly."""
@@ -270,7 +289,8 @@ def server(store, keys: dict[str, bytes], host: str, port: int) -> ThreadingHTTP
             status, answer = self._history(install)
             # The install and the outcome only: the run would lead to the session.
             logger.info("%s: %d", install, status)
-            self._answer(status, answer)
+            wait = {"Retry_After": str(RETRY_AFTER_S)} if status == 503 else {}
+            self._answer(status, answer, **wait)
 
         def _history(self, install: str) -> tuple[int, dict]:
             length = self.headers.get("Content-Length", "")
@@ -287,7 +307,7 @@ def server(store, keys: dict[str, bytes], host: str, port: int) -> ThreadingHTTP
                 if not free.acquire(blocking=False):
                     return busy
                 try:
-                    found = history(store, run, at_ms, install)
+                    found = history(_InTime(store), run, at_ms, install)
                 finally:
                     free.release()
             except Exception as error:  # noqa: BLE001 - MLflow's trouble is not the caller's

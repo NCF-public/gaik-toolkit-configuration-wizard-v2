@@ -211,7 +211,7 @@ def test_only_so_many_questions_at_once_and_one_for_each_install(asked, monkeypa
     first = [threading.Thread(target=asked, args=(install,)) for install in KEYS]
     first[0].start()
     assert going.acquire(timeout=5)
-    # The install's own second question waits; another install's is answered beside the first.
+    # The install's own second question is refused; another install's is answered beside the first.
     assert asked("s4")[0] == 503
     first[1].start()
     assert going.acquire(timeout=5)
@@ -241,7 +241,10 @@ def test_the_places_are_shared_by_all_installs(monkeypatch):
             body = json.dumps({"run": RUN, "at": AT})
             head = f"POST {history.PATH} HTTP/1.0\r\nAuthorization: Basic {basic}\r\n"
             caller.sendall(f"{head}Content-Length: {len(body)}\r\n\r\n{body}".encode())
-            return caller.makefile("rb").readline().split()[1]
+            answer = caller.makefile("rb").read()
+            # Only a busy service says when to come back, not a Route whose service is down.
+            assert (b"\r\nRetry-After: 2\r\n" in answer) == (answer.split()[1] == b"503")
+            return answer.split()[1]
 
     first = threading.Thread(target=ask, args=("s4",))
     first.start()
@@ -252,6 +255,20 @@ def test_the_places_are_shared_by_all_installs(monkeypatch):
     assert ask("staging") == b"404"
     http.shutdown()
     http.server_close()
+
+
+def test_a_question_that_takes_too_long_gives_its_place_back(asked, monkeypatch):
+    monkeypatch.setattr(history, "ANSWER_S", 0.2)
+    real = asked.store.version_runs
+
+    def slow(*args):
+        time.sleep(0.3)
+        return real(*args)
+
+    asked.store.version_runs = slow
+    assert asked() == (502, {"detail": "The history could not be read."})
+    asked.store.version_runs = real
+    assert asked()[0] == 200
 
 
 def test_a_burst_of_callers_is_answered(asked):
