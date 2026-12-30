@@ -57,9 +57,9 @@ WAITING = 128
 AT_ONCE = 2
 #: Of them for one install, so that a busy install leaves room for another.
 AT_ONCE_EACH = 1
-#: No MLflow call is begun after this many seconds of one question. With the last call's own
-#: limit (``main``) the place is free again when the wizard stops waiting, after 20 seconds.
-ANSWER_S = 12
+#: No MLflow call is begun after this many seconds of one question: the wizard waits 20 for the
+#: answer, and a place held for a caller who has gone is one that others wait for.
+ANSWER_S = 19
 #: What a busy service asks a caller to wait, in seconds. Only its own 503 carries it: the one a
 #: Route gives for a service that is down does not.
 RETRY_AFTER_S = 2
