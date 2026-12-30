@@ -80,6 +80,29 @@ def test_the_signin_route_keeps_the_stacks_route_and_leads_to_its_proxy(
     assert signin["spec"]["port"]["targetPort"] == service["spec"]["ports"][0]["targetPort"]
 
 
+def test_the_route_lets_only_the_address_decide_which_pages_are_open(
+    instance: str, name: str
+) -> None:
+    route = one(render("route-signin.yaml", instance), "Route", f"{name}-web")
+    assert {"name": "X-Forwarded-Uri", "action": {"type": "Delete"}} in route["spec"][
+        "httpHeaders"
+    ]["actions"]["request"]
+
+
+def test_every_sign_in_page_links_to_the_privacy_notice() -> None:
+    login = KEYCLOAK_DIR / "theme" / "gaik" / "login"
+    env = one(keycloak_docs(), "Deployment", "gaik-keycloak")["spec"]["template"]["spec"][
+        "containers"
+    ][0]["env"]
+    url = next(e["value"] for e in env if e["name"] == "GAIK_PRIVACY_URL")
+    assert url == f"https://wizard-v2-web-{PROJECT}.2.rahtiapp.fi/privacy"
+    assert "gaikPrivacyUrl=${env.GAIK_PRIVACY_URL:}" in (login / "theme.properties").read_text()
+    footer = (login / "footer.ftl").read_text()
+    assert "properties.gaikPrivacyUrl" in footer and 'msg("gaikPrivacy")' in footer
+    for locale in ("fi", "en"):
+        assert "gaikPrivacy=" in (login / "messages" / f"messages_{locale}.properties").read_text()
+
+
 def test_the_proxy_forwards_to_this_stacks_web_app_only(instance: str, name: str) -> None:
     deployment = one(render("signin-proxy.yaml", instance), "Deployment", f"{name}-signin")
     args = args_of(deployment["spec"]["template"]["spec"]["containers"][0])
@@ -103,6 +126,47 @@ def test_the_proxy_admits_only_approved_users_and_forwards_their_token(
     assert args["cookie-refresh"].endswith("m") and int(args["cookie-refresh"][:-1]) < 15
     secrets = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in container["env"]}
     assert set(secrets.values()) == {f"{name}-signin"}
+
+
+def test_the_privacy_notice_opens_without_signing_in_and_nothing_else_does() -> None:
+    container = one(render("signin-proxy.yaml", ""), "Deployment", "wizard-v2-signin")["spec"][
+        "template"
+    ]["spec"]["containers"][0]
+    rules = [a.split("=", 1)[1] for a in container["args"] if a.startswith("--skip-auth-route=")]
+
+    def is_open(method: str, path: str) -> bool:
+        # As oauth2-proxy reads a rule: "METHOD=regex", or a regex for any method.
+        for rule in rules:
+            wanted, _, regex = rule.rpartition("=")
+            if wanted in ("", method) and re.search(regex, path):
+                return True
+        return False
+
+    assert is_open("GET", "/privacy")
+    assert is_open("POST", "/privacy")  # the language switch
+    for path in (
+        "/.well-known/security.txt",
+        "/_next/static/chunks/08--u0ek3kpfp.js",
+        "/_next/static/media/font-s.p.0a1b.woff2",
+        "/flags/fi.svg",
+        "/icon.svg",
+    ):
+        assert is_open("GET", path), path
+        assert not is_open("POST", path), path
+    for path in (
+        "/",
+        "/privacy/other",
+        "/privacy-policy",
+        "/settings",
+        "/sessions/1",
+        "/api/sessions",
+        "/api/privacy",
+        "/_next/static/../../api/sessions",
+        "/_next/static/chunks/../../../api/sessions",
+        "/_next/image",
+        "/flags/../api/sessions.svg",
+    ):
+        assert not is_open("GET", path), path
 
 
 def _csrf_args(args: list[str]) -> dict[str, str]:

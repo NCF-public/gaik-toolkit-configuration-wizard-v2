@@ -329,7 +329,7 @@ Keycloak, with its realm and its pages:
 ```bash
 t=keycloak/theme/gaik/login; m=keycloak/theme/gaik/email
 k create configmap gaik-keycloak-realm --from-file=keycloak/realm-gaik.json
-k create configmap gaik-keycloak-theme --from-file=$t/theme.properties \
+k create configmap gaik-keycloak-theme --from-file=$t/theme.properties --from-file=$t/footer.ftl \
   --from-file=$t/resources/css/gaik.css --from-file=$t/resources/img/gaik-wordmark.svg \
   --from-file=$t/messages/messages_fi.properties --from-file=$t/messages/messages_en.properties \
   --from-file=email-theme.properties=$m/theme.properties \
@@ -338,7 +338,8 @@ k create configmap gaik-keycloak-theme --from-file=$t/theme.properties \
 
 # The manifest without its last part, an OpenShift Route.
 sed -e '/apiVersion: route.openshift.io/,$d' \
-    -e "s#https://gaik-keycloak-PROJECT_PLACEHOLDER.2.rahtiapp.fi#https://$KC_HOST#" keycloak/keycloak.yaml | k apply -f -
+    -e "s#https://gaik-keycloak-PROJECT_PLACEHOLDER.2.rahtiapp.fi#https://$KC_HOST#" \
+    -e "s#https://wizard-v2-web-PROJECT_PLACEHOLDER.2.rahtiapp.fi#https://$WEB_HOST#" keycloak/keycloak.yaml | k apply -f -
 k set env deployment/gaik-keycloak KC_HOSTNAME_ADMIN=http://localhost:8080
 k rollout status deployment/gaik-keycloak-db --timeout=5m
 k rollout status deployment/gaik-keycloak --timeout=10m
@@ -620,6 +621,7 @@ Set these in the ingress controller. Their names depend on the controller:
 | `Strict-Transport-Security` | `max-age=31536000` | Browsers may try plain HTTP first |
 | Size of the headers | At least 16 KB | An error 502 after signing in: the session's cookies are large |
 | `X-Forwarded-For` | Set by the controller, and what the browser sent is dropped | A user can hide their address from the limits |
+| `X-Forwarded-Uri` | What the browser sent is dropped | The sign-in proxy reads its list of open pages from it, and only the web app checks the sign-in |
 
 ## 9. Add the first users
 

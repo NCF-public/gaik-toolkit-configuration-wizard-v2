@@ -151,6 +151,9 @@ items:
                 # theme, so a theme change would otherwise reach browsers a month late.
                 - name: KC_SPI_THEME__STATIC_MAX_AGE
                   value: "3600"
+                # The privacy notice, linked under every sign-in page (theme/gaik footer.ftl).
+                - name: GAIK_PRIVACY_URL
+                  value: https://wizard-v2-web-PROJECT_PLACEHOLDER.2.rahtiapp.fi/privacy
                 # The first admin; deploy.sh made the Secret. It is for that
                 # script: people get accounts of their own (README).
                 - name: KC_BOOTSTRAP_ADMIN_USERNAME
@@ -192,6 +195,7 @@ items:
                 name: gaik-keycloak-theme
                 items:
                   - { key: theme.properties, path: login/theme.properties }
+                  - { key: footer.ftl, path: login/footer.ftl }
                   - { key: gaik.css, path: login/resources/css/gaik.css }
                   - { key: gaik-wordmark.svg, path: login/resources/img/gaik-wordmark.svg }
                   - { key: messages_fi.properties, path: login/messages/messages_fi.properties }
