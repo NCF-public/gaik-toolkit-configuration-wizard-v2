@@ -69,7 +69,7 @@ def _turn(session_id: str, text: str) -> str:
         for attribute in span["attributes"]:
             if attribute["key"] == "mlflow.spanInputs":
                 attribute["value"]["stringValue"] = stack._conversation("user", text)
-    stack._post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = stack._post_spans("wizard-v2-api", spans, own_way_in=True)
     stack._find_trace(trace_id)
     return trace_id
 

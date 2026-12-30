@@ -55,15 +55,9 @@ printf '  admin-password: "%s"\n' "$value" | create aiops-grafana
 value="$(openssl rand -hex 32)"
 printf '  token: "%s"\n' "$value" | create aiops-otlp-ingress
 
-# The wizard API's own token, for its own way in (port 4321): what arrives with it is the wizard API's,
-# whatever name the data carries, so no other producer gets this value. The order of the switch-over
-# is in deploy/k8s/stack/README.md ("The wizard API's own way in").
-value="$(openssl rand -hex 32)"
-printf '  token: "%s"\n' "$value" | create aiops-otlp-wizard-api
-
 # The wizard installs' keys, for their way in (port 4323): one line for each install, <name>:<key>. The
-# collector stores what arrives with a key under that line's name. wizard-install-keys.sh adds, changes
-# and removes installs later.
+# collector stores what arrives with a key under that line's name, so no other producer gets one.
+# wizard-install-keys.sh adds, changes and removes installs later.
 s4="$(openssl rand -hex 32)"
 staging="$(openssl rand -hex 32)"
 printf '  installs: "s4:%s\\nstaging:%s\\n"\n' "$s4" "$staging" | create aiops-otlp-wizard-installs

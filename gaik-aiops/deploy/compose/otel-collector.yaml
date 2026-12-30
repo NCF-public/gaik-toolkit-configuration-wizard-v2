@@ -1,11 +1,6 @@
 # Single ingress for the collection layer. Privacy processing happens here,
 # before anything is stored or forwarded.
 extensions:
-  # The token of the wizard API's own way in (otlp/wizard-api below). Compose sets a local-only value;
-  # on Kubernetes it comes from the Secret aiops-otlp-wizard-api.
-  bearertokenauth/wizard-api:
-    scheme: Bearer
-    token: ${env:OTLP_WIZARD_API_TOKEN}
   # The token of the toolkit's own way in (otlp/toolkit below), handed to people who run GAIK toolkit
   # modules. Compose sets a local-only value; on Kubernetes it comes from the Secret aiops-otlp-toolkit.
   bearertokenauth/toolkit:
@@ -32,23 +27,10 @@ receivers:
         endpoint: ${env:OTLP_NO_TOKEN_HOST:-127.0.0.1}:4317
       http:
         endpoint: ${env:OTLP_NO_TOKEN_HOST:-127.0.0.1}:4318
-  # The wizard API's own way in. Only a request with the wizard API's token gets in, and no other
-  # producer is given that token: what arrives here is the wizard API's, and the collector goes by
-  # that, not by the name the data carries. A request is at most 4 MiB (the receiver's default is
-  # 20 MiB).
-  otlp/wizard-api:
-    protocols:
-      http:
-        endpoint: 0.0.0.0:4321
-        include_metadata: true  # for batch/sender
-        max_request_body_size: 4194304
-        auth:
-          authenticator: bearertokenauth/wizard-api
-  # The way in for wizard APIs with a key for each install (s4, staging, ...). The key says which install
-  # sends, and the collector writes that install's name on everything that arrives here, in place of the
-  # name the data carries: an install cannot send as another. The way in above has one key for all the
-  # installs and goes by the data's own word for which one it is; it stays until every install is moved
-  # here.
+  # The wizard API's own way in, with a key for each install (s4, staging, ...) and for no other producer.
+  # The key says which install sends, and the collector writes that install's name on everything that
+  # arrives here, in place of the name the data carries: an install cannot send as another. A request is
+  # at most 4 MiB (the receiver's default is 20 MiB).
   otlp/wizard-installs:
     protocols:
       http:
@@ -223,7 +205,7 @@ processors:
           - delete_matching_keys(spanevent.attributes, "^gaik\\.rating\\.comment$$")
   # The text of chat messages and replies (mlflow.spanInputs/Outputs on a span), by the way in a trace
   # came. From the shared ways in it is dropped, whatever the data says about itself: a service name is
-  # the sender's own word. From the wizard API's own way in, which asks for a token no other producer
+  # the sender's own word. From the wizard API's own way in, which asks for a key no other producer
   # is given, it is kept on the three spans the wizard API puts it on, a chat turn, the chat request and
   # a summary of the model's reasoning in a turn (wizard.thinking, as its output), and dropped on any
   # other span and under any other service name. The wizard API sends it only for a session whose user
@@ -581,7 +563,7 @@ exporters:
 
 service:
   # A file merged over this one replaces lists: one that names extensions must name this one too.
-  extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit, basicauth/wizard-installs]
+  extensions: [bearertokenauth/toolkit, basicauth/wizard-installs]
   # Collector self-monitoring, scraped by Prometheus.
   telemetry:
     metrics:
@@ -593,7 +575,7 @@ service:
                 port: 8888
   pipelines:
     logs:
-      receivers: [otlp, otlp/wizard-api]
+      receivers: [otlp]
       processors: [memory_limiter, transform/text, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
     # The wizard installs' logs, with the install's name set before anything else reads it.
@@ -602,15 +584,11 @@ service:
       processors: [memory_limiter, transform/text, transform/wizard-install, resource/wizard-install, transform/wizard-install-ids, transform/privacy, batch]
       exporters: [otlphttp/sink, count]
     # Traces come in by a pipeline of their own for each kind of way in, and go on together. Only
-    # the wizard API's two keep message text (see transform/text-drop). A new receiver for traces belongs
+    # the wizard installs' keeps message text (see transform/text-drop). A new receiver for traces belongs
     # in traces/in; the traces pipeline itself takes only what an entry pipeline has been through.
     traces/in:
       receivers: [otlp]
       processors: [memory_limiter, transform/text, transform/text-drop]
-      exporters: [forward/traces]
-    traces/in-wizard-api:
-      receivers: [otlp/wizard-api]
-      processors: [memory_limiter, transform/text, transform/text-wizard-api, transform/rating-comment]
       exporters: [forward/traces]
     traces/in-wizard-installs:
       receivers: [otlp/wizard-installs]
@@ -625,7 +603,7 @@ service:
       processors: [transform/privacy, transform/session, batch/sender]
       exporters: [spanmetrics, otlphttp/mlflow]
     metrics:
-      receivers: [otlp, otlp/wizard-api, spanmetrics, count]
+      receivers: [otlp, spanmetrics, count]
       processors: [memory_limiter, transform/metrics, filter/metrics, deltatocumulative]
       exporters: [otlphttp/prometheus]
     # The wizard installs' metrics, named as their logs are.
