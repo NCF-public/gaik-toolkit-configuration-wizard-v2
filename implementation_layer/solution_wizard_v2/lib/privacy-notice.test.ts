@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { config } from "@/proxy";
+import { OWN_KEY_MAX_AGE_S } from "@/lib/own-key";
 import { privacyNotice } from "@/lib/privacy-notice";
 import { isPublicPage } from "@/lib/public-pages";
+import { MAX_AGE_MS } from "@/lib/unsent-blueprint";
 
 const COMPLETE = {
   WIZARD_PRIVACY_CONTROLLER: "Example Oy",
@@ -37,6 +39,41 @@ describe("privacy notice", () => {
       expect(text("fi", COMPLETE)).toContain(value);
       expect(text("en", COMPLETE)).toContain(value);
     }
+  });
+
+  it("names the GAIK project only where the project runs the service", () => {
+    for (const locale of ["fi", "en"] as const) {
+      expect(text(locale)).not.toMatch(/Haaga-Helia/i);
+      const own = { WIZARD_PRIVACY_OPERATOR: "gaik" };
+      const contacts = privacyNotice(locale, own).sections[0].items ?? [];
+      expect(contacts).toHaveLength(3);
+      expect(contacts[0]).toContain("2029188-8");
+      expect(contacts[1]).toContain("gaik.ai/contact-info");
+      expect(contacts[2]).toContain("dpo@haaga-helia.fi");
+      // The legal basis is still to be confirmed, so the notice is not final.
+      expect(privacyNotice(locale, own).draftNote).not.toBeNull();
+      // What the deployment sets goes before what the code knows.
+      const set = privacyNotice(locale, { ...own, ...COMPLETE }).sections[0].items ?? [];
+      expect(set[0]).toContain("Example Oy");
+      expect(set[1]).toContain("privacy@example.com");
+    }
+  });
+
+  it("shows a data protection officer only when there is one", () => {
+    expect(privacyNotice("en", COMPLETE).sections[0].items).toHaveLength(2);
+    expect(text("en", { ...COMPLETE, WIZARD_PRIVACY_DPO: "officer@example.com" })).toContain(
+      "Data protection officer: officer@example.com",
+    );
+  });
+
+  it("says what stays in the browser and for how long", () => {
+    // The days are OWN_KEY_MAX_AGE_S's and the day MAX_AGE_MS's.
+    expect(OWN_KEY_MAX_AGE_S).toBe(30 * 24 * 60 * 60);
+    expect(MAX_AGE_MS).toBe(24 * 60 * 60 * 1000);
+    expect(text("en")).toContain("encrypted, for 30 days at most");
+    expect(text("en")).toContain("for a day at most");
+    expect(text("fi")).toContain("salattuna enintään 30 päivää");
+    expect(text("fi")).toContain("enintään vuorokauden");
   });
 
   it("says where an own key's calls go, with what, and what stays with the service", () => {

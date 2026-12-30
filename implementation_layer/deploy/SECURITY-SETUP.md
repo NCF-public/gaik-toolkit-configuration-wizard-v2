@@ -407,7 +407,10 @@ What to decide and record for the GDPR and the EU AI Act is in the
   does not reach them.
 - Fill in the privacy page: `WIZARD_PRIVACY_CONTROLLER`, `WIZARD_PRIVACY_CONTACT` and
   `WIZARD_PRIVACY_LEGAL_BASIS` on the web app. Until all three are set, the page says
-  that it is not final. Users can read it at `/privacy` before they sign in. Read the rest of it too: where the service runs, the 90 days and the
+  that it is not final. `WIZARD_PRIVACY_DPO`, the data protection officer, is optional. Users
+  can read it at `/privacy` before they sign in. Where the GAIK project itself runs the
+  service, `WIZARD_PRIVACY_OPERATOR=gaik` fills in the project's own contacts; do not use it
+  elsewhere. Read the rest of it too: where the service runs, the 90 days and the
   nightly removal are fixed text in
   [privacy-notice.ts](../solution_wizard_v2/lib/privacy-notice.ts). If yours differ,
   correct both languages and build the image again.
