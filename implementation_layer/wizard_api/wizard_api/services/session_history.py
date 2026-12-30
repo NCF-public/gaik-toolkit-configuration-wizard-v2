@@ -77,16 +77,17 @@ FAILED = "The history could not be read right now. Go on without it and claim no
 HOW_TO_IMPROVE = """\
 How to use the history below. Look for what went wrong in the latest version: checks that failed,
 ratings of down and their comments, fields a reviewer corrected, failed test runs, and a cost
-higher than an earlier version's. Leave out what a later version has already fixed. Then propose
-at most three changes, one for each cause and the most important first: say in ordinary words what
+higher than an earlier version's. Leave out what a later version has already fixed. Then propose at
+most three changes, one for each cause and the most important first: say in ordinary words what
 went wrong and how you know it (the version, and the check, comment or number), what you would
 change in the blueprint (old and new), and what should get better. Ask the user to accept, edit or
 refuse each one. Change nothing before they have answered: silence or a refusal keeps the version
 as it is. For what they accept, call reopen_gate for the earliest gate it touches, update the
 blueprint first, and rebuild after its approval. In blueprint.change_log write for each change
-which version's result it comes from, without quoting the user's data. When there is nothing to
-improve on, say so and propose nothing. Never say that a new version is better before its test run
-on the same test files shows it."""
+which version's result it comes from, without quoting the user's data. When its own test run shows
+that more has to be fixed, write that in the blueprint and its change_log too, never only in the
+package. When there is nothing to improve on, say so and propose nothing. Never say that a new
+version is better before its test run on the same test files shows it."""
 
 
 class HistoryUnavailableError(RuntimeError):

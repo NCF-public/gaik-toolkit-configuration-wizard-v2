@@ -52,6 +52,7 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
         "last_successful_run",
         "latest_run",
         "started_runs",
+        "run_versions",
         "latest_run_package",
         "latest_run_inputs",
         "last_successful_run_package",
@@ -62,6 +63,7 @@ SERVER_OWNED_METADATA_KEYS = frozenset(
         "_enc",
         "protected",
         artifact_sync.ADOPTED_DRAFT_KEY,
+        artifact_sync.TESTED_DRAFT_KEY,
         artifact_sync.AI_STEPS_KEY,
         artifact_sync.USER_LANES_KEY,
         "gate_reopened",
@@ -115,6 +117,9 @@ VOIDED_RUNS_KEY = "voided_runs"
 STARTED_RUNS_KEY = "started_runs"
 #: How many of them are kept.
 MAX_STARTED_RUNS = 20
+#: The blueprint version each of those runs was started on, by run id: a rating or a saved
+#: result is of that one, also when the blueprint has changed since.
+RUN_VERSIONS_KEY = "run_versions"
 #: Session metadata key: the digest of the package the latest run was started on
 #: (``approved_package_digest``, which covers ``prompts/``).
 RUN_PACKAGE_KEY = "latest_run_package"
@@ -1100,6 +1105,14 @@ def approved_package_digest(poc: str) -> str:
     from wizard_api.services import poc_service
 
     return hashlib.sha256(poc_service.package_version(poc).encode()).hexdigest()[:16]
+
+
+def version_of_run(session, run_id: str) -> int | None:
+    """The blueprint version ``run_id`` was started on; the active one for a run from before
+    that was kept."""
+    versions = (getattr(session, "session_metadata", None) or {}).get(RUN_VERSIONS_KEY)
+    known = versions.get(run_id) if isinstance(versions, dict) else None
+    return known if isinstance(known, int) else getattr(session, "active_version", None)
 
 
 def reopen_if_approved_content_changed(db: Session, session, by: str = "change") -> bool:

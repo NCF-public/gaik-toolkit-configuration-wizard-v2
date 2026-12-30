@@ -54,6 +54,16 @@ def validate_draft(blueprint: dict[str, Any]) -> None:
     Blueprint.model_validate(blueprint)
 
 
+def as_blueprint(blueprint: dict[str, Any]) -> dict[str, Any]:
+    """``blueprint`` as the wizard's scripts write it, with every default filled in; as it is
+    when it is not a valid draft (or solution_wizard is not installed)."""
+    try:
+        _require_solution_wizard()
+        return Blueprint.model_validate(blueprint).model_dump(mode="json")
+    except Exception:  # noqa: BLE001 - a draft still being written is no error here
+        return blueprint
+
+
 def write_draft(output_dir: str, blueprint: dict[str, Any]) -> None:
     """Validate ``blueprint`` and write it whole as the session's draft.
 

@@ -77,6 +77,17 @@ def test_a_rating_is_kept_against_the_active_blueprint_version(client, db_sessio
 
 
 @requires_postgres
+def test_a_rating_is_of_the_version_its_run_was_started_on(client, db_session):
+    sid = _session(client, db_session)
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    session.session_metadata = {**session.session_metadata, "run_versions": {RUN: 1}}
+    db_session.commit()
+    assert client.post(f"/sessions/{sid}/versions", json={"note": "v2"}).status_code == 200
+
+    assert _rate(client, sid, "down", "Wrong").json()["blueprint_version"] == 1
+
+
+@requires_postgres
 def test_a_rating_without_a_comment_is_kept(client, db_session):
     sid = _session(client, db_session)
 

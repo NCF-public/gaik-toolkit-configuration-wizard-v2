@@ -3443,10 +3443,13 @@ def create_poc_run(
     if payload and payload.version and payload.version != poc_service.package_version(poc):
         raise api_error(409, "package_moved_on", "the package has changed since it was shown")
     session_service.complete_review_decision(session)
+    artifact_sync.close_for_test(db, session)
+    telemetry.name_blueprint_version(session.active_version, telemetry.current_span())
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
     package = _approved_package_digest(poc)
     files = run_changes.files_of(poc)
+    version = session.active_version
     try:
         runner = sandbox_runner.SandboxRunner()
         run_id = runner.create_run(
@@ -3467,16 +3470,22 @@ def create_poc_run(
     # the inputs, which material, for the PoC tab. The files are what the next
     # package is compared with (list_poc_changes); update_session commits them.
     run_changes.remember(db, session.id, files)
+    # Another run may have been recorded while this one was being created.
+    session_service.lock_fresh(db, session)
+    started = [*(session.session_metadata.get(session_service.STARTED_RUNS_KEY) or []), run_id]
+    started = started[-session_service.MAX_STARTED_RUNS :]
+    versions = session.session_metadata.get(session_service.RUN_VERSIONS_KEY) or {}
+    versions = {**versions, run_id: version}
     session_service.update_session(
         db,
         session,
         SessionUpdate(
             metadata={
                 "latest_run": run_id,
-                session_service.STARTED_RUNS_KEY: [
-                    *(session.session_metadata.get(session_service.STARTED_RUNS_KEY) or []),
-                    run_id,
-                ][-session_service.MAX_STARTED_RUNS :],
+                session_service.STARTED_RUNS_KEY: started,
+                session_service.RUN_VERSIONS_KEY: {
+                    run: versions[run] for run in started if run in versions
+                },
                 session_service.RUN_PACKAGE_KEY: package,
                 session_service.RUN_INPUTS_KEY: inputs,
             }
@@ -4513,7 +4522,7 @@ def rate_run(
 
     Only for a session whose user allowed storing (``aiops_recording`` is
     ``stored``): any other session is never asked, and a rating is refused.
-    Rated against the blueprint version active now. The comment is never logged.
+    Rated for the blueprint version the run was started on. The comment is never logged.
     """
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -4536,14 +4545,13 @@ def rate_run(
             headers={"Retry-After": str(exc.retry_after_s)},
         ) from exc
 
-    active = blueprint_service.get_active_version(db, session)
     entry = run_rating.store(
         db,
         session,
         run_id=run_id,
         rating=payload.rating,
         comment=payload.comment,
-        blueprint_version=active.version if active else None,
+        blueprint_version=session_service.version_of_run(session, run_id),
     )
     run_rating.count_rating(owner)
     run_rating.record_span(session, entry)

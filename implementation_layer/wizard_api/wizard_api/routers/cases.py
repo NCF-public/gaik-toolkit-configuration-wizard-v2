@@ -27,6 +27,7 @@ from wizard_api.errors import api_error, internal_error, log_cause, public_run_m
 from wizard_api.ownership import requesting_user, session_belongs_to_requester
 from wizard_api.services import (
     aiops_files,
+    artifact_sync,
     case_service,
     content_safety,
     input_content,
@@ -758,6 +759,8 @@ def submit_case(
 
     # The package's own documents go into the run beside the case's inputs.
     service = run_transcription(db, session, poc, [target for _, target in placed])
+    artifact_sync.close_for_test(db, session)
+    telemetry.name_blueprint_version(session.active_version, telemetry.current_span())
     # The case is taken before the Job exists, so two submits at once cannot
     # both start one (#294); it is given back when no Job could be started.
     try:
