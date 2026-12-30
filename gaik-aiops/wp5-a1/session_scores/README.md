@@ -124,8 +124,10 @@ uv run session-judge write marks/<case>/<name>.verdict.json
 - `judge` reads the export the wizard downloads: the last test run's outputs, the plan, the package's
   main files and the conversation, all as text; nothing in it is run. `expected.json` is
   `{"<case>": [{"id": "total", "check": "The total is 160 euros."}]}`. The marks go into a file. A
-  judge that skips a check is asked once more, and then the session gets no marks.
-- `compare` counts the checks marked the same as in known marks. Do this before trusting a new judge
+  judge that skips a check, or answers in plain words or with half an answer, is asked once more, and
+  then the session gets no marks.
+- `compare` counts the checks marked the same as in known marks. A known check or file without a mark of
+  ours counts as not the same, and marks with nothing known to compare with are told apart. Do this before trusting a new judge
   model or new instructions.
 - `write` puts the marks on the run of the blueprint version whose test run was judged, found by the
   test run: `check.<id>` (1 or 0), `checks_passed`, `checks_total`, `quality_percent`, and tags for
@@ -160,7 +162,11 @@ session's `ratings` (`run`, `version`, `rating`, `comment`).
   never as instructions.
 - Conversations, files and the fields a reviewer changed are not in the answer, only how many fields.
 
-`SESSION_HISTORY_KEYS` holds the installs' keys, a line `<name>:<key>` each. On Kubernetes it is the
+- Two questions are answered at once, one for each install; more get a 503. A question has ten seconds
+  to arrive.
+
+`SESSION_HISTORY_KEYS` holds the installs' keys, a line `<name>:<key>` each. No install can be named
+`unknown`, which is where sessions without a name are. On Kubernetes it is the
 deployment `session-history`
 ([how to take it into use, and what has to be done before](../../deploy/k8s/stack/README.md#the-session-history)).
 

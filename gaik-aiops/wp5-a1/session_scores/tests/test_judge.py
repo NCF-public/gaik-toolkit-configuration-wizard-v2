@@ -148,13 +148,15 @@ def model(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.requests.append((self.path, body))
-            answer = {"result": seen.answers.pop(0), "rationale": "No sender."}
+            answer = seen.answers.pop(0)
+            if not isinstance(answer, str):
+                answer = json.dumps({"result": answer, "rationale": "No sender."})
             if "generateContent" in self.path:
                 self._send(
                     {
                         "candidates": [
                             {
-                                "content": {"parts": [{"text": json.dumps(answer)}]},
+                                "content": {"parts": [{"text": answer}]},
                                 "finishReason": "STOP",
                             }
                         ],
@@ -168,7 +170,7 @@ def model(monkeypatch):
                     "type": "message",
                     "role": "assistant",
                     "model": body["model"],
-                    "content": [{"type": "text", "text": json.dumps(answer)}],
+                    "content": [{"type": "text", "text": answer}],
                     "stop_reason": "end_turn",
                     "usage": {"input_tokens": 10, "output_tokens": 5},
                 }
@@ -250,9 +252,50 @@ def test_a_judge_that_leaves_a_check_out_is_asked_again(model, exported, expecte
 
 def test_half_a_list_is_never_used(model, exported, expected, tmp_path):
     model.answers = [GOOD[:1], GOOD[:1]]
-    with pytest.raises(ValueError, match="no mark for sender"):
+    with pytest.raises(SystemExit, match="case-a: no marks: no mark for sender"):
         _judge(model, exported, expected, tmp_path)
     assert not (tmp_path / "marks").exists()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The total is right, the sender is not.",
+        '{"result": ["total | pass | The outp',
+        "",
+        "[]",
+        '{"rationale": "All is well."}',
+        '{"result": null, "rationale": null}',
+    ],
+)
+def test_an_answer_that_is_not_the_json_asked_for_is_asked_again(
+    model, exported, expected, tmp_path, answer
+):
+    model.answers = [answer, GOOD]
+    assert len(_judge(model, exported, expected, tmp_path)["checks"]) == 2
+    assert len(model.requests) == 2
+
+
+def test_two_such_answers_leave_no_marks_and_are_not_quoted(model, exported, expected, tmp_path):
+    model.answers = ["The sender is Example Oy.", "The sender is Example Oy."]
+    with pytest.raises(SystemExit) as error:
+        _judge(model, exported, expected, tmp_path)
+    assert "not the JSON" in str(error.value) and "Example" not in str(error.value)
+    assert not (tmp_path / "marks").exists()
+
+
+def test_a_judge_that_cannot_be_asked_is_not_asked_again():
+    from mlflow.exceptions import MlflowException
+
+    asked = []
+
+    def refused(**_asked):
+        asked.append(1)
+        raise MlflowException("the key is refused")
+
+    with pytest.raises(MlflowException, match="refused"):
+        judge.judge_session(refused, SimpleNamespace(text=""), {}, CHECKS)
+    assert len(asked) == 1
 
 
 class FakeStore:
@@ -393,12 +436,38 @@ def test_a_version_not_scored_yet_is_not_written():
     assert store.feedback == {}
 
 
-def test_compare_counts_the_checks_marked_the_same(tmp_path, capsys):
-    for folder, sender in (("ours", True), ("known", False)):
+def _compare(tmp_path, capsys, ours: dict, known: dict) -> tuple[int, list[str]]:
+    for folder, files in (("ours", ours), ("known", known)):
         (tmp_path / folder / "case-a").mkdir(parents=True)
-        path = tmp_path / folder / "case-a" / "a.verdict.json"
-        path.write_text(json.dumps(_judged(total=True, sender=sender)))
-    assert judge.main(["compare", str(tmp_path / "ours"), str(tmp_path / "known")]) == 0
-    out = capsys.readouterr().out
-    assert "1 of 2 the same; not sender" in out
-    assert "all: 1 of 2 the same" in out
+        for name, checks in files.items():
+            path = tmp_path / folder / "case-a" / f"{name}.verdict.json"
+            path.write_text(json.dumps(_judged(**checks)))
+    code = judge.main(["compare", str(tmp_path / "ours"), str(tmp_path / "known")])
+    return code, [x.removeprefix("case-a/") for x in capsys.readouterr().out.splitlines()]
+
+
+def test_compare_counts_the_checks_marked_the_same(tmp_path, capsys):
+    ours, known = {"total": True, "sender": True}, {"total": True, "sender": False}
+    assert _compare(tmp_path, capsys, {"a": ours}, {"a": known}) == (
+        0,
+        ["a.verdict.json: 1 of 2 the same; not sender", "all: 1 of 2 the same"],
+    )
+
+
+def test_compare_counts_what_is_missing_on_either_side(tmp_path, capsys):
+    ours = {"a": {"total": True, "new": True}, "c": {"total": True}}
+    known = {"a": {"total": True, "sender": False}, "b": {"total": True, "sender": True}}
+    assert _compare(tmp_path, capsys, ours, known) == (
+        0,
+        [
+            "a.verdict.json: 1 of 2 the same; not marked: sender; not known: new",
+            "b.verdict.json: not marked; 2 known checks",
+            "c.verdict.json: no known marks",
+            "all: 1 of 4 the same; 3 not marked; 2 marked but not known",
+        ],
+    )
+
+
+def test_compare_with_nothing_known_fails(tmp_path, capsys):
+    code, _ = _compare(tmp_path, capsys, {"a": {"total": True}}, {})
+    assert code == 1

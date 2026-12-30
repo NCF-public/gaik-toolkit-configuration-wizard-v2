@@ -139,6 +139,23 @@ def make(model: str, endpoint: str | None = None):
     )
 
 
+def _answer(judge, **asked):
+    """The judge's answer. ValueError when the model answered, but not with the JSON asked for:
+    in plain words, cut off, or with nothing. A key or a network that fails stays its own error."""
+    from mlflow.exceptions import MlflowException
+
+    try:
+        return judge(**asked)
+    except MlflowException as error:
+        if not isinstance(error.__cause__, json.JSONDecodeError):
+            raise
+    except (KeyError, TypeError, AttributeError):
+        # MLflow takes the JSON apart without checking its form.
+        pass
+    # Never MLflow's own message: it quotes the whole answer.
+    raise ValueError("the judge's answer is not the JSON it was asked for")
+
+
 def judge_session(judge, session: Session, inputs: dict, checks: dict, tries: int = 2):
     """The session's marks, the judge's one-sentence summary and its usage.
 
@@ -146,10 +163,10 @@ def judge_session(judge, session: Session, inputs: dict, checks: dict, tries: in
     and after ``tries`` the session has no marks: half a list is never used.
     """
     for left in reversed(range(tries)):
-        answer = judge(inputs=inputs, outputs=session.text, expectations=checks)
-        if getattr(answer, "error", None):
-            raise RuntimeError(f"the judge failed: {answer.error}")
         try:
+            answer = _answer(judge, inputs=inputs, outputs=session.text, expectations=checks)
+            if getattr(answer, "error", None):
+                raise RuntimeError(f"the judge failed: {answer.error}")
             return read_marks(answer.value, checks), answer.rationale or "", answer.metadata or {}
         except ValueError as error:
             if not left:
@@ -289,11 +306,31 @@ def write_marks(store, judged: dict, now_ms: int) -> str:
     return run.info.run_name
 
 
-def compare(ours: dict, known: dict) -> tuple[int, int, list[str]]:
-    """(checks marked the same, checks both have, the ids marked differently)."""
-    both = [name for name in ours["checks"] if name in known["checks"]]
-    differ = [n for n in both if ours["checks"][n]["pass"] != known["checks"][n]["pass"]]
-    return len(both) - len(differ), len(both), differ
+@dataclass(frozen=True)
+class Compared:
+    """Two files of marks, check by check, by the checks' ids."""
+
+    same: list[str]
+    differ: list[str]
+    #: Known and not marked by us. They count as not the same.
+    missing: list[str]
+    #: Marked by us and not known, so there is nothing to compare them with.
+    unknown: list[str]
+
+
+def compare(ours: dict, known: dict) -> Compared:
+    a, b = ours["checks"], known["checks"]
+    both = [name for name in b if name in a]
+    return Compared(
+        same=[n for n in both if a[n]["pass"] == b[n]["pass"]],
+        differ=[n for n in both if a[n]["pass"] != b[n]["pass"]],
+        missing=[n for n in b if n not in a],
+        unknown=[n for n in a if n not in b],
+    )
+
+
+def _marks_in(folder: Path) -> list[Path]:
+    return list(folder.rglob("*.verdict.json"))
 
 
 def _load(path: Path) -> dict:
@@ -304,7 +341,11 @@ def _judge(args) -> int:
     checks = read_checks(args.expected, args.case)
     session = read_session(args.export)
     inputs = read_inputs(args.inputs) if args.inputs else {}
-    marks, summary, usage = judge_session(make(args.model, args.endpoint), session, inputs, checks)
+    judge = make(args.model, args.endpoint)
+    try:
+        marks, summary, usage = judge_session(judge, session, inputs, checks)
+    except ValueError as error:
+        raise SystemExit(f"{args.case}: no marks: {error}") from None
     judged = {
         "judge": args.model,
         "case": args.case,
@@ -327,18 +368,36 @@ def _write(args) -> int:
 
 
 def _compare(args) -> int:
-    same = total = 0
-    for path in sorted(args.ours.rglob("*.verdict.json")):
-        name = path.relative_to(args.ours)
-        if not (args.known / name).is_file():
-            print(f"{name}: no known marks")
-            continue
-        agreed, both, differ = compare(_load(path), _load(args.known / name))
-        same, total = same + agreed, total + both
-        print(
-            f"{name}: {agreed} of {both} the same" + (f"; not {', '.join(differ)}" * bool(differ))
+    """Every known check counts, also one we have no mark for and one in a file we do not have."""
+    none = {"checks": {}}
+    same = total = missing = unknown = 0
+    names = {path.relative_to(top) for top in (args.ours, args.known) for path in _marks_in(top)}
+    for name in sorted(names):
+        here, there = args.ours / name, args.known / name
+        found = compare(
+            _load(here) if here.is_file() else none, _load(there) if there.is_file() else none
         )
-    print(f"all: {same} of {total} the same")
+        known = len(found.same) + len(found.differ) + len(found.missing)
+        same, total = same + len(found.same), total + known
+        missing, unknown = missing + len(found.missing), unknown + len(found.unknown)
+        if not there.is_file():
+            print(f"{name}: no known marks")
+        elif not here.is_file():
+            print(f"{name}: not marked; {known} known checks")
+        else:
+            told = [f"{len(found.same)} of {known} the same"]
+            for what, ids in (
+                ("not", found.differ),
+                ("not marked:", found.missing),
+                ("not known:", found.unknown),
+            ):
+                told += [f"{what} {', '.join(ids)}"] * bool(ids)
+            print(f"{name}: {'; '.join(told)}")
+    print(
+        f"all: {same} of {total} the same"
+        + f"; {missing} not marked" * bool(missing)
+        + f"; {unknown} marked but not known" * bool(unknown)
+    )
     return 0 if total else 1
 
 

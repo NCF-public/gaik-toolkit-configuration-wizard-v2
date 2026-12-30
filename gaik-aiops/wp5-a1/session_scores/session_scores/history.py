@@ -24,13 +24,16 @@ import argparse
 import base64
 import binascii
 import hmac
+import io
 import json
 import logging
 import math
 import os
 import re
+import socket
 import sys
 import threading
+import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -46,10 +49,14 @@ INSTALL = re.compile(r"[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?")
 MIN_KEY = 32
 #: The question is two short fields.
 MAX_BODY = 1024
-#: Seconds a caller may take to send its question.
+#: Seconds a caller may take to send its whole question, and again to read the answer.
 READ_TIMEOUT_S = 10
+#: Connections that wait to be taken. ``socketserver`` keeps five, and drops the rest of a burst.
+WAITING = 128
 #: Questions answered at the same time. MLflow builds each trace in memory to answer.
 AT_ONCE = 2
+#: Of them for one install, so that a busy install leaves room for another.
+AT_ONCE_EACH = 1
 #: The longest reason or comment handed on, in characters.
 MAX_TEXT = 1000
 
@@ -76,11 +83,15 @@ class Store(judge.Store):
 
 
 def read_keys(text: str) -> dict[str, bytes]:
-    """The installs' keys from lines of ``<name>:<key>``. A line in another form stops the start."""
+    """The installs' keys from lines of ``<name>:<key>``. A line in another form stops the start.
+
+    ``job.UNKNOWN`` is no install's name: every session stored without one is under it.
+    """
     keys: dict[str, bytes] = {}
     for number, line in enumerate(filter(None, map(str.strip, text.splitlines())), start=1):
         name, _, key = line.partition(":")
-        if not INSTALL.fullmatch(name) or len(key) < MIN_KEY or name in keys:
+        taken = name in keys or name == job.UNKNOWN
+        if not INSTALL.fullmatch(name) or len(key) < MIN_KEY or taken:
             # Never the line itself: it may hold a key.
             raise SystemExit(f"{KEYS_ENV}: line {number} is not a new <name>:<key>")
         keys[name] = key.encode()
@@ -189,13 +200,46 @@ def history(store, run: str, at_ms: int, environment: str) -> dict | None:
     return {"versions": told, "ratings": _ratings(feedback, versions)}
 
 
+class _Question(io.RawIOBase):
+    """What a caller sends, until ``READ_TIMEOUT_S`` from the start. The socket's own time
+    limit starts again at every byte, so it does not end a question sent slowly."""
+
+    def __init__(self, connection: socket.socket):
+        self._connection = connection
+        self._until = time.monotonic() + READ_TIMEOUT_S
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        left = self._until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the question took too long")
+        self._connection.settimeout(left)
+        try:
+            return self._connection.recv_into(buffer)
+        finally:
+            self._connection.settimeout(READ_TIMEOUT_S)
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = WAITING
+
+
 def server(store, keys: dict[str, bytes], host: str, port: int) -> ThreadingHTTPServer:
     """The HTTP server. ``store`` stands for MLflow, so tests can stand in for it."""
     free = threading.BoundedSemaphore(AT_ONCE)
+    free_for = {install: threading.BoundedSemaphore(AT_ONCE_EACH) for install in keys}
 
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version = "session-history", ""
         timeout = READ_TIMEOUT_S
+
+        def setup(self) -> None:
+            super().setup()
+            self.rfile.close()
+            self.rfile = io.BufferedReader(_Question(self.connection))
 
         def _answer(self, status: int, answer: dict, **headers: str) -> None:
             body = json.dumps(answer, ensure_ascii=False).encode()
@@ -236,16 +280,22 @@ def server(store, keys: dict[str, bytes], host: str, port: int) -> ThreadingHTTP
                 run, at_ms = read_question(self.rfile.read(int(length)))
             except (ValueError, OverflowError):
                 return 400, {"detail": "Send run (run-…) and at (ISO 8601)."}
-            if not free.acquire(blocking=False):
-                return 503, {"detail": "Busy. Try again soon."}
+            busy = 503, {"detail": "Busy. Try again soon."}
+            if not free_for[install].acquire(blocking=False):
+                return busy
             try:
-                found = history(store, run, at_ms, install)
+                if not free.acquire(blocking=False):
+                    return busy
+                try:
+                    found = history(store, run, at_ms, install)
+                finally:
+                    free.release()
             except Exception as error:  # noqa: BLE001 - MLflow's trouble is not the caller's
                 # The kind of failure only: its text could quote the session.
                 logger.error("MLflow could not be read (%s)", type(error).__name__)
                 return 502, {"detail": "The history could not be read."}
             finally:
-                free.release()
+                free_for[install].release()
             if found is None:
                 return 404, {"detail": "No history."}
             return 200, found
@@ -253,9 +303,7 @@ def server(store, keys: dict[str, bytes], host: str, port: int) -> ThreadingHTTP
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             """No access log: ``do_POST`` logs what is needed."""
 
-    http = ThreadingHTTPServer((host, port), Handler)
-    http.daemon_threads = True
-    return http
+    return _Server((host, port), Handler)
 
 
 def main(argv: list[str] | None = None) -> int:

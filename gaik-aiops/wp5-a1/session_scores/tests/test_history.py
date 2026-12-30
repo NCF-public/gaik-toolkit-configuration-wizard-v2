@@ -7,7 +7,9 @@ import base64
 import json
 import logging
 import math
+import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
@@ -108,7 +110,7 @@ def asked(monkeypatch):
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
-    ask.store = store
+    ask.store, ask.http = store, http
     yield ask
     http.shutdown()
     http.server_close()
@@ -198,25 +200,80 @@ def test_the_log_names_the_install_and_nothing_of_the_session(asked, caplog):
     assert RUN not in caplog.text and SECRET_TEXT not in caplog.text
 
 
-def test_only_so_many_questions_at_once(asked):
+def test_only_so_many_questions_at_once_and_one_for_each_install(asked, monkeypatch):
     going, go = threading.Semaphore(0), threading.Event()
-    real = asked.store.version_runs
 
-    def slow(*args):
+    def slow(*_args):
         going.release()
         go.wait(5)
-        return real(*args)
 
-    asked.store.version_runs = slow
-    first = [threading.Thread(target=asked) for _ in range(history.AT_ONCE)]
-    for thread in first:
-        thread.start()
-        assert going.acquire(timeout=5)
-    assert asked()[0] == 503
+    monkeypatch.setattr(history, "history", slow)
+    first = [threading.Thread(target=asked, args=(install,)) for install in KEYS]
+    first[0].start()
+    assert going.acquire(timeout=5)
+    # The install's own second question waits; another install's is answered beside the first.
+    assert asked("s4")[0] == 503
+    first[1].start()
+    assert going.acquire(timeout=5)
+    assert len(first) == history.AT_ONCE
+    assert asked("staging")[0] == 503
     go.set()
     for thread in first:
         thread.join()
-    assert asked()[0] == 200
+    assert [asked(install)[0] for install in KEYS] == [404, 404]
+
+
+def test_the_places_are_shared_by_all_installs(monkeypatch):
+    going, go = threading.Semaphore(0), threading.Event()
+
+    def slow(*_args):
+        going.release()
+        go.wait(5)
+
+    monkeypatch.setattr(history, "history", slow)
+    monkeypatch.setattr(history, "AT_ONCE", 1)
+    http = history.server(None, KEYS, "127.0.0.1", 0)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+
+    def ask(install):
+        basic = base64.b64encode(install.encode() + b":" + KEYS[install]).decode()
+        with socket.create_connection(http.server_address, timeout=5) as caller:
+            body = json.dumps({"run": RUN, "at": AT})
+            head = f"POST {history.PATH} HTTP/1.0\r\nAuthorization: Basic {basic}\r\n"
+            caller.sendall(f"{head}Content-Length: {len(body)}\r\n\r\n{body}".encode())
+            return caller.makefile("rb").readline().split()[1]
+
+    first = threading.Thread(target=ask, args=("s4",))
+    first.start()
+    assert going.acquire(timeout=5)
+    assert ask("staging") == b"503"
+    go.set()
+    first.join()
+    assert ask("staging") == b"404"
+    http.shutdown()
+    http.server_close()
+
+
+def test_a_burst_of_callers_is_answered(asked):
+    """All connect before the first is taken, as when the service is busy for a moment."""
+    assert asked.http.request_queue_size == history.WAITING >= 50
+
+
+@pytest.mark.parametrize("sent", [b"POST /v1/his", b"POST /v1/history HTTP/1.0\r\nX-A: "])
+def test_a_question_sent_a_little_at_a_time_is_ended(monkeypatch, sent):
+    monkeypatch.setattr(history, "READ_TIMEOUT_S", 0.5)
+    http = history.server(FakeStore(), KEYS, "127.0.0.1", 0)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    began = time.monotonic()
+    with socket.create_connection(http.server_address, timeout=5) as caller:
+        caller.sendall(sent)
+        with pytest.raises(OSError):  # The service has closed the connection.
+            while time.monotonic() - began < 4:
+                caller.sendall(b"x")
+                time.sleep(0.1)
+    assert time.monotonic() - began < 3
+    http.shutdown()
+    http.server_close()
 
 
 def test_keys_are_read_a_line_each():
@@ -225,7 +282,15 @@ def test_keys_are_read_a_line_each():
 
 @pytest.mark.parametrize(
     "text",
-    ["", "s4", "s4:short", "S4:" + "a" * 64, f"s4:{'a' * 64}\ns4:{'b' * 64}", "a" * 64],
+    [
+        "",
+        "s4",
+        "s4:short",
+        "S4:" + "a" * 64,
+        f"s4:{'a' * 64}\ns4:{'b' * 64}",
+        "a" * 64,
+        f"{job.UNKNOWN}:{'a' * 64}",
+    ],
 )
 def test_keys_in_another_form_stop_the_start_without_being_shown(text):
     with pytest.raises(SystemExit) as error:

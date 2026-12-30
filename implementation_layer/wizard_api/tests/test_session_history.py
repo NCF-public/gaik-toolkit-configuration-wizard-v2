@@ -6,14 +6,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from helpers import requires_postgres
 from wizard_api import config, telemetry
+from wizard_api.own_key import OwnAccount
 from wizard_api.services import (
     agent_service,
     agent_tool_guard,
@@ -24,6 +27,7 @@ from wizard_api.services import (
 )
 
 OLD, NEW = "20270104101500-0a1b2c3d", "20270104103000-4e5f6a7b"
+RUN_REF = telemetry.run_ref
 HEADER = "Authorization=Basic%20czQ6a2V5"
 FOUND = {
     "versions": [
@@ -115,12 +119,50 @@ def test_only_a_run_the_server_started_here_is_asked_about(service, tmp_path):
     assert session_service.STARTED_RUNS_KEY in session_service.SERVER_OWNED_METADATA_KEYS
 
 
-def test_a_busy_service_is_asked_once_more(service, tmp_path, monkeypatch):
+def test_a_busy_service_is_asked_a_few_times(service, tmp_path, monkeypatch):
     monkeypatch.setattr(session_history, "BUSY_WAIT_S", 0)
     service.status = 503
     session = _session(tmp_path, started_runs=[OLD])
     assert session_history.read(session, 1) == (session_history.FAILED, True)
-    assert len(service.asked) == 2
+    assert len(service.asked) == 1 + session_history.BUSY_TRIES
+
+
+@pytest.mark.parametrize("status, asked", [(404, 3), (503, 3)])
+def test_one_call_asks_no_more_when_its_time_is_out(service, tmp_path, monkeypatch, status, asked):
+    clock, post = SimpleNamespace(now=0.0), session_history._post
+
+    def slow(*args):
+        clock.now += 25
+        return post(*args)
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(session_history, "_post", slow)
+    monkeypatch.setattr(
+        session_history, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+    )
+    monkeypatch.setattr(telemetry, "run_ref", lambda run: RUN_REF(OLD))
+    service.status = status
+    runs = [f"202701041{n}0000-0a1b2c3d" for n in range(session_history.MAX_RUNS)]
+    session = _session(tmp_path, started_runs=runs)
+    assert session_history.read(session, 1) == (session_history.FAILED, True)
+    assert len(service.asked) == asked
+
+
+def test_the_tools_time_covers_the_longest_call():
+    tool = Path(__file__).parents[1] / "opencode" / "tools" / "read_history.ts"
+    given = int(re.search(r'callWizard\("read_history", args, (\d+)\)', tool.read_text())[1]) / 1000
+    h = session_history
+    # The last question: connecting, its answer's start, and its parts with one more wait.
+    assert h.TOTAL_S + h.CONNECT_S + 2 * h.TIMEOUT_S < given
+
+
+def test_opencode_is_offered_the_tool_only_where_a_history_is_read(service, monkeypatch):
+    account = OwnAccount("openai", "sk-" + "a1" * 16, None, "opencode")
+    assert "read_history" not in opencode_agent.opencode_config(account, 10)["permission"]
+    monkeypatch.setenv(session_history.URL_ENV, "")
+    assert opencode_agent.opencode_config(account, 10)["permission"]["read_history"] == "deny"
 
 
 def test_text_from_the_history_cannot_end_its_block(service, tmp_path):

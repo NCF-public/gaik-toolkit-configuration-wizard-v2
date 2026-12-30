@@ -34,9 +34,17 @@ from wizard_api.session_state import RECORDING_STORED
 logger = logging.getLogger(__name__)
 
 URL_ENV = "WIZARD_HISTORY_URL"
+#: How long one question may wait for the service, in seconds.
 TIMEOUT_S = 20.0
-#: How long a busy service is left alone before it is asked once more, in seconds.
+CONNECT_S = 5.0
+#: No question is begun, or asked again, after this many seconds of one tool call. With the last
+#: question's own time it stays under what OpenCode gives the tool
+#: (``opencode/tools/read_history.ts``).
+TOTAL_S = 60.0
+#: How long a busy service is left alone before it is asked again, in seconds, and how many
+#: times. It answers one question of an install at a time.
 BUSY_WAIT_S = 2.0
+BUSY_TRIES = 4
 #: The longest answer read, in bytes.
 MAX_ANSWER = 256 * 1024
 #: The longest text given to the agent, in bytes, as for the diagram review
@@ -120,26 +128,35 @@ def _started(run: str) -> str | None:
 
 def _post(http: httpx.Client, address: str, question: dict, headers: dict) -> tuple[int, bytes]:
     body = b""
+    until = time.monotonic() + TIMEOUT_S
     with http.stream("POST", address, json=question, headers=headers) as response:
         for part in response.iter_bytes():
             body += part
             if len(body) > MAX_ANSWER:
                 raise HistoryUnavailableError("the answer is too long")
+            # httpx's own limit starts again at every part.
+            if time.monotonic() > until:
+                raise HistoryUnavailableError("the answer took too long")
     return response.status_code, body
 
 
 def ask(address: str, runs: Iterable[str]) -> dict[str, Any] | None:
     """The history of the session these runs belong to; None when the stack has none."""
     headers = {"Authorization": config.history_authorization() or ""}
-    with httpx.Client(timeout=TIMEOUT_S, follow_redirects=False) as http:
+    until = time.monotonic() + TOTAL_S
+    limits = httpx.Timeout(TIMEOUT_S, connect=CONNECT_S)
+    with httpx.Client(timeout=limits, follow_redirects=False) as http:
         for run in runs:
             question = {"run": telemetry.run_ref(run), "at": _started(run)}
             if question["at"] is None:
                 continue
+            if time.monotonic() > until:
+                raise HistoryUnavailableError("the questions took too long")
             try:
                 status, body = _post(http, address, question, headers)
-                if status == 503:
-                    # Busy with others' questions: once more, a little later.
+                for _ in range(BUSY_TRIES):
+                    if status != 503 or time.monotonic() + BUSY_WAIT_S > until:
+                        break
                     time.sleep(BUSY_WAIT_S)
                     status, body = _post(http, address, question, headers)
                 if status == 404:

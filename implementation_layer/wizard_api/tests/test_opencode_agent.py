@@ -1469,13 +1469,14 @@ def _real_opencode(tmp_path, *, max_steps):
 
 @needs_sdk
 @needs_opencode
-def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> None:
+def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path, monkeypatch) -> None:
     """What the stand-in agent assumes, checked against the OpenCode this image
     runs: its plugin reports itself before the first prompt, asks the guard with
     the call's id, the session's cost and the prompt's model calls, a refused call
     does not run and its reason reaches the model, and an allowed one is known to
     the grant, so the agent is not ended for it. A new OPENCODE_VERSION that loads
     the plugin differently fails here, not in production."""
+    monkeypatch.delenv("WIZARD_HISTORY_URL", raising=False)
     messages, ready, grant, asked, provider, wizard = _real_opencode(tmp_path, max_steps=10)
 
     result = messages[-1]
@@ -1486,6 +1487,9 @@ def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> No
     # The model was told why: the refusal is the tool's error.
     last = [m for m in provider.seen if m.get("tools")][-1]
     tool_results = [m for m in last["messages"] if m.get("role") == "tool"]
+    # The wizard's tools are offered, but not the one this deployment has not set up.
+    offered = {t["function"]["name"] for t in last["tools"]}
+    assert "reopen_gate" in offered and "read_history" not in offered
     assert len(tool_results) == 2 and "pwned" not in json.dumps(tool_results[0])
     assert "wizard" in json.dumps(tool_results[1]).lower()
     # The plugin counts the session's cost and the prompt's model calls.
@@ -1495,15 +1499,19 @@ def test_the_real_opencode_asks_the_guard_before_every_tool_call(tmp_path) -> No
 
 @needs_sdk
 @needs_opencode
-def test_the_real_opencode_makes_no_model_call_past_the_limit(tmp_path) -> None:
+def test_the_real_opencode_makes_no_model_call_past_the_limit(tmp_path, monkeypatch) -> None:
     """With one model call allowed, the tool call it asks for is refused and the
     prompt ends: no second call reaches the provider."""
+    monkeypatch.setenv("WIZARD_HISTORY_URL", "https://history.example")
+    monkeypatch.setenv("WIZARD_HISTORY_HEADERS", "Authorization=Basic%20czQ6a2V5")
     messages, _, grant, asked, provider, _ = _real_opencode(tmp_path, max_steps=1)
 
     assert messages[-1].subtype == "error_max_turns"
     assert grant.allowed == set() and [steps for _, steps in asked] == [1]
     # One model call in all: no title, no summary, nothing after the refusal.
     assert len(provider.seen) == 1
+    # With the history set up, its tool is offered.
+    assert "read_history" in {t["function"]["name"] for t in provider.seen[0]["tools"]}
 
 
 @pytest.mark.parametrize(
