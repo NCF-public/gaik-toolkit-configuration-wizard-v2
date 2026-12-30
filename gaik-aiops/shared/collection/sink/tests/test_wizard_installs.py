@@ -19,7 +19,7 @@ DEPLOY = Path(__file__).resolve().parents[4] / "deploy"
 STACK = DEPLOY / "k8s" / "stack"
 RAHTI = STACK / "overlays" / "rahti"
 RECEIVER = "otlp/wizard-installs"
-NAMING = ["memory_limiter", "transform/wizard-install", "resource/wizard-install"]
+NAMING = ["transform/wizard-install", "resource/wizard-install"]
 IDS = "transform/wizard-install-ids"
 CONFIG = yaml.safe_load((DEPLOY / "compose" / "otel-collector.yaml").read_text())
 
@@ -42,18 +42,19 @@ def test_everything_from_an_install_is_named_before_anything_else_reads_it():
     for key, pipeline in takers.items():
         assert pipeline["receivers"] == [RECEIVER], key
         # A metric has no trace id; a trace and a log record get theirs right after the name it is made from.
-        first = NAMING if key == "metrics/wizard-installs" else [*NAMING, IDS]
+        first = NAMING if key == "metrics/wizard-installs" else ["transform/text", *NAMING, IDS]
+        first = ["memory_limiter", *first]
         assert pipeline["processors"][:len(first)] == first, key
     # The rest is what the wizard API's older way in goes through.
-    assert takers["traces/in-wizard-installs"]["processors"][4:] == pipelines["traces/in-wizard-api"]["processors"][1:]
+    assert takers["traces/in-wizard-installs"]["processors"][5:] == pipelines["traces/in-wizard-api"]["processors"][2:]
     for kind in ("logs", "metrics"):
         # An install's metrics are also held to a list of names of their own (test_collector_guards.py).
         own = (*NAMING, IDS, "filter/wizard-metrics")
         after = [p for p in takers[f"{kind}/wizard-installs"]["processors"] if p not in own]
-        assert after == pipelines[kind]["processors"][1:]
+        assert after == pipelines[kind]["processors"]
         assert takers[f"{kind}/wizard-installs"]["exporters"] == pipelines[kind]["exporters"]
     # And no other way in gets an install's name.
-    assert not [k for k, p in pipelines.items() if k not in takers and {*NAMING[1:], IDS} & set(p.get("processors", []))]
+    assert not [k for k, p in pipelines.items() if k not in takers and {*NAMING, IDS} & set(p.get("processors", []))]
 
 
 def test_the_name_comes_from_the_key_and_the_senders_own_is_taken_off():

@@ -90,7 +90,7 @@ def test_the_session_id_is_pseudonymised_before_it_names_the_mlflow_session():
             first = statements.index(steps[0])
             assert statements[first:first + 3] == steps, (context, name)
     # The copy to session.id runs after the privacy processor, so it copies the pseudonym.
-    assert "processors: [transform/text, transform/privacy, transform/session, batch]" in base
+    assert "processors: [transform/privacy, transform/session, batch/sender]" in base
     # The overlay overrides transform/privacy only; the session rule lives in the base config.
     assert "transform/session" not in (COMPOSE / "openbao" / "otel-collector.openbao.yaml").read_text()
 
@@ -151,8 +151,12 @@ SHOWN_REQUEST_NAME = [
 def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     pipelines = config["service"]["pipelines"]
     # Two processors take text off a span's inputs and outputs, and one of them has an exception. A third
-    # writes there, only where there is nothing, and only the name of what the request did.
+    # writes there, only where there is nothing, and only the name of what the request did. And what lists and
+    # maps under these names become when they are laid out flat is removed (test_collector_guards.py).
+    [flat] = [s for s in config["processors"]["transform/text"]["trace_statements"][2]["statements"]
+              if s.startswith("delete_matching_keys(span.attributes, ")]
     assert _text_statements(config) == {
+        "transform/text": [flat],
         "transform/text-drop": [TEXT],
         "transform/text-wizard-api": [TEXT + WIZARD_API_SPANS],
         "transform/session": SHOWN_REQUEST_NAME,
@@ -227,7 +231,7 @@ def test_the_toolkits_own_steps_run_on_its_own_way_in_and_in_this_order(name, co
     pipelines = config["service"]["pipelines"]
     # Other spans are left out first, text goes, then names, the top of the trace and its id are set.
     assert pipelines["traces/in-toolkit"]["processors"] == [
-        "memory_limiter", "filter/toolkit", "transform/text-drop", "transform/toolkit"]
+        "memory_limiter", "transform/text", "filter/toolkit", "transform/text-drop", "transform/toolkit"]
     # A step that fails stops the batch: a span is never passed on half-treated.
     assert config["processors"]["filter/toolkit"]["error_mode"] == "propagate"
     assert config["processors"]["transform/toolkit"]["error_mode"] == "propagate"

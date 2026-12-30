@@ -122,7 +122,8 @@ there (`filter/toolkit`, `transform/toolkit`, `transform/session`):
 - a run is stored under the service name `gaik-toolkit`, in the MLflow experiment of that name,
   whatever `OTEL_SERVICE_NAME` says. The name the sender gave is kept as
   `gaik.producer.service_name`. So the wizard's traffic and the toolkit's are apart in MLflow and
-  in Grafana, and a holder of the toolkit's token cannot store a run as the wizard's;
+  in Grafana, and a holder of the toolkit's token cannot store a run as the wizard's. The shared way
+  in drops what is sent there under this name;
 - of what the sender says about itself four facts are kept: `service.version`,
   `deployment.environment.name`, `gaik.run.id` and `gaik.config.blueprint_version`. The rest goes,
   under whatever name: the machine, its user, the process, the command line, the SDK;
