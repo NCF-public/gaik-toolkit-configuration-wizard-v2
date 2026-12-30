@@ -178,7 +178,7 @@ def test_the_header_is_what_the_collector_asks_for(keys):
 
 
 @pytest.mark.parametrize("args", [("add", "s4"), ("rotate", "nobody"), ("remove", "nobody"), ("header", "nobody"),
-                                  ("add", "a:b"), ("add", "Upper"), ("add", ""), ("add",), ("other", "s4"), ()])
+                                  ("add", "a:b"), ("add", "Upper"), ("add", ""), ("add", "unknown"), ("add",), ("other", "s4"), ()])
 def test_a_wrong_request_changes_nothing(keys, args):
     before = keys.read()
     result = keys(*args)

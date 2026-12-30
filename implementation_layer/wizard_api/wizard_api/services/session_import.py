@@ -39,7 +39,13 @@ from wizard_api import audit
 from wizard_api.config import build_session_output_dir, get_session_output_root
 from wizard_api.models import BlueprintVersion, WizardSession
 from wizard_api.owner_id import is_owner_id
-from wizard_api.services import ai_marking, blueprint_service, session_service, usage_caps
+from wizard_api.services import (
+    ai_marking,
+    artifact_sync,
+    blueprint_service,
+    session_service,
+    usage_caps,
+)
 from wizard_api.services.session_export import _INTERNAL_METADATA, _LEFT_OUT
 from wizard_api.services.session_removal import PROTECTED_KEY
 from wizard_api.session_state import (
@@ -61,7 +67,14 @@ _FILES = "files/"
 #: session, which would make the copy impossible to remove.
 #: ``_enc`` is the form an encrypted value is stored in (data_crypto); a
 #: session's own state never has it.
-_NOT_COPIED = _INTERNAL_METADATA | {PROTECTED_KEY, session_service.STARTED_RUNS_KEY, "_enc"}
+_NOT_COPIED = _INTERNAL_METADATA | {
+    PROTECTED_KEY,
+    session_service.STARTED_RUNS_KEY,
+    # Of the runs the original was given.
+    session_service.RUN_VERSIONS_KEY,
+    artifact_sync.TESTED_DRAFT_KEY,
+    "_enc",
+}
 
 #: A text or a pattern, and what it becomes.
 Replacement = tuple[str | re.Pattern[str], str]

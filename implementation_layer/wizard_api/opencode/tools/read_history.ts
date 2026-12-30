@@ -11,7 +11,8 @@ export default tool({
     "It only reads.",
   args: {},
   async execute(args) {
-    // Up to five questions to the stack, 20 seconds each.
+    // Longer than the API can take: it asks the stack for a minute at most, and the last
+    // question may take its own time on top (services/session_history.py, TOTAL_S).
     return callWizard("read_history", args, 110000)
   },
 })

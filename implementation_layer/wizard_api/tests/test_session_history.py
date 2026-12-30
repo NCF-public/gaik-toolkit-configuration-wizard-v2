@@ -6,14 +6,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from helpers import requires_postgres
 from wizard_api import config, telemetry
+from wizard_api.own_key import OwnAccount
 from wizard_api.services import (
     agent_service,
     agent_tool_guard,
@@ -24,6 +27,7 @@ from wizard_api.services import (
 )
 
 OLD, NEW = "20270104101500-0a1b2c3d", "20270104103000-4e5f6a7b"
+RUN_REF = telemetry.run_ref
 HEADER = "Authorization=Basic%20czQ6a2V5"
 FOUND = {
     "versions": [
@@ -47,7 +51,7 @@ FOUND = {
 @pytest.fixture
 def service(monkeypatch):
     """A stand-in for the stack's history service that knows the run ``OLD`` only."""
-    seen = SimpleNamespace(asked=[], status=200, body=json.dumps(FOUND).encode())
+    seen = SimpleNamespace(asked=[], status=200, body=json.dumps(FOUND).encode(), busy=False)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -55,6 +59,8 @@ def service(monkeypatch):
             seen.asked.append((self.path, self.headers["Authorization"], asked))
             known = asked["run"] == telemetry.run_ref(OLD)
             self.send_response(seen.status if known else 404)
+            if seen.busy:
+                self.send_header("Retry-After", "2")
             self.send_header("Location", "http://127.0.0.1:1/")
             self.send_header("Content-Length", str(len(seen.body)))
             self.end_headers()
@@ -115,12 +121,68 @@ def test_only_a_run_the_server_started_here_is_asked_about(service, tmp_path):
     assert session_service.STARTED_RUNS_KEY in session_service.SERVER_OWNED_METADATA_KEYS
 
 
-def test_a_busy_service_is_asked_once_more(service, tmp_path, monkeypatch):
+def test_a_busy_service_is_waited_for(service, tmp_path, monkeypatch):
+    # Longer than another user's question takes: MLflow can need well over ten seconds.
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(seconds):
+        clock.now += seconds
+        if clock.now >= 40:
+            service.status = 200
+
+    monkeypatch.setattr(
+        session_history, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+    )
+    service.status, service.busy = 503, True
+    session = _session(tmp_path, started_runs=[OLD])
+    text, failed = session_history.read(session, 1)
+    assert not failed and "Summa väärin" in text
+
+
+def test_a_service_that_is_down_behind_its_route_is_not_waited_for(service, tmp_path, monkeypatch):
     monkeypatch.setattr(session_history, "BUSY_WAIT_S", 0)
     service.status = 503
     session = _session(tmp_path, started_runs=[OLD])
     assert session_history.read(session, 1) == (session_history.FAILED, True)
     assert len(service.asked) == 2
+
+
+@pytest.mark.parametrize("status, asked", [(404, 3), (503, 3)])
+def test_one_call_asks_no_more_when_its_time_is_out(service, tmp_path, monkeypatch, status, asked):
+    clock, post = SimpleNamespace(now=0.0), session_history._post
+
+    def slow(*args):
+        clock.now += 25
+        return post(*args)
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(session_history, "_post", slow)
+    monkeypatch.setattr(
+        session_history, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+    )
+    monkeypatch.setattr(telemetry, "run_ref", lambda run: RUN_REF(OLD))
+    service.status, service.busy = status, True
+    runs = [f"202701041{n}0000-0a1b2c3d" for n in range(session_history.MAX_RUNS)]
+    session = _session(tmp_path, started_runs=runs)
+    assert session_history.read(session, 1) == (session_history.FAILED, True)
+    assert len(service.asked) == asked
+
+
+def test_the_tools_time_covers_the_longest_call():
+    tool = Path(__file__).parents[1] / "opencode" / "tools" / "read_history.ts"
+    given = int(re.search(r'callWizard\("read_history", args, (\d+)\)', tool.read_text())[1]) / 1000
+    h = session_history
+    # The last question: connecting, its answer's start, and its parts with one more wait.
+    assert h.TOTAL_S + h.CONNECT_S + 2 * h.TIMEOUT_S < given
+
+
+def test_opencode_is_offered_the_tool_only_where_a_history_is_read(service, monkeypatch):
+    account = OwnAccount("openai", "sk-" + "a1" * 16, None, "opencode")
+    assert "read_history" not in opencode_agent.opencode_config(account, 10)["permission"]
+    monkeypatch.setenv(session_history.URL_ENV, "")
+    assert opencode_agent.opencode_config(account, 10)["permission"]["read_history"] == "deny"
 
 
 def test_text_from_the_history_cannot_end_its_block(service, tmp_path):
@@ -257,3 +319,13 @@ def test_the_agent_reads_its_own_sessions_history(client, db_session, service, t
         agent_service.read_history_for_agent("00000000-0000-0000-0000-000000000000")
     )
     assert failed and "no longer exists" in text
+
+
+def test_one_good_run_is_not_a_better_version() -> None:
+    """Three runs of an improved solution gave 10, 8 and 9 of 10 checks; the first looked best."""
+    rules = " ".join(session_history.HOW_TO_IMPROVE.split())
+    assert "Never say or recommend that a version is better before three test runs of each" in rules
+    assert "judged_in is at least 3 for both versions" in rules
+    assert "what got worse as plainly as what got better" in rules
+    # The old version cannot be run any more once the blueprint has changed.
+    assert "missing runs before you call reopen_gate" in rules

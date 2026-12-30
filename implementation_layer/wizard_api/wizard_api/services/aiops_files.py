@@ -334,7 +334,7 @@ def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) ->
     """Send a finished test run as the session saved it (``run_context.save``): its
     log up to its output, with how many items wait for a reviewer, and each of its
     output files."""
-    from wizard_api.services import case_service, run_context
+    from wizard_api.services import case_service, run_context, session_service
 
     if not session_stored(session) or run_context.saved(session.output_dir, run_id) is None:
         return []
@@ -346,7 +346,7 @@ def record_run(session: Any, run_id: str, spec: dict[str, Any] | None = None) ->
     parsed = case_service.parse_run_output(
         log.decode("utf-8", "replace"), spec, run_id=run_id, files=texts
     )
-    version = getattr(session, "active_version", None)
+    version = session_service.version_of_run(session, run_id)
     sent = [
         record_file(
             session,

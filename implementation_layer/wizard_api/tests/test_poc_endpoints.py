@@ -5,6 +5,7 @@ import io
 import os
 import uuid
 import zipfile
+from pathlib import Path
 
 from helpers import requires_postgres, write_gate_artifacts
 from wizard_api.models import WizardSession
@@ -627,11 +628,20 @@ def test_a_started_run_is_remembered_for_the_agent(client, db_session, monkeypat
 
     monkeypatch.setattr(sandbox_runner, "SandboxRunner", _Starts)
     created = _session_ready_to_generate(client, "run-remembered")
-    _write_poc(_session_output_dir(db_session, created["id"]))
+    folder = _session_output_dir(db_session, created["id"])
+    _write_poc(folder)
+    (Path(folder) / "use_case.blueprint.json").write_text('{"use_case": {"name": "Invoices"}}')
 
     assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
     assert client.get(f"/sessions/{created['id']}").json()["metadata"]["latest_run"] == "run-42"
     assert client.get(f"/sessions/{created['id']}").json()["metadata"]["started_runs"] == ["run-42"]
+    # And which version it tested, as the draft was then.
+    session = session_service.get_session(db_session, uuid.UUID(created["id"]))
+    db_session.refresh(session)
+    tested = session.session_metadata[artifact_sync.TESTED_DRAFT_KEY]
+    assert tested["version"] == session.active_version
+    assert artifact_sync.agreed_digest({"use_case": {"name": "Invoices"}}) in tested["digests"]
+    assert session.session_metadata["run_versions"] == {"run-42": session.active_version}
 
 
 @requires_postgres
@@ -640,9 +650,11 @@ def test_a_run_sends_its_spans_only_for_a_session_whose_data_may_be_stored(
     client, db_session, monkeypatch, answer, monitored
 ) -> None:
     """The run's gaik spans go to the monitoring stack on the user's yes alone."""
+    from wizard_api import telemetry
     from wizard_api.services import sandbox_runner
 
-    asked = {}
+    asked, named = {}, []
+    monkeypatch.setattr(telemetry, "name_blueprint_version", lambda v, *_: named.append(v))
 
     class _Starts:
         def __init__(self, *args, **kwargs):
@@ -663,9 +675,12 @@ def test_a_run_sends_its_spans_only_for_a_session_whose_data_may_be_stored(
     assert client.post(f"/sessions/{created['id']}/runs").status_code == 201
     assert asked == {
         "monitored": monitored,
-        "blueprint_version": "1",
+        # The seed was 1: the run adopts the draft it tests, had no turn done so.
+        "blueprint_version": "2",
         "transcription_server": None,
     }
+    # The run's start span too, which the scores read a run's version from.
+    assert named[-1] == 2
 
 
 @requires_postgres

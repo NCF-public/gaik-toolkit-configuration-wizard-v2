@@ -419,6 +419,11 @@ def opencode_config(
     ``effort`` is the session's reasoning level (``reasoning_options``), and
     ``thinking`` whether its user allowed recording summaries of the reasoning.
     """
+    # Lazy: only this needs the session services from here.
+    from wizard_api.services import session_history
+
+    # The image has every tool of the wizard's; this one is offered only where it can answer.
+    denied = DENIED_TOOLS if session_history.url() else (*DENIED_TOOLS, "read_history")
     package, address = PROVIDER_ENDPOINTS[account.provider]
     options: dict[str, Any] = {
         "apiKey": "{env:" + KEY_ENV + "}",
@@ -459,7 +464,7 @@ def opencode_config(
         "small_model": model,
         "enabled_providers": [account.provider],
         "provider": {account.provider: provider},
-        "permission": {"*": "allow", **{name: "deny" for name in DENIED_TOOLS}},
+        "permission": {"*": "allow", **{name: "deny" for name in denied}},
         # The title agent would name the session with one more model call, on
         # the user's key and outside the limits the guard keeps.
         "agent": {"build": {"steps": max_steps}, "title": {"disable": True}},
