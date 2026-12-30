@@ -73,7 +73,7 @@ from wizard_api.services import (
     user_tiers,
 )
 from wizard_api.services import blueprint_edit_service as edits
-from wizard_api.services.session_names import names_of
+from wizard_api.services.session_names import names_of, without_names
 from wizard_api.session_state import (
     GATE_KEY_TO_STEP,
     GATE_KEYS,
@@ -2291,9 +2291,11 @@ async def _answer(
         records_text = requester is not None and telemetry.text_recorded(
             session.aiops_recording, session.aiops_notice_version
         )
+        names = names_of(session)
         if records_text:
             # Without the lines the web app put in front of the user's words.
-            said = telemetry.message_attributes(_written_by_user(user_message, payload.written))
+            written = _written_by_user(user_message, payload.written)
+            said = telemetry.message_attributes(without_names(written, names))
             turn_attributes.update(said)
             telemetry.record_on_request(said)
         # Summaries of the agent's reasoning, only where all of that holds and the
@@ -2303,7 +2305,7 @@ async def _answer(
                 full=full_thinking_may_be_stored(
                     session.aiops_recording, session.aiops_notice_version
                 ),
-                names=names_of(session),
+                names=names,
             )
             if records_text
             and telemetry.thinking_recorded(session.aiops_recording, session.aiops_notice_version)
@@ -2484,7 +2486,7 @@ async def _answer(
         if records_text and assistant_text:
             # The reply as the transcript keeps it. On the turn's span always; on
             # the request's only while it is open (the user may have left).
-            answered = telemetry.reply_attributes(assistant_text)
+            answered = telemetry.reply_attributes(without_names(assistant_text, names))
             turn_attributes.update(answered)
             telemetry.record_on_request(answered)
         if assistant_text and not refused:

@@ -8,7 +8,10 @@ identifiers where they are attributes, and does not look into text.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
+
+from wizard_api.owner_id import is_owner_id
 
 #: What stands in the text in place of each.
 FOLDER_MARKER = "[session folder]"
@@ -25,8 +28,17 @@ def _loose(name: str) -> str:
     return r"(?:[^\w\s]|_){0,2}".join(parts)
 
 
-def _whole(pattern: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<![^\W_]){pattern}(?![^\W_])", re.IGNORECASE)
+#: A word may begin here: at a sign, or right after an escape, whose last character is
+#: a letter or a digit (``\\n`` in JSON, ``%2F`` in an address).
+_START = r"(?:(?<![^\W_])|(?<=\\[abfnrtv])|(?<=%[0-9a-f]{2}))"
+
+
+def _pattern(name: str, random: bool) -> re.Pattern[str]:
+    """What finds ``name``: a long random identifier anywhere, another only as a word
+    of its own, as it can be a common one."""
+    lead = r"(?:\\?/)?" if name.startswith("/") else ""
+    loose = lead + _loose(name)
+    return re.compile(loose if random else rf"{_START}{loose}(?![^\W_])", re.IGNORECASE)
 
 
 def names_of(session: Any) -> Names:
@@ -34,16 +46,13 @@ def names_of(session: Any) -> Names:
     folder = str(getattr(session, "output_dir", None) or "")
     session_id = str(getattr(session, "id", None) or getattr(session, "session_id", None) or "")
     owner = str(getattr(session, "user_id", None) or "")
-    found: list[tuple[re.Pattern[str], str]] = []
-    for name, marker in (
-        (folder, FOLDER_MARKER),
-        (session_id, SESSION_MARKER),
-        (owner, OWNER_MARKER),
-    ):
-        if _loose(name):
-            lead = r"(?:\\?/)?" if name.startswith("/") else ""
-            found.append((_whole(lead + _loose(name)), marker))
-    return tuple(found)
+    # A session moved to its owner's new identifier keeps its folder, named after the
+    # old one (``session_service.move_owner``).
+    first_owner = Path(folder).parent.name if session_id and folder.endswith(session_id) else ""
+    found = [(folder, bool(session_id) and session_id in folder, FOLDER_MARKER)]
+    found.append((session_id, True, SESSION_MARKER))
+    found += [(one, is_owner_id(one), OWNER_MARKER) for one in dict.fromkeys((owner, first_owner))]
+    return tuple((_pattern(name, random), marker) for name, random, marker in found if _loose(name))
 
 
 def without_names(text: str, names: Names) -> str:

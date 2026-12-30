@@ -62,8 +62,9 @@ def test_a_files_text_names_neither_its_session_nor_its_owner(file_spans, switch
     owner, session = "o_" + "3f" * 16, _session()
     session.user_id, session.output_dir = owner, f"/data/sessions/{owner}/{session.id}"
     text = f"read {session.output_dir}/uploads/a.csv\nfor {owner} in {session.id}\n"
-    aiops_files.record_file(session, "run_log", "run.log", text.encode())
+    aiops_files.record_file(session, "run_log", f"run-{session.id}.log", text.encode())
     (span,) = file_spans()
+    assert span[telemetry.FILE_NAME] == "run-[session id].log"
     assert span[telemetry.FILE_CONTENT] == (
         "read [session folder]/uploads/a.csv\nfor [user id] in [session id]\n"
     )

@@ -927,7 +927,8 @@ the user's words (who the user is, how much to ask); the web server names the wo
 themselves in the chat request's `written`, and those are recorded when the message
 ends with them, otherwise the whole message is. The reply is what the transcript keeps when the turn ends, the server's own
 notes in it (a restart, a reopened gate, a stop) included. A usage-limit notice the
-server adds to the stored reply after the turn is not in it. Each is cut at 20 000 characters, with
+server adds to the stored reply after the turn is not in it. The session's folder, its id and its owner's id are replaced
+by a marker in both. Each is cut at 20 000 characters, with
 `gaik.content.message.truncated` or `gaik.content.reply.truncated` set when it was. Nothing else anyone wrote is on these
 spans: not a tool's input or output or the reason given for reopening a gate, and the
 `chat <model>` spans stay numbers only. A session's files have spans of their own:
@@ -949,7 +950,8 @@ A model can repeat a file's content in its reasoning, so keys and passwords, pho
 numbers, email addresses and personal identity codes are removed as from a file's text.
 That is a filter for their usual forms, not a guarantee: one written another way stays,
 and so do names and other personal data. The session's folder, its id and its owner's id
-are replaced by a marker too, here and in a file's text (`services/session_names.py`).
+are replaced by a marker too, as in a message, a reply and a file's name and text
+(`services/session_names.py`).
 A summary or thought is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
 sends at most 300 of them and about 200 000 characters (`gaik.turn.thinking.dropped`).
 A reply the provider declined records none.

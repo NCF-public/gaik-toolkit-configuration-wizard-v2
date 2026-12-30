@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 
 from wizard_api.services.aiops_files import cleaned_text
-from wizard_api.services.session_names import Names, without_names
+from wizard_api.services.session_names import Names
 
 #: The longest summary sent, and the most one turn sends, in characters (at most
 #: 4 bytes each in UTF-8): well under the collector's 4 MiB a request.
@@ -139,16 +139,16 @@ class TurnThinking:
         self.close()
         if self._cleaned is None:
             self._cleaned = [
-                (*_cleaned(text, summary.cut), summary.started, summary.ended)
+                (*_cleaned(text, summary.cut, self._names), summary.started, summary.ended)
                 for summary in self._summaries
-                if (text := without_names("".join(summary.parts).strip(), self._names))
+                if (text := "".join(summary.parts).strip())
             ]
         return self._cleaned
 
 
-def _cleaned(text: str, cut: bool) -> tuple[str, bool]:
+def _cleaned(text: str, cut: bool, names: Names) -> tuple[str, bool]:
     """``text`` as it may be sent and whether it was cut, here or (``cut``) before."""
     if not cut:
-        return cleaned_text(text, SUMMARY_MAX_CHARS, CUT_MARKER)
-    whole, _ = cleaned_text(text, SUMMARY_MAX_CHARS + _MARGIN + 1, "")
+        return cleaned_text(text, SUMMARY_MAX_CHARS, CUT_MARKER, names)
+    whole, _ = cleaned_text(text, SUMMARY_MAX_CHARS + _MARGIN + 1, "", names)
     return whole[: min(SUMMARY_MAX_CHARS, max(0, len(whole) - _CUT_TAIL))] + CUT_MARKER, True
