@@ -76,6 +76,34 @@ def test_spans_and_log_records_are_made_text_before_anything_counts_them():
         assert processors[:2] == ["memory_limiter", "transform/text"], key
 
 
+def test_a_list_laid_out_flat_does_not_get_past_the_rules_that_go_by_name():
+    """enduser.id as a list becomes enduser.id.0, which no later rule would drop or hash."""
+    rules = CONFIG["processors"]["transform/text"]
+    groups = [g for signal in ("trace_statements", "log_statements") for g in rules[signal]
+              if g["context"] in ("span", "spanevent", "log")]
+    assert len(groups) == 3
+    # Every whole name that a later step drops or hashes, read from those steps themselves.
+    later = json.dumps([CONFIG["processors"][p] for p in ("transform/privacy", "transform/text-drop")])
+    names = {n for found in re.findall(r'attributes, \\"\^([^"]+?)\$\$\\"\)', later) for n in _spelled_out(found)}
+    assert {"enduser.id", "mlflow.spanInputs", "gen_ai.output.messages", "gaik.file.name"} <= names
+    for group in groups:
+        attributes = f"{group['context']}.attributes"
+        at = next(i for i, s in enumerate(group["statements"]) if s.startswith(f"flatten({attributes})"))
+        taken = re.fullmatch(rf'delete_matching_keys\({attributes}, "(.+)"\)', group["statements"][at + 1]).group(1)
+        taken = taken.replace("\\\\", "\\")
+        for name in names:
+            assert re.search(taken, f"{name}.0") and not re.search(taken, name), (group["context"], name)
+
+
+def _spelled_out(pattern: str) -> list[str]:
+    """The names a pattern such as gaik\\.file\\.(content|name) stands for."""
+    pattern = re.sub(r"\\+\.", ".", pattern)
+    choice = re.search(r"\(([^()]*)\)", pattern)
+    if not choice:
+        return [pattern]
+    return [n for c in choice.group(1).split("|") for n in _spelled_out(pattern[:choice.start()] + c + pattern[choice.end():])]
+
+
 def test_a_label_prometheus_sets_itself_is_taken_off():
     rules = CONFIG["processors"]["transform/metrics"]
     assert rules["error_mode"] == "propagate"

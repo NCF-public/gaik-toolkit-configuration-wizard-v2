@@ -96,6 +96,8 @@ processors:
   # rule that goes by an attribute's name, at each way in, because it can change names. \x{FFFD} is how the
   # pattern reads such a byte. Attributes with one in a list or a map are first laid out flat (key.0, key.1),
   # since the patterns read plain values only: the test for it reads them as JSON, where it is \ufffd.
+  # A list or a map under a name that a later rule drops or hashes would get past that rule by its flat
+  # names (enduser.id.0), so those are removed here. The wizard API sends plain values under all of them.
   transform/text:
     error_mode: propagate
     trace_statements:
@@ -117,12 +119,14 @@ processors:
           - replace_pattern(span.status.message, "\\x{FFFD}", "?")
           - replace_pattern(span.trace_state, "\\x{FFFD}", "?")
           - flatten(span.attributes) where IsMatch(span.attributes, "\\\\ufffd|\\x{FFFD}")
+          - delete_matching_keys(span.attributes, "^(mlflow\\.span(Inputs|Outputs)|gen_ai\\.(input|output)\\.messages|gen_ai\\.conversation\\.id|enduser\\.id|client\\.address|session\\.id|gaik\\.(session\\.id|target\\.id|request\\.name|file\\.(content|name)|rating\\.comment))\\.")
           - replace_all_patterns(span.attributes, "key", "\\x{FFFD}", "?")
           - replace_all_patterns(span.attributes, "value", "\\x{FFFD}", "?")
       - context: spanevent
         statements:
           - replace_pattern(spanevent.name, "\\x{FFFD}", "?")
           - flatten(spanevent.attributes) where IsMatch(spanevent.attributes, "\\\\ufffd|\\x{FFFD}")
+          - delete_matching_keys(spanevent.attributes, "^(mlflow\\.span(Inputs|Outputs)|gen_ai\\.(input|output)\\.messages|gen_ai\\.conversation\\.id|enduser\\.id|client\\.address|session\\.id|gaik\\.(session\\.id|target\\.id|request\\.name|file\\.(content|name)|rating\\.comment))\\.")
           - replace_all_patterns(spanevent.attributes, "key", "\\x{FFFD}", "?")
           - replace_all_patterns(spanevent.attributes, "value", "\\x{FFFD}", "?")
     log_statements:
@@ -143,6 +147,7 @@ processors:
           - replace_pattern(log.body, "\\x{FFFD}", "?") where IsString(log.body)
           - replace_pattern(log.severity_text, "\\x{FFFD}", "?")
           - flatten(log.attributes) where IsMatch(log.attributes, "\\\\ufffd|\\x{FFFD}")
+          - delete_matching_keys(log.attributes, "^(mlflow\\.span(Inputs|Outputs)|gen_ai\\.(input|output)\\.messages|gen_ai\\.conversation\\.id|enduser\\.id|client\\.address|session\\.id|gaik\\.(session\\.id|target\\.id|request\\.name|file\\.(content|name)|rating\\.comment))\\.")
           - replace_all_patterns(log.attributes, "key", "\\x{FFFD}", "?")
           - replace_all_patterns(log.attributes, "value", "\\x{FFFD}", "?")
   # Pseudonymise the user identity and mask client addresses (WP4 S4). One keyed hash here, before any

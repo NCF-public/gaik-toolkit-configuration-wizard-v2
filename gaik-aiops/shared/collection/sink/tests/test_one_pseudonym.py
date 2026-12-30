@@ -151,8 +151,12 @@ SHOWN_REQUEST_NAME = [
 def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     pipelines = config["service"]["pipelines"]
     # Two processors take text off a span's inputs and outputs, and one of them has an exception. A third
-    # writes there, only where there is nothing, and only the name of what the request did.
+    # writes there, only where there is nothing, and only the name of what the request did. And what lists and
+    # maps under these names become when they are laid out flat is removed (test_collector_guards.py).
+    [flat] = [s for s in config["processors"]["transform/text"]["trace_statements"][2]["statements"]
+              if s.startswith("delete_matching_keys(span.attributes, ")]
     assert _text_statements(config) == {
+        "transform/text": [flat],
         "transform/text-drop": [TEXT],
         "transform/text-wizard-api": [TEXT + WIZARD_API_SPANS],
         "transform/session": SHOWN_REQUEST_NAME,
