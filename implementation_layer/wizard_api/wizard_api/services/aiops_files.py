@@ -199,9 +199,7 @@ def record_file(
     allowed = text is not None and may_show
     with_content = allowed and content_budget > 0
     names = names_of(session)
-    shown = _shown_name(kind, name, may_show)
-    if shown is not None:
-        shown = without_names(shown, names)
+    shown = _shown_name(kind, without_names(name, names), may_show)
     # A file past the call's budget sends no text, and says it was cut.
     content, truncated = ("", allowed and bool(text) and not with_content)
     if with_content:

@@ -70,6 +70,14 @@ def test_a_files_text_names_neither_its_session_nor_its_owner(file_spans, switch
     )
 
 
+def test_a_name_with_an_id_like_a_phone_number_loses_all_of_it(file_spans, switches_on):
+    session = _session()
+    session.id = "04012345-1234-4abc-8000-00000000000a"
+    aiops_files.record_file(session, "run_output", f"{session.id}.json", b"{}")
+    (span,) = file_spans()
+    assert span[telemetry.FILE_NAME] == "[session id].json"
+
+
 def test_with_the_text_switch_off_no_content_goes(file_spans, monkeypatch):
     monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
     monkeypatch.setenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "1")

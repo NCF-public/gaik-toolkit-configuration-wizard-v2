@@ -322,6 +322,20 @@ def test_a_refused_rating_sends_no_span(client, db_session, rating_spans):
     assert rating_spans() == []
 
 
+def test_a_comment_on_its_span_names_no_session(monkeypatch):
+    from types import SimpleNamespace
+
+    from wizard_api import telemetry
+    from wizard_api.services import run_rating
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    sid = "04012345-1234-4abc-8000-00000000000a"
+    session = SimpleNamespace(id=sid, aiops_recording="stored", aiops_notice_version=8)
+    entry = {"rating": "down", "run_id": "r", "comment": f"See /sessions/{sid}"}
+    sent = run_rating.span_attributes(session, entry)
+    assert sent[telemetry.RATING_COMMENT] == "See /sessions/[session id]"
+
+
 def test_a_session_not_stored_gets_no_span_attributes():
     from types import SimpleNamespace
 
