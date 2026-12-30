@@ -1251,16 +1251,40 @@ Add `--apply` inside the quotes once the list is right. Where the web app has on
 Until the sessions have moved, the admin's list of users can show the address on two
 rows, one for each account. After the move there is one.
 
-`release-account --all --apply` does it for every account, before a change of
-sign-in service or before going back to a version that knows addresses only. Stop
-the web app first, or accounts still signed in take their sessions back. It leaves
-out an address that several accounts have used, and says so.
-It works without the web app's key, so nothing has to be read from the stopped web app:
+### Before a change of sign-in service
 
-```bash
-kubectl exec -n <namespace> deployment/<name>-api -c <name>-api -- \
-  python -m wizard_api.session_admin release-account --all --apply
-```
+In a new sign-in service everyone gets a new account, and again on the way back.
+`release-account --all` puts every account's sessions back under its address, where the
+new account finds them. The same goes before a return to a version that knows addresses
+only. It works without the web app's key.
+
+1. Stop the web app, or accounts still signed in take their sessions back:
+
+   ```bash
+   kubectl scale -n <namespace> deployment/<name>-web --replicas=0
+   ```
+
+2. See what the command would do, then run it again with `--apply`:
+
+   ```bash
+   kubectl exec -n <namespace> deployment/<name>-api -c <name>-api -- \
+     python -m wizard_api.session_admin release-account --all
+   ```
+
+3. It leaves out an address that several accounts have used, and prints their owner ids.
+   Look at each one's sessions with `list <owner id>`, and release those that belong to
+   the person who has the address now with `release-account <owner id> --apply`.
+4. The command does not know who has left. If an address has passed to someone else, that
+   person's first sign-in takes the sessions of the one before: export or delete them before
+   anyone signs in.
+5. Change the settings and start the web app (`--replicas=` as before). Check with a user
+   of each kind that they see their own sessions.
+
+**If the command was forgotten**, users see an empty list after the change. Nothing is lost.
+Run `release-account --all --apply` for those who have not signed in yet. Those who have now
+have two accounts and are left out: release the earlier one by its owner id (step 3). Their
+sessions show at the latest ten minutes after the last request, or at once when the web app
+is restarted. What they made in between stays with them.
 
 ### Sessions past the retention period
 

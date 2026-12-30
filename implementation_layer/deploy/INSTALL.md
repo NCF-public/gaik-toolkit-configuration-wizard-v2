@@ -773,9 +773,10 @@ k set image cronjob/wizard-v2-session-retention "*=$REGISTRY/wizard-v2-api:$VERS
 - **When you change the sign-in service** (from Supabase to Keycloak, for example), never do
   it together with an update: update first with the sign-in you have, check that users see
   their sessions, and take a new backup. Every user gets a new account.
-  Stop the web app, put the sessions back under the addresses
-  ([how](../wizard_api/README.md#when-an-account-is-made-again)), and start the web app with
-  the new sign-in. Do it before the first sign-in with the new service.
+  Stop the web app, put the sessions back under the addresses, and start the web app with
+  the new sign-in, all before the first sign-in with the new service:
+  [the steps](../wizard_api/README.md#before-a-change-of-sign-in-service), also for an address that several
+  accounts have used and for when this was forgotten.
 - The API's check of each user's sign-in token is a setting of its own. In an installation from
   before it, update the web app and the API first, add `wizard-v2-api` to Keycloak's network
   rule and apply `networkpolicy-user-tokens.yaml` (step 7), and then turn it on (step 6). A copy

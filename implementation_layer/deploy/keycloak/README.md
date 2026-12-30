@@ -71,7 +71,9 @@ PROJECT=gaik INSTANCE=kc ./deploy.sh signin-off   # back to the stack's own sign
 ```
 
 The client id is the stack's name (`wizard-v2`, `wizard-v2-s4`, ...): the web
-app checks that the token was issued to it. `deploy.sh manifests` keeps a stack's
+app checks that the token was issued to it. A stack whose users signed in some other way
+until now keeps their sessions only when they are put back under the addresses first
+([the steps](../../wizard_api/README.md#before-a-change-of-sign-in-service)). `deploy.sh manifests` keeps a stack's
 sign-in as it is.
 
 ## Second factor and sign-in events
