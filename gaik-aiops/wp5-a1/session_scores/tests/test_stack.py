@@ -5,6 +5,8 @@ Skipped without the stack (gaik-aiops/deploy/compose). The session goes to the
 ``example-producer`` experiment, so the wizard's own experiment is left alone.
 """
 
+import base64
+import hashlib
 import json
 import secrets
 import threading
@@ -203,11 +205,11 @@ def test_the_group_has_a_run_with_its_rates(scored_session):
     assert metrics["eur_per_finished_poc"] == 1.25
 
 
-# A rated session, sent as the wizard API sends it: by its own way in, with its token, under its
-# own name, so the collector keeps the rating's comment (and checks it again). It goes to the
+# A rated session, sent as the wizard API sends it: by its own way in, with an install's key,
+# so the collector keeps the rating's comment (and checks it again). It goes to the
 # wizard's experiment; its wizard version is made up, so its runs are told apart from any other.
-WIZARD_API_WAY_IN = "http://127.0.0.1:4321"
-WIZARD_API_TOKEN = "wizard-api-local-only"
+WIZARD_API_WAY_IN = "http://127.0.0.1:4323"
+WIZARD_INSTALL = "local:wizard-install-local-only"
 WIZARD_EXPERIMENT = "wizard-v2-api"
 PHONE_NUMBER = "+358 40 123 4567"
 
@@ -258,11 +260,16 @@ def _wizard_request(
     request = urllib.request.Request(
         f"{WIZARD_API_WAY_IN}/v1/traces",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {WIZARD_API_TOKEN}"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Basic " + base64.b64encode(WIZARD_INSTALL.encode()).decode(),
+        },
     )
     with urllib.request.urlopen(request, timeout=5) as response:
         assert response.status == 200
-    return f"tr-{trace_id}"
+    # The collector stores an install's trace under an id made from the install's name and the id sent.
+    stored = f"wizard-install:{WIZARD_INSTALL.split(':')[0]}:{trace_id}"
+    return f"tr-{hashlib.sha256(stored.encode()).hexdigest()[:32]}"
 
 
 def _run_job_on_the_wizards_experiment() -> None:
@@ -340,7 +347,7 @@ def test_the_blueprint_version_has_one_run_with_its_checks_cost_and_feedback(rat
     tags = {t["key"]: t["value"] for t in run["data"]["tags"]}
     metrics = {m["key"]: m["value"] for m in run["data"]["metrics"]}
     assert tags[facts.BLUEPRINT_VERSION] == "2"
-    assert tags["deployment.environment.name"] == "test"
+    assert tags["deployment.environment.name"] == "local"  # the install's name
     assert tags[job.FIRST_TRACE_TAG] == rated_session["first"]
     assert (metrics[facts.TEST_RUNS_PASSED], metrics[facts.TEST_RUNS_TOTAL]) == (1.0, 1.0)
     assert metrics[facts.VERSION_COST_EUR] == 0.75

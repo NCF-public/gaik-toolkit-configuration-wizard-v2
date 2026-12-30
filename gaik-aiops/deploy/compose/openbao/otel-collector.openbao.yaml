@@ -125,7 +125,7 @@ processors:
 
 service:
   # Lists are replaced, not merged: the base config's extensions are named again.
-  extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit, basicauth/wizard-installs, file_storage/openbao]
+  extensions: [bearertokenauth/toolkit, basicauth/wizard-installs, file_storage/openbao]
   pipelines:
     logs/openbao:
       receivers: [filelog/openbao]

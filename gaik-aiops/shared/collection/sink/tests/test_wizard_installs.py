@@ -45,8 +45,9 @@ def test_everything_from_an_install_is_named_before_anything_else_reads_it():
         first = NAMING if key == "metrics/wizard-installs" else ["transform/text", *NAMING, IDS]
         first = ["memory_limiter", *first]
         assert pipeline["processors"][:len(first)] == first, key
-    # The rest is what the wizard API's older way in goes through.
-    assert takers["traces/in-wizard-installs"]["processors"][5:] == pipelines["traces/in-wizard-api"]["processors"][2:]
+    # Then the wizard API's text is kept where it belongs, and a rating's comment is checked again.
+    assert takers["traces/in-wizard-installs"]["processors"][5:] == [
+        "transform/text-wizard-api", "transform/rating-comment"]
     for kind in ("logs", "metrics"):
         # An install's metrics are also held to a list of names of their own (test_collector_guards.py).
         own = (*NAMING, IDS, "filter/wizard-metrics")

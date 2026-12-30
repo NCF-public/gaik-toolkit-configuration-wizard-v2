@@ -167,11 +167,9 @@ def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
     # Rahti's shared way in has a pipeline of its own too.
     shared = {"traces/in-ingress"} & set(entries)
     assert shared == ({"traces/in-ingress"} if name == RAHTI_INGRESS.name else set())
-    assert set(entries) - shared == {
-        "traces/in", "traces/in-wizard-api", "traces/in-wizard-installs", "traces/in-toolkit"}
-    # The pipelines with the exception have the wizard API's two token-checked receivers, one each; every
-    # other way in drops.
-    keeping = {"traces/in-wizard-api": "otlp/wizard-api", "traces/in-wizard-installs": "otlp/wizard-installs"}
+    assert set(entries) - shared == {"traces/in", "traces/in-wizard-installs", "traces/in-toolkit"}
+    # The pipeline with the exception has the wizard installs' receiver alone; every other way in drops.
+    keeping = {"traces/in-wizard-installs": "otlp/wizard-installs"}
     for key, receiver in keeping.items():
         assert entries[key]["receivers"] == [receiver]
         assert "transform/text-wizard-api" in entries[key]["processors"]
@@ -188,22 +186,11 @@ def test_only_the_wizard_apis_own_way_in_keeps_text(name, config):
 
 
 @pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
-def test_the_wizard_apis_own_way_in_asks_for_its_own_token(name, config):
-    receiver = config["receivers"]["otlp/wizard-api"]["protocols"]
-    assert list(receiver) == ["http"]
-    authenticator = receiver["http"]["auth"]["authenticator"]
-    assert config["extensions"][authenticator] == {"scheme": "Bearer", "token": "${env:OTLP_WIZARD_API_TOKEN}"}
-    assert authenticator in config["service"]["extensions"]
-    # No other receiver is behind that authenticator, and nothing else in the configuration reads the
-    # variable its token comes from.
-    others = [key for key, r in config["receivers"].items() if key != "otlp/wizard-api"
-              and authenticator in json.dumps(r)]
-    assert others == []
-    rest = {**config, "extensions": {k: v for k, v in config["extensions"].items() if k != authenticator}}
-    assert "OTLP_WIZARD_API_TOKEN" not in json.dumps(rest)
-    # Every token-checked receiver has a token source of its own.
+def test_every_way_in_with_a_token_has_a_token_of_its_own(name, config):
     tokens = [e["token"] for k, e in config["extensions"].items() if k.startswith("bearertokenauth")]
-    assert len(tokens) == len(set(tokens))
+    assert tokens and len(tokens) == len(set(tokens))
+    # The way in all wizard installs shared, with one token, is closed: only the installs' keeps text.
+    assert "OTLP_WIZARD_API_TOKEN" not in json.dumps(config)
 
 
 @pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
@@ -371,7 +358,7 @@ def test_the_toolkits_public_address_reaches_the_toolkits_receiver_and_nothing_e
 
 
 def test_the_tokens_on_rahti_come_from_a_secret_each():
-    # The variables are filled from Secrets by the manifests: the wizard API's and the toolkit's in the
+    # The variables are filled from Secrets by the manifests: the wizard installs' and the toolkit's in the
     # base, the shared way in's in the Rahti overlay. One Secret behind two would make them one token.
     stack = COMPOSE.parent / "k8s" / "stack"
     manifests = [*yaml.safe_load_all((stack / "base" / "otel-collector.yaml").read_text()),
@@ -388,7 +375,7 @@ def test_the_tokens_on_rahti_come_from_a_secret_each():
                 if variable["name"] == "OTLP_WIZARD_INSTALLS":
                     ref = variable["valueFrom"]["secretKeyRef"]
                     sources[variable["name"]] = (ref["name"], ref["key"])
-    assert set(sources) == {"OTLP_WIZARD_API_TOKEN", "OTLP_TOOLKIT_TOKEN", "OTLP_INGRESS_TOKEN", "OTLP_WIZARD_INSTALLS"}
+    assert set(sources) == {"OTLP_TOOLKIT_TOKEN", "OTLP_INGRESS_TOKEN", "OTLP_WIZARD_INSTALLS"}
     assert len({name for name, _ in sources.values()}) == len(sources)
 
 
@@ -668,7 +655,7 @@ def test_a_ratings_comment_is_kept_by_the_wizard_apis_own_way_in_on_its_rating_s
     pipelines = config["service"]["pipelines"]
     assert "transform/text-drop" in pipelines["traces/in"]["processors"]
     assert "transform/text-drop" in pipelines["traces/in-toolkit"]["processors"]
-    assert "transform/text-wizard-api" in pipelines["traces/in-wizard-api"]["processors"]
+    assert "transform/text-wizard-api" in pipelines["traces/in-wizard-installs"]["processors"]
 
 
 @pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
@@ -688,7 +675,7 @@ def test_a_ratings_comment_never_reaches_a_log_record_or_a_span_event(name, conf
 @pytest.mark.parametrize("name,config", _configs(), ids=[name for name, _ in _configs()])
 def test_a_ratings_comment_is_checked_again_after_it_is_kept_and_nowhere_else(name, config):
     pipelines = config["service"]["pipelines"]
-    keeping = ["traces/in-wizard-api", "traces/in-wizard-installs"]
+    keeping = ["traces/in-wizard-installs"]
     for key in keeping:
         processors = pipelines[key]["processors"]
         assert processors.index("transform/text-wizard-api") < processors.index(RATING_SCRUB)

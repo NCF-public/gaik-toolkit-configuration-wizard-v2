@@ -20,15 +20,13 @@ import urllib.request
 import pytest
 
 COLLECTOR = "http://127.0.0.1:4318"
-# The wizard API's own way in, and the token it asks for (the compose stack's local-only value).
-WIZARD_API_WAY_IN = "http://127.0.0.1:4321"
-WIZARD_API_TOKEN = os.environ.get("OTLP_WIZARD_API_TOKEN", "wizard-api-local-only")
-# The wizard installs' way in, and the one install the compose stack knows, <name>:<key>.
-WIZARD_INSTALLS_WAY_IN = "http://127.0.0.1:4323"
+# The wizard API's own way in, and the one install the compose stack knows, <name>:<key>.
+WIZARD_API_WAY_IN = "http://127.0.0.1:4323"
 WIZARD_INSTALL = os.environ.get("OTLP_WIZARD_INSTALLS", "local:wizard-install-local-only")
 # The toolkit's own way in, and its token (the compose stack's local-only value).
 TOOLKIT_WAY_IN = "http://127.0.0.1:4322"
 TOOLKIT_TOKEN = os.environ.get("OTLP_TOOLKIT_TOKEN", "toolkit-local-only")
+WIZARD_API_KEY = "Basic " + base64.b64encode(WIZARD_INSTALL.encode()).decode()
 MLFLOW = "http://127.0.0.1:5000"
 PROM = "http://127.0.0.1:9090"
 EXPERIMENT = os.environ.get("MLFLOW_TRACES_EXPERIMENT_ID", "0")
@@ -86,10 +84,10 @@ def _send_span(service: str, *extra: dict, environment: str | None = None) -> st
 
 
 def _post_spans(service: str | None, spans: list[dict], *more_resource: dict,
-                environment: str | None = None, own_way_in: bool = False, toolkit: bool = False) -> None:
-    """Send the spans in one request: they reach MLflow, or are left out, together.
+                environment: str | None = None, own_way_in: bool = False, toolkit: bool = False) -> str:
+    """Send the spans in one request: they reach MLflow, or are left out, together. The trace's id in MLflow.
 
-    own_way_in sends them as the wizard API does, to its own receiver with its token, and toolkit as
+    own_way_in sends them as the wizard API does, to its own receiver with an install's key, and toolkit as
     a toolkit run does, to the toolkit's receiver with its token; otherwise they go to the receiver
     every producer shares. A service of None names none.
     """
@@ -103,23 +101,19 @@ def _post_spans(service: str | None, spans: list[dict], *more_resource: dict,
     headers = {"Content-Type": "application/json"}
     way_in = COLLECTOR
     if own_way_in:
-        way_in, headers["Authorization"] = WIZARD_API_WAY_IN, f"Bearer {WIZARD_API_TOKEN}"
+        way_in, headers["Authorization"] = WIZARD_API_WAY_IN, WIZARD_API_KEY
     elif toolkit:
         way_in, headers["Authorization"] = TOOLKIT_WAY_IN, f"Bearer {TOOLKIT_TOKEN}"
     req = urllib.request.Request(f"{way_in}/v1/traces", data=json.dumps(body).encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=5) as resp:
         assert resp.status == 200
+    trace_id = spans[0]["traceId"]
+    return f"tr-{_installs_id(trace_id) if own_way_in else trace_id}"
 
 
-def _post_as_install(spans: list[dict]) -> None:
-    """Send the spans as the compose stack's one wizard install does, with its own key."""
-    body = {"resourceSpans": [{"resource": {"attributes": [_attr("service.name", "wizard-v2-api")]},
-                               "scopeSpans": [{"scope": {"name": "test"}, "spans": spans}]}]}
-    credentials = base64.b64encode(WIZARD_INSTALL.encode()).decode()
-    req = urllib.request.Request(f"{WIZARD_INSTALLS_WAY_IN}/v1/traces", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json", "Authorization": f"Basic {credentials}"})
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        assert resp.status == 200
+def _installs_id(trace_id: str) -> str:
+    """The id the collector stores for a trace that an install sent: made from the install's name and the id."""
+    return hashlib.sha256(f"wizard-install:{WIZARD_INSTALL.split(':')[0]}:{trace_id}".encode()).hexdigest()[:32]
 
 
 def _find_trace(trace_id: str, timeout: float = 30.0) -> dict:
@@ -212,7 +206,7 @@ def _span_attributes(trace: dict, name: str) -> dict:
 
 def test_the_wizard_apis_message_and_reply_text_reach_mlflow():
     trace_id, spans = _wizard_chat_trace()
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     # The trace's request and response, which MLflow reads from the root span, as the text was written.
     assert trace["trace_info"]["request_preview"] == "What is on the café’s invoice?\nThanks."
@@ -234,7 +228,7 @@ def _with_reasoning(spans: list[dict]) -> list[dict]:
 
 def test_a_summary_of_the_models_reasoning_reaches_mlflow_on_a_span_of_its_own():
     trace_id, spans = _wizard_chat_trace()
-    _post_spans("wizard-v2-api", _with_reasoning(spans), own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", _with_reasoning(spans), own_way_in=True)
     trace = _find_trace(trace_id)
     thinking = json.dumps(_span_attributes(trace, "wizard.thinking")["mlflow.spanOutputs"], ensure_ascii=False)
     assert "Weighing the invoice’s totals." in thinking
@@ -242,26 +236,25 @@ def test_a_summary_of_the_models_reasoning_reaches_mlflow_on_a_span_of_its_own()
     assert trace["trace_info"]["response_preview"] == "Three lines, 12,50 € in all."
 
 
-@pytest.mark.parametrize("service,own_way_in", [("wizard-v2-api", False), ("other-app", True)])
-def test_a_summary_of_reasoning_that_is_not_the_wizard_apis_is_dropped(service, own_way_in):
+def test_a_summary_of_reasoning_from_any_other_way_in_is_dropped():
     trace_id, spans = _wizard_chat_trace()
-    _post_spans(service, _with_reasoning(spans), own_way_in=own_way_in)
+    _post_spans("wizard-v2-api", _with_reasoning(spans))
     trace = _find_trace(trace_id)
     assert "Weighing" not in json.dumps(trace, ensure_ascii=False)
     assert "mlflow.spanOutputs" not in _span_attributes(trace, "wizard.thinking")
 
 
 def test_an_install_cannot_add_to_a_trace_that_came_in_another_way():
-    trace_id, spans = _wizard_chat_trace()
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _send_span("example-producer")
     before = _find_trace(trace_id)
     # The same trace id, sent with an install's own key: a trace of that install's, beside the first.
+    _, spans = _wizard_chat_trace()
     [turn] = [s for s in spans if s["name"] == "wizard.turn"]
-    _post_as_install([{**turn, "spanId": secrets.token_hex(8), "parentSpanId": "", "name": "added later"}])
-    install = WIZARD_INSTALL.split(":")[0]
-    own = hashlib.sha256(f"wizard-install:{install}:{trace_id.removeprefix('tr-')}".encode()).hexdigest()[:32]
-    added = _find_trace(f"tr-{own}")
-    assert added["trace_info"]["tags"]["deployment.environment.name"] == install
+    own = _post_spans("wizard-v2-api", [{**turn, "traceId": trace_id.removeprefix("tr-"), "parentSpanId": "",
+                                         "name": "added later"}], own_way_in=True)
+    assert own != trace_id
+    added = _find_trace(own)
+    assert added["trace_info"]["tags"]["deployment.environment.name"] == WIZARD_INSTALL.split(":")[0]
     after = _find_trace(trace_id)
     names = [[s["name"] for s in t["spans"]] for t in (before, after)]
     assert names[0] == names[1] and "added later" not in names[1]
@@ -290,10 +283,13 @@ def test_text_from_a_sender_that_only_says_it_is_the_wizard_api_is_dropped():
         assert "mlflow.spanInputs" not in attributes and "mlflow.spanOutputs" not in attributes
 
 
-@pytest.mark.parametrize("authorization", [None, "Bearer not-the-token", WIZARD_API_TOKEN],
-                         ids=["no token", "another token", "the token without its scheme"])
+@pytest.mark.parametrize("authorization", [
+    None, "Basic " + base64.b64encode(f"{WIZARD_INSTALL.split(':')[0]}:not-the-key".encode()).decode(),
+    "Basic " + base64.b64encode(f"another:{WIZARD_INSTALL.split(':')[1]}".encode()).decode(),
+    WIZARD_API_KEY.removeprefix("Basic "), f"Bearer {WIZARD_INSTALL.split(':')[1]}",
+], ids=["no key", "another key", "another install's name", "the key without its scheme", "the key as a token"])
 @pytest.mark.parametrize("signal", ["traces", "logs", "metrics"])
-def test_the_wizard_apis_own_way_in_refuses_a_request_without_its_token(signal, authorization):
+def test_the_wizard_apis_own_way_in_refuses_a_request_without_an_installs_key(signal, authorization):
     headers = {"Content-Type": "application/json"}
     if authorization:
         headers["Authorization"] = authorization
@@ -313,8 +309,8 @@ def _refusal(url: str, authorization: str | None) -> int:
     return refused.value.code
 
 
-@pytest.mark.parametrize("authorization", [None, "Bearer not-the-token", TOOLKIT_TOKEN, f"Bearer {WIZARD_API_TOKEN}"],
-                         ids=["no token", "another token", "the token without its scheme", "the wizard API's token"])
+@pytest.mark.parametrize("authorization", [None, "Bearer not-the-token", TOOLKIT_TOKEN, WIZARD_API_KEY],
+                         ids=["no token", "another token", "the token without its scheme", "a wizard install's key"])
 def test_the_toolkits_own_way_in_refuses_a_request_without_its_token(authorization):
     assert _refusal(f"{TOOLKIT_WAY_IN}/v1/traces", authorization) == 401
 
@@ -689,7 +685,7 @@ def test_a_toolkit_run_sent_under_a_wizard_traces_id_does_not_reach_that_trace()
     # MLflow adds spans to a trace it already has by the trace's id, whatever experiment they were
     # sent for, and takes the new root's tags.
     trace_id, spans = _wizard_chat_trace(_attr("gaik.agent.model", "the-wizards-model"))
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     before = _find_trace(trace_id)
     assert before["trace_info"]["tags"]["gaik.agent.model"] == "the-wizards-model"
     _unchanged_by_a_toolkit_run_under_its_id(trace_id, before)
@@ -786,7 +782,7 @@ def test_span_text_on_another_span_of_the_wizard_api_is_dropped():
                   "name": "chat synthetic-model", "kind": 3, "attributes": list(elsewhere)}
     [endpoint] = [s for s in spans if s["name"] == "fastapi.endpoint"]
     endpoint["attributes"] += elsewhere
-    _post_spans("wizard-v2-api", [*spans, model_call], own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", [*spans, model_call], own_way_in=True)
     trace = _find_trace(trace_id)
     assert "must not be stored" not in json.dumps(trace)
     for name in ("chat synthetic-model", "fastapi.endpoint"):
@@ -804,28 +800,28 @@ def test_span_text_on_a_span_event_is_dropped_also_from_the_wizard_api():
         "attributes": [_attr("mlflow.spanInputs", "event text that must not be stored"),
                        _attr("mlflow.spanOutputs", "event text that must not be stored")],
     }]
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     assert "must not be stored" not in json.dumps(trace)
     # The span's own text, which is allowed, is still there.
     assert "mlflow.spanInputs" in _span_attributes(trace, "wizard.turn")
 
 
-def test_span_text_from_a_producer_that_names_no_service_is_dropped():
-    # The exception is for one named service: a span that names none is not it, also when it comes
-    # in by the wizard API's own way in.
-    trace_id, spans = _wizard_chat_trace()
-    _post_spans(None, spans, environment="nameless", own_way_in=True)
-    trace = _find_trace(trace_id)
-    assert "invoice" not in json.dumps(trace, ensure_ascii=False).lower()
-    assert "mlflow.spanInputs" not in _span_attributes(trace, "wizard.turn")
+def test_what_an_install_sends_is_the_wizard_apis_whatever_name_it_carries():
+    # The key says who sends: without a name, or under another, it is stored as that install's wizard API's.
+    for service in (None, "another-app"):
+        _, spans = _wizard_chat_trace()
+        trace = _find_trace(_post_spans(service, spans, environment="made-up", own_way_in=True))
+        tags = trace["trace_info"]["tags"]
+        assert tags["service.name"] == "wizard-v2-api"
+        assert tags["deployment.environment.name"] == WIZARD_INSTALL.split(":")[0]
 
 
 def test_the_wizard_apis_gen_ai_content_is_dropped_like_everyones():
     # Only the span inputs and outputs are excepted, not the service as a whole.
     trace_id, spans = _wizard_chat_trace(_attr("gen_ai.input.messages", "prompt text that must not be stored"),
                                          _attr("gen_ai.prompt.0.content", "prompt text that must not be stored"))
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     assert "must not be stored" not in json.dumps(trace)
     assert "gen_ai.input.messages" not in _span_attributes(trace, "wizard.turn")
@@ -1111,7 +1107,7 @@ READER = "host=127.0.0.1 port=55432 dbname=observability user=collection_reader 
 def _post_own_way_in(signal: str, body: dict) -> None:
     req = urllib.request.Request(f"{WIZARD_API_WAY_IN}/v1/{signal}", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json",
-                                          "Authorization": f"Bearer {WIZARD_API_TOKEN}"})
+                                          "Authorization": WIZARD_API_KEY})
     with urllib.request.urlopen(req, timeout=5) as resp:
         assert resp.status == 200
 
@@ -1124,11 +1120,14 @@ def _query(expr: str) -> list[dict]:
 def test_spans_by_the_wizard_apis_own_way_in_are_stored_and_counted_once():
     # The two entry pipelines join before the span metrics: a span must not be counted on the way in
     # and again after it.
-    service = f"own-way-in-{secrets.token_hex(4)}"
     trace_id, spans = _request_trace(*PATCH_SESSION)
-    _post_spans(service, spans, own_way_in=True)
+    # Every install's service name is the same, so these spans are told apart by a name of their own.
+    for span in spans:
+        span["name"] = f"own way in {secrets.token_hex(4)}"
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     assert sorted(s["name"] for s in _find_trace(trace_id)["spans"]) == sorted(s["name"] for s in spans)
-    counted = f'sum(traces_span_metrics_calls_total{{service_name="{service}"}})'
+    names = "|".join(span["name"] for span in spans)
+    counted = f'sum(traces_span_metrics_calls_total{{span_name=~"{names}"}})'
     deadline = time.monotonic() + 30
     while not _query(counted):
         assert time.monotonic() < deadline, "the spans were not counted in the span metrics"
@@ -1140,11 +1139,11 @@ def test_spans_by_the_wizard_apis_own_way_in_are_stored_and_counted_once():
 
 def test_a_log_record_by_the_wizard_apis_own_way_in_reaches_the_audit_store():
     psycopg = pytest.importorskip("psycopg")
-    service = f"own-way-in-{secrets.token_hex(4)}"
+    marker = f"own-way-in-{secrets.token_hex(4)}"
     _post_own_way_in("logs", {"resourceLogs": [{
-        "resource": {"attributes": [_attr("service.name", service)]},
+        "resource": {"attributes": [_attr("service.name", "wizard-v2-api")]},
         "scopeLogs": [{"logRecords": [{"attributes": [
-            _attr("gaik.event.class", "audit"), _attr("event.name", "auth.login"),
+            _attr("test.marker", marker), _attr("gaik.event.class", "audit"), _attr("event.name", "auth.login"),
             _attr("gaik.audit.outcome", "success"), _attr("enduser.id", "someone@example.com")]}]}],
     }]})
     deadline = time.monotonic() + 30
@@ -1152,7 +1151,7 @@ def test_a_log_record_by_the_wizard_apis_own_way_in_reaches_the_audit_store():
     while row is None and time.monotonic() < deadline:
         with psycopg.connect(READER) as conn:
             row = conn.execute("SELECT actor_pseudo_id, attributes::text FROM collection.audit_events"
-                               " WHERE service_name = %s", (service,)).fetchone()
+                               " WHERE attributes->>'test.marker' = %s", (marker,)).fetchone()
         time.sleep(1)
     assert row, "the log record did not reach the audit store"
     # Through the same privacy rules as by the shared way in.
@@ -1161,7 +1160,8 @@ def test_a_log_record_by_the_wizard_apis_own_way_in_reaches_the_audit_store():
 
 @needs_prometheus
 def test_a_metric_by_the_wizard_apis_own_way_in_reaches_prometheus():
-    name = f"own_way_in_{secrets.token_hex(4)}"
+    # From an install only the wizard API's own metrics are taken (filter/wizard-metrics).
+    name = f"wizard.own_way_in_{secrets.token_hex(4)}"
     now = time.time_ns()
     _post_own_way_in("metrics", {"resourceMetrics": [{
         "resource": {"attributes": [_attr("service.name", "wizard-v2-api")]},
@@ -1172,7 +1172,7 @@ def test_a_metric_by_the_wizard_apis_own_way_in_reaches_prometheus():
         }]}],
     }]})
     deadline = time.monotonic() + 30
-    while not (found := _query(f'{{__name__=~"{name}.*"}}')):
+    while not (found := _query(f'{{__name__=~"{name.replace(".", "_")}.*"}}')):
         assert time.monotonic() < deadline, "the metric did not reach Prometheus"
         time.sleep(1)
     assert [float(series["value"][1]) for series in found] == [7.0]
@@ -1194,7 +1194,7 @@ def _named_request(step: str, status_code: int = 201) -> tuple[str, list[dict]]:
 @pytest.mark.parametrize("step", ["Test file uploaded", "Chat message, text not stored"])
 def test_a_request_without_text_is_listed_by_the_name_of_what_it_did(step):
     trace_id, spans = _named_request(step)
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     # MLflow lists a session's requests by these two, which were blank for every request but a chat turn.
     assert trace["trace_info"]["request_preview"] == step
@@ -1207,13 +1207,9 @@ def test_a_request_without_text_is_listed_by_the_name_of_what_it_did(step):
     assert '"system"' in said and '"user"' not in said and '"assistant"' not in said
 
 
-@pytest.mark.parametrize("service, own_way_in", [
-    ("wizard-v2-api", False),   # the wizard API's name, by the way in every producer shares
-    ("another-app", True),      # the wizard API's own way in, under another name
-], ids=["the shared way in", "another service name"])
-def test_a_request_name_from_any_other_way_in_is_not_listed_or_kept(service, own_way_in):
+def test_a_request_name_from_any_other_way_in_is_not_listed_or_kept():
     trace_id, spans = _named_request("Test file uploaded")
-    _post_spans(service, spans, own_way_in=own_way_in)
+    _post_spans("wizard-v2-api", spans)
     trace = _find_trace(trace_id)
     assert "request_preview" not in trace["trace_info"]
     assert "response_preview" not in trace["trace_info"]
@@ -1225,7 +1221,7 @@ def test_a_request_name_from_any_other_way_in_is_not_listed_or_kept(service, own
 @pytest.mark.parametrize("status_code, ended", [(200, "Done"), (404, "Refused"), (409, "Refused"), (503, "Failed")])
 def test_a_named_request_says_how_it_ended(status_code, ended):
     trace_id, spans = _named_request("Test run started", status_code)
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     assert _find_trace(trace_id)["trace_info"]["response_preview"] == ended
 
 
@@ -1237,7 +1233,7 @@ def test_a_named_request_says_how_it_ended(status_code, ended):
 ], ids=["a question", "a sentence", "too long", "a file name"])
 def test_text_that_is_not_in_the_shape_of_a_name_is_not_listed(step):
     trace_id, spans = _named_request(step)
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     assert "request_preview" not in trace["trace_info"]
     assert "response_preview" not in trace["trace_info"]
@@ -1247,7 +1243,7 @@ def test_text_that_is_not_in_the_shape_of_a_name_is_not_listed(step):
 
 def test_a_chat_turn_that_carries_its_text_keeps_it_over_its_name():
     trace_id, spans = _wizard_chat_trace(_attr("gaik.request.name", "Chat message"))
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     assert trace["trace_info"]["request_preview"] == "What is on the café’s invoice?\nThanks."
     assert trace["trace_info"]["response_preview"] == "Three lines, 12,50 € in all."
@@ -1258,7 +1254,7 @@ def test_a_name_on_a_span_inside_a_request_is_not_made_its_text():
     trace_id, spans = _request_trace(*UPLOAD)
     [endpoint] = [s for s in spans if s["name"] == "fastapi.endpoint"]
     endpoint["attributes"] += [_attr("gaik.request.name", "Test file uploaded"), _attr("http.response.status_code", 201)]
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     trace = _find_trace(trace_id)
     assert "request_preview" not in trace["trace_info"]
     assert "mlflow.spanInputs" not in _span_attributes(trace, "fastapi.endpoint")
@@ -1288,21 +1284,18 @@ def _rating_trace(comment: str, span_name: str = "wizard.rating") -> tuple[str, 
 ], ids=["international", "national", "e-mail address", "nothing to remove"])
 def test_a_ratings_comment_reaches_mlflow_from_the_wizard_api_without_contact_details(comment, stored):
     trace_id, spans = _rating_trace(comment)
-    _post_spans("wizard-v2-api", spans, own_way_in=True)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=True)
     attributes = _span_attributes(_find_trace(trace_id), "wizard.rating")
     assert attributes["gaik.rating.comment"] == stored
     assert attributes["gaik.rating.value"] == "down"
     assert attributes["gaik.rating.run_id"] == "run-0123456789abcdef"
 
 
-@pytest.mark.parametrize("service,own_way_in,span_name", [
-    ("wizard-v2-api", False, "wizard.rating"),
-    (f"synthetic-{secrets.token_hex(4)}", True, "wizard.rating"),
-    ("wizard-v2-api", True, "wizard.turn"),
-], ids=["the shared way in", "another service by the wizard API's way in", "another span of the wizard API"])
-def test_a_ratings_comment_is_dropped_anywhere_else(service, own_way_in, span_name):
+@pytest.mark.parametrize("own_way_in,span_name", [(False, "wizard.rating"), (True, "wizard.turn")],
+                         ids=["the shared way in", "another span of the wizard API"])
+def test_a_ratings_comment_is_dropped_anywhere_else(own_way_in, span_name):
     trace_id, spans = _rating_trace("comment that must not be stored", span_name)
-    _post_spans(service, spans, own_way_in=own_way_in)
+    trace_id = _post_spans("wizard-v2-api", spans, own_way_in=own_way_in)
     trace = _find_trace(trace_id)
     assert "must not be stored" not in json.dumps(trace)
     # The rating itself, which is no text, still arrives.
@@ -1311,19 +1304,19 @@ def test_a_ratings_comment_is_dropped_anywhere_else(service, own_way_in, span_na
 
 def test_a_ratings_comment_is_not_stored_in_a_log_record():
     psycopg = pytest.importorskip("psycopg")
-    service = f"own-way-in-{secrets.token_hex(4)}"
+    marker = f"own-way-in-{secrets.token_hex(4)}"
     _post_own_way_in("logs", {"resourceLogs": [{
-        "resource": {"attributes": [_attr("service.name", service)]},
+        "resource": {"attributes": [_attr("service.name", "wizard-v2-api")]},
         "scopeLogs": [{"logRecords": [{"severityNumber": 9, "attributes": [
-            _attr("gaik.rating.value", "up"),
+            _attr("test.marker", marker), _attr("gaik.rating.value", "up"),
             _attr("gaik.rating.comment", "call +358 40 123 4567, comment that must not be stored")]}]}],
     }]})
     deadline = time.monotonic() + 30
     row = None
     while row is None and time.monotonic() < deadline:
         with psycopg.connect(READER) as conn:
-            row = conn.execute("SELECT attributes::text FROM collection.log_events WHERE service_name = %s",
-                               (service,)).fetchone()
+            row = conn.execute("SELECT attributes::text FROM collection.log_events WHERE attributes->>'test.marker' = %s",
+                               (marker,)).fetchone()
         time.sleep(1)
     assert row, "the log record did not reach the log store"
     assert "gaik.rating.comment" not in row[0] and "123 4567" not in row[0] and "must not be stored" not in row[0]

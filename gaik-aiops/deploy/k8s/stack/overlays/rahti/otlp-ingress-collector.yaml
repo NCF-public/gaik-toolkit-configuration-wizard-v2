@@ -72,7 +72,7 @@ processors:
         - IsMatch(name, "^([^A-Za-z0-9]|(total|ratio)[^A-Za-z0-9])*wizard([^A-Za-z0-9]|$$)")
 
 service:
-  extensions: [bearertokenauth/wizard-api, bearertokenauth/toolkit, basicauth/wizard-installs, bearertokenauth/ingress]
+  extensions: [bearertokenauth/toolkit, basicauth/wizard-installs, bearertokenauth/ingress]
   pipelines:
     logs/ingress:
       receivers: [otlp/ingress]

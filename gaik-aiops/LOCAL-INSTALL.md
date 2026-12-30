@@ -42,7 +42,7 @@ Run every command below in the `gaik-aiops` folder.
 
 ## 2. Start the stack
 
-The stack needs these ports free: 3000, 4317, 4318, 4321–4323, 5000, 8180, 9090, 9093 and 55432.
+The stack needs these ports free: 3000, 4317, 4318, 4322, 4323, 5000, 8180, 9090, 9093 and 55432.
 See what uses a port, here 4318:
 
 | System | Command |
@@ -135,7 +135,7 @@ STACK_POSTGRES_HOST_PORT=55433
 ```
 
 The ports of Grafana, MLflow and Keycloak are fixed, because their sign-in and address checks name
-them. So are 4321–4323.
+them. So are 4322 and 4323.
 
 ## When something is wrong
 

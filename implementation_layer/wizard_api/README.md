@@ -752,14 +752,13 @@ a session; the session's own history has the requests and approvals in any case.
 With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the API
 sends three things to that OpenTelemetry Collector and nowhere else; without it,
 nothing is sent. For the local compose stack the address is `http://127.0.0.1:4318`. On a
-cluster that port is closed: use the public address of the wizard API's own way in, with its
-token in `OTEL_EXPORTER_OTLP_HEADERS` (`gaik-aiops/deploy/k8s/stack/README.md`, "The wizard
-API's own way in"). An install with a key of its own uses port 4323 instead
-of 4321, here and below, and the collector then sets its environment name ("A key for each
-wizard install" in the same file). The address inside the cluster, `http://otel-collector.<project>.svc:4321`,
+cluster that port is closed: use the public address of the wizard API's own way in, with the
+install's own key in `OTEL_EXPORTER_OTLP_HEADERS` (`gaik-aiops/deploy/k8s/stack/README.md`, "A key for
+each wizard install"). The collector then sets the install's environment name.
+The address inside the cluster, `http://otel-collector.<project>.svc:4323`,
 needs two things more: the label `gaik-aiops/producer=true` on the API's namespace, and, where
 the API's network policy is installed (`deploy/openshift/networkpolicy-app.yaml`), an egress
-rule to TCP 4321 in the collector's namespace (`kubernetes.io/metadata.name: <project>`). That
+rule to TCP 4323 in the collector's namespace (`kubernetes.io/metadata.name: <project>`). That
 policy lets the API out to public addresses on 443 only. The API sends:
 
 - **Spans**: one per request (FastAPI's own, named by route template), plus
@@ -1017,12 +1016,11 @@ yes to the text of messages is not one to the reasoning or to files.
 The WP5 collector deletes these two attributes from every other producer, and from any
 other span, and lets them through from `wizard-v2-api` on the chat turn, the chat
 request and the `wizard.thinking` spans. It does not take the service name as proof of who sends: the text passes only
-when the API sends to the collector's way in for the wizard API alone, with that way
-in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
-port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
-the order of the switch-over). The way in other producers share (port 4320) is not for
+when the API sends to the collector's way in for the wizard API alone, with the
+install's own key in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
+port 4323; `gaik-aiops/deploy/k8s/stack/README.md`, "A key for each wizard install"). The way in other producers share (port 4320) is not for
 the API: the collector drops everything the API sends there, without an error. Only the api container gets that
-token, and the API takes the OTLP header variables out of its environment once its
+key, and the API takes the OTLP header variables out of its environment once its
 exporters have read them, so the agent's processes do not get them as variables.
 **Reading it back.** With `WIZARD_HISTORY_URL` and `WIZARD_HISTORY_HEADERS` set, the agent has a tool,
 `read_history`, that asks the stack's history service
@@ -1035,13 +1033,10 @@ started for it, named as the spans name it: no session or user id is sent. A ses
 about. The header holds a key, so the API takes it out of its environment at start, and the address
 must be `https://` (or this machine).
 
-The collector also knows those spans by two names the API must keep sending:
-the service name `wizard-v2-api` and the request span's name
-`POST /sessions/{session_id}/chat`. On port 4321 an `OTEL_SERVICE_NAME` set to something else
-drops the text from both spans; on port 4323 the collector writes the service name itself, so it
-does not. On either port an API served under a root path or a mount prefix (its
-request spans are then named with that prefix) drops it from the request span, so
-MLflow's Request and Response stay empty. Both fail quietly and on the safe side;
+The collector also knows the request span by a name the API must keep sending,
+`POST /sessions/{session_id}/chat`. An API served under a root path or a mount prefix (its
+request spans are then named with that prefix) loses the text from the request span, so
+MLflow's Request and Response stay empty. That fails quietly and on the safe side;
 neither is set in any deployment today.
 Keep `deployment.environment.name` in `OTEL_RESOURCE_ATTRIBUTES` on port 4323 too, with the
 name the install's key has: the collector does not need it, but a test run gets its environment

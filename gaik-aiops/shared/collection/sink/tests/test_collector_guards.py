@@ -71,7 +71,7 @@ def test_spans_and_log_records_are_made_text_before_anything_counts_them():
     assert set(counted) == {"logs", "logs/wizard-installs", "logs/ingress", "logs/openbao", "traces"}
     # It can change an attribute's name, so it comes before every rule that goes by one: first at each way in.
     ways = {k: p["processors"] for k, p in pipelines.items() if k.startswith(("logs", "traces/in")) and k != "logs/openbao"}
-    assert len(ways) == 8
+    assert len(ways) == 7
     for key, processors in ways.items():
         assert processors[:2] == ["memory_limiter", "transform/text"], key
 
@@ -245,7 +245,7 @@ def test_a_quiet_series_is_forgotten_only_after_the_dashboards_day():
 
 def test_the_cluster_test_reaches_every_way_in_that_the_stack_tests_send_to():
     ports = {r["protocols"]["http"]["endpoint"].rsplit(":", 1)[1] for r in CONFIG["receivers"].values()}
-    assert ports == {"4318", "4321", "4322", "4323"}
+    assert ports == {"4318", "4322", "4323"}
     script = (STACK / "test.sh").read_text()
     assert set(re.findall(r"deploy/otel-collector:(\d+):\1\b", script)) == ports
 
