@@ -149,16 +149,23 @@ it: from its rollout on, what an install sends there is refused and lost. The sa
 sends to port 4320, which drops everything a wizard API sends and still answers 200, so the install
 notices nothing. Look at `OTEL_EXPORTER_OTLP_ENDPOINT` on the api container of every install.
 
-1. When the running collector has no port 4323 yet, first update it to a version that has both ports (commit
-   `34bdfb7c` is one). An install that points at port 4320 is moved to port 4321 before that.
-2. Connect each install to port 4323 as above, one at a time, with a **new** Secret. The old one is the way
+1. When the running collector has no port 4321, first update it to a version that has that port and still takes
+   a wizard API's data on the older ones (commit `0c31660a4` is one), and move every install to port 4321:
+   the token is in that version's Secret `aiops-otlp-wizard-api`.
+2. When it has no port 4323, then update it to a version that has both ports (commit `34bdfb7c` is one). Make
+   the Secrets first, and build and roll out the sink too (`oc start-build aiops-sink --follow`): an older sink
+   stores what comes in by port 4323 without the install's name.
+3. Connect each install to port 4323 as above, one at a time, with a **new** Secret. The old one is the way
    back while port 4321 is open.
-3. Roll out this version. Then delete by hand what applying it leaves in the cluster: the Route
+4. Roll out this version, and check that every install still arrives.
+5. When it has run without trouble, delete by hand what applying it leaves in the cluster: the Route
    `otlp-wizard-api`, the NetworkPolicy `allow-router-to-otlp-wizard-api` and last the Secret
    `aiops-otlp-wizard-api`.
 
-To go back after that, roll the collector back to the version with both ports, not to an earlier one: a
-collector without port 4323 loses what the installs send there.
+To go back after step 4, roll the collector back to the version with both ports, not to an earlier one: a
+collector without port 4323 loses what the installs send there. That version needs the Secret
+`aiops-otlp-wizard-api` to start. When it is deleted already, make a new one first with that version's
+`create-secrets.sh`.
 
 After `add`, `rotate` or `remove`, restart the collector and wait for the new pod, because it reads the keys when it starts:
 
