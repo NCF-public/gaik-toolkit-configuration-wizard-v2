@@ -49,6 +49,15 @@ items:
                 # pending until an admin moves it (Keycloak, deploy/keycloak/README.md).
                 - --allowed-group=wizard-user
                 - --email-domain=*
+                # Open without signing in, as in the web app (lib/public-pages.ts):
+                # the privacy notice, its language switch and the security contact,
+                # and the styles, scripts and icons the notice loads. The web app
+                # still checks the token on everything else.
+                - --skip-auth-route=^/privacy$
+                - --skip-auth-route=GET=^/\.well-known/security\.txt$
+                - --skip-auth-route=GET=^/_next/static/([A-Za-z0-9_~-]+/)+[A-Za-z0-9_~-][A-Za-z0-9_.~-]*$
+                - --skip-auth-route=GET=^/flags/[a-z]+\.svg$
+                - --skip-auth-route=GET=^/(favicon\.ico|icon\.svg|apple-icon\.png)$
                 - --pass-access-token=true
                 - --pass-user-headers=true
                 - --skip-provider-button=true

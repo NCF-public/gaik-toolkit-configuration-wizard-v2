@@ -188,3 +188,9 @@ body#keycloak-bg::after {
   outline: 2px solid var(--gaik-brand);
   outline-offset: 2px;
 }
+
+.gaik-privacy {
+  margin: 0 0 1.5rem;
+  text-align: center;
+  font-size: 0.875rem;
+}
