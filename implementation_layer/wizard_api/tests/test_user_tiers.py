@@ -741,6 +741,10 @@ def protections(client) -> dict:
 
 
 def test_the_admin_sees_what_the_installation_protects(client, monkeypatch, data_key):
+    for name in ("WIZARD_POC_RUNNER_IMAGE", "WIZARD_AUTH_MODE", "WIZARD_CONTENT_SAFETY_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
     monkeypatch.setenv("WIZARD_AGENT_IMAGE", "api")
     monkeypatch.setenv("WIZARD_AGENT_PROXY", "http://proxy:3128")
     monkeypatch.setenv("WIZARD_MALWARE_SCAN", "required")
@@ -748,10 +752,36 @@ def test_the_admin_sees_what_the_installation_protects(client, monkeypatch, data
         "agent": "pod",
         "agent_network": "listed",
         "malware_scan": True,
+        "content_check": False,
         "data_encrypted": True,
+        "user_token": False,
+        "test_runs": "off",
+        "monitoring": False,
+        "monitoring_text": False,
     }
     monkeypatch.delenv("WIZARD_AGENT_PROXY")
     assert protections(client)["agent_network"] == "public"
+
+
+def test_the_admin_sees_whose_model_key_the_test_runs_use(client, monkeypatch):
+    monkeypatch.setattr("wizard_api.services.sandbox_runner._K8S_AVAILABLE", True)
+    monkeypatch.setenv("WIZARD_SANDBOX_NAMESPACE", "wizard")
+    monkeypatch.setenv("WIZARD_POC_RUNNER_IMAGE", "runner@sha256:" + "0" * 64)
+    monkeypatch.delenv("WIZARD_POC_RUNNER_SECRET", raising=False)
+    assert protections(client)["test_runs"] == "shared_key"
+    monkeypatch.setenv("WIZARD_POC_RUNNER_SECRET", "runner-key")
+    assert protections(client)["test_runs"] == "own_key"
+
+
+def test_the_admin_sees_whether_monitoring_stores_text(client, monkeypatch):
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    seen = protections(client)
+    assert (seen["monitoring"], seen["monitoring_text"]) == (False, False)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
+    seen = protections(client)
+    assert (seen["monitoring"], seen["monitoring_text"]) == (True, True)
 
 
 def test_a_proxy_without_the_agents_own_pod_protects_nothing(client, monkeypatch):
