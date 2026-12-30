@@ -861,9 +861,10 @@ THINKING_DROPPED = "gaik.turn.thinking.dropped"
 
 
 def thinking_recorded(aiops_recording: str, notice_version: int) -> bool:
-    """Whether summaries of the agent's reasoning are recorded for a session: the
-    deployment switched it on, beside the text, and the session's user allowed
-    storing under the notice that names them."""
+    """Whether the agent's reasoning is recorded for a session: the deployment
+    switched it on, beside the text, and the session's user allowed storing under a
+    notice that names it. Reasoning that is not a summary needs a newer notice too
+    (``session_state.full_thinking_may_be_stored``)."""
     from wizard_api import config
     from wizard_api.session_state import thinking_may_be_stored
 
@@ -875,7 +876,7 @@ def thinking_recorded(aiops_recording: str, notice_version: int) -> bool:
 
 
 def record_thinking(turn: Span, thinking: Any) -> None:
-    """Add one ``wizard.thinking`` span under ``turn`` for each summary that
+    """Add one ``wizard.thinking`` span under ``turn`` for each thought that
     ``thinking`` (``agent_thinking.TurnThinking``) read, at the time it was written.
 
     Nothing without the turn's session: the recording guard goes by it."""

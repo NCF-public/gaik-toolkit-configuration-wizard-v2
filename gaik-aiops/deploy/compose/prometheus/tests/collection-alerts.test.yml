@@ -198,6 +198,40 @@ tests:
             exp_annotations:
               summary: "otlphttp/mlflow-wizard-v2-api: the collector fails to deliver spans, so traces are incomplete"
 
+  - name: metric points, refused log records and records dropped at the shared way in each have an alert
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_metric_points_total{exporter="otlphttp/prometheus"}'
+        values: '0x3 40+40x10'
+      - series: 'otelcol_receiver_refused_log_records_total{receiver="otlp/wizard-installs", transport="http"}'
+        values: '0x3 5+5x10'
+      - series: 'otelcol_receiver_refused_log_records_total{receiver="otlp/ingress", transport="http"}'
+        values: '0x13'
+      - series: '{"otelcol_processor_filter_logs.filtered_ratio_total", filter="filter/ingress"}'
+        values: '0x3 5+5x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MetricDeliveryFailing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: MetricDeliveryFailing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: The collector fails to deliver metric points, so dashboards and alerts may miss some
+      - eval_time: 6m
+        alertname: LogRecordsRefused
+        exp_alerts:
+          - exp_labels: {receiver: otlp/wizard-installs, severity: critical}
+            exp_annotations:
+              summary: "otlp/wizard-installs: the collector refuses log and audit records"
+      - eval_time: 6m
+        alertname: SharedWayInDropsLogRecords
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Log records sent to the shared way in under the wizard API's or the toolkit's name are dropped
+
   # A wizard session whose user did not allow storing sends no spans, so the spans
   # show only part of the traffic. The HTTP server metric counts every request.
   - name: a service with the HTTP server metric is judged by it, not by its spans

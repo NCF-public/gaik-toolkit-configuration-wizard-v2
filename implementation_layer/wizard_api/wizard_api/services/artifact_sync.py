@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from typing import Any
 
@@ -30,6 +31,8 @@ from sqlalchemy.orm import Session
 from wizard_api.models import WizardSession
 from wizard_api.schemas.blueprint import BlueprintContent, ExtractionProposal, TargetOutputSpec
 from wizard_api.services import blueprint_service
+
+logger = logging.getLogger(__name__)
 
 #: Draft blueprint the agent writes at Phase 3, right before Gate 1.
 DRAFT_BLUEPRINT_FILE = "use_case.blueprint.json"
@@ -50,6 +53,11 @@ UI_VIEW_BLUEPRINT_FILE = f"{UI_VIEW_DIR}/blueprint.json"
 #: agent's draft, so an unchanged draft is not adopted again over a newer user
 #: version (see sync_blueprint_from_draft).
 ADOPTED_DRAFT_KEY = "agent_draft_digest"
+#: Session metadata key: the blueprint version the latest test run or case was started on,
+#: with digests of the draft as it was then (``close_for_test``). When the draft says
+#: something else afterwards it is another version, also where the version's content does
+#: not show it.
+TESTED_DRAFT_KEY = "tested_draft"
 #: The note of the version the chat sync adds for the agent's own draft.
 AGENT_DRAFT_NOTE = "Agentin luonnos"
 
@@ -225,7 +233,20 @@ def read_draft_blueprint(output_dir: str) -> dict[str, Any] | None:
             data = json.load(fh)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    return _storable(data) if isinstance(data, dict) else None
+
+
+def _storable(value: Any) -> Any:
+    """The draft without what JSON can hold and the database cannot: half of a cut emoji
+    (``\\ud83d``), which becomes the replacement character, and a NUL, which goes."""
+    if isinstance(value, dict):
+        return {_storable(key): _storable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_storable(item) for item in value]
+    if isinstance(value, str):
+        whole = value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        return whole.replace("\x00", "")
+    return value
 
 
 def _poc_file_mtime(poc: str, relative: str) -> int | None:
@@ -516,16 +537,18 @@ def target_output_spec_from_draft(draft: dict[str, Any]) -> TargetOutputSpec | N
     )
 
 
-def _without_empties(value: Any) -> Any:
-    """The value with empty parts left out, so a missing key equals an empty one."""
+def _without_empties(value: Any, *, in_order: bool = False) -> Any:
+    """The value with empty parts left out, so a missing key equals an empty one.
+    ``in_order``: a list of plain values keeps its order too."""
     if isinstance(value, dict):
-        kept = {key: _without_empties(item) for key, item in value.items()}
+        kept = {key: _without_empties(item, in_order=in_order) for key, item in value.items()}
         return {key: item for key, item in kept.items() if item not in (None, "", [], {})}
     if isinstance(value, list):
-        items = [item for item in map(_without_empties, value) if item not in (None, "", [], {})]
+        items = [_without_empties(item, in_order=in_order) for item in value]
+        items = [item for item in items if item not in (None, "", [], {})]
         # A list of plain values (input types, a step's dependencies) is a set
         # written down in some order; a list of records keeps its order.
-        if all(isinstance(item, (str, int, float, bool)) for item in items):
+        if not in_order and all(isinstance(item, (str, int, float, bool)) for item in items):
             return sorted(items, key=str)
         return items
     return value.strip() if isinstance(value, str) else value
@@ -620,6 +643,98 @@ def solution_digest(draft: dict[str, Any] | None) -> str | None:
     return content_digest(_without_empties(picked))
 
 
+#: The parts of the draft that are the agent's records of its own work, not the solution:
+#: they change after a test run (Gate 3, the documents, the AI Act screening) without
+#: making it another one. Everything else counts, wording included: a rule for a summary
+#: is only ever written in words.
+_AGENT_RECORDS = frozenset(
+    {
+        "blueprint_version",
+        "metadata",
+        "assumptions",
+        "evaluation",
+        "package",
+        "visualizations",
+        "traceability",
+        "change_log",
+    }
+)
+
+
+def agreed_digest(draft: dict[str, Any]) -> str:
+    """A digest of everything the draft says the solution is."""
+    picked = {key: value for key, value in draft.items() if key not in _AGENT_RECORDS}
+    business = picked.get("business_spec")
+    if isinstance(business, dict):
+        picked["business_spec"] = {k: v for k, v in business.items() if k != "ai_act_context"}
+    return content_digest(_without_empties(picked, in_order=True))
+
+
+def _changed_since_test(session: WizardSession, draft: dict[str, Any] | None) -> bool:
+    """True when the active version has been test-run, and the draft now says something else."""
+    tested = (session.session_metadata or {}).get(TESTED_DRAFT_KEY)
+    return (
+        draft is not None
+        and isinstance(tested, dict)
+        and tested.get("version") == session.active_version
+        and agreed_digest(draft) not in (tested.get("digests") or [])
+    )
+
+
+def close_for_test(db: Session, session: WizardSession) -> None:
+    """Before a test run or a case: the active version is the one it tests, and is closed.
+
+    What the agent has changed since is adopted first, so a run started during a chat turn
+    is not counted under the version before it. The version then holds the draft that is
+    tested, for an undo: rewording before the run made no version of its own.
+
+    A version is the blueprint's: a change to the package alone, such as a mended bug, makes
+    none, and a run of a package not rebuilt yet counts for the new version.
+
+    A run that in the end does not start closes the version too, which costs one version
+    number. Best effort: what goes wrong here must not stop the run.
+    """
+    from wizard_api.services import draft_store, gate_approval
+
+    session_id = session.id
+    try:
+        sync_blueprint_from_draft(db, session)
+        db.refresh(session, with_for_update=True)
+        active = blueprint_service.get_active_version(db, session)
+        # A file that is half written now: the draft the version was made from.
+        draft = read_draft_blueprint(session.output_dir) or (active and active.draft)
+        if draft and active is not None:
+            ai = still_without_component(draft, ai_steps(session.session_metadata))
+            if (
+                # One the user saved without the draft shows something else than it does.
+                active.content == _draft_content(draft, ai)
+                and active.draft is not None
+                # The user's own version stays as they saved it.
+                and active.author != blueprint_service.AUTHOR_USER
+                and agreed_digest(active.draft) != agreed_digest(draft)
+                # An approval that waits is for the stored draft (gate_approval.fingerprint).
+                and gate_approval.pending_request(db, session) is None
+            ):
+                active.draft = draft
+            session.session_metadata = {
+                **(session.session_metadata or {}),
+                TESTED_DRAFT_KEY: {
+                    "version": session.active_version,
+                    # And as the wizard's scripts write the same draft back.
+                    "digests": [
+                        agreed_digest(draft),
+                        agreed_digest(draft_store.as_blueprint(draft)),
+                    ],
+                },
+            }
+        db.commit()
+    except Exception:  # noqa: BLE001
+        # First, because nothing can be read of the session before it.
+        db.rollback()
+        logger.warning("session %s: its tested version was not kept", session_id, exc_info=True)
+    db.refresh(session)
+
+
 def user_changed_blueprint(db: Session, session: WizardSession) -> bool:
     """True when the active blueprint is not the one last adopted from the agent's draft.
 
@@ -660,6 +775,12 @@ def sync_blueprint_from_draft(
     draft back over the user's edit at the next chat message. A new version is
     written only when the mapped content also differs from the active one, so a
     conversation does not accumulate an identical version per chat turn.
+
+    A version that has been test-run is closed: when a part of the draft that the
+    mapped content does not show (a success criterion, an output rule) changes after
+    it, that is a new version too. Without it the results of the old and the changed
+    solution were counted under one version.
+
     Returns ``True`` when a version was added.
     """
     from_file = draft is None
@@ -682,6 +803,7 @@ def sync_blueprint_from_draft(
         (session.session_metadata or {}).get(ADOPTED_DRAFT_KEY) == digest
         and ai == marked
         and lanes_kept == lanes
+        and not _changed_since_test(session, draft)
     ):
         return False
 
@@ -712,6 +834,9 @@ def sync_blueprint_from_draft(
     added = (
         adopted != digest and not adopted_before and (active is None or active.content != content)
     )
+    # Not over a version the user saved without the draft: its content is another.
+    if active is not None and active.content == content:
+        added = _changed_since_test(session, draft)
     metadata = dict(session.session_metadata or {})
     if added:
         blueprint_service.add_version(

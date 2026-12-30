@@ -1883,7 +1883,11 @@ def test_submitting_starts_a_sandbox_run_of_the_case(client, db_session, monkeyp
     assert started["user_id"]  # the run fetches the package as the session's owner
     # The session was not asked whether its data may be stored: the run sends nothing.
     assert started["monitored"] is False
-    assert started["blueprint_version"] == "1"
+    # The version the case runs on is closed: a later change is another one.
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    db_session.refresh(session)
+    tested = session.session_metadata[artifact_sync.TESTED_DRAFT_KEY]
+    assert started["blueprint_version"] == str(tested["version"]) == str(session.active_version)
 
 
 @requires_postgres

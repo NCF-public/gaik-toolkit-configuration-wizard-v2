@@ -77,6 +77,17 @@ def test_a_rating_is_kept_against_the_active_blueprint_version(client, db_sessio
 
 
 @requires_postgres
+def test_a_rating_is_of_the_version_its_run_was_started_on(client, db_session):
+    sid = _session(client, db_session)
+    session = session_service.get_session(db_session, uuid.UUID(sid))
+    session.session_metadata = {**session.session_metadata, "run_versions": {RUN: 1}}
+    db_session.commit()
+    assert client.post(f"/sessions/{sid}/versions", json={"note": "v2"}).status_code == 200
+
+    assert _rate(client, sid, "down", "Wrong").json()["blueprint_version"] == 1
+
+
+@requires_postgres
 def test_a_rating_without_a_comment_is_kept(client, db_session):
     sid = _session(client, db_session)
 
@@ -320,6 +331,20 @@ def test_a_refused_rating_sends_no_span(client, db_session, rating_spans):
     assert _rate(client, _session(client, db_session), run="..").status_code == 404
 
     assert rating_spans() == []
+
+
+def test_a_comment_on_its_span_names_no_session(monkeypatch):
+    from types import SimpleNamespace
+
+    from wizard_api import telemetry
+    from wizard_api.services import run_rating
+
+    monkeypatch.setenv("WIZARD_AIOPS_RECORD_TEXT", "1")
+    sid = "04012345-1234-4abc-8000-00000000000a"
+    session = SimpleNamespace(id=sid, aiops_recording="stored", aiops_notice_version=8)
+    entry = {"rating": "down", "run_id": "r", "comment": f"See /sessions/{sid}"}
+    sent = run_rating.span_attributes(session, entry)
+    assert sent[telemetry.RATING_COMMENT] == "See /sessions/[session id]"
 
 
 def test_a_session_not_stored_gets_no_span_attributes():

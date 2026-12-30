@@ -41,6 +41,11 @@ if [ "$action" != list ] && ! [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$
   echo "an install's name is at most 40 lower-case letters, digits and hyphens, for example: staging" >&2
   exit 2
 fi
+# Every trace that came without a name is stored under this one.
+if [ "$action" = add ] && [ "$name" = unknown ]; then
+  echo "unknown is the name of what no install sent: choose another" >&2
+  exit 2
+fi
 if [ "$action" = header ] && [ -t 1 ]; then
   echo "header writes a key: pipe it to what stores it, do not show it on a terminal" >&2
   exit 1

@@ -20,6 +20,7 @@ from session_scores.judge import Mark
 
 RUN_1, RUN_2 = "20270104101500-0a1b2c3d", "20270104103000-4e5f6a7b"
 CHECKS = {"total": "The total is 160 euros.", "sender": "The sender is Example Oy."}
+NO_PARTS = "(no parts)"
 GOOD = ["total | pass | The output says EUR 160.", "sender | fail | The output names nobody."]
 
 
@@ -148,13 +149,16 @@ def model(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.requests.append((self.path, body))
-            answer = {"result": seen.answers.pop(0), "rationale": "No sender."}
+            answer = seen.answers.pop(0)
+            if not isinstance(answer, str):
+                answer = json.dumps({"result": answer, "rationale": "No sender."})
             if "generateContent" in self.path:
+                parts = [] if answer == NO_PARTS else [{"text": answer}]
                 self._send(
                     {
                         "candidates": [
                             {
-                                "content": {"parts": [{"text": json.dumps(answer)}]},
+                                "content": {"parts": parts},
                                 "finishReason": "STOP",
                             }
                         ],
@@ -168,7 +172,7 @@ def model(monkeypatch):
                     "type": "message",
                     "role": "assistant",
                     "model": body["model"],
-                    "content": [{"type": "text", "text": json.dumps(answer)}],
+                    "content": [{"type": "text", "text": answer}],
                     "stop_reason": "end_turn",
                     "usage": {"input_tokens": 10, "output_tokens": 5},
                 }
@@ -250,9 +254,61 @@ def test_a_judge_that_leaves_a_check_out_is_asked_again(model, exported, expecte
 
 def test_half_a_list_is_never_used(model, exported, expected, tmp_path):
     model.answers = [GOOD[:1], GOOD[:1]]
-    with pytest.raises(ValueError, match="no mark for sender"):
+    with pytest.raises(SystemExit, match="case-a: no marks: no mark for sender"):
         _judge(model, exported, expected, tmp_path)
     assert not (tmp_path / "marks").exists()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The total is right, the sender is not.",
+        '{"result": ["total | pass | The outp',
+        "",
+        "[]",
+        '{"rationale": "All is well."}',
+        '{"result": null, "rationale": null}',
+    ],
+)
+def test_an_answer_that_is_not_the_json_asked_for_is_asked_again(
+    model, exported, expected, tmp_path, answer
+):
+    model.answers = [answer, GOOD]
+    assert len(_judge(model, exported, expected, tmp_path)["checks"]) == 2
+    assert len(model.requests) == 2
+
+
+@pytest.mark.parametrize("answer", ["", NO_PARTS, '{"result": ["total | pa'])
+def test_an_empty_or_cut_off_gemini_answer_is_asked_again(
+    model, exported, expected, tmp_path, answer
+):
+    model.answers = [answer, GOOD]
+    model.name = "gemini:/some-model"
+    model.url = model.url.replace("/v1/messages", "/models/some-model:generateContent")
+    assert len(_judge(model, exported, expected, tmp_path)["checks"]) == 2
+    assert len(model.requests) == 2
+
+
+def test_two_such_answers_leave_no_marks_and_are_not_quoted(model, exported, expected, tmp_path):
+    model.answers = ["The sender is Example Oy.", "The sender is Example Oy."]
+    with pytest.raises(SystemExit) as error:
+        _judge(model, exported, expected, tmp_path)
+    assert "not the JSON" in str(error.value) and "Example" not in str(error.value)
+    assert not (tmp_path / "marks").exists()
+
+
+def test_a_judge_that_cannot_be_asked_is_not_asked_again():
+    from mlflow.exceptions import MlflowException
+
+    asked = []
+
+    def refused(**_asked):
+        asked.append(1)
+        raise MlflowException("the key is refused")
+
+    with pytest.raises(MlflowException, match="refused"):
+        judge.judge_session(refused, SimpleNamespace(text=""), {}, CHECKS)
+    assert len(asked) == 1
 
 
 class FakeStore:
@@ -320,7 +376,7 @@ def _judged(run=RUN_2, **checks) -> dict:
 
 def test_marks_go_on_the_version_whose_test_run_was_judged():
     store = FakeStore()
-    assert judge.write_marks(store, _judged(total=True, sender=False), 1) == "blueprint v2"
+    assert judge.write_marks(store, [_judged(total=True, sender=False)], 1) == ["blueprint v2"]
     assert store.runs["1"].data.metrics == {}
     run = store.runs["2"].data
     assert run.metrics == {
@@ -329,6 +385,7 @@ def test_marks_go_on_the_version_whose_test_run_was_judged():
         "checks_passed": 1.0,
         "checks_total": 2.0,
         "quality_percent": 50.0,
+        "test_runs_judged": 1.0,
     }
     assert run.tags[judge.RUN_TAG] == judge.run_ref(RUN_2)
     # The reasons quote the session: on its trace, never on the run that outlives it.
@@ -338,15 +395,60 @@ def test_marks_go_on_the_version_whose_test_run_was_judged():
 
 def test_judging_again_replaces_that_versions_marks_only():
     store = FakeStore()
-    judge.write_marks(store, _judged(RUN_1, total=True), 1)
-    judge.write_marks(store, _judged(total=False, sender=False), 2)
-    judge.write_marks(store, _judged(total=True), 3)
-    assert [(f[0], f[1].passed, f[-1]) for f in store.feedback.values()] == [
+    judge.write_marks(store, [_judged(RUN_1, total=True)], 1)
+    judge.write_marks(store, [_judged(total=False, sender=False)], 2)
+    judge.write_marks(store, [_judged(total=True)], 3)
+    assert [(f[0], f[1].passed_in == 1, f[-1]) for f in store.feedback.values()] == [
         ("total", True, "1"),
         ("total", True, "2"),
     ]
     assert math.isnan(store.runs["2"].data.metrics["check.sender"])
     assert store.runs["2"].data.metrics["checks_total"] == 1.0
+
+
+def test_a_versions_judged_runs_count_together(monkeypatch):
+    store = FakeStore()
+    # All three are test runs of version 2.
+    monkeypatch.setattr(judge, "find_version", lambda *_: ("s", "s4", "2"))
+    runs = [f"2027010410300{n}-4e5f6a7b" for n in range(3)]
+    good, bad = (
+        _judged(runs[0], total=True, sender=True),
+        _judged(runs[1], total=True, sender=False),
+    )
+    assert judge.write_marks(store, [good, bad, {**bad, "test_run": runs[2]}], 1) == [
+        "blueprint v2"
+    ]
+    run = store.runs["2"].data
+    assert run.metrics == {
+        "check.total": 1.0,
+        "check.sender": 0.333,
+        "checks_passed": 1.33,
+        "checks_total": 2.0,
+        "quality_percent": 66.7,
+        "test_runs_judged": 3.0,
+    }
+    assert run.tags[judge.RUN_TAG].split() == [judge.run_ref(one) for one in runs]
+    marks = {f[0]: f[1] for f in store.feedback.values()}
+    assert (marks["sender"].passed_in, marks["sender"].judged_in) == (1, 3)
+    # The same reason once.
+    assert marks["sender"].reason == "about sender"
+
+
+@pytest.mark.parametrize(
+    ("more", "refused"),
+    [
+        ({}, "given twice"),
+        ({"test_run": RUN_1, "case": "case-b"}, "not of one case"),
+        ({"test_run": RUN_1, "judge": "gemini:/m"}, "not of one case"),
+        ({"test_run": RUN_1, "checks": {"sender": {"pass": True}}}, "not of one case"),
+    ],
+)
+def test_runs_that_cannot_count_together_are_not_written(monkeypatch, more, refused):
+    store = FakeStore()
+    monkeypatch.setattr(judge, "find_version", lambda *_: ("s", "s4", "2"))
+    with pytest.raises(SystemExit, match=refused):
+        judge.write_marks(store, [_judged(total=True), {**_judged(total=True), **more}], 1)
+    assert store.feedback == {}
 
 
 def test_a_result_recorded_again_after_a_change_keeps_its_first_version():
@@ -363,11 +465,11 @@ def test_a_result_recorded_again_after_a_change_keeps_its_first_version():
 
 def test_judging_again_takes_the_old_marks_off_an_earlier_first_trace():
     store = FakeStore()
-    judge.write_marks(store, _judged(total=True), 1)
+    judge.write_marks(store, [_judged(total=True)], 1)
     assert store.runs["2"].data.tags[judge.TRACE_TAG] == "t1"
     store.runs["2"].data.tags[job.FIRST_TRACE_TAG] = "t0"
-    judge.write_marks(store, _judged(total=False), 2)
-    assert [(f[1].passed, f[-1]) for f in store.feedback.values()] == [(False, "2")]
+    judge.write_marks(store, [_judged(total=False)], 2)
+    assert [(f[1].passed_in == 1, f[-1]) for f in store.feedback.values()] == [(False, "2")]
     assert store.runs["2"].data.tags[judge.TRACE_TAG] == "t0"
 
 
@@ -379,9 +481,9 @@ def test_a_test_run_is_named_as_the_wizards_spans_name_it():
 def test_a_test_run_mlflow_does_not_know_is_not_written():
     store = FakeStore()
     with pytest.raises(SystemExit, match="0 sessions"):
-        judge.write_marks(store, _judged("20270104103000-ffffffff", total=True), 1)
+        judge.write_marks(store, [_judged("20270104103000-ffffffff", total=True)], 1)
     with pytest.raises(SystemExit, match="not a test run's id"):
-        judge.write_marks(store, _judged("x' OR 1", total=True), 1)
+        judge.write_marks(store, [_judged("x' OR 1", total=True)], 1)
     assert store.feedback == {}
 
 
@@ -389,16 +491,49 @@ def test_a_version_not_scored_yet_is_not_written():
     store = FakeStore()
     del store.runs["2"]
     with pytest.raises(SystemExit, match="session-scores makes it"):
-        judge.write_marks(store, _judged(total=True), 1)
+        judge.write_marks(store, [_judged(total=True)], 1)
     assert store.feedback == {}
 
 
-def test_compare_counts_the_checks_marked_the_same(tmp_path, capsys):
-    for folder, sender in (("ours", True), ("known", False)):
+def _compare(tmp_path, capsys, ours: dict, known: dict) -> tuple[int, list[str]]:
+    for folder, files in (("ours", ours), ("known", known)):
         (tmp_path / folder / "case-a").mkdir(parents=True)
-        path = tmp_path / folder / "case-a" / "a.verdict.json"
-        path.write_text(json.dumps(_judged(total=True, sender=sender)))
-    assert judge.main(["compare", str(tmp_path / "ours"), str(tmp_path / "known")]) == 0
-    out = capsys.readouterr().out
-    assert "1 of 2 the same; not sender" in out
-    assert "all: 1 of 2 the same" in out
+        for name, checks in files.items():
+            path = tmp_path / folder / "case-a" / f"{name}.verdict.json"
+            path.write_text(json.dumps(_judged(**checks)))
+    code = judge.main(["compare", str(tmp_path / "ours"), str(tmp_path / "known")])
+    return code, [x.removeprefix("case-a/") for x in capsys.readouterr().out.splitlines()]
+
+
+def test_compare_counts_the_checks_marked_the_same(tmp_path, capsys):
+    ours, known = {"total": True, "sender": True}, {"total": True, "sender": False}
+    assert _compare(tmp_path, capsys, {"a": ours}, {"a": known}) == (
+        0,
+        ["a.verdict.json: 1 of 2 the same; not sender", "all: 1 of 2 the same"],
+    )
+
+
+def test_compare_counts_what_is_missing_on_either_side(tmp_path, capsys):
+    ours = {"a": {"total": True, "new": True}, "c": {"total": True}}
+    known = {"a": {"total": True, "sender": False}, "b": {"total": True, "sender": True}}
+    assert _compare(tmp_path, capsys, ours, known) == (
+        0,
+        [
+            "a.verdict.json: 1 of 2 the same; not marked: sender; not known: new",
+            "b.verdict.json: not marked; 2 known checks",
+            "c.verdict.json: no known marks",
+            "all: 1 of 4 the same; 3 not marked; 2 marked but not known",
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "ours, known",
+    [
+        ({"a": {"total": True}}, {}),
+        ({}, {"a": {"total": True}}),
+        ({"a": {"new": True}}, {"a": {"total": True}}),
+    ],
+)
+def test_compare_with_nothing_on_both_sides_fails(tmp_path, capsys, ours, known):
+    assert _compare(tmp_path, capsys, ours, known)[0] == 1

@@ -22,8 +22,9 @@ RECORDING_NOT_ASKED = "not_asked"
 #: records. Version 5 says what version 3 does, and that summaries of the model's
 #: reasoning are stored with the text. Versions 6 and 7 say what 3 and 5 do, and
 #: that the content of the session's files is stored too, with a reviewer's
-#: decisions and comments. A session keeps the version of its one answer, so text
-#: is stored only for a user who was told so.
+#: decisions and comments. Versions 8 and 9 say what 5 and 7 do, and that the
+#: model's reasoning may be stored in full where it sends no summary of it.
+#: A session keeps the version of its one answer, so text is stored only for a user who was told so.
 NOTICE_WITHOUT_TEXT = 1
 NOTICE_WITH_TEXT = 2
 NOTICE_WITH_AUDIT = 3
@@ -31,8 +32,10 @@ NOTICE_WITH_AUDIT_WITHOUT_TEXT = 4
 NOTICE_WITH_THINKING = 5
 NOTICE_WITH_FILES = 6
 NOTICE_WITH_THINKING_AND_FILES = 7
+NOTICE_WITH_FULL_THINKING = 8
+NOTICE_WITH_FULL_THINKING_AND_FILES = 9
 #: The newest notice there is; an answer cannot name a later one.
-NOTICE_LATEST = NOTICE_WITH_THINKING_AND_FILES
+NOTICE_LATEST = NOTICE_WITH_FULL_THINKING_AND_FILES
 #: Whether each notice told the user that the text is stored. A new notice is
 #: added here with what it says: a later number is not by itself a yes to text.
 _NOTICE_NAMES_TEXT = {
@@ -43,6 +46,8 @@ _NOTICE_NAMES_TEXT = {
     NOTICE_WITH_THINKING: True,
     NOTICE_WITH_FILES: True,
     NOTICE_WITH_THINKING_AND_FILES: True,
+    NOTICE_WITH_FULL_THINKING: True,
+    NOTICE_WITH_FULL_THINKING_AND_FILES: True,
 }
 
 
@@ -56,12 +61,23 @@ _NOTICE_NAMES_AUDIT = {
     NOTICE_WITH_THINKING: True,
     NOTICE_WITH_FILES: True,
     NOTICE_WITH_THINKING_AND_FILES: True,
+    NOTICE_WITH_FULL_THINKING: True,
+    NOTICE_WITH_FULL_THINKING_AND_FILES: True,
 }
 
+#: The notices that told the user that the model's reasoning may be stored in full.
+_NOTICES_NAMING_FULL_THINKING = frozenset(
+    {NOTICE_WITH_FULL_THINKING, NOTICE_WITH_FULL_THINKING_AND_FILES}
+)
 #: The notices that told the user that summaries of the model's reasoning are stored.
-_NOTICES_NAMING_THINKING = frozenset({NOTICE_WITH_THINKING, NOTICE_WITH_THINKING_AND_FILES})
+_NOTICES_NAMING_THINKING = _NOTICES_NAMING_FULL_THINKING | {
+    NOTICE_WITH_THINKING,
+    NOTICE_WITH_THINKING_AND_FILES,
+}
 #: The notices that told the user that the content of the session's files is stored.
-_NOTICES_NAMING_FILES = frozenset({NOTICE_WITH_FILES, NOTICE_WITH_THINKING_AND_FILES})
+_NOTICES_NAMING_FILES = frozenset(
+    {NOTICE_WITH_FILES, NOTICE_WITH_THINKING_AND_FILES, NOTICE_WITH_FULL_THINKING_AND_FILES}
+)
 
 
 def audit_records_were_named(aiops_recording: str | None, notice_version: int | None) -> bool:
@@ -91,9 +107,9 @@ def notice_offered() -> int:
 
     thinking = config.trace_thinking_enabled()
     if config.trace_file_content_enabled():
-        return NOTICE_WITH_THINKING_AND_FILES if thinking else NOTICE_WITH_FILES
+        return NOTICE_WITH_FULL_THINKING_AND_FILES if thinking else NOTICE_WITH_FILES
     if thinking:
-        return NOTICE_WITH_THINKING
+        return NOTICE_WITH_FULL_THINKING
     return NOTICE_WITH_AUDIT if config.trace_text_enabled() else NOTICE_WITH_AUDIT_WITHOUT_TEXT
 
 
@@ -109,6 +125,12 @@ def thinking_may_be_stored(aiops_recording: str, notice_version: int) -> bool:
     """Whether the user allowed storing and the notice they answered named the
     summaries of the model's reasoning."""
     return aiops_recording == RECORDING_STORED and notice_version in _NOTICES_NAMING_THINKING
+
+
+def full_thinking_may_be_stored(aiops_recording: str, notice_version: int) -> bool:
+    """Whether the user allowed storing and the notice they answered said that the
+    model's reasoning may be stored in full, not only as its summary."""
+    return aiops_recording == RECORDING_STORED and notice_version in _NOTICES_NAMING_FULL_THINKING
 
 
 def files_may_be_stored(aiops_recording: str, notice_version: int) -> bool:

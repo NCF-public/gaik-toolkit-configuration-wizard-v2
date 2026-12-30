@@ -598,3 +598,23 @@ tests:
           - exp_labels: {service_name: wizard-v2-api, deployment_environment_name: staging, severity: critical}
             exp_annotations:
               summary: The Wizard API in staging has sent no metrics for 5 minutes
+
+  # A failure long after the one before it: its series starts again, at 1.
+  - name: a failed session creation fires also when it is the first of its series
+    interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="wizard-v2-api", deployment_environment_name="s4", span_kind="SPAN_KIND_SERVER", span_name="POST /sessions", status_code="STATUS_CODE_ERROR"}'
+        values: '_x20 1x30'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: WizardSessionCreateFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: WizardSessionCreateFailing
+        exp_alerts:
+          - exp_labels: {service_name: wizard-v2-api, deployment_environment_name: s4, severity: warning}
+            exp_annotations:
+              summary: "wizard-v2-api: creating a session failed in the last 10 minutes"
+      - eval_time: 40m
+        alertname: WizardSessionCreateFailing
+        exp_alerts: []

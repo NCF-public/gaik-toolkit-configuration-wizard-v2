@@ -35,6 +35,9 @@ by the WP5 instrumentation side on top of the same Grafana and datasources.
 | EventDeliveryBacklog | warning | Records queue up because storage does not accept them, for 2 min |
 | EventDeliveryFailing | critical | Records dropped after retries ran out |
 | TraceDeliveryFailing | warning | Spans for MLflow dropped after retries ran out, for 2 min; names the application's exporter |
+| MetricDeliveryFailing | warning | Metric points dropped after Prometheus refused them or retries ran out, for 2 min |
+| LogRecordsRefused | critical | The collector refuses log and audit records at a way in, for 2 min; names the way in |
+| SharedWayInDropsLogRecords | warning | Log records sent to the shared way in (port 4320) under the wizard API's or the toolkit's name are dropped, for 2 min |
 | AIOpsTestAlert | info | Only when fired on purpose with `send-test-alert.sh` (see [Test alert](#test-alert)) |
 
 ### Solution Wizard API

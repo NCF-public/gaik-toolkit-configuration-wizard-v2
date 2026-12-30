@@ -327,11 +327,14 @@ The caps on spending have default values. Check that they fit
 Keycloak, with its realm and its pages:
 
 ```bash
-t=keycloak/theme/gaik/login
+t=keycloak/theme/gaik/login; m=keycloak/theme/gaik/email
 k create configmap gaik-keycloak-realm --from-file=keycloak/realm-gaik.json
 k create configmap gaik-keycloak-theme --from-file=$t/theme.properties --from-file=$t/footer.ftl \
   --from-file=$t/resources/css/gaik.css --from-file=$t/resources/img/gaik-wordmark.svg \
-  --from-file=$t/messages/messages_fi.properties --from-file=$t/messages/messages_en.properties
+  --from-file=$t/messages/messages_fi.properties --from-file=$t/messages/messages_en.properties \
+  --from-file=email-theme.properties=$m/theme.properties \
+  --from-file=email-messages_fi.properties=$m/messages/messages_fi.properties \
+  --from-file=email-messages_en.properties=$m/messages/messages_en.properties
 
 # The manifest without its last part, an OpenShift Route.
 sed -e '/apiVersion: route.openshift.io/,$d' \
@@ -386,8 +389,8 @@ PROJECT=$NS keycloak/deploy.sh setup
 PROJECT=$NS keycloak/deploy.sh add-client wizard-v2 "https://$WEB_HOST"
 ```
 
-Use `setup`, `add-client`, `add-users`, `approve`, `join`, `users`, `backup-key` and
-`backup` this way. `up` is for OpenShift only.
+Use `setup`, `add-client`, `mail`, `invite`, `remind`, `add-users`, `approve`, `join`, `users`,
+`backup-key` and `backup` this way. `up` is for OpenShift only.
 
 **The admin console** opens on your own computer at `http://localhost:8080/admin/` while this
 runs:
@@ -635,6 +638,9 @@ PROJECT=$NS keycloak/deploy.sh join bob@example.org wizard-admin
 The first passwords are in a file next to `users.txt`. Give each one to its owner over
 another channel than the address, then delete the file. At the first sign-in the user changes
 the password and sets up an authenticator app.
+
+With a mail server, `invite` in place of `add-users` mails each user a link to set the password
+with, and no passwords are handed over ([keycloak/README.md](keycloak/README.md#mail)).
 
 - `wizard-user` may use the wizard. `wizard-admin` also manages its users, models and limits;
   an admin needs both groups.

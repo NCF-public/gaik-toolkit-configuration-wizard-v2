@@ -7,14 +7,18 @@ stream the browser gets.
 
 import asyncio
 import json
+import re
+from types import SimpleNamespace
 
 import pytest
 from helpers import requires_postgres
 from test_telemetry import _all_values, _request_root, _result, spans  # noqa: F401
-from wizard_api import telemetry
+from wizard_api import config, telemetry
+from wizard_api.routers import sessions
 from wizard_api.services import agent_service, agent_thinking
 from wizard_api.services.agent_thinking import TurnThinking
 from wizard_api.services.agent_tool_guard import ToolGuard
+from wizard_api.services.session_names import names_of, without_names
 
 sdk = pytest.importorskip("claude_agent_sdk")
 
@@ -29,13 +33,13 @@ def recorded(monkeypatch):
     monkeypatch.delenv("MAX_THINKING_TOKENS", raising=False)
 
 
-def _thought(*pieces: str) -> list[dict]:
+def _thought(*pieces: str, **marks) -> list[dict]:
     """The stream events of one thinking block, as Claude Code passes them on."""
     return [
         {
             "type": "content_block_start",
             "index": 0,
-            "content_block": {"type": "thinking", "thinking": "", "signature": ""},
+            "content_block": {"type": "thinking", "thinking": "", "signature": "", **marks},
         },
         *(
             {
@@ -140,6 +144,69 @@ def test_a_long_summary_is_cut_and_says_so():
     # Fits the span's own limit, so the marker is not cut off there.
     assert limit - 1_000 < len(text) <= telemetry.TEXT_MAX_CHARS
     assert not long.dropped
+
+
+OWNER = "o_" + "3f" * 16
+SESSION = "7f1c2a8e-0000-4000-8000-00000000000a"
+OLD_OWNER = "o_" + "5e" * 16  # the folder keeps the name of the owner it was made for
+FOLDER = f"/data/sessions/{OLD_OWNER}/{SESSION}"
+
+
+@pytest.mark.parametrize(
+    "written, sent",
+    [
+        (f"I write to {FOLDER}/poc/run.py now.", "I write to [session folder]/poc/run.py now."),
+        (f"See {FOLDER}.", "See [session folder]."),
+        (FOLDER.replace("/", "\\/"), "[session folder]"),
+        # As Claude Code names a folder of its own after it.
+        (FOLDER.replace("/", "-").replace("_", "-") + "/x", "-[session folder]/x"),
+        (f"cd {OWNER} && ls {SESSION}", "cd [user id] && ls [session id]"),
+        # Right after an escape, whose last character is a letter or a digit.
+        (f'"id:\\n{SESSION}\\t{OWNER}\\n"', '"id:\\n[session id]\\t[user id]\\n"'),
+        (f"\x1b[32m{SESSION}\x1b[0m", "\x1b[32m[session id]\x1b[0m"),
+        (f"%2F{OWNER}%2F{SESSION}", "%2F[user id]%2F[session id]"),
+        (f"ls /data/sessions/{OLD_OWNER}", "ls /data/sessions/[user id]"),
+        # A key that holds one is still taken out whole.
+        (f"Authorization: Bearer {SESSION}.c2VjcmV0c2VjcmV0", None),
+        (f"api_key={SESSION}-s3cr3tvalue99", None),
+        (SESSION.upper(), "[session id]"),
+        (SESSION.replace("-", ""), "[session id]"),
+        ("Other folders, /data/sessions/shared, stay.",) * 2,
+    ],
+)
+def test_the_sessions_identifiers_are_not_sent(written, sent):
+    session = SimpleNamespace(id=SESSION, user_id=OWNER, output_dir=FOLDER)
+    thinking = TurnThinking(names=names_of(session))
+    middle = len(written) // 2  # streamed in pieces, as a model's text comes
+    for event in _thought(written[:middle], written[middle:]):
+        thinking.read(event)
+    (text,) = _texts(thinking)
+    if sent is None:
+        assert "c2VjcmV0" not in text and "s3cr3t" not in text and SESSION not in text
+    else:
+        assert text == sent
+
+
+@pytest.mark.parametrize(
+    "written, sent",
+    [
+        ("The user ann reads it.", "The user [user id] reads it."),
+        ("name:\\nann, planning, Hanna", "name:\\n[user id], planning, Hanna"),
+    ],
+)
+def test_a_short_user_id_is_taken_out_only_as_a_word(written, sent):
+    session = SimpleNamespace(id=SESSION, user_id="ann", output_dir="")
+    assert without_names(written, names_of(session)) == sent
+
+
+def test_an_identifier_the_limit_cuts_in_two_is_not_sent():
+    session = SimpleNamespace(id=SESSION, user_id=OWNER, output_dir=FOLDER)
+    for before in range(agent_thinking.SUMMARY_MAX_CHARS - 80, 17_010, 7):
+        thinking = TurnThinking(names=names_of(session))
+        for event in _thought("a" * before + " " + FOLDER + " " + "z" * 2000):
+            thinking.read(event)
+        (text,) = _texts(thinking)
+        assert OLD_OWNER[:8] not in text and SESSION[:8] not in text
 
 
 @pytest.mark.parametrize("before", ["a" * 14_585 + "\\u00e4" * 400, None])
@@ -335,7 +402,19 @@ def test_a_declined_turn_keeps_no_summary():
 # --- the spans -------------------------------------------------------------------------
 
 
-def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fail=False):
+@requires_postgres
+def test_a_message_and_a_reply_name_no_session(client, monkeypatch, recorded, spans):  # noqa: F811
+    # The fake agent's reply is a fixed text, so its cleaning is seen through a name in it.
+    named = sessions.names_of
+    reply = ((re.compile("Vastaus"), "[session id]"), (re.compile("Hei"), "[user id]"))
+    monkeypatch.setattr(sessions, "names_of", lambda session: (*named(session), *reply))
+    _chat(client, monkeypatch)
+    (turn,) = spans("wizard.turn")
+    assert "[session id]." in turn.attributes["mlflow.spanOutputs"]
+    assert "[user id]" in turn.attributes["mlflow.spanInputs"]
+
+
+def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fail=False, **marks):
     """One chat message to a session whose agent thinks twice; what the browser got."""
 
     async def fake_get_or_create_session(session_id, output_dir, locale=None, **kwargs):
@@ -346,7 +425,7 @@ def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fa
     async def fake_stream_turn_for(agent, message, parts):
         thinking = agent["turn_thinking"]
         if thinking is not None:
-            for event in (*_thought("Pondering first."), *_thought("Pondering again.")):
+            for event in (*_thought("Pondering first."), *_thought("Pondering again.", **marks)):
                 thinking.read(event)
         agent["turn_results"].append(("turn", _result()))
         parts.append("Vastaus.")
@@ -387,6 +466,45 @@ def _chat(client, monkeypatch, *, notice=5, recording="stored", headers=None, fa
 LEFT_OVER = TurnThinking()
 #: Whether each agent started by ``_chat`` was to ask for summaries.
 ASKED: list[bool] = []
+
+
+@requires_postgres
+@pytest.mark.parametrize("notice,spans_sent", [(5, 1), (7, 1), (8, 2), (9, 2)])
+def test_reasoning_that_is_no_summary_needs_the_notice_that_names_it(
+    client,
+    monkeypatch,
+    recorded,
+    spans,  # noqa: F811
+    notice,
+    spans_sent,
+):
+    _chat(client, monkeypatch, notice=notice, **{agent_thinking.FULL: True})
+    sent = [json.loads(s.attributes["mlflow.spanOutputs"]) for s in spans("wizard.thinking")]
+    texts = [one["messages"][0]["content"] for one in sent]
+    assert texts == ["Pondering first.", "Pondering again."][:spans_sent]
+
+
+@requires_postgres
+def test_a_chats_thinking_names_neither_its_session_nor_its_owner(
+    client,
+    monkeypatch,
+    recorded,
+    spans,  # noqa: F811
+):
+    seen = []
+    original = TurnThinking.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        seen.append(self)
+
+    monkeypatch.setattr(TurnThinking, "__init__", init)
+    sid, *_ = _chat(client, monkeypatch, notice=8)
+    folder = str(config.build_session_output_dir("thinker", sid))
+    for event in _thought(f"I look in {folder}."):
+        seen[-1].read(event)
+    seen[-1]._cleaned = None
+    assert _texts(seen[-1])[-1] == "I look in [session folder]."
 
 
 @requires_postgres

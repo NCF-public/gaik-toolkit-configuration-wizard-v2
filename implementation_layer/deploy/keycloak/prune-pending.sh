@@ -1,6 +1,6 @@
 #!/bin/bash
 # Deletes accounts that have waited in the group `pending` longer than <days>
-# (default 7): sign-ins with Google that nobody approved. Runs where kcadm.sh
+# (default 30): sign-ins with Google that nobody approved. Runs where kcadm.sh
 # is (the Keycloak image): nightly as the CronJob in keycloak-maintenance.yaml,
 # or by hand with `deploy.sh prune-pending`.
 #
@@ -11,7 +11,7 @@
 # Keycloak pod). Secrets come from the environment, never from arguments.
 # Logs counts and account ids only, no addresses.
 set -euo pipefail
-days="${1:-7}"; dry=0; [ "${2:-}" = "--dry-run" ] && dry=1
+days="${1:-30}"; dry=0; [ "${2:-}" = "--dry-run" ] && dry=1
 case "$days" in ''|*[!0-9]*) echo "days must be a whole number" >&2; exit 2 ;; esac
 realm=gaik
 server="${KC_SERVER:-http://localhost:8080}"

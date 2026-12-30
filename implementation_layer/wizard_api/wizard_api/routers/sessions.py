@@ -73,12 +73,14 @@ from wizard_api.services import (
     user_tiers,
 )
 from wizard_api.services import blueprint_edit_service as edits
+from wizard_api.services.session_names import names_of, without_names
 from wizard_api.session_state import (
     GATE_KEY_TO_STEP,
     GATE_KEYS,
     NOTICE_WITHOUT_TEXT,
     RECORDING_STORED,
     GateNotApprovedError,
+    full_thinking_may_be_stored,
     furthest_step_before_pending_gate,
 )
 
@@ -2289,15 +2291,22 @@ async def _answer(
         records_text = requester is not None and telemetry.text_recorded(
             session.aiops_recording, session.aiops_notice_version
         )
+        names = names_of(session)
         if records_text:
             # Without the lines the web app put in front of the user's words.
-            said = telemetry.message_attributes(_written_by_user(user_message, payload.written))
+            written = _written_by_user(user_message, payload.written)
+            said = telemetry.message_attributes(without_names(written, names))
             turn_attributes.update(said)
             telemetry.record_on_request(said)
         # Summaries of the agent's reasoning, only where all of that holds and the
         # notice named them too. Set on every turn: an agent outlives the answer.
         thinking = (
-            agent_thinking.TurnThinking()
+            agent_thinking.TurnThinking(
+                full=full_thinking_may_be_stored(
+                    session.aiops_recording, session.aiops_notice_version
+                ),
+                names=names,
+            )
             if records_text
             and telemetry.thinking_recorded(session.aiops_recording, session.aiops_notice_version)
             else None
@@ -2477,7 +2486,7 @@ async def _answer(
         if records_text and assistant_text:
             # The reply as the transcript keeps it. On the turn's span always; on
             # the request's only while it is open (the user may have left).
-            answered = telemetry.reply_attributes(assistant_text)
+            answered = telemetry.reply_attributes(without_names(assistant_text, names))
             turn_attributes.update(answered)
             telemetry.record_on_request(answered)
         if assistant_text and not refused:
@@ -3443,10 +3452,13 @@ def create_poc_run(
     if payload and payload.version and payload.version != poc_service.package_version(poc):
         raise api_error(409, "package_moved_on", "the package has changed since it was shown")
     session_service.complete_review_decision(session)
+    artifact_sync.close_for_test(db, session)
+    telemetry.name_blueprint_version(session.active_version, telemetry.current_span())
     # Before the run is created: a change made while it starts then reads as a
     # change after the run, never as part of what it tested. So are the inputs.
     package = _approved_package_digest(poc)
     files = run_changes.files_of(poc)
+    version = session.active_version
     try:
         runner = sandbox_runner.SandboxRunner()
         run_id = runner.create_run(
@@ -3467,16 +3479,22 @@ def create_poc_run(
     # the inputs, which material, for the PoC tab. The files are what the next
     # package is compared with (list_poc_changes); update_session commits them.
     run_changes.remember(db, session.id, files)
+    # Another run may have been recorded while this one was being created.
+    session_service.lock_fresh(db, session)
+    started = [*(session.session_metadata.get(session_service.STARTED_RUNS_KEY) or []), run_id]
+    started = started[-session_service.MAX_STARTED_RUNS :]
+    versions = session.session_metadata.get(session_service.RUN_VERSIONS_KEY) or {}
+    versions = {**versions, run_id: version}
     session_service.update_session(
         db,
         session,
         SessionUpdate(
             metadata={
                 "latest_run": run_id,
-                session_service.STARTED_RUNS_KEY: [
-                    *(session.session_metadata.get(session_service.STARTED_RUNS_KEY) or []),
-                    run_id,
-                ][-session_service.MAX_STARTED_RUNS :],
+                session_service.STARTED_RUNS_KEY: started,
+                session_service.RUN_VERSIONS_KEY: {
+                    run: versions[run] for run in started if run in versions
+                },
                 session_service.RUN_PACKAGE_KEY: package,
                 session_service.RUN_INPUTS_KEY: inputs,
             }
@@ -4513,7 +4531,7 @@ def rate_run(
 
     Only for a session whose user allowed storing (``aiops_recording`` is
     ``stored``): any other session is never asked, and a rating is refused.
-    Rated against the blueprint version active now. The comment is never logged.
+    Rated for the blueprint version the run was started on. The comment is never logged.
     """
     session = session_service.get_session(db, session_id)
     if session is None:
@@ -4536,14 +4554,13 @@ def rate_run(
             headers={"Retry-After": str(exc.retry_after_s)},
         ) from exc
 
-    active = blueprint_service.get_active_version(db, session)
     entry = run_rating.store(
         db,
         session,
         run_id=run_id,
         rating=payload.rating,
         comment=payload.comment,
-        blueprint_version=active.version if active else None,
+        blueprint_version=session_service.version_of_run(session, run_id),
     )
     run_rating.count_rating(owner)
     run_rating.record_span(session, entry)

@@ -51,7 +51,7 @@ Keep the answers where they can be read when the service is down.
 | Daily | Last night's jobs succeeded | `k get cronjobs` and `k get jobs`: the backups and the removal of old sessions |
 | Daily | Alerts | Grafana's *Active alerts*, when the [AIOps stack](../../gaik-aiops/README.md) is in use |
 | Weekly | Room for the sessions | `k exec deployment/wizard-v2-api -c wizard-v2-api -- df -h /data/sessions`. Above 80 %: [make room](#the-sessions-volume-fills) |
-| Weekly | Accounts that wait for approval | [keycloak/README.md](keycloak/README.md#accounts). Those not approved are deleted after 7 days, where that job is installed |
+| Weekly | Accounts that wait for approval | [keycloak/README.md](keycloak/README.md#accounts). Those not approved are deleted after 30 days, where that job is installed |
 | Weekly | Refused files that wait for an admin | In the wizard: Settings, *Refused files*, when the content check is in use |
 | Monthly | Spending | The model provider's bill against the wizard's own figures, which are estimates |
 | Monthly | New releases | The wizard's, and the images of Postgres, Keycloak and the scanner |
@@ -148,7 +148,8 @@ Errors met at installation, such as sign-in, network rules and models, are in
 | `WizardSessionsOverdue` | The nightly removal has not run: `k get jobs`, then the log of the last one |
 | `WizardOwnershipDenials`, `WizardSessionBurst` | Someone may be trying other users' sessions, or a script is running. [Find the account](#from-an-alert-to-an-account), and close it if needed |
 | `EventDeliveryBacklog` | Log and audit records are waiting, and none is lost yet. Check the monitoring stack's log sink and database now: the collector gives up after about five minutes |
-| `CollectorDown`, `EventDeliveryFailing` | Audit events may be lost while it lasts. The monitoring stack's own pods and storage |
+| `CollectorDown`, `EventDeliveryFailing`, `LogRecordsRefused` | Audit events may be lost while it lasts. The monitoring stack's own pods and storage |
+| `SharedWayInDropsLogRecords` | A wizard API may still send to the monitoring stack's shared address, and its audit events are lost. Point it at [a way in of its own](../../gaik-aiops/deploy/k8s/stack/README.md#the-wizard-apis-own-way-in) |
 
 All alerts and their limits:
 [dashboards-alerting.md](../../gaik-aiops/wp5-a1/dashboards-alerting.md#alerts). As installed,

@@ -26,6 +26,7 @@ from wizard_api import config, telemetry
 from wizard_api.schemas.session import SessionUpdate
 from wizard_api.services import session_service
 from wizard_api.services.contact_details import remove_contact_details
+from wizard_api.services.session_names import names_of, without_names
 from wizard_api.session_state import RECORDING_STORED
 
 logger = logging.getLogger(__name__)
@@ -187,7 +188,7 @@ def span_attributes(session: Any, entry: dict[str, Any]) -> dict[str, Any] | Non
     }
     notice = getattr(session, "aiops_notice_version", None) or 0
     if entry.get("comment") and telemetry.text_recorded(recording, notice):
-        attributes[telemetry.RATING_COMMENT] = entry["comment"]
+        attributes[telemetry.RATING_COMMENT] = without_names(entry["comment"], names_of(session))
     return attributes
 
 

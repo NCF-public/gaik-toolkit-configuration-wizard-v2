@@ -315,7 +315,7 @@ def test_the_nightly_clean_up_runs_as_the_maintenance_client() -> None:
     assert cron["kind"] == "CronJob" and cron["spec"]["concurrencyPolicy"] == "Forbid"
     pod = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     container = pod["containers"][0]
-    assert container["command"][-2:] == ["/scripts/prune-pending.sh", "7"]
+    assert container["command"][-2:] == ["/scripts/prune-pending.sh", "30"]
     env = {e["name"]: e for e in container["env"]}
     assert env["KC_CLIENT_ID"]["value"] == "gaik-maintenance"
     # kcadm reads the secret from KC_CLI_CLIENT_SECRET; it is never an argument.
@@ -597,9 +597,7 @@ def test_keycloak_asks_everyone_for_a_second_factor_and_records_sign_ins() -> No
         "authentication/required-actions/CONFIGURE_TOTP" in script
         and "defaultAction=true" in script
     )
-    assert '"requiredActions=[\\"UPDATE_PASSWORD\\",\\"CONFIGURE_TOTP\\"]"' in script or (
-        '\'requiredActions=["UPDATE_PASSWORD","CONFIGURE_TOTP"]\'' in script
-    )
+    assert """echo '["UPDATE_PASSWORD","CONFIGURE_TOTP"]'""" in script
     assert "require_totp_for_existing" in script
     # A Google sign-in skips the browser flow; the post-broker flow asks for the second factor.
     assert 'postBrokerLoginFlowAlias="gaik post broker otp"' in script and "auth-otp-form" in script
@@ -619,16 +617,21 @@ def test_keycloaks_maintainers_sign_in_at_the_consoles_own_address() -> None:
 FAKE_OC = """#!{python}
 import json, os, sys, time
 args = sys.argv[1:]
-if "exec" in args and "-i" in args or args[:1] == ["apply"]:
+script = "exec" in args and "-i" in args[: args.index("--")]
+if script or args[:1] == ["apply"] and args[-1] == "-":
     sys.stdin.read()
 if "printenv" in args:
     print("Admin")
-if "kcadm" not in args or "-i" in args:
+if args[:3] == ["get", "secret", "gaik-keycloak-mail"]:
+    sys.exit(0 if os.environ.get("MAIL") else 1)
+if "kcadm" not in args or script:
     sys.exit()
 call = args[args.index("kcadm") + 1 :]
 with open(os.environ["CALLS"], "a") as log:
     log.write(json.dumps(call) + "\\n")
 realm = call[call.index("-r") + 1] if "-r" in call else ""
+if call[:2] == ["create", "users"]:
+    print("id-new")
 if call[0] != "get":
     sys.exit()
 def two_parts(first, rest):
@@ -637,14 +640,40 @@ def two_parts(first, rest):
     print(rest, flush=True)
 def user(name, *actions):
     return {{"id": "id-" + name, "username": name, "requiredActions": list(actions)}}
-if call[1] == "client-scopes":
+def invited(name, days, **more):
+    sent = {{}} if days is None else {{"invited": [str(int(time.time() - days * 86400 - 60))]}}
+    return {{**user(name, "UPDATE_PASSWORD"), "email": name + "@example.org", "attributes": sent, **more}}
+PEOPLE = [invited("waiting", 8), invited("waiting-new", 1), invited("waiting-unsent", None),
+          invited("with-password", 9), invited("in-use", 9, requiredActions=[]),
+          invited("signed-up", None, requiredActions=[]),
+          invited("unverified", None, requiredActions=[])]
+env_mail = os.environ.get("MAIL")
+if call[1] == "realms/gaik" and "browserFlow" in call:
+    print("gaik browser")
+elif call[1] == "realms/gaik":
+    print(json.dumps({{"attributes": {{"gaikSecondFactor": os.environ.get("KEPT")}}}}))
+elif call[1] == "roles":
+    print("mfa-required")
+elif call[1] == "groups" and "max=1000" in call:
+    two_parts("id-pending,pending", "id-wizard-user,wizard-user")
+elif call[1] == "users" and "id,email" in call:
+    for one in PEOPLE:
+        print(one["id"] + "," + one["email"])
+elif call[1] == "users" and "id,email,requiredActions,attributes(*)" in call:
+    print(json.dumps(PEOPLE))
+elif call[1] == "groups/id-pending/members":
+    two_parts("id-signed-up,true", "id-unverified,false")
+elif call[1] == "clients" and "baseUrl" in call:
+    print("https://app.example.org")
+elif call[1] == "client-scopes":
     two_parts("groups", "email")
 elif call[1] == "clients":
     print("id-client")
 elif call[1] == "users/profile":
-    print("{{}}")
+    print('{{"attributes": [{{"name": "invited"}}]}}' if env_mail else "{{}}")
 elif call[1].endswith("/credentials"):
-    two_parts("otp" if "with-app" in call[1] else "password", "password")
+    if "id-waiting" not in call[1] and "id-new" not in call[1]:
+        two_parts("otp" if "with-app" in call[1] else "password", "password")
 elif call[1] == "groups":
     print("id-group," + call[call.index("-q") + 1].split("=")[1])
 elif call[1] == "users" and "max=10000" in call:
@@ -657,7 +686,7 @@ elif call[1] == "users":
 """
 
 
-def keycloak_calls(tmp_path: Path, *command: str) -> list[list[str]]:
+def keycloak_calls(tmp_path: Path, *command: str, status: int = 0, **env: str) -> list[list[str]]:
     """What ``deploy.sh <command>`` asks of a Keycloak that is set up already."""
     fake = tmp_path / "oc"
     fake.write_text(FAKE_OC.format(python=sys.executable))
@@ -670,12 +699,13 @@ def keycloak_calls(tmp_path: Path, *command: str) -> list[list[str]]:
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "PROJECT": PROJECT,
             "CALLS": str(log),
+            **env,
         },
         capture_output=True,
         text=True,
         timeout=60,
     )
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.returncode == status, done.stdout + done.stderr
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
@@ -699,6 +729,169 @@ def test_setup_asks_existing_accounts_for_a_second_factor_but_not_the_first_admi
         ("gaik", "users/id-gaik-without"),
         ("master", "users/id-master-without"),
     }
+
+
+def _second_factor_calls(calls: list[list[str]]) -> tuple[list[str], list[list[str]]]:
+    default = [
+        call[-1]
+        for call in calls
+        if call[1] == "authentication/required-actions/CONFIGURE_TOTP" and "gaik" in call
+    ]
+    people = [call for call in calls if call[0] == "update" and call[1].startswith("users/")]
+    return default, [call for call in people if "gaik" in call]
+
+
+def test_a_second_factor_for_admins_only_is_a_choice_that_setup_keeps(tmp_path: Path) -> None:
+    for env in ({"SECOND_FACTOR": "admins"}, {"KEPT": "admins"}):
+        folder = tmp_path / "-".join(env)
+        folder.mkdir()
+        calls = keycloak_calls(folder, "setup", **env)
+        default, people = _second_factor_calls(calls)
+        assert default == ["defaultAction=false"]
+        # Only the account that was asked and has not set one up is changed.
+        assert [(call[1], call[-1]) for call in people] == [
+            ("users/id-gaik-asked", "requiredActions=[]")
+        ]
+        assert ["attributes.gaikSecondFactor=admins"] == [
+            arg for call in calls for arg in call if arg.startswith("attributes.gaikSecondFactor")
+        ]
+    # Going back to everyone takes the variable; without either it is everyone.
+    folder = tmp_path / "back"
+    folder.mkdir()
+    default, _ = _second_factor_calls(
+        keycloak_calls(folder, "setup", SECOND_FACTOR="all", KEPT="admins")
+    )
+    assert default == ["defaultAction=true"]
+
+
+def test_the_admin_groups_always_need_a_second_factor(tmp_path: Path) -> None:
+    for choice in ("all", "admins"):
+        folder = tmp_path / choice
+        folder.mkdir()
+        calls = keycloak_calls(folder, "setup", SECOND_FACTOR=choice)
+        groups = {
+            call[call.index("--gname") + 1]
+            for call in calls
+            if "--gname" in call and "mfa-required" in call
+        }
+        assert groups == {"admin", "wizard-admin", "aiops-admin"}
+    # The sign-in asks a member of them who has none; it is in use only once it is whole.
+    script = (KEYCLOAK_DIR / "deploy.sh").read_text()
+    flow = script.split("signin_flow() {", 1)[1].split("\n}\n", 1)[0]
+    assert '"condUserRole":"mfa-required"' in flow and '"check_result":"not-executed"' in flow
+    assert flow.rstrip().endswith('kcadm update "realms/$REALM" -s browserFlow="$flow"')
+
+
+def _links(calls: list[list[str]]) -> list[str]:
+    return [
+        call[1].split("/")[1]
+        for call in calls
+        if call[0] == "update" and call[1].endswith("/execute-actions-email")
+    ]
+
+
+def test_an_invitation_makes_an_approved_account_whose_address_the_link_proves(
+    tmp_path: Path,
+) -> None:
+    people = tmp_path / "people.txt"
+    people.write_text(
+        "Ada@Example.org\nada@example.org # twice\nwaiting@example.org\n\n"
+        "in-use@example.org\nwith-password@example.org\nunverified@example.org"
+    )
+    # One of them has signed up without showing that the address is theirs.
+    calls = keycloak_calls(tmp_path, "invite", str(people), MAIL="1", status=1)
+    (made,) = [call for call in calls if call[0] == "create"]
+    assert {
+        "email=ada@example.org",
+        "emailVerified=false",
+        'requiredActions=["UPDATE_PASSWORD","CONFIGURE_TOTP"]',
+        'groups=["/wizard-user"]',
+    } <= set(made)
+    # Every new account lands in pending as well, where the clean-up would delete it.
+    assert [call[1] for call in calls if call[0] == "delete"] == ["users/id-new/groups/id-pending"]
+    # An account in use gets no link that sets its password.
+    assert _links(calls) == ["id-new", "id-waiting"]
+    link = next(call for call in calls if call[1] == "users/id-new/execute-actions-email")
+    assert "client_id=wizard-v2" in link and "lifespan=1209600" in link
+    assert link[-1] == '["VERIFY_EMAIL","UPDATE_PASSWORD"]'
+
+
+def test_an_invitation_approves_someone_who_has_signed_up(tmp_path: Path) -> None:
+    calls = keycloak_calls(tmp_path, "invite", "signed-up@example.org", MAIL="1")
+    assert [call for call in calls if call[0] == "create"] == []
+    assert "users/id-signed-up/groups/id-group" in [call[1] for call in calls]
+    # They have a password already, so no link that sets one.
+    assert _links(calls) == []
+
+
+def test_people_get_a_token_only_through_the_sign_in_pages(tmp_path: Path) -> None:
+    calls = keycloak_calls(tmp_path, "setup")
+    assert [
+        "update",
+        "clients/id-client",
+        "-r",
+        "gaik",
+        "-s",
+        "directAccessGrantsEnabled=false",
+    ] in [call[:6] for call in calls]
+
+
+def test_the_default_role_needs_a_second_factor_only_when_everyone_does(tmp_path: Path) -> None:
+    for choice, verb in (("all", "add-roles"), ("admins", "remove-roles")):
+        folder = tmp_path / choice
+        folder.mkdir()
+        calls = keycloak_calls(folder, "setup", SECOND_FACTOR=choice)
+        assert [call[0] for call in calls if "default-roles-gaik" in call] == [verb]
+
+
+def test_accounts_can_be_made_without_a_mail(tmp_path: Path) -> None:
+    calls = keycloak_calls(tmp_path, "invite", "ada@example.org", "--no-mail")
+    assert [call[1] for call in calls if call[0] == "create"] == ["users"]
+    assert _links(calls) == []
+
+
+def test_a_reminder_goes_to_those_who_have_waited_and_have_no_password(tmp_path: Path) -> None:
+    assert _links(keycloak_calls(tmp_path, "remind", MAIL="1")) == ["id-waiting"]
+    dry = tmp_path / "dry"
+    dry.mkdir()
+    assert _links(keycloak_calls(dry, "remind", "--dry-run")) == []
+
+
+def test_the_invitation_says_how_long_its_link_works() -> None:
+    script = (KEYCLOAK_DIR / "deploy.sh").read_text()
+    days = re.search(r"^INVITE_DAYS=(\d+);", script, re.M).group(1)
+    for language in ("fi", "en"):
+        file = KEYCLOAK_DIR / "theme" / "gaik" / "email" / "messages"
+        text = (file / f"messages_{language}.properties").read_text()
+        messages = dict(
+            line.split("=", 1) for line in text.splitlines() if line and not line.startswith("#")
+        )
+        assert set(messages) == {
+            "executeActionsSubject",
+            "executeActionsBody",
+            "executeActionsBodyHtml",
+        }
+        # Keycloak takes an apostrophe for a quote and then leaves {0}, the link, as it is.
+        assert not any("'" in message for message in messages.values())
+        for body in ("executeActionsBody", "executeActionsBodyHtml"):
+            assert messages[body].count("{0}") == 2  # in both languages
+            assert f"{days} päivää" in messages[body] and f"{days} days" in messages[body]
+
+
+def test_a_password_reset_does_not_replace_the_second_factor() -> None:
+    script = (KEYCLOAK_DIR / "deploy.sh").read_text()
+    body = script.split("\nmail() {", 1)[1].split("\n}\n", 1)[0]
+    assert '"Reset - Conditional OTP" \'{"requirement":"DISABLED"}\'' in body
+    assert '"force-login":"true"' in body
+    # Turned on only after both.
+    assert body.index("force-login") < body.index("resetPasswordAllowed=true")
+
+
+def test_the_mail_about_an_approval_keeps_the_mail_servers_password_out_of_arguments() -> None:
+    script = (KEYCLOAK_DIR / "deploy.sh").read_text()
+    pod = script.split("oc run ", 1)[1].split("\n}\n", 1)[0]
+    assert "server" not in pod and "password" not in pod.lower()
+    assert "sys.stdin.read()" in (KEYCLOAK_DIR / "tell-approved.py").read_text()
 
 
 def test_the_keycloak_script_reads_a_list_before_it_looks_for_a_line() -> None:

@@ -752,14 +752,13 @@ a session; the session's own history has the requests and approvals in any case.
 With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the API
 sends three things to that OpenTelemetry Collector and nowhere else; without it,
 nothing is sent. For the local compose stack the address is `http://127.0.0.1:4318`. On a
-cluster that port is closed: use the public address of the wizard API's own way in, with its
-token in `OTEL_EXPORTER_OTLP_HEADERS` (`gaik-aiops/deploy/k8s/stack/README.md`, "The wizard
-API's own way in"). An install with a key of its own uses port 4323 instead
-of 4321, here and below, and the collector then sets its environment name ("A key for each
-wizard install" in the same file). The address inside the cluster, `http://otel-collector.<project>.svc:4321`,
+cluster that port is closed: use the public address of the wizard API's own way in, with the
+install's own key in `OTEL_EXPORTER_OTLP_HEADERS` (`gaik-aiops/deploy/k8s/stack/README.md`, "A key for
+each wizard install"). The collector then sets the install's environment name.
+The address inside the cluster, `http://otel-collector.<project>.svc:4323`,
 needs two things more: the label `gaik-aiops/producer=true` on the API's namespace, and, where
 the API's network policy is installed (`deploy/openshift/networkpolicy-app.yaml`), an egress
-rule to TCP 4321 in the collector's namespace (`kubernetes.io/metadata.name: <project>`). That
+rule to TCP 4323 in the collector's namespace (`kubernetes.io/metadata.name: <project>`). That
 policy lets the API out to public addresses on 443 only. The API sends:
 
 - **Spans**: one per request (FastAPI's own, named by route template), plus
@@ -888,17 +887,19 @@ all of these hold:
 
 - the session's answer is `stored`;
 - the answer was given to a notice that names the text: `aiops_notice_version` is 2,
-  3, 5, 6 or 7. Version 1 is the first wording of the question, which said the text of messages
+  3 or 5 to 9. Version 1 is the first wording of the question, which said the text of messages
   and replies is not stored; a session that answered it never has its text sent.
   Version 3 says of the text what version 2 says, and adds that audit records are kept
   with either answer. Version 4 says the text is not stored, and the same of the audit
   records. Version 5 says what version 3 says, and that summaries of the model's
   reasoning are stored too ("The model's reasoning" below). Versions 6 and 7 say what 3
   and 5 say, and that the content of the session's files is stored too ("A session's
-  files" below). The session detail's `aiops_notice_offered` is 3 where
-  `WIZARD_AIOPS_RECORD_TEXT=1`; beside it, 5 where `WIZARD_AIOPS_RECORD_THINKING=1` is
-  set, 6 where `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is and 7 where both are; and 4
-  elsewhere. The web app asks with that one. What
+  files" below). Versions 8 and 9 say what 5 and 7 say, but that the model's reasoning is
+  stored, not only summaries of it. The session detail's `aiops_notice_offered` is 3 where
+  `WIZARD_AIOPS_RECORD_TEXT=1`; beside it, 8 where `WIZARD_AIOPS_RECORD_THINKING=1` is
+  set, 6 where `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is and 9 where both are; and 4
+  elsewhere. The web app asks with that one; 5 and 7 stay for the sessions that
+  answered them. What
   each version says is listed in `session_state.py`, so a later number is not by itself
   a yes to text, and a version later than the newest one is refused with 422;
 - the deployment sets `WIZARD_AIOPS_RECORD_TEXT=1`. Unset, no session's text is sent;
@@ -925,7 +926,8 @@ the user's words (who the user is, how much to ask); the web server names the wo
 themselves in the chat request's `written`, and those are recorded when the message
 ends with them, otherwise the whole message is. The reply is what the transcript keeps when the turn ends, the server's own
 notes in it (a restart, a reopened gate, a stop) included. A usage-limit notice the
-server adds to the stored reply after the turn is not in it. Each is cut at 20 000 characters, with
+server adds to the stored reply after the turn is not in it. The session's folder, its id and its owner's id are replaced
+by a marker in both. Each is cut at 20 000 characters, with
 `gaik.content.message.truncated` or `gaik.content.reply.truncated` set when it was. Nothing else anyone wrote is on these
 spans: not a tool's input or output or the reason given for reopening a gate, and the
 `chat <model>` spans stay numbers only. A session's files have spans of their own:
@@ -933,20 +935,24 @@ spans: not a tool's input or output or the reason given for reopening a gate, an
 ### The model's reasoning
 
 `WIZARD_AIOPS_RECORD_THINKING=1` beside `WIZARD_AIOPS_RECORD_TEXT=1` also records what
-the model thought before it answered: a readable summary, as no provider of the Claude,
-GPT or Gemini models returns the reasoning itself. Each summary is a `wizard.thinking`
+the model thought before it answered: a readable summary from the Claude, GPT and Gemini
+models, whose providers do not return the reasoning itself, and what the provider sends
+from the others, which can be the reasoning itself. Each is a `wizard.thinking`
 span under its `wizard.turn`, at the time it was written, with the text as
 `mlflow.spanOutputs`. The turn has their number (`gaik.turn.thinking.count`).
 
 A session's summaries are recorded only when all the conditions for message text above
-hold and its user answered notice version 5 or 7, which name them. They are never in the
+hold and its user answered notice version 5, 7, 8 or 9, which name them; what is not
+known to be a summary only under 8 or 9, which name the reasoning. They are never in the
 chat, the transcript, a log line or an error message (`services/agent_thinking.py`).
 A model can repeat a file's content in its reasoning, so keys and passwords, phone
 numbers, email addresses and personal identity codes are removed as from a file's text.
 That is a filter for their usual forms, not a guarantee: one written another way stays,
-and so do names and other personal data.
-A summary is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
-sends at most 300 summaries and about 200 000 characters (`gaik.turn.thinking.dropped`).
+and so do names and other personal data. The session's folder, its id and its owner's id
+are replaced by a marker too, as in a message, a reply and a file's name and text
+(`services/session_names.py`).
+A summary or thought is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
+sends at most 300 of them and about 200 000 characters (`gaik.turn.thinking.dropped`).
 A reply the provider declined records none.
 
 An agent asks its model for summaries only for a session whose are recorded, since
@@ -956,17 +962,30 @@ model generates and costs stays the same. Which models give them:
 - Claude of generation 5 and later, on Claude Code and on OpenCode. An older Claude and
   a deployment with a name of its own are not asked on Claude Code, and none is where
   `MAX_THINKING_TOKENS` is set: asking would change how the model thinks.
-- On OpenCode, Gemini, which OpenCode asks by itself. OpenAI models are not asked by
-  this switch, since OpenAI refuses the request when the key's organisation is not
-  verified for summaries.
-- Never any other provider's (DeepSeek, Groq, Mistral, Azure, a Gemma model): what
-  OpenCode passes on from them can be the reasoning itself, which no notice
-  names, so it is not read.
+- On OpenCode, Gemini, which OpenCode asks by itself, and the GPT models that reason, on
+  OpenAI and on Azure, which are asked in every session, since the same options carry
+  their reasoning from step to step. An Azure deployment counts as one only when it is
+  named after the model (`gpt-6-luna`, not `our-deployment`).
+- On OpenCode, Grok 4.7, whose readable reasoning is a summary.
+- On OpenRouter, Claude of generation 5 and later, GPT, Gemini and Grok 4.7, when
+  OpenRouter sends a summary.
+
+From any other model on OpenCode (DeepSeek, Groq, Mistral, older Grok, Gemma, gpt-oss, an
+Azure deployment with a name of its own), what OpenCode passes on can be the reasoning
+itself. It is recorded the same way, but only for a session answered under version 8 or 9.
+A model that sends no readable reasoning leaves nothing to record.
+OpenCode's setting "none", which it would give some of them (DeepSeek on OpenRouter,
+Mistral Medium and Small), is taken away, as is Gemma's "minimal", which means the same.
+Those think at the next level OpenCode has for them.
 
 A turn without a summary is not an error: a model decides when to think, and a provider
-may leave a summary out. The web app has to know versions 5 and 7: an older one asks with
-version 1, under which no text is stored. The collector has to know the span: an older
-one removes its text.
+may leave a summary out. The web app has to know versions 8 and 9: an older one asks with
+version 1, under which no text is stored, so roll the web app out before the API. `deploy.sh all` and `deploy.sh pin` go the other
+way round: deploy the web app first by itself (`deploy.sh web`). A session asked in
+between never has its text stored. After the update `WIZARD_AIOPS_RECORD_THINKING=1` also
+means reasoning in full, for the sessions answered under 8 or 9. An API rolled back to an
+older version does not know 8 and 9, and stores nothing more for those sessions, nor their
+audit records. The collector has to know the span: an older one removes its text.
 
 ### A session's files
 
@@ -979,14 +998,14 @@ that only its extension does.
 
 The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set beside
 `WIZARD_AIOPS_RECORD_TEXT=1` and the session's user allowed storing under notice version
-6 or 7, which name the files. These spans are sent for the session, whoever made the
+6, 7 or 9, which name the files. These spans are sent for the session, whoever made the
 request. Keys and passwords, phone numbers, email addresses and personal identity codes
 are removed, and a file is cut at 32 000 characters. That is a filter for their usual
 forms, not a guarantee, and names stay; the privacy notice says so. A PDF, an image or a
 recording never sends its content, but what the PoC read from one can be in its answer.
 
 The switch is off unless whoever installs the wizard sets it. The web app has to know
-versions 6 and 7: an older one asks with version 1, under which no text is stored. The
+versions 6 and 9: an older one asks with version 1, under which no text is stored. The
 collector has to have its rule for `gaik.file.content` and `gaik.file.name`, which keeps
 them only on these spans and only from the wizard API's own way in.
 
@@ -997,12 +1016,11 @@ yes to the text of messages is not one to the reasoning or to files.
 The WP5 collector deletes these two attributes from every other producer, and from any
 other span, and lets them through from `wizard-v2-api` on the chat turn, the chat
 request and the `wizard.thinking` spans. It does not take the service name as proof of who sends: the text passes only
-when the API sends to the collector's way in for the wizard API alone, with that way
-in's own token in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
-port 4321; `gaik-aiops/deploy/k8s/stack/README.md`, "The wizard API's own way in", has
-the order of the switch-over). The way in other producers share (port 4320) is not for
+when the API sends to the collector's way in for the wizard API alone, with the
+install's own key in `OTEL_EXPORTER_OTLP_HEADERS` (on Rahti a Route of its own, locally
+port 4323; `gaik-aiops/deploy/k8s/stack/README.md`, "A key for each wizard install"). The way in other producers share (port 4320) is not for
 the API: the collector drops everything the API sends there, without an error. Only the api container gets that
-token, and the API takes the OTLP header variables out of its environment once its
+key, and the API takes the OTLP header variables out of its environment once its
 exporters have read them, so the agent's processes do not get them as variables.
 **Reading it back.** With `WIZARD_HISTORY_URL` and `WIZARD_HISTORY_HEADERS` set, the agent has a tool,
 `read_history`, that asks the stack's history service
@@ -1015,13 +1033,10 @@ started for it, named as the spans name it: no session or user id is sent. A ses
 about. The header holds a key, so the API takes it out of its environment at start, and the address
 must be `https://` (or this machine).
 
-The collector also knows those spans by two names the API must keep sending:
-the service name `wizard-v2-api` and the request span's name
-`POST /sessions/{session_id}/chat`. On port 4321 an `OTEL_SERVICE_NAME` set to something else
-drops the text from both spans; on port 4323 the collector writes the service name itself, so it
-does not. On either port an API served under a root path or a mount prefix (its
-request spans are then named with that prefix) drops it from the request span, so
-MLflow's Request and Response stay empty. Both fail quietly and on the safe side;
+The collector also knows the request span by a name the API must keep sending,
+`POST /sessions/{session_id}/chat`. An API served under a root path or a mount prefix (its
+request spans are then named with that prefix) loses the text from the request span, so
+MLflow's Request and Response stay empty. That fails quietly and on the safe side;
 neither is set in any deployment today.
 Keep `deployment.environment.name` in `OTEL_RESOURCE_ATTRIBUTES` on port 4323 too, with the
 name the install's key has: the collector does not need it, but a test run gets its environment
