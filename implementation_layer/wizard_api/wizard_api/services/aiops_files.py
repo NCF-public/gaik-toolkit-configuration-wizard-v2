@@ -49,6 +49,7 @@ from typing import Any
 from wizard_api import config, telemetry
 from wizard_api.services.contact_details import remove_contact_details
 from wizard_api.services.key_removal import names_a_credential, remove_keys
+from wizard_api.services.session_names import Names, names_of, without_names
 from wizard_api.session_state import RECORDING_STORED, files_may_be_stored
 
 logger = logging.getLogger(__name__)
@@ -149,14 +150,17 @@ def _without_contact_details(text: str) -> str:
     return "".join(parts)
 
 
-def cleaned_text(text: str, limit: int, marker: str = CUT_MARKER) -> tuple[str, bool]:
-    """``text`` cleaned of keys and contact details and cut at ``limit`` characters,
+def cleaned_text(
+    text: str, limit: int, marker: str = CUT_MARKER, names: Names = ()
+) -> tuple[str, bool]:
+    """``text`` cleaned of keys, ``names`` and contact details and cut at ``limit`` characters,
     with ``marker`` after a text that was cut, and whether it was."""
     size = limit + _CLEAN_MARGIN
     # Six characters of an escape become one.
     written = _UNICODE_ESCAPE.sub(_written_out, text[: 6 * size])
     window = written[:size]
-    cleaned = _without_contact_details(remove_keys(window))
+    # Keys first: a key can hold a name, and is not known as one without it.
+    cleaned = _without_contact_details(without_names(remove_keys(window), names))
     if len(window) == len(written) and len(text) <= 6 * size:
         return (cleaned, False) if len(cleaned) <= limit else (cleaned[:limit] + marker, True)
     # The window's end can hold the first half of a number, which the filter keeps:
@@ -194,11 +198,12 @@ def record_file(
     may_show = content_allowed(session)
     allowed = text is not None and may_show
     with_content = allowed and content_budget > 0
-    shown = _shown_name(kind, name, may_show)
+    names = names_of(session)
+    shown = _shown_name(kind, without_names(name, names), may_show)
     # A file past the call's budget sends no text, and says it was cut.
     content, truncated = ("", allowed and bool(text) and not with_content)
     if with_content:
-        content, truncated = cleaned_text(text, min(content_budget, CONTENT_MAX_CHARS))
+        content, truncated = cleaned_text(text, min(content_budget, CONTENT_MAX_CHARS), names=names)
     # The session is allowed here as on a request (``name_session``): a run's result
     # is sent from a task outside any request, and the guard drops a span whose
     # session it does not know as stored.

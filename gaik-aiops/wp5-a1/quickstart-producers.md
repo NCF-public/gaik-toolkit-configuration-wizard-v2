@@ -73,8 +73,8 @@ line of defence, not the only one.
 
 One producer is excepted from one rule: `mlflow.spanInputs` and `mlflow.spanOutputs` pass from
 `wizard-v2-api`, on its chat turn span, its chat request span and its `wizard.thinking` spans only. The
-wizard API sends them, the text of a chat message and its reply and summaries of the model's
-reasoning, only for a session whose user allowed storing that text. Its `gen_ai.*` content attributes are dropped like
+wizard API sends them, the text of a chat message and its reply and the model's reasoning or
+a summary of it, only for a session whose user allowed storing that text. Its `gen_ai.*` content attributes are dropped like
 everyone's.
 
 The collector does not take a producer's word for being the wizard API: `service.name` is whatever

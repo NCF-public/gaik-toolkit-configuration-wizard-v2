@@ -83,19 +83,19 @@ describe("privacy notice", () => {
     }
   });
 
-  it("says who can read what is stored in the monitoring system, and that the summaries can be removed too", () => {
+  it("says who can read what is stored in the monitoring system, and that the reasoning can be removed too", () => {
     const section = (locale: "fi" | "en", heading: string) =>
       privacyNotice(locale, {}).sections.find((s) => s.heading === heading)?.text ?? "";
     const en = section("en", "Recipients and location");
-    for (const part of ["given access to the monitoring system can read", "text of your messages", "summaries of its own reasoning", "content of the session's files", "comments on test runs"]) {
+    for (const part of ["given access to the monitoring system can read", "text of your messages", "the AI model's reasoning", "content of the session's files", "comments on test runs"]) {
       expect(en).toContain(part);
     }
-    expect(section("en", "How long data is kept")).toContain("To have the text, the summaries or the content of files removed, use the contact above.");
+    expect(section("en", "How long data is kept")).toContain("To have the text, the reasoning or the content of files removed, use the contact above.");
     const fi = section("fi", "Vastaanottajat ja sijainti");
-    for (const part of ["antanut pääsyn seurantajärjestelmään, voivat lukea", "viestiesi", "tiivistelmät omasta päättelystään", "session tiedostojen sisällön", "testiajoista antamasi kommentit"]) {
+    for (const part of ["antanut pääsyn seurantajärjestelmään, voivat lukea", "viestiesi", "tekoälymallin päättelyn", "session tiedostojen sisällön", "testiajoista antamasi kommentit"]) {
       expect(fi).toContain(part);
     }
-    expect(section("fi", "Kuinka kauan tietoja säilytetään")).toContain("Jos haluat tekstin, tiivistelmät tai tiedostojen sisällön poistettaviksi");
+    expect(section("fi", "Kuinka kauan tietoja säilytetään")).toContain("Jos haluat tekstin, päättelyn tai tiedostojen sisällön poistettaviksi");
   });
 
   it("says where a recording goes, who chooses that, and that its text can go further", () => {

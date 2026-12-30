@@ -48,6 +48,7 @@ from typing import Any
 
 from wizard_api import agent_bridge, config
 from wizard_api.own_key import OwnAccount
+from wizard_api.services.agent_thinking import FULL
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +295,29 @@ def reasoning_level(account: OwnAccount, effort: str | None) -> str | None:
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"
 
 
+#: OpenCode's ACP server runs a new session on the first of the model's variants, its
+#: weakest level ("none" for most GPT models), and a variant's options go over the
+#: model's own: the session's level would never reach the model, and GPT would not
+#: reason at all. It takes a variant called "default" before the first one, and this
+#: one sets nothing, so ``reasoning_options`` stands. Only for a model whose level the
+#: wizard sets (``_levels``).
+_NO_VARIANT: dict[str, Any] = {"default": {}}
+#: Any other model keeps the variant OpenCode gives it, which may be all that asks it to
+#: think, but not the one that tells it not to: DeepSeek on OpenRouter and Mistral Medium
+#: and Small have "none" first, and take the next one without it.
+_NO_NONE_VARIANT: dict[str, Any] = {"none": {"disabled": True}}
+#: Gemma only turns thinking on or off, and its first variant, "minimal", is off.
+_GEMMA_VARIANT: dict[str, Any] = {**_NO_NONE_VARIANT, "minimal": {"disabled": True}}
+#: What asks Claude Opus 4.5, which takes no adaptive thinking, to think: the budget of
+#: OpenCode's own variants.
+_THINKING_BUDGET = {"type": "enabled", "budgetTokens": 16_000}
+
+
+def _thinks_when_asked(model: str) -> bool:
+    """Whether ``model`` is a Claude with levels that does not think unasked."""
+    return bool(_claude_levels(model.lower())) and not thinks_by_default(model)
+
+
 def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]:
     """The model options that set the reasoning level (``reasoning_level``), or none.
 
@@ -312,10 +336,19 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
         carry = {"reasoningSummary": "auto", "include": [_ENCRYPTED_REASONING]}
         return {"reasoningEffort": level, **carry} if level else carry
     if level is None:
+        # A Claude before generation 5 thinks only when asked, at any level.
+        if account.provider == "anthropic" and _thinks_when_asked(account.model_id):
+            budget = _claude_levels(account.model_id.lower()) == _COMMON
+            return {"thinking": _THINKING_BUDGET if budget else {"type": "adaptive"}}
+        # OpenRouter's switch for reasoning at the model's own level: what a model does
+        # there without it is not documented. OpenCode itself asks Gemini.
+        if account.provider == "openrouter" and _levels(account.provider, account.model_id):
+            if not account.model_id.lower().startswith("google/"):
+                return {"reasoning": {"enabled": True}}
         return {}
     if account.provider == "anthropic":
         if _claude_levels(account.model_id.lower()) == _COMMON:
-            return {"effort": level}  # Opus 4.5: the level without adaptive thinking
+            return {"thinking": _THINKING_BUDGET, "effort": level}  # Opus 4.5
         # As OpenCode's own variants send it: adaptive thinking with the level. Claude
         # 5.1 and later think adaptively anyway; Opus 4.6 to 5 would not think without it.
         return {"thinking": {"type": "adaptive"}, "effort": level}
@@ -326,11 +359,35 @@ def reasoning_options(account: OwnAccount, effort: str | None) -> dict[str, Any]
     return {"reasoningEffort": level}
 
 
+#: The Grok whose readable reasoning xAI's guide calls a summary. Of the others it
+#: says that the reasoning comes encrypted.
+_GROK_SUMMARIES = re.compile(r"grok-4[.-]7(?:-|$)")
+
+
 def _returns_summaries(model: str) -> bool:
     """Whether what OpenCode passes on as ``model``'s (``<provider>/<model>``)
-    reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma model) can send
-    the reasoning itself, which the recording question does not name."""
+    reasoning is a summary. Others (DeepSeek, Groq, Mistral, a Gemma or gpt-oss model)
+    can send the reasoning itself, which is read only for a user whose recording
+    question named it (``agent_thinking.FULL``).
+
+    An Azure deployment is known only by its name, so it is read when it is named after
+    a GPT model that reasons, the same ones ``reasoning_options`` asks for a summary.
+    OpenRouter passes on what the model's maker sends: a summary from GPT, Gemini and
+    Claude of generation 5 and later.
+    """
     provider, _, name = model.lower().partition("/")
+    if provider == "openrouter":
+        vendor, _, name = name.partition("/")
+        if vendor == "anthropic":
+            return thinks_by_default(name)
+        return (vendor == "openai" and bool(_gpt_levels(name))) or (
+            (vendor == "google" and "gemini" in name)
+            or (vendor == "x-ai" and _GROK_SUMMARIES.match(name) is not None)
+        )
+    if provider == "azure":
+        return bool(_gpt_levels(name))
+    if provider == "xai":
+        return _GROK_SUMMARIES.match(name) is not None
     return provider in ("anthropic", "openai") or (provider == "google" and "gemini" in name)
 
 
@@ -338,12 +395,14 @@ def _with_summaries(account: OwnAccount, options: dict[str, Any]) -> dict[str, A
     """``options`` that also ask for summaries of the model's reasoning, where the
     deployment records them (``agent_thinking``).
 
-    Only Claude needs asking. OpenCode itself asks Gemini for them and passes on what
-    a provider sends unasked. OpenAI refuses the whole request when the key's
-    organisation is not verified for summaries, so it is not asked here.
+    Only Claude needs asking here. OpenCode itself asks Gemini for them, a GPT model is
+    asked in every session (``reasoning_options``), and OpenRouter sends them of a model
+    that is asked to reason.
     """
     if not config.trace_thinking_enabled() or account.provider != "anthropic":
         return options
+    if options.get("thinking") == _THINKING_BUDGET:
+        return options  # Opus 4.5 refuses adaptive thinking
     if "thinking" not in options and not thinks_by_default(account.model_id):
         return options
     return {**options, "thinking": {"type": "adaptive", "display": "summarized"}}
@@ -381,8 +440,13 @@ def opencode_config(
     reasoning = reasoning_options(account, effort)
     if thinking:
         reasoning = _with_summaries(account, reasoning)
+    if _levels(account.provider, account.model_id):
+        entry["variants"] = _NO_VARIANT
+    else:
+        gemma = "gemma" in account.model_id.lower()
+        entry["variants"] = _GEMMA_VARIANT if gemma else _NO_NONE_VARIANT
     if reasoning:
-        entry = {**entry, "options": reasoning}
+        entry["options"] = reasoning
     provider: dict[str, Any] = {
         "npm": package,
         "options": options,
@@ -1183,7 +1247,11 @@ class OpenCodeClient:
                 {
                     "type": "content_block_start",
                     "index": 0,
-                    "content_block": {"type": "thinking", "thinking": ""},
+                    "content_block": {
+                        "type": "thinking",
+                        "thinking": "",
+                        **({} if _returns_summaries(self.model) else {FULL: True}),
+                    },
                 }
             )
         self._event(
@@ -1234,8 +1302,6 @@ class OpenCodeClient:
                 }
             )
         elif kind == "agent_thought_chunk":
-            if not _returns_summaries(self.model):
-                return
             content = update.get("content") or {}
             text = content.get("text") if isinstance(content, dict) else None
             if isinstance(text, str) and text:

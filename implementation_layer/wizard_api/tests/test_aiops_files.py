@@ -58,6 +58,26 @@ def test_a_stored_session_sends_kind_size_and_hash(file_spans, switches_on):
     assert span["gaik.session.id"] == _session().id
 
 
+def test_a_files_text_names_neither_its_session_nor_its_owner(file_spans, switches_on):
+    owner, session = "o_" + "3f" * 16, _session()
+    session.user_id, session.output_dir = owner, f"/data/sessions/{owner}/{session.id}"
+    text = f"read {session.output_dir}/uploads/a.csv\nfor {owner} in {session.id}\n"
+    aiops_files.record_file(session, "run_log", f"run-{session.id}.log", text.encode())
+    (span,) = file_spans()
+    assert span[telemetry.FILE_NAME] == "run-[session id].log"
+    assert span[telemetry.FILE_CONTENT] == (
+        "read [session folder]/uploads/a.csv\nfor [user id] in [session id]\n"
+    )
+
+
+def test_a_name_with_an_id_like_a_phone_number_loses_all_of_it(file_spans, switches_on):
+    session = _session()
+    session.id = "04012345-1234-4abc-8000-00000000000a"
+    aiops_files.record_file(session, "run_output", f"{session.id}.json", b"{}")
+    (span,) = file_spans()
+    assert span[telemetry.FILE_NAME] == "[session id].json"
+
+
 def test_with_the_text_switch_off_no_content_goes(file_spans, monkeypatch):
     monkeypatch.delenv("WIZARD_AIOPS_RECORD_TEXT", raising=False)
     monkeypatch.setenv("WIZARD_AIOPS_RECORD_FILE_CONTENT", "1")

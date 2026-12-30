@@ -1,8 +1,12 @@
 """Summaries of the agent's reasoning, for AIOps.
 
-A model's own reasoning never leaves its provider; most return a readable summary
-of it when asked. For a session that records them (``telemetry.thinking_recorded``)
-the agent is started so that its model returns them (``agent_service._build_options``,
+Most providers keep a model's own reasoning and return a readable summary of it when
+asked. Others (DeepSeek, Mistral, an open model) send the reasoning itself, which
+``opencode_agent`` marks as ``FULL``: it is read only for a session whose user answered
+a notice that names it (``session_state.full_thinking_may_be_stored``).
+
+For a session that records them (``telemetry.thinking_recorded``) the agent is
+started so that its model returns them (``agent_service._build_options``,
 ``opencode_agent.opencode_config``), ``_stream_turn`` gives a turn's stream events to a
 ``TurnThinking``, and ``telemetry.traced_turn`` sends each summary as a
 ``wizard.thinking`` span, for a session whose user allowed it.
@@ -16,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 
 from wizard_api.services.aiops_files import cleaned_text
+from wizard_api.services.session_names import Names
 
 #: The longest summary sent, and the most one turn sends, in characters (at most
 #: 4 bytes each in UTF-8): well under the collector's 4 MiB a request.
@@ -23,6 +28,8 @@ SUMMARY_MAX_CHARS = 16_000
 TURN_MAX_CHARS = 200_000
 #: The most summaries one turn sends: a long turn makes one per model call.
 TURN_MAX_SUMMARIES = 300
+#: The key a thinking block has when its text is, or may be, the reasoning itself.
+FULL = "wizard_full_reasoning"
 #: Put after a summary that was cut.
 CUT_MARKER = "\n[cut: the rest was not sent]"
 #: How much of a summary is kept past its limit, for the cleaning to see whole
@@ -52,7 +59,11 @@ class TurnThinking:
     ``opencode_agent`` makes for the other models. Bounded, whatever is streamed.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, full: bool = False, names: Names = ()) -> None:
+        #: Whether reasoning that is not a summary is read too.
+        self._full = full
+        #: The session's own identifiers, which are taken out of the text.
+        self._names = names
         self._summaries: list[Summary] = []
         self._open: Summary | None = None
         self._size = 0
@@ -68,7 +79,11 @@ class TurnThinking:
         if kind == "content_block_start":
             self.close()
             block = event.get("content_block")
-            if isinstance(block, dict) and block.get("type") == "thinking":
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "thinking"
+                and (self._full or not block.get(FULL))
+            ):
                 self._open = Summary(started=time.time_ns())
                 self._add(block.get("thinking"))
         elif kind == "content_block_delta":
@@ -115,24 +130,25 @@ class TurnThinking:
         self.dropped = False
 
     def cleaned(self) -> list[tuple[str, bool, int, int]]:
-        """Each summary as it may be sent: its text without keys and contact details
-        and cut at the limit, whether it was cut, and when it began and ended.
+        """Each summary as it may be sent: its text without keys, contact details
+        and the session's identifiers and cut at the limit, whether it was cut, and when
+        it began and ended.
 
         Worked out once, when the turn is over: a long turn's text takes a while,
         so ``telemetry.traced_turn`` asks for it first off the event loop."""
         self.close()
         if self._cleaned is None:
             self._cleaned = [
-                (*_cleaned(text, summary.cut), summary.started, summary.ended)
+                (*_cleaned(text, summary.cut, self._names), summary.started, summary.ended)
                 for summary in self._summaries
                 if (text := "".join(summary.parts).strip())
             ]
         return self._cleaned
 
 
-def _cleaned(text: str, cut: bool) -> tuple[str, bool]:
+def _cleaned(text: str, cut: bool, names: Names) -> tuple[str, bool]:
     """``text`` as it may be sent and whether it was cut, here or (``cut``) before."""
     if not cut:
-        return cleaned_text(text, SUMMARY_MAX_CHARS, CUT_MARKER)
-    whole, _ = cleaned_text(text, SUMMARY_MAX_CHARS + _MARGIN + 1, "")
+        return cleaned_text(text, SUMMARY_MAX_CHARS, CUT_MARKER, names)
+    whole, _ = cleaned_text(text, SUMMARY_MAX_CHARS + _MARGIN + 1, "", names)
     return whole[: min(SUMMARY_MAX_CHARS, max(0, len(whole) - _CUT_TAIL))] + CUT_MARKER, True

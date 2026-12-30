@@ -5,11 +5,14 @@ import {
   RECORDING_NOTICE_VERSION,
   RECORDING_NOTICE_WITHOUT_TEXT,
   RECORDING_NOTICE_WITH_FILES,
+  RECORDING_NOTICE_WITH_FULL_THINKING,
+  RECORDING_NOTICE_WITH_FULL_THINKING_AND_FILES,
   RECORDING_NOTICE_WITH_THINKING,
   RECORDING_NOTICE_WITH_THINKING_AND_FILES,
   UNKNOWN_NOTICE,
   askedNotice,
   noticeNamesFiles,
+  noticeNamesFullThinking,
   noticeNamesText,
   noticeNamesThinking,
   noticeVersion,
@@ -18,11 +21,11 @@ import {
 } from "./recording-notice";
 
 describe("noticeVersion", () => {
-  it.each([1, 2, 3, 4, 5, 6, 7])("keeps the version %d of a wording there is", (value) => {
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 9])("keeps the version %d of a wording there is", (value) => {
     expect(noticeVersion(value)).toBe(value);
   });
 
-  it.each([8, 9])("has no version for %d, later than the wording there is", (value) => {
+  it.each([10, 11])("has no version for %d, later than the wording there is", (value) => {
     expect(value).toBeGreaterThan(RECORDING_NOTICE_VERSION);
     expect(noticeVersion(value)).toBeNull();
   });
@@ -48,9 +51,11 @@ describe("standingNoticeSays", () => {
     expect(standingNoticeSays(5)).toBe("thinking");
     expect(standingNoticeSays(6)).toBe("files");
     expect(standingNoticeSays(7)).toBe("thinking_files");
+    expect(standingNoticeSays(8)).toBe("full_thinking");
+    expect(standingNoticeSays(9)).toBe("full_thinking_files");
   });
 
-  it.each([8, 9, UNKNOWN_NOTICE])("claims nothing of a wording it does not know (%j)", (notice) => {
+  it.each([10, 11, UNKNOWN_NOTICE])("claims nothing of a wording it does not know (%j)", (notice) => {
     expect(standingNoticeSays(notice)).toBe("unknown");
   });
 
@@ -72,9 +77,11 @@ describe("noticeNamesText", () => {
     expect(noticeNamesText(5)).toBe(true);
     expect(noticeNamesText(6)).toBe(true);
     expect(noticeNamesText(7)).toBe(true);
+    expect(noticeNamesText(8)).toBe(true);
+    expect(noticeNamesText(9)).toBe(true);
   });
 
-  it.each([0, 8, 9])("a wording nobody knows (%d) names nothing", (version) => {
+  it.each([0, 10, 11])("a wording nobody knows (%d) names nothing", (version) => {
     expect(noticeNamesText(version)).toBe(false);
   });
 
@@ -84,38 +91,38 @@ describe("noticeNamesText", () => {
 });
 
 describe("noticeNamesThinking", () => {
-  it.each([1, 2, 3, 4, 6, 8])("is no for version %d, which does not name the reasoning", (version) => {
+  it.each([1, 2, 3, 4, 6, 10])("is no for version %d, which does not name the reasoning", (version) => {
     expect(noticeNamesThinking(version)).toBe(false);
   });
 
-  it.each([RECORDING_NOTICE_WITH_THINKING, RECORDING_NOTICE_WITH_THINKING_AND_FILES])(
-    "is yes for version %d, which names it",
-    (version) => {
-      expect(noticeNamesThinking(version)).toBe(true);
-    },
-  );
+  it.each([5, 7, 8, 9])("is yes for version %d, which names it", (version) => {
+    expect(noticeNamesThinking(version)).toBe(true);
+    expect(noticeNamesFullThinking(version)).toBe(version >= 8);
+  });
 });
 
 describe("noticeNamesFiles", () => {
-  it.each([1, 2, 3, 4, 5, 8])("is no for version %d, which does not name the files", (version) => {
+  it.each([1, 2, 3, 4, 5, 8, 10])("is no for version %d, which does not name the files", (version) => {
     expect(noticeNamesFiles(version)).toBe(false);
   });
 
-  it.each([RECORDING_NOTICE_WITH_FILES, RECORDING_NOTICE_WITH_THINKING_AND_FILES])(
-    "is yes for version %d, which names them",
-    (version) => {
-      expect(noticeNamesFiles(version)).toBe(true);
-    },
-  );
+  it.each([6, 7, 9])("is yes for version %d, which names them", (version) => {
+    expect(noticeNamesFiles(version)).toBe(true);
+  });
 });
 
 describe("offeredNotice", () => {
   it("asks with the wording that names the model's reasoning where the API offers it", () => {
     expect(offeredNotice(5)).toBe(RECORDING_NOTICE_WITH_THINKING);
     expect(noticeNamesText(offeredNotice(5))).toBe(true);
+    expect(offeredNotice(8)).toBe(RECORDING_NOTICE_WITH_FULL_THINKING);
   });
 
-  it.each([RECORDING_NOTICE_WITH_FILES, RECORDING_NOTICE_WITH_THINKING_AND_FILES])(
+  it.each([
+    RECORDING_NOTICE_WITH_FILES,
+    RECORDING_NOTICE_WITH_THINKING_AND_FILES,
+    RECORDING_NOTICE_WITH_FULL_THINKING_AND_FILES,
+  ])(
     "asks with the wording that names the files where the API offers it (%d)",
     (version) => {
       expect(offeredNotice(version)).toBe(version);
@@ -132,7 +139,7 @@ describe("offeredNotice", () => {
     expect(noticeNamesText(offeredNotice(RECORDING_NOTICE_WITHOUT_TEXT))).toBe(false);
   });
 
-  it.each([1, 2, undefined, null, "3", 8, 1.5])(
+  it.each([1, 2, undefined, null, "3", 10, 1.5])(
     "asks with the first wording for %s, which says the text is not stored",
     (value) => {
       expect(offeredNotice(value)).toBe(FIRST_RECORDING_NOTICE);
@@ -148,13 +155,15 @@ describe("askedNotice", () => {
     fi: {
       stored: "viestiesi ja wizardin vastausten teksti",
       notStored: "vastausten tekstiä ei tallenneta",
-      thinking: "tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi",
+      thinking: "tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi",
+      fullThinking: "tekoälymallin päättely kokonaan tai tiivistelmänä, jossa voi olla tietoja viesteistäsi ja tiedostoistasi",
       files: ["session tiedostojen nimet ja niiden sisältö", "lataamasi tekstitiedostot", "PoC:n vastaukset", "tarkastajan päätökset ja kommentit", "henkilötietoja"],
     },
     en: {
       stored: "the text of your messages",
       notStored: "replies is not stored",
-      thinking: "summaries of its own reasoning, which can repeat things from your messages and files",
+      thinking: "the AI model's summaries of its own reasoning, which can repeat things from your messages and files",
+      fullThinking: "the AI model's reasoning, in full or as a summary, which can repeat things from your messages and files",
       files: ["the names of the session's files and their content", "text files you upload", "the PoC's answers", "a reviewer's decisions and comments", "personal data"],
     },
   } as const;
@@ -193,7 +202,24 @@ describe("askedNotice", () => {
       expect(asked.body).not.toContain(says.notStored);
     });
 
-    it.each([RECORDING_NOTICE_VERSION, RECORDING_NOTICE_WITH_THINKING, RECORDING_NOTICE_WITHOUT_TEXT, 1])(
+    it.each([
+      [RECORDING_NOTICE_WITH_FULL_THINKING, 5],
+      [RECORDING_NOTICE_WITH_FULL_THINKING_AND_FILES, 7],
+    ])("version %d says what version %d says, and that the reasoning itself is stored", (offered, earlier) => {
+      const asked = askedNotice(wordings, offered);
+      expect(asked.noticeVersion).toBe(offered);
+      expect(asked.title).toBe(askedNotice(wordings, earlier).title);
+      expect(asked.body).toBe(askedNotice(wordings, earlier).body.replace(says.thinking, says.fullThinking));
+      expect(asked.body).toContain(says.fullThinking);
+    });
+
+    it.each([
+      RECORDING_NOTICE_VERSION,
+      RECORDING_NOTICE_WITH_THINKING,
+      RECORDING_NOTICE_WITH_FULL_THINKING,
+      RECORDING_NOTICE_WITHOUT_TEXT,
+      1,
+    ])(
       "version %d does not say the content of files is stored",
       (offered) => {
         const asked = askedNotice(wordings, offered);
@@ -206,7 +232,7 @@ describe("askedNotice", () => {
       [RECORDING_NOTICE_WITHOUT_TEXT, 4],
       [FIRST_RECORDING_NOTICE, 1],
       [undefined, 1],
-      [8, 1],
+      [10, 1],
     ])("offered %j, it says the text is not stored and answers version %d", (offered, version) => {
       const asked = askedNotice(wordings, offered);
       expect(asked.noticeVersion).toBe(version);
