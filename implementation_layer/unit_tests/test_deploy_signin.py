@@ -641,11 +641,13 @@ def two_parts(first, rest):
 def user(name, *actions):
     return {{"id": "id-" + name, "username": name, "requiredActions": list(actions)}}
 def invited(name, days, **more):
-    since = (time.time() - days * 86400 - 60) * 1000
-    return {{**user(name, "UPDATE_PASSWORD"), "email": name + "@example.org",
-             "emailVerified": False, "createdTimestamp": since, **more}}
-PEOPLE = [invited("waiting", 8), invited("new", 1), invited("with-password", 9),
-          invited("in-use", 9, emailVerified=True, requiredActions=[])]
+    sent = {{}} if days is None else {{"invited": [str(int(time.time() - days * 86400 - 60))]}}
+    return {{**user(name, "UPDATE_PASSWORD"), "email": name + "@example.org", "attributes": sent, **more}}
+PEOPLE = [invited("waiting", 8), invited("waiting-new", 1), invited("waiting-unsent", None),
+          invited("with-password", 9), invited("in-use", 9, requiredActions=[]),
+          invited("signed-up", None, requiredActions=[]),
+          invited("unverified", None, requiredActions=[])]
+env_mail = os.environ.get("MAIL")
 if call[1] == "realms/gaik" and "browserFlow" in call:
     print("gaik browser")
 elif call[1] == "realms/gaik":
@@ -657,8 +659,10 @@ elif call[1] == "groups" and "max=1000" in call:
 elif call[1] == "users" and "id,email" in call:
     for one in PEOPLE:
         print(one["id"] + "," + one["email"])
-elif call[1] == "users" and "id,email,emailVerified,requiredActions,createdTimestamp" in call:
+elif call[1] == "users" and "id,email,requiredActions,attributes(*)" in call:
     print(json.dumps(PEOPLE))
+elif call[1] == "groups/id-pending/members":
+    two_parts("id-signed-up,true", "id-unverified,false")
 elif call[1] == "clients" and "baseUrl" in call:
     print("https://app.example.org")
 elif call[1] == "client-scopes":
@@ -666,7 +670,7 @@ elif call[1] == "client-scopes":
 elif call[1] == "clients":
     print("id-client")
 elif call[1] == "users/profile":
-    print("{{}}")
+    print('{{"attributes": [{{"name": "invited"}}]}}' if env_mail else "{{}}")
 elif call[1].endswith("/credentials"):
     if "id-waiting" not in call[1] and "id-new" not in call[1]:
         two_parts("otp" if "with-app" in call[1] else "password", "password")
@@ -682,7 +686,7 @@ elif call[1] == "users":
 """
 
 
-def keycloak_calls(tmp_path: Path, *command: str, **env: str) -> list[list[str]]:
+def keycloak_calls(tmp_path: Path, *command: str, status: int = 0, **env: str) -> list[list[str]]:
     """What ``deploy.sh <command>`` asks of a Keycloak that is set up already."""
     fake = tmp_path / "oc"
     fake.write_text(FAKE_OC.format(python=sys.executable))
@@ -701,7 +705,7 @@ def keycloak_calls(tmp_path: Path, *command: str, **env: str) -> list[list[str]]
         text=True,
         timeout=60,
     )
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.returncode == status, done.stdout + done.stderr
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
@@ -765,7 +769,11 @@ def test_the_admin_groups_always_need_a_second_factor(tmp_path: Path) -> None:
         folder = tmp_path / choice
         folder.mkdir()
         calls = keycloak_calls(folder, "setup", SECOND_FACTOR=choice)
-        groups = {call[call.index("--gname") + 1] for call in calls if "mfa-required" in call}
+        groups = {
+            call[call.index("--gname") + 1]
+            for call in calls
+            if "--gname" in call and "mfa-required" in call
+        }
         assert groups == {"admin", "wizard-admin", "aiops-admin"}
     # The sign-in asks a member of them who has none; it is in use only once it is whole.
     script = (KEYCLOAK_DIR / "deploy.sh").read_text()
@@ -788,9 +796,10 @@ def test_an_invitation_makes_an_approved_account_whose_address_the_link_proves(
     people = tmp_path / "people.txt"
     people.write_text(
         "Ada@Example.org\nada@example.org # twice\nwaiting@example.org\n\n"
-        "in-use@example.org\nwith-password@example.org"
+        "in-use@example.org\nwith-password@example.org\nunverified@example.org"
     )
-    calls = keycloak_calls(tmp_path, "invite", str(people), MAIL="1")
+    # One of them has signed up without showing that the address is theirs.
+    calls = keycloak_calls(tmp_path, "invite", str(people), MAIL="1", status=1)
     (made,) = [call for call in calls if call[0] == "create"]
     assert {
         "email=ada@example.org",
@@ -805,6 +814,34 @@ def test_an_invitation_makes_an_approved_account_whose_address_the_link_proves(
     link = next(call for call in calls if call[1] == "users/id-new/execute-actions-email")
     assert "client_id=wizard-v2" in link and "lifespan=1209600" in link
     assert link[-1] == '["VERIFY_EMAIL","UPDATE_PASSWORD"]'
+
+
+def test_an_invitation_approves_someone_who_has_signed_up(tmp_path: Path) -> None:
+    calls = keycloak_calls(tmp_path, "invite", "signed-up@example.org", MAIL="1")
+    assert [call for call in calls if call[0] == "create"] == []
+    assert "users/id-signed-up/groups/id-group" in [call[1] for call in calls]
+    # They have a password already, so no link that sets one.
+    assert _links(calls) == []
+
+
+def test_people_get_a_token_only_through_the_sign_in_pages(tmp_path: Path) -> None:
+    calls = keycloak_calls(tmp_path, "setup")
+    assert [
+        "update",
+        "clients/id-client",
+        "-r",
+        "gaik",
+        "-s",
+        "directAccessGrantsEnabled=false",
+    ] in [call[:6] for call in calls]
+
+
+def test_the_default_role_needs_a_second_factor_only_when_everyone_does(tmp_path: Path) -> None:
+    for choice, verb in (("all", "add-roles"), ("admins", "remove-roles")):
+        folder = tmp_path / choice
+        folder.mkdir()
+        calls = keycloak_calls(folder, "setup", SECOND_FACTOR=choice)
+        assert [call[0] for call in calls if "default-roles-gaik" in call] == [verb]
 
 
 def test_accounts_can_be_made_without_a_mail(tmp_path: Path) -> None:

@@ -13,7 +13,7 @@
 #   PROJECT=<project> ./deploy.sh invite <email|file> [--no-mail]
 #                                                         accounts whose owner sets the password from a mailed link
 #   PROJECT=<project> ./deploy.sh remind [days] [--dry-run]
-#                                                         a new link to those invited over [7] days ago and not in yet
+#                                                         a new link to those mailed over [7] days ago and not in yet
 #   PROJECT=<project> ./deploy.sh add-users <file>       accounts with a temporary password, one "email[,group]" per line
 #   PROJECT=<project> ./deploy.sh approve <email>        pending -> wizard-user, and a mail about it
 #   PROJECT=<project> ./deploy.sh join <email> <group>   add an account to one more group
@@ -152,6 +152,10 @@ profile = json.load(sys.stdin)
 for attr in profile.get("attributes", []):
     if attr.get("name") in ("firstName", "lastName"):
         attr.pop("required", None)
+# When the last invitation went out (seconds), for deploy.sh remind. Admins only.
+if not any(a.get("name") == "invited" for a in profile.get("attributes", [])):
+    profile.setdefault("attributes", []).append(
+        {"name": "invited", "displayName": "Invited", "permissions": {"view": ["admin"], "edit": ["admin"]}})
 print(json.dumps(profile))' | kcadm_script '
         cat > /tmp/profile-optional.json
         "$k" update users/profile --config "$cfg" -r "$1" -f /tmp/profile-optional.json >/dev/null
@@ -213,7 +217,7 @@ print(json.dumps(profile))' | kcadm_script '
     done
 
     # Needs the groups. A member of the admin groups cannot sign in without a second factor.
-    signin_flow
+    signin_flow "$factor"
     echo "Members of ${ADMIN_GROUPS[*]} always sign in with a second factor$([ "$factor" = all ] || echo '; for others it is optional')."
 
     # Approvers: members of the realm's group admin may view and manage users
@@ -314,12 +318,12 @@ print(json.dumps({**found[0], **json.loads(sys.argv[2])}))' "$2" "$3")
     kcadm update "authentication/flows/${1// /%20}/executions" -r "$REALM" -b "$execution" >/dev/null
 }
 
-signin_flow() {
+signin_flow() {  # <all or admins>
     # Keycloak's own browser flow asks for a second factor only from those who have one.
     # This copy of it also asks the members of the admin groups, who then set one up, and
     # takes a recovery code in place of the app. Bound last, so a run that stopped halfway
     # leaves the sign-in as it was, and the next run starts the copy over.
-    local flow="gaik browser" sub="gaik admin second factor" bound flows id role g step
+    local flow="gaik browser" sub="gaik admin second factor" bound flows id role g step client
     kcadm update authentication/required-actions/CONFIGURE_RECOVERY_AUTHN_CODES -r "$REALM" -s enabled=true
     kcadm update authentication/required-actions/CONFIGURE_TOTP/config -r "$REALM" \
         -b '{"config":{"add-recovery-codes":"true"}}' >/dev/null
@@ -329,6 +333,17 @@ signin_flow() {
     for g in "${ADMIN_GROUPS[@]}"; do
         kcadm add-roles -r "$REALM" --gname "$g" --rolename mfa-required
     done
+    # Every account has the realm's default role, so with "all" the flow also asks those
+    # whose app was removed after they had set it up.
+    if [ "$1" = all ]; then
+        kcadm add-roles -r "$REALM" --rname "default-roles-$REALM" --rolename mfa-required
+    else
+        kcadm remove-roles -r "$REALM" --rname "default-roles-$REALM" --rolename mfa-required
+    fi
+    # People sign in to this realm on its pages only, where this flow runs. (kcadm in
+    # this script signs in to realm master.)
+    client=$(kcadm get clients -r "$REALM" -q clientId=admin-cli --fields id --format csv --noquotes)
+    [ -z "$client" ] || kcadm update "clients/$client" -r "$REALM" -s directAccessGrantsEnabled=false
     bound=$(kcadm get "realms/$REALM" --fields browserFlow --format csv --noquotes)
     [ "$bound" = "$flow" ] && return
     flows=$(kcadm get authentication/flows -r "$REALM" --fields id,alias --format csv --noquotes)
@@ -567,6 +582,10 @@ needs_mail_and_app() {
     if ! oc get secret gaik-keycloak-mail -n "$PROJECT" >/dev/null 2>&1; then
         echo -e "${RED}No mail server is set: run ./deploy.sh mail first.${NC}"; exit 1
     fi
+    # Not grep -q: it stops reading early, and pipefail then takes the match for a failure.
+    if ! kcadm get users/profile -r "$REALM" | grep '"invited"' >/dev/null; then
+        echo -e "${RED}The realm does not record invitations yet: run ./deploy.sh setup first.${NC}"; exit 1
+    fi
     if [ -z "$(app_url)" ]; then
         echo -e "${RED}Client $SIGNIN_CLIENT has no address: run ./deploy.sh add-client, or set SIGNIN_CLIENT.${NC}"; exit 1
     fi
@@ -575,16 +594,21 @@ needs_mail_and_app() {
 send_link() {  # <user id>: the invitation, whose link sets the password and proves the address
     # VERIFY_EMAIL is named too: without it Keycloak stops at a page that sends a second mail.
     kcadm update "users/$1/execute-actions-email" -r "$REALM" -q client_id="$SIGNIN_CLIENT" \
-        -q lifespan=$((INVITE_DAYS * 86400)) -b '["VERIFY_EMAIL","UPDATE_PASSWORD"]' >/dev/null
+        -q lifespan=$((INVITE_DAYS * 86400)) -b '["VERIFY_EMAIL","UPDATE_PASSWORD"]' >/dev/null || return 1
+    # The mail is on its way: a failure here only makes remind count from the time before.
+    kcadm update "users/$1" -r "$REALM" -s "attributes.invited=[\"$(date +%s)\"]" >/dev/null || true
 }
 
-not_in_yet() {  # invited accounts that have set no password: "<id> <email> <days since>" a line
+not_in_yet() {  # accounts whose owner has not set a password: "<id> <email> <days since the last mail, or ->"
+    # An account from add-users has its temporary password. Whether the address is verified
+    # says nothing here: opening the link does that, before the password is set.
     local id email days types
-    kcadm get users -r "$REALM" -q max=10000 --fields id,email,emailVerified,requiredActions,createdTimestamp | python3 -c '
+    kcadm get users -r "$REALM" -q max=10000 --fields 'id,email,requiredActions,attributes(*)' | python3 -c '
 import json, sys, time
 for u in json.load(sys.stdin):
-    if u.get("email") and not u.get("emailVerified") and "UPDATE_PASSWORD" in (u.get("requiredActions") or []):
-        print(u["id"], u["email"], int((time.time() - u["createdTimestamp"] / 1000) // 86400))' |
+    if u.get("email") and "UPDATE_PASSWORD" in (u.get("requiredActions") or []):
+        sent = ((u.get("attributes") or {}).get("invited") or [None])[0]
+        print(u["id"], u["email"], int((time.time() - int(sent)) // 86400) if sent else "-")' |
     while read -r id email days; do
         types=$(kcadm get "users/$id/credentials" -r "$REALM" --fields type --format csv --noquotes)
         has_line "$types" password || echo "$id $email $days"
@@ -601,12 +625,13 @@ invite() {  # <email|file> [--no-mail]: one address, or a file of "email[,group]
         echo -e "${RED}No file $what, and it is not an email address${NC}"; exit 1
     fi
     [ "$mail" = 0 ] || needs_mail_and_app
-    local line email group uid actions waiting accounts groups pending seen="" made=0 sent=0 failed=0
+    local line email group uid actions waiting accounts groups pending unapproved seen="" made=0 sent=0 failed=0
     # Read once: each call to Keycloak takes seconds, and the list can be long.
     actions=$(first_actions); waiting=$(not_in_yet)
     accounts=$(kcadm get users -r "$REALM" -q max=10000 --fields id,email --format csv --noquotes)
     groups=$(kcadm get groups -r "$REALM" -q max=1000 --fields id,name --format csv --noquotes)
     pending=$(awk -F, '$2=="pending"{print $1}' <<<"$groups")
+    unapproved=$(kcadm get "groups/$pending/members" -r "$REALM" -q max=10000 --fields id,emailVerified --format csv --noquotes)
     while IFS= read -r line; do
         line="${line%%#*}"; line="$(echo "$line" | tr -d '[:space:]')"
         [ -z "$line" ] && continue
@@ -615,10 +640,10 @@ invite() {  # <email|file> [--no-mail]: one address, or a file of "email[,group]
         seen+=$'\n'"$email"
         group="wizard-user"; [[ "$line" == *,* ]] && group="${line#*,}"
         uid=$(awk -F, -v e="$email" '$2==e{print $1}' <<<"$accounts")
+        if ! awk -F, -v g="$group" '$2==g{f=1} END{exit !f}' <<<"$groups"; then
+            echo -e "${YELLOW}$email: no group $group; not invited.${NC}"; failed=$((failed + 1)); continue
+        fi
         if [ -z "$uid" ]; then
-            if ! awk -F, -v g="$group" '$2==g{f=1} END{exit !f}' <<<"$groups"; then
-                echo -e "${YELLOW}$email: no group $group; not invited.${NC}"; failed=$((failed + 1)); continue
-            fi
             # The address is not marked as verified: the link does it, when its owner opens it.
             if ! uid=$(kcadm create users -r "$REALM" -i -s username="$email" -s email="$email" -s emailVerified=false \
                 -s enabled=true -s "requiredActions=$actions" -s "groups=[\"/$group\"]"); then
@@ -628,8 +653,23 @@ invite() {  # <email|file> [--no-mail]: one address, or a file of "email[,group]
             [ "$group" = pending ] || kcadm delete "users/$uid/groups/$pending" -r "$REALM" >/dev/null
             made=$((made + 1)); echo "$email: account made ($group)."
         elif ! has_line "$(cut -d' ' -f1 <<<"$waiting")" "$uid"; then
-            echo "$email has an account in use; left as it is."
+            # Someone who signed up and waits for approval: the invitation is that approval.
+            if [ "$group" != pending ] && has_line "$unapproved" "$uid,true"; then
+                move_from_pending "$uid" "$group"
+                echo "$email had signed up already: approved ($group)."
+                if [ "$mail" = 1 ] && ! tell_approved "$email" </dev/null; then
+                    echo -e "${YELLOW}$email: the mail about it was not sent; tell them yourself.${NC}"
+                fi
+            elif has_line "$unapproved" "$uid,false"; then
+                # Nobody has shown yet that the address is theirs.
+                echo -e "${YELLOW}$email has signed up but not verified the address; not approved.${NC}"
+                failed=$((failed + 1))
+            else
+                echo "$email has an account in use; left as it is."
+            fi
             continue
+        elif [ "$group" != pending ] && grep -q "^$uid," <<<"$unapproved"; then
+            move_from_pending "$uid" "$group"
         fi
         [ "$mail" = 1 ] || continue
         if send_link "$uid"; then
@@ -650,11 +690,11 @@ remind() {  # [days] [--dry-run]
     [ -n "$dry" ] || needs_mail_and_app
     waiting=$(not_in_yet)
     while read -r id email since; do
-        [ -n "$id" ] && [ "$since" -ge "$days" ] || continue
+        [ -n "$id" ] && [ "$since" != - ] && [ "$since" -ge "$days" ] || continue
         if [ -n "$dry" ]; then
-            echo "would remind $email (invited $since days ago)"
+            echo "would remind $email (last mail $since days ago)"
         elif send_link "$id"; then
-            sent=$((sent + 1)); echo "$email: reminded (invited $since days ago)."
+            sent=$((sent + 1)); echo "$email: reminded (last mail $since days ago)."
         else
             failed=$((failed + 1)); echo -e "${YELLOW}$email: the reminder was not sent.${NC}"
         fi

@@ -90,8 +90,10 @@ PROJECT=gaik SECOND_FACTOR=admins ./deploy.sh setup   # or all, the default
 
 The choice is kept in the realm, so later runs of `setup` need no variable. Members
 of `admin`, `wizard-admin` and `aiops-admin` always need the app, also when they are
-added in the console: the sign-in flow `gaik browser` asks them. Others may still set
-one up in their account (`/realms/gaik/account`), and are then asked for it.
+added in the console: the sign-in flow `gaik browser` asks them. Someone who is signed in when
+they are added is asked at the next sign-in; *Sign out* on the user's *Sessions* tab makes
+that now. Others may still set one up in their account (`/realms/gaik/account`), and are
+then asked for it.
 
 After the app the user saves twelve recovery codes. Each works once in place of the app
 (*Try another way* on the sign-in page).
@@ -99,7 +101,12 @@ After the app the user saves twelve recovery codes. Each works once in place of 
 A sign-in through Google skips Keycloak's password form, so a
 flow after it (`gaik post broker otp`) asks for the app as well. Someone who
 loses both their phone and the recovery codes: an approver removes the app in the
-console (Users → the user → Credentials → delete OTP), and the next sign-in sets up a new one.
+console (Users → the user → Credentials): both *OTP* and *Recovery codes*, because the sign-in
+otherwise asks for a code that is left. The next sign-in sets up new ones.
+
+People sign in to realm `gaik` on its sign-in pages only: `setup` turns off direct access
+grants (a token for a password, without the pages) in the client `admin-cli`. Leave them off
+in clients you add.
 
 The master admin (the first admin) has no second factor: the scripts sign in with
 it by password grant. It has a long random password, and brute-force detection is
@@ -158,7 +165,7 @@ group (`wizard-user` unless given):
 ```bash
 PROJECT=gaik ./deploy.sh invite ada@example.org
 PROJECT=gaik ./deploy.sh invite users.txt
-PROJECT=gaik ./deploy.sh remind --dry-run   # who has not set a password in 7 days
+PROJECT=gaik ./deploy.sh remind --dry-run   # mailed 7 days ago or more, and no password yet
 PROJECT=gaik ./deploy.sh remind             # send those a new link
 ```
 
@@ -167,6 +174,8 @@ An invitation is the approval as well: the account is in its group at once and n
 owner's, and the page after it leads to the app (`SIGNIN_CLIENT`, `wizard-v2` unless set;
 its address comes from `add-client`). Invite the same address again to send a new link; an
 account in use is left as it is. An earlier unused link still works until it expires.
+Someone who signed up themselves and waits in `pending` is approved and told so by mail, once
+they have verified their address. `remind` counts the days from the last mail.
 
 `--no-mail` makes the accounts without sending anything. That is the way to move the users of
 an earlier sign-in service: make the accounts ahead of time, and run `invite` again with the
