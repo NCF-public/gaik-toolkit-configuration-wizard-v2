@@ -14,6 +14,9 @@ export type PrivacyNotice = {
   back: string;
 };
 
+/** Shown while the notice is a draft. Raise it when the text changes. */
+export const DRAFT_VERSION = "0.9";
+
 type Env = Record<string, string | undefined>;
 
 const setting = (env: Env, name: string) => env[name]?.trim() || null;
@@ -53,7 +56,7 @@ function noticeText(locale: Locale, env: Env): PrivacyNotice {
       back: "Back",
       draftNote: complete
         ? null
-        : "This is a draft. The organisation running this service confirms the missing details before production use.",
+        : `Version ${DRAFT_VERSION}, not final. The organisation running this service confirms the missing details before production use.`,
       sections: [
         {
           heading: "Controller and contact",
@@ -113,7 +116,7 @@ function noticeText(locale: Locale, env: Env): PrivacyNotice {
     back: "Takaisin",
     draftNote: complete
       ? null
-      : "Tämä on luonnos. Palvelua ylläpitävä organisaatio vahvistaa puuttuvat tiedot ennen tuotantokäyttöä.",
+      : `Versio ${DRAFT_VERSION}, ei lopullinen. Palvelua ylläpitävä organisaatio vahvistaa puuttuvat tiedot ennen tuotantokäyttöä.`,
     sections: [
       {
         heading: "Rekisterinpitäjä ja yhteystiedot",

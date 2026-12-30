@@ -98,6 +98,7 @@ theme() {  # the sign-in pages' GAIK look (theme/gaik); keycloak.yaml maps the f
     sed -e "s#css/gaik.css#css/gaik.css?v=$version#" "$t/theme.properties" > "$props"
     oc create configmap gaik-keycloak-theme -n "$PROJECT" \
         --from-file=theme.properties="$props" \
+        --from-file=footer.ftl="$t/footer.ftl" \
         --from-file=gaik.css="$t/resources/css/gaik.css" \
         --from-file=gaik-wordmark.svg="$t/resources/img/gaik-wordmark.svg" \
         --from-file=messages_fi.properties="$t/messages/messages_fi.properties" \
