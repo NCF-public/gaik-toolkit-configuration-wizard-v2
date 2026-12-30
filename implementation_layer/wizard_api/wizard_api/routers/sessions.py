@@ -73,6 +73,7 @@ from wizard_api.services import (
     user_tiers,
 )
 from wizard_api.services import blueprint_edit_service as edits
+from wizard_api.services.session_names import names_of
 from wizard_api.session_state import (
     GATE_KEY_TO_STEP,
     GATE_KEYS,
@@ -2301,7 +2302,8 @@ async def _answer(
             agent_thinking.TurnThinking(
                 full=full_thinking_may_be_stored(
                     session.aiops_recording, session.aiops_notice_version
-                )
+                ),
+                names=names_of(session),
             )
             if records_text
             and telemetry.thinking_recorded(session.aiops_recording, session.aiops_notice_version)

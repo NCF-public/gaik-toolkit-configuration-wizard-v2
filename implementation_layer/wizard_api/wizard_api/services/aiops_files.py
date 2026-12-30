@@ -49,6 +49,7 @@ from typing import Any
 from wizard_api import config, telemetry
 from wizard_api.services.contact_details import remove_contact_details
 from wizard_api.services.key_removal import names_a_credential, remove_keys
+from wizard_api.services.session_names import names_of, without_names
 from wizard_api.session_state import RECORDING_STORED, files_may_be_stored
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,7 @@ def record_file(
     # A file past the call's budget sends no text, and says it was cut.
     content, truncated = ("", allowed and bool(text) and not with_content)
     if with_content:
+        text = without_names(text, names_of(session))
         content, truncated = cleaned_text(text, min(content_budget, CONTENT_MAX_CHARS))
     # The session is allowed here as on a request (``name_session``): a run's result
     # is sent from a task outside any request, and the guard drops a span whose

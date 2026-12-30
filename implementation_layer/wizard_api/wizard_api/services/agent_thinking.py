@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 
 from wizard_api.services.aiops_files import cleaned_text
+from wizard_api.services.session_names import Names, without_names
 
 #: The longest summary sent, and the most one turn sends, in characters (at most
 #: 4 bytes each in UTF-8): well under the collector's 4 MiB a request.
@@ -58,9 +59,11 @@ class TurnThinking:
     ``opencode_agent`` makes for the other models. Bounded, whatever is streamed.
     """
 
-    def __init__(self, full: bool = False) -> None:
+    def __init__(self, full: bool = False, names: Names = ()) -> None:
         #: Whether reasoning that is not a summary is read too.
         self._full = full
+        #: The session's own identifiers, which are taken out of the text.
+        self._names = names
         self._summaries: list[Summary] = []
         self._open: Summary | None = None
         self._size = 0
@@ -127,8 +130,9 @@ class TurnThinking:
         self.dropped = False
 
     def cleaned(self) -> list[tuple[str, bool, int, int]]:
-        """Each summary as it may be sent: its text without keys and contact details
-        and cut at the limit, whether it was cut, and when it began and ended.
+        """Each summary as it may be sent: its text without keys, contact details
+        and the session's identifiers and cut at the limit, whether it was cut, and when
+        it began and ended.
 
         Worked out once, when the turn is over: a long turn's text takes a while,
         so ``telemetry.traced_turn`` asks for it first off the event loop."""
@@ -137,7 +141,7 @@ class TurnThinking:
             self._cleaned = [
                 (*_cleaned(text, summary.cut), summary.started, summary.ended)
                 for summary in self._summaries
-                if (text := "".join(summary.parts).strip())
+                if (text := without_names("".join(summary.parts).strip(), self._names))
             ]
         return self._cleaned
 

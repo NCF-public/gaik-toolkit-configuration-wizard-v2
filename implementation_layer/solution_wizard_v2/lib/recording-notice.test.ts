@@ -156,14 +156,14 @@ describe("askedNotice", () => {
       stored: "viestiesi ja wizardin vastausten teksti",
       notStored: "vastausten tekstiä ei tallenneta",
       thinking: "tekoälymallin tiivistelmät omasta päättelystään, joissa voi olla tietoja viesteistäsi ja tiedostoistasi",
-      fullThinking: "tekoälymallin päättely, jossa voi olla tietoja viesteistäsi ja tiedostoistasi",
+      fullThinking: "tekoälymallin päättely kokonaan tai tiivistelmänä, jossa voi olla tietoja viesteistäsi ja tiedostoistasi",
       files: ["session tiedostojen nimet ja niiden sisältö", "lataamasi tekstitiedostot", "PoC:n vastaukset", "tarkastajan päätökset ja kommentit", "henkilötietoja"],
     },
     en: {
       stored: "the text of your messages",
       notStored: "replies is not stored",
       thinking: "the AI model's summaries of its own reasoning, which can repeat things from your messages and files",
-      fullThinking: "the AI model's reasoning, which can repeat things from your messages and files",
+      fullThinking: "the AI model's reasoning, in full or as a summary, which can repeat things from your messages and files",
       files: ["the names of the session's files and their content", "text files you upload", "the PoC's answers", "a reviewer's decisions and comments", "personal data"],
     },
   } as const;

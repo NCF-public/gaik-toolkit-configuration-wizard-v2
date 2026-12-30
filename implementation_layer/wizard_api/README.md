@@ -948,7 +948,8 @@ chat, the transcript, a log line or an error message (`services/agent_thinking.p
 A model can repeat a file's content in its reasoning, so keys and passwords, phone
 numbers, email addresses and personal identity codes are removed as from a file's text.
 That is a filter for their usual forms, not a guarantee: one written another way stays,
-and so do names and other personal data.
+and so do names and other personal data. The session's folder, its id and its owner's id
+are replaced by a marker too, here and in a file's text (`services/session_names.py`).
 A summary or thought is cut at 16 000 characters (`gaik.content.thinking.truncated`), and a turn
 sends at most 300 of them and about 200 000 characters (`gaik.turn.thinking.dropped`).
 A reply the provider declined records none.
@@ -978,9 +979,12 @@ Those think at the next level OpenCode has for them.
 
 A turn without a summary is not an error: a model decides when to think, and a provider
 may leave a summary out. The web app has to know versions 8 and 9: an older one asks with
-version 1, under which no text is stored, so roll the web app out before the API or with it.
-The collector has to know the span: an older
-one removes its text.
+version 1, under which no text is stored, so roll the web app out before the API. `deploy.sh all` and `deploy.sh pin` go the other
+way round: deploy the web app first by itself (`deploy.sh web`). A session asked in
+between never has its text stored. After the update `WIZARD_AIOPS_RECORD_THINKING=1` also
+means reasoning in full, for the sessions answered under 8 or 9. An API rolled back to an
+older version does not know 8 and 9, and stores nothing more for those sessions, nor their
+audit records. The collector has to know the span: an older one removes its text.
 
 ### A session's files
 
@@ -993,14 +997,14 @@ that only its extension does.
 
 The text of a text file goes too when `WIZARD_AIOPS_RECORD_FILE_CONTENT=1` is set beside
 `WIZARD_AIOPS_RECORD_TEXT=1` and the session's user allowed storing under notice version
-6 or 7, which name the files. These spans are sent for the session, whoever made the
+6, 7 or 9, which name the files. These spans are sent for the session, whoever made the
 request. Keys and passwords, phone numbers, email addresses and personal identity codes
 are removed, and a file is cut at 32 000 characters. That is a filter for their usual
 forms, not a guarantee, and names stay; the privacy notice says so. A PDF, an image or a
 recording never sends its content, but what the PoC read from one can be in its answer.
 
 The switch is off unless whoever installs the wizard sets it. The web app has to know
-versions 6 and 7: an older one asks with version 1, under which no text is stored. The
+versions 6 and 9: an older one asks with version 1, under which no text is stored. The
 collector has to have its rule for `gaik.file.content` and `gaik.file.name`, which keeps
 them only on these spans and only from the wizard API's own way in.
 
