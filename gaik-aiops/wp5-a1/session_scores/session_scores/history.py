@@ -148,7 +148,13 @@ def _marks(feedback: list, version: str) -> list[dict]:
     """The judge's marks for the version. Feedback anyone else gave is not among them."""
     mine = {judge.WRITTEN_BY: judge.COMMAND, judge.JUDGED_VERSION: version}
     marks = {
-        a.name.removeprefix(judge.CHECK): {"passed": a.value == 1.0, "reason": _text(a.rationale)}
+        a.name.removeprefix(judge.CHECK): {
+            "passed": a.value == 1.0,
+            # Marks from before several runs were counted together are of one run.
+            "passed_in": int(a.metadata.get(judge.PASSED_IN, a.value == 1.0)),
+            "judged_in": int(a.metadata.get(judge.JUDGED_IN, 1)),
+            "reason": _text(a.rationale),
+        }
         for a in feedback
         if a.name.startswith(judge.CHECK) and mine.items() <= (a.metadata or {}).items()
     }
@@ -174,6 +180,7 @@ def _ratings(feedback: list, versions: list) -> list[dict]:
 
 #: The numbers of a version handed on: its own (``facts.VERSION_METRICS``) and its marks'.
 NUMBERS = (*facts.VERSION_METRICS, judge.CHECKS_PASSED, judge.CHECKS_TOTAL, judge.QUALITY)
+NUMBERS += (judge.RUNS_JUDGED,)
 
 
 def history(store, run: str, at_ms: int, environment: str) -> dict | None:

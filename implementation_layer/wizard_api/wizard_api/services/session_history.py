@@ -76,8 +76,8 @@ FAILED = "The history could not be read right now. Go on without it and claim no
 #: itself, and before it.
 HOW_TO_IMPROVE = """\
 How to use the history below. Look for what went wrong in the latest version: checks that failed,
-ratings of down and their comments, fields a reviewer corrected, failed test runs, and a cost
-higher than an earlier version's. Leave out what a later version has already fixed. Then propose at
+ratings of down and their comments, fields a reviewer corrected and failed test runs. Leave out
+what a later version has already fixed. Then propose at
 most three changes, one for each cause and the most important first: say in ordinary words what
 went wrong and how you know it (the version, and the check, comment or number), what you would
 change in the blueprint (old and new), and what should get better. Ask the user to accept, edit or
@@ -86,8 +86,25 @@ as it is. For what they accept, call reopen_gate for the earliest gate it touche
 blueprint first, and rebuild after its approval. In blueprint.change_log write for each change
 which version's result it comes from, without quoting the user's data. When its own test run shows
 that more has to be fixed, write that in the blueprint and its change_log too, never only in the
-package. When there is nothing to improve on, say so and propose nothing. Never say that a new
-version is better before its test run on the same test files shows it."""
+package. When there is nothing to improve on, say so and propose nothing.
+
+One test run does not show that a version is better: a model answers differently from run to run,
+and a change that mends one thing can break another. Never say or recommend that a version is better
+before three test runs of each on the same test files, with the package unchanged between them,
+show it. A run started now is always of the version the blueprint is at. So ask for the current
+version's missing runs before you call reopen_gate for an accepted change: afterwards they cannot be
+made. A second pass, with the reviewer's decision in sample_input, repeats the first pass's answers:
+where a person reviews, count a new first pass together with its decision as one run, and tell the
+user to take the old decision out before the next.
+
+Count the runs from this session's own files: test_runs_total also counts failed runs, second
+passes and runs from before a bug in the package was mended. Compare the checks only when judged_in
+is at least 3 for both versions. Without that, compare what the runs themselves gave on the same
+files, and say that no right answers were checked. Tell what got worse as plainly as what got
+better. cost_eur and cost_usd are what the conversation about a version cost, not what a run of the
+solution costs: never call a solution cheaper by them. Recommend the new version only when it is
+better on the whole; otherwise say that it is not, and propose to mend what it broke or to go back
+to the earlier one."""
 
 
 class HistoryUnavailableError(RuntimeError):
@@ -244,8 +261,9 @@ def _text(
         now += "The history was too long: its oldest versions or parts of its texts are left out. "
     return (
         f"{HOW_TO_IMPROVE}\n\n{now}This is what the monitoring stack recorded of this session's "
-        'versions. "checks" compare a test run with right answers and are there only for a judged '
-        "test case; fields_changed is how many of fields_reviewed a reviewer corrected; a rating's "
+        'versions. "checks" compare its test runs with right answers and are there only for a '
+        "judged test case: the check passed in passed_in of judged_in runs; "
+        "fields_changed is how many of fields_reviewed a reviewer corrected; a rating's "
         '"version" is the one its test run ran, null when it is not known.\n'
         "It can lag about an hour behind: compare it with the latest runs in this session's own "
         "files, and do not take the last version in it for the latest one.\n"

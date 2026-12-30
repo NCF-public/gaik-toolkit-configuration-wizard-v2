@@ -319,3 +319,13 @@ def test_the_agent_reads_its_own_sessions_history(client, db_session, service, t
         agent_service.read_history_for_agent("00000000-0000-0000-0000-000000000000")
     )
     assert failed and "no longer exists" in text
+
+
+def test_one_good_run_is_not_a_better_version() -> None:
+    """Three runs of an improved solution gave 10, 8 and 9 of 10 checks; the first looked best."""
+    rules = " ".join(session_history.HOW_TO_IMPROVE.split())
+    assert "Never say or recommend that a version is better before three test runs of each" in rules
+    assert "judged_in is at least 3 for both versions" in rules
+    assert "what got worse as plainly as what got better" in rules
+    # The old version cannot be run any more once the blueprint has changed.
+    assert "missing runs before you call reopen_gate" in rules

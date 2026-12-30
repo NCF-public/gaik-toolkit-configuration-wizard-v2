@@ -82,7 +82,13 @@ class FakeStore:
         assert trace_id == "t1"
         return [
             _feedback("check.total", 1.0, "EUR 160", **two),
-            _feedback("check.sender", 0.0, SECRET_TEXT, **two),
+            _feedback(
+                "check.sender",
+                0.333,
+                SECRET_TEXT,
+                **two,
+                **{judge.PASSED_IN: "1", judge.JUDGED_IN: "3"},
+            ),
             _feedback("check.total", 0.0, "added by a person"),
         ]
 
@@ -125,8 +131,21 @@ def test_the_history_has_each_versions_numbers_marks_and_the_ratings(asked):
         # Neither a number that was not recorded nor one that is a mark's own metric.
         "numbers": {"cost_eur": 1.25, "checks_total": 2.0},
         "checks": [
-            {"check": "sender", "passed": False, "reason": SECRET_TEXT},
-            {"check": "total", "passed": True, "reason": "EUR 160"},
+            {
+                "check": "sender",
+                "passed": False,
+                "passed_in": 1,
+                "judged_in": 3,
+                "reason": SECRET_TEXT,
+            },
+            # Written before several runs were counted together.
+            {
+                "check": "total",
+                "passed": True,
+                "passed_in": 1,
+                "judged_in": 1,
+                "reason": "EUR 160",
+            },
         ],
     }
     assert (tenth["version"], tenth["checks"]) == (10, [])

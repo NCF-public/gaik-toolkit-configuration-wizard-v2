@@ -39,7 +39,11 @@ logger = logging.getLogger("session_judge")
 #: It changes no feedback without both.
 WRITTEN_BY = "gaik.session_judge.written_by"
 JUDGED_VERSION = "gaik.session_judge.version"
-#: On the version's run: the test case, the test run and the model that judged it.
+#: On it too: in how many of the version's judged test runs the check passed, and how many
+#: there were.
+PASSED_IN = "gaik.session_judge.passed_in"
+JUDGED_IN = "gaik.session_judge.judged_in"
+#: On the version's run: the test case, the test runs (by a space) and the model that judged them.
 CASE_TAG = "gaik.session_judge.case"
 RUN_TAG = "gaik.session_judge.test_run"
 MODEL_TAG = "gaik.session_judge.model"
@@ -51,6 +55,7 @@ COMMAND = "session-judge"
 CHECKS_PASSED = "checks_passed"
 CHECKS_TOTAL = "checks_total"
 QUALITY = "quality_percent"
+RUNS_JUDGED = "test_runs_judged"
 CHECK = "check."
 
 #: How far from the moment in a test run's id (UTC) its result is looked for in MLflow.
@@ -182,6 +187,19 @@ def run_ref(run: str) -> str:
     return "run-" + hashlib.sha256(run.encode()).hexdigest()[:16]
 
 
+@dataclass(frozen=True)
+class Counted:
+    """One check's marks in all the judged test runs of a blueprint version."""
+
+    passed_in: int
+    judged_in: int
+    reason: str
+
+    @property
+    def share(self) -> float:
+        return round(self.passed_in / self.judged_in, 3)
+
+
 class Store(job.Store):
     """The MLflow calls ``write`` makes besides the job's own."""
 
@@ -232,16 +250,21 @@ class Store(job.Store):
             if mine.items() <= (getattr(a, "metadata", None) or {}).items()
         ]
 
-    def log_mark(self, trace_id: str, name: str, mark: Mark, model: str, version: str) -> None:
+    def log_mark(self, trace_id: str, name: str, mark: Counted, model: str, version: str) -> None:
         from mlflow.entities import AssessmentSource, AssessmentSourceType
 
         self._mlflow.log_feedback(
             trace_id=trace_id,
             name=CHECK + name,
-            value=1.0 if mark.passed else 0.0,
+            value=mark.share,
             rationale=mark.reason or None,
             source=AssessmentSource(source_type=AssessmentSourceType.LLM_JUDGE, source_id=model),
-            metadata={WRITTEN_BY: COMMAND, JUDGED_VERSION: version},
+            metadata={
+                WRITTEN_BY: COMMAND,
+                JUDGED_VERSION: version,
+                PASSED_IN: str(mark.passed_in),
+                JUDGED_IN: str(mark.judged_in),
+            },
         )
 
 
@@ -276,22 +299,53 @@ def find_version(store, run: str) -> tuple[str, str, str]:
     return session, environment, version
 
 
-def write_marks(store, judged: dict, now_ms: int) -> str:
-    """Put a judged session's marks on its blueprint version. Returns the run's name.
+def write_marks(store, judged: list[dict], now_ms: int) -> list[str]:
+    """Put judged test runs' marks on their blueprint versions. Returns the versions' run names.
 
-    The reasons quote the session, so they go only on its first trace, which is
-    deleted with the session; the version's run outlives it and holds numbers.
+    The runs of one version are counted together: a model answers differently from run to
+    run, so one run's marks say little about the version. All are checked before anything
+    is written.
     """
-    marks = {name: Mark(m["pass"], m.get("reason", "")) for name, m in judged["checks"].items()}
-    session, environment, version = find_version(store, judged["test_run"])
-    run = store.version_run(f"{job._quoted(session)}|{job._quoted(version)}", environment)
-    if run is None:
-        raise SystemExit("the blueprint version has no run yet: session-scores makes it")
-    passed = sum(mark.passed for mark in marks.values())
-    metrics = {CHECK + name: float(mark.passed) for name, mark in marks.items()} | {
-        CHECKS_PASSED: float(passed),
+    versions: dict[tuple[str, str, str], list[dict]] = {}
+    for one in judged:
+        versions.setdefault(find_version(store, one["test_run"]), []).append(one)
+    ready = []
+    for (session, environment, version), runs in versions.items():
+        if len({one["test_run"] for one in runs}) < len(runs):
+            raise SystemExit(f"version {version}: a test run is given twice")
+        if any(
+            one["case"] != runs[0]["case"]
+            or one["judge"] != runs[0]["judge"]
+            or one["checks"].keys() != runs[0]["checks"].keys()
+            for one in runs
+        ):
+            raise SystemExit(
+                f"version {version}: its test runs are not of one case, judge and list of checks"
+            )
+        run = store.version_run(f"{job._quoted(session)}|{job._quoted(version)}", environment)
+        if run is None:
+            raise SystemExit("the blueprint version has no run yet: session-scores makes it")
+        ready.append((run, version, runs))
+    return [_write_version(store, *one, now_ms) for one in ready]
+
+
+def _write_version(store, run, version: str, judged: list[dict], now_ms: int) -> str:
+    """The reasons quote the session, so they go only on its first trace, which is
+    deleted with the session; the version's run outlives it and holds numbers."""
+    first = judged[0]
+    marks = {}
+    for name in first["checks"]:
+        failed = [one["checks"][name] for one in judged if not one["checks"][name]["pass"]]
+        # Why it failed, where it did.
+        reasons = dict.fromkeys(m.get("reason", "") for m in failed or [first["checks"][name]])
+        marks[name] = Counted(len(judged) - len(failed), len(judged), "\n".join(reasons))
+    # Of one run on average, so that versions with more and fewer runs can be compared.
+    passed = sum(mark.passed_in for mark in marks.values()) / len(judged)
+    metrics = {CHECK + name: mark.share for name, mark in marks.items()} | {
+        CHECKS_PASSED: round(passed, 2),
         CHECKS_TOTAL: float(len(marks)),
         QUALITY: round(100 * passed / len(marks), 1),
+        RUNS_JUDGED: float(len(judged)),
     }
     # A check taken off the list since the last time must not keep its old mark.
     stale = [n for n in run.data.metrics if n.startswith(CHECK) and n not in metrics]
@@ -299,11 +353,11 @@ def write_marks(store, judged: dict, now_ms: int) -> str:
     before = run.data.tags.get(TRACE_TAG, trace)
     old = [(on, i) for on in {trace, before} for i in store.judged(on, version)]
     for name, mark in marks.items():
-        store.log_mark(trace, name, mark, judged["judge"], version)
+        store.log_mark(trace, name, mark, first["judge"], version)
     for on, assessment_id in old:
         store.delete_score(on, assessment_id)
-    tags = {CASE_TAG: judged["case"], RUN_TAG: run_ref(judged["test_run"]), TRACE_TAG: trace}
-    tags[MODEL_TAG] = judged["judge"]
+    tags = {CASE_TAG: first["case"], TRACE_TAG: trace, MODEL_TAG: first["judge"]}
+    tags[RUN_TAG] = " ".join(run_ref(one["test_run"]) for one in judged)
     store.mark_run(run.info.run_id, tags, metrics, stale, now_ms)
     return run.info.run_name
 
@@ -364,8 +418,8 @@ def _judge(args) -> int:
 
 def _write(args) -> int:
     store = Store(os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000"), args.experiment)
-    for path in args.marks:
-        print(f"{path.name}: on {write_marks(store, _load(path), int(time.time() * 1000))}")
+    for name in write_marks(store, [_load(path) for path in args.marks], int(time.time() * 1000)):
+        print(f"marks on {name}")
     return 0
 
 
@@ -427,7 +481,12 @@ def main(argv: list[str] | None = None) -> int:
     one.set_defaults(run=_judge)
 
     write = commands.add_parser("write", help="put marks on their blueprint versions in MLflow")
-    write.add_argument("marks", type=Path, nargs="+", help="files that judge made")
+    write.add_argument(
+        "marks",
+        type=Path,
+        nargs="+",
+        help="files that judge made; those of one version count together",
+    )
     write.add_argument(
         "--experiment", default=os.environ.get("SESSION_SCORES_EXPERIMENT", job.EXPERIMENT)
     )

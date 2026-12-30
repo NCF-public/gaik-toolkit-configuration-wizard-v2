@@ -118,7 +118,7 @@ uv sync --extra judge
 uv run session-judge judge --export export.zip --expected expected.json --case <case> \
   --inputs inputs/<case> --out marks/<case>/<name>.verdict.json --model anthropic:/<model>
 uv run session-judge compare marks known-marks
-uv run session-judge write marks/<case>/<name>.verdict.json
+uv run session-judge write marks/<case>/<run 1>.verdict.json marks/<case>/<run 2>.verdict.json …
 ```
 
 - `judge` reads the export the wizard downloads: the last test run's outputs, the plan, the package's
@@ -130,8 +130,13 @@ uv run session-judge write marks/<case>/<name>.verdict.json
   ours counts as not the same, and marks with nothing known to compare with are told apart. Do this before trusting a new judge
   model or new instructions.
 - `write` puts the marks on the run of the blueprint version whose test run was judged, found by the
-  test run: `check.<id>` (1 or 0), `checks_passed`, `checks_total`, `quality_percent`, and tags for
-  the case, the test run and the judge's model. The session must be in MLflow and scored. The reasons
+  test run. Give all the judged test runs of a version at once, three at least when versions are
+  compared: a model answers differently from run to run, and one good run is not a better version. Give only
+  runs made after the package was last changed (a mended bug makes no new version), and where a person
+  reviews, a first pass of its own for each: a second pass repeats the first one's answers. They
+  count together: `check.<id>` is the share of the runs that passed the check (1 or 0 for one run),
+  `checks_passed` how many a run passed on average, then `checks_total`, `quality_percent` and
+  `test_runs_judged`, and tags for the case, the test runs and the judge's model. The session must be in MLflow and scored. The reasons
   quote the session, so they go only on its first trace, as the feedback `check.<id>`, and are deleted
   with it. Writing again replaces the version's marks.
 
@@ -151,7 +156,8 @@ curl -u "s4:$KEY" http://127.0.0.1:4330/v1/history \
 
 `run` is any test run of the session as the wizard's spans name it (its `telemetry.run_ref`), and `at` is
 when it ran, a day either way. The answer has the session's `versions`, each with its
-`numbers` (the metrics above that were recorded) and its `checks` (`check`, `passed`, `reason`), and the
+`numbers` (the metrics above that were recorded) and its `checks` (`check`, `passed` when it passed in
+every judged run, `passed_in` of `judged_in` runs, `reason`), and the
 session's `ratings` (`run`, `version`, `rating`, `comment`).
 
 - An install gets only sessions stored under its own name. Another install's session, an unknown run and

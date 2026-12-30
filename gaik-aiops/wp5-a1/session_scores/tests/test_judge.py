@@ -376,7 +376,7 @@ def _judged(run=RUN_2, **checks) -> dict:
 
 def test_marks_go_on_the_version_whose_test_run_was_judged():
     store = FakeStore()
-    assert judge.write_marks(store, _judged(total=True, sender=False), 1) == "blueprint v2"
+    assert judge.write_marks(store, [_judged(total=True, sender=False)], 1) == ["blueprint v2"]
     assert store.runs["1"].data.metrics == {}
     run = store.runs["2"].data
     assert run.metrics == {
@@ -385,6 +385,7 @@ def test_marks_go_on_the_version_whose_test_run_was_judged():
         "checks_passed": 1.0,
         "checks_total": 2.0,
         "quality_percent": 50.0,
+        "test_runs_judged": 1.0,
     }
     assert run.tags[judge.RUN_TAG] == judge.run_ref(RUN_2)
     # The reasons quote the session: on its trace, never on the run that outlives it.
@@ -394,15 +395,60 @@ def test_marks_go_on_the_version_whose_test_run_was_judged():
 
 def test_judging_again_replaces_that_versions_marks_only():
     store = FakeStore()
-    judge.write_marks(store, _judged(RUN_1, total=True), 1)
-    judge.write_marks(store, _judged(total=False, sender=False), 2)
-    judge.write_marks(store, _judged(total=True), 3)
-    assert [(f[0], f[1].passed, f[-1]) for f in store.feedback.values()] == [
+    judge.write_marks(store, [_judged(RUN_1, total=True)], 1)
+    judge.write_marks(store, [_judged(total=False, sender=False)], 2)
+    judge.write_marks(store, [_judged(total=True)], 3)
+    assert [(f[0], f[1].passed_in == 1, f[-1]) for f in store.feedback.values()] == [
         ("total", True, "1"),
         ("total", True, "2"),
     ]
     assert math.isnan(store.runs["2"].data.metrics["check.sender"])
     assert store.runs["2"].data.metrics["checks_total"] == 1.0
+
+
+def test_a_versions_judged_runs_count_together(monkeypatch):
+    store = FakeStore()
+    # All three are test runs of version 2.
+    monkeypatch.setattr(judge, "find_version", lambda *_: ("s", "s4", "2"))
+    runs = [f"2027010410300{n}-4e5f6a7b" for n in range(3)]
+    good, bad = (
+        _judged(runs[0], total=True, sender=True),
+        _judged(runs[1], total=True, sender=False),
+    )
+    assert judge.write_marks(store, [good, bad, {**bad, "test_run": runs[2]}], 1) == [
+        "blueprint v2"
+    ]
+    run = store.runs["2"].data
+    assert run.metrics == {
+        "check.total": 1.0,
+        "check.sender": 0.333,
+        "checks_passed": 1.33,
+        "checks_total": 2.0,
+        "quality_percent": 66.7,
+        "test_runs_judged": 3.0,
+    }
+    assert run.tags[judge.RUN_TAG].split() == [judge.run_ref(one) for one in runs]
+    marks = {f[0]: f[1] for f in store.feedback.values()}
+    assert (marks["sender"].passed_in, marks["sender"].judged_in) == (1, 3)
+    # The same reason once.
+    assert marks["sender"].reason == "about sender"
+
+
+@pytest.mark.parametrize(
+    ("more", "refused"),
+    [
+        ({}, "given twice"),
+        ({"test_run": RUN_1, "case": "case-b"}, "not of one case"),
+        ({"test_run": RUN_1, "judge": "gemini:/m"}, "not of one case"),
+        ({"test_run": RUN_1, "checks": {"sender": {"pass": True}}}, "not of one case"),
+    ],
+)
+def test_runs_that_cannot_count_together_are_not_written(monkeypatch, more, refused):
+    store = FakeStore()
+    monkeypatch.setattr(judge, "find_version", lambda *_: ("s", "s4", "2"))
+    with pytest.raises(SystemExit, match=refused):
+        judge.write_marks(store, [_judged(total=True), {**_judged(total=True), **more}], 1)
+    assert store.feedback == {}
 
 
 def test_a_result_recorded_again_after_a_change_keeps_its_first_version():
@@ -419,11 +465,11 @@ def test_a_result_recorded_again_after_a_change_keeps_its_first_version():
 
 def test_judging_again_takes_the_old_marks_off_an_earlier_first_trace():
     store = FakeStore()
-    judge.write_marks(store, _judged(total=True), 1)
+    judge.write_marks(store, [_judged(total=True)], 1)
     assert store.runs["2"].data.tags[judge.TRACE_TAG] == "t1"
     store.runs["2"].data.tags[job.FIRST_TRACE_TAG] = "t0"
-    judge.write_marks(store, _judged(total=False), 2)
-    assert [(f[1].passed, f[-1]) for f in store.feedback.values()] == [(False, "2")]
+    judge.write_marks(store, [_judged(total=False)], 2)
+    assert [(f[1].passed_in == 1, f[-1]) for f in store.feedback.values()] == [(False, "2")]
     assert store.runs["2"].data.tags[judge.TRACE_TAG] == "t0"
 
 
@@ -435,9 +481,9 @@ def test_a_test_run_is_named_as_the_wizards_spans_name_it():
 def test_a_test_run_mlflow_does_not_know_is_not_written():
     store = FakeStore()
     with pytest.raises(SystemExit, match="0 sessions"):
-        judge.write_marks(store, _judged("20270104103000-ffffffff", total=True), 1)
+        judge.write_marks(store, [_judged("20270104103000-ffffffff", total=True)], 1)
     with pytest.raises(SystemExit, match="not a test run's id"):
-        judge.write_marks(store, _judged("x' OR 1", total=True), 1)
+        judge.write_marks(store, [_judged("x' OR 1", total=True)], 1)
     assert store.feedback == {}
 
 
@@ -445,7 +491,7 @@ def test_a_version_not_scored_yet_is_not_written():
     store = FakeStore()
     del store.runs["2"]
     with pytest.raises(SystemExit, match="session-scores makes it"):
-        judge.write_marks(store, _judged(total=True), 1)
+        judge.write_marks(store, [_judged(total=True)], 1)
     assert store.feedback == {}
 
 

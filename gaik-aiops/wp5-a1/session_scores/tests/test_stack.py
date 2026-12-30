@@ -418,6 +418,6 @@ def test_a_judged_test_runs_marks_reach_its_blueprint_version(tmp_path):
     assert after["version"] == 2
     assert after["numbers"]["quality_percent"] == 50.0
     assert after["checks"] == [
-        {"check": "sender", "passed": False, "reason": "no"},
-        {"check": "total", "passed": True, "reason": "right"},
+        {"check": "sender", "passed": False, "passed_in": 0, "judged_in": 1, "reason": "no"},
+        {"check": "total", "passed": True, "passed_in": 1, "judged_in": 1, "reason": "right"},
     ]
