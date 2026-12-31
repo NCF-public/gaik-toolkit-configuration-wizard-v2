@@ -1028,7 +1028,8 @@ exporters have read them, so the agent's processes do not get them as variables.
 the agent's own session: each blueprint version's numbers, its checks where it was judged, and the
 ratings. The agent proposes improvements from it, and the user accepts, edits or refuses each
 one before anything changes (`HOW_TO_IMPROVE` in `services/session_history.py`, sent before the history so that a resumed
-agent gets it too; a history over 40,000 bytes loses its oldest versions first). The session is found by a test run the server
+agent gets it too; the rule to read the history at all is in a conversation's first message, and again with the first message
+after a resume, `resumed_message` in `services/agent_service.py`; a history over 40,000 bytes loses its oldest versions first). The session is found by a test run the server
 started for it, named as the spans name it: no session or user id is sent. A session whose user did not allow storing is not asked
 about. The header holds a key, so the API takes it out of its environment at start, and the address
 must be `https://` (or this machine).
