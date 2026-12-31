@@ -883,16 +883,17 @@ deploy_user_tokens() {
         echo -e "${RED}Error: $NAME does not sign its users in through Keycloak; run ./deploy.sh signin first.${NC}"
         exit 1
     fi
-    # The key the web app makes the owner ids with: its name there, from the same Secret.
-    local key secret="" line
+    # The key the web app makes the owner ids with: its name there, and the Secret and the
+    # entry it is read from, which can have another name.
+    local key secret="" entry="" line
     for key in WIZARD_PSEUDONYM_KEY NEXT_SERVER_ACTIONS_ENCRYPTION_KEY; do
         line="$(oc get "deployment/$WEB_DEPLOYMENT" -n "$PROJECT" -o \
-            jsonpath="{range .spec.template.spec.containers[0].env[?(@.name==\"$key\")]}{.name} {.valueFrom.secretKeyRef.name}{end}")"
+            jsonpath="{range .spec.template.spec.containers[0].env[?(@.name==\"$key\")]}{.valueFrom.secretKeyRef.name} {.valueFrom.secretKeyRef.key}{end}")"
         [ -n "$line" ] || continue
-        secret="${line#"$key"}"; secret="${secret# }"
+        read -r secret entry <<<"$line"
         break
     done
-    if [ -z "$secret" ]; then
+    if [ -z "$secret" ] || [ -z "$entry" ]; then
         echo -e "${RED}Error: $WEB_DEPLOYMENT does not read its owner key from a Secret. Nothing changed.${NC}"
         exit 1
     fi
@@ -944,8 +945,9 @@ deploy_user_tokens() {
         echo -e "${RED}Error: $API_DEPLOYMENT has no such check yet, or does not reach Keycloak. Update its image, and check that Keycloak's own network rule admits it. Nothing changed.${NC}"
         exit 1
     fi
-    oc set env "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -n "$PROJECT" \
-        --from="secret/$secret" --keys="$key" >/dev/null
+    # A patch: `oc set env --from` cannot pick one entry of a Secret or name it otherwise.
+    oc patch "deployment/$API_DEPLOYMENT" -n "$PROJECT" --type=strategic -p \
+        "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"$API_DEPLOYMENT\",\"env\":[{\"name\":\"$key\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"$secret\",\"key\":\"$entry\"}}}]}]}}}}" >/dev/null
     oc set env "deployment/$API_DEPLOYMENT" -c "$API_DEPLOYMENT" -n "$PROJECT" "${env[@]}" >/dev/null
     oc rollout status "deployment/$API_DEPLOYMENT" -n "$PROJECT" --timeout=600s
     echo -e "${GREEN}$API_DEPLOYMENT checks each user's own token. Sign in as a user and as an admin and open a session; if that fails, run ./deploy.sh user-tokens-off.${NC}"

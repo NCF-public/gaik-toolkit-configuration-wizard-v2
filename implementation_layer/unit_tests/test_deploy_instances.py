@@ -9,6 +9,7 @@ nothing else would notice. These tests render the manifests exactly the way
 render`` needs no cluster).
 """
 
+import json
 import re
 import shutil
 import subprocess
@@ -948,8 +949,11 @@ case "$1" in
         [[ "$*" == *networkpolicy/*-api* ]] && exit "$FAKE_NETPOL"
         [[ "$*" == *networkpolicy/*-user-tokens* ]] && exit 1
         [[ "$*" == *signin* ]] && exit "$FAKE_SIGNIN"
-        [[ "$*" == *"$FAKE_KEY"* ]] && echo "$FAKE_KEY $FAKE_SECRET"
+        [[ "$*" == *"$FAKE_KEY"* ]] && echo "$FAKE_SECRET $FAKE_ENTRY"
         exit 0 ;;
+    set)
+        # `kubectl set env` has the flag, `oc set env` does not.
+        if [[ "$*" == *--keys* ]]; then echo "error: unknown flag: --keys" >&2; exit 1; fi ;;
 esac
 """
 
@@ -974,6 +978,7 @@ def user_tokens(tmp_path: Path, command: str = "user-tokens", **env: str):
         "FAKE_SIGNIN": "0",
         "FAKE_KEY": "WIZARD_PSEUDONYM_KEY",
         "FAKE_SECRET": "wizard-v2-s4-web",
+        "FAKE_ENTRY": "WIZARD_PSEUDONYM_KEY",
         "FAKE_WEB_ENV": WEB_ENV,
         "FAKE_NETPOL": "1",
     }
@@ -990,19 +995,39 @@ def user_tokens(tmp_path: Path, command: str = "user-tokens", **env: str):
             **env,
         },
     )
-    return result, [line for line in log.read_text().splitlines() if line.startswith("set env")]
+    changes = ("set env", "patch")
+    return result, [line for line in log.read_text().splitlines() if line.startswith(changes)]
 
 
-@pytest.mark.parametrize("key", ["WIZARD_PSEUDONYM_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"])
-def test_the_api_gets_the_sign_ins_settings_and_the_web_apps_key(tmp_path: Path, key) -> None:
-    result, calls = user_tokens(tmp_path, FAKE_KEY=key)
+@pytest.mark.parametrize(
+    ("key", "entry"),
+    [
+        ("WIZARD_PSEUDONYM_KEY", "WIZARD_PSEUDONYM_KEY"),
+        ("NEXT_SERVER_ACTIONS_ENCRYPTION_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"),
+        ("WIZARD_PSEUDONYM_KEY", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"),
+    ],
+    ids=["owner key", "web app's key", "owner key from another entry"],
+)
+def test_the_api_gets_the_sign_ins_settings_and_the_web_apps_key(
+    tmp_path: Path, key, entry
+) -> None:
+    result, calls = user_tokens(tmp_path, FAKE_KEY=key, FAKE_ENTRY=entry)
 
     assert result.returncode == 0, result.stdout + result.stderr
     with_key, with_settings = calls
-    assert f"--from=secret/wizard-v2-s4-web --keys={key}" in with_key
-    assert (
-        "deployment/wizard-v2-s4-api" in with_key and "deployment/wizard-v2-s4-api" in with_settings
-    )
+    assert with_key.startswith("patch deployment/wizard-v2-s4-api ")
+    patch = json.loads(with_key.split(" -p ", 1)[1])
+    (container,) = patch["spec"]["template"]["spec"]["containers"]
+    assert container == {
+        "name": "wizard-v2-s4-api",
+        "env": [
+            {
+                "name": key,
+                "valueFrom": {"secretKeyRef": {"name": "wizard-v2-s4-web", "key": entry}},
+            }
+        ],
+    }
+    assert "deployment/wizard-v2-s4-api" in with_settings
     for setting in (
         "WIZARD_AUTH_MODE=proxy",
         "WIZARD_OIDC_ISSUER=https://",
@@ -1063,7 +1088,7 @@ def test_the_policies_of_a_stack_without_the_check_do_not_reach_keycloak() -> No
     [
         {"FAKE_SIGNIN": "1"},
         {"FAKE_EXEC": "1"},
-        {"FAKE_SECRET": ""},
+        {"FAKE_SECRET": "", "FAKE_ENTRY": ""},
         {"FAKE_WEB_ENV": "WIZARD_AUTH_MODE=supabase\\n"},
     ],
     ids=["no Keycloak sign-in", "Keycloak not reached", "no Secret", "another sign-in"],

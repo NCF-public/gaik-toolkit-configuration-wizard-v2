@@ -79,9 +79,10 @@ uploads apart.
 
 ```bash
 oc create secret generic wizard-v2-content-safety -n <project> --from-literal=key=<key>
-oc set env deployment/wizard-v2-s4-api -c wizard-v2-s4-api \
-  WIZARD_CONTENT_SAFETY_ENDPOINT=https://<name>.cognitiveservices.azure.com \
-  --from=secret/wizard-v2-content-safety --prefix=WIZARD_CONTENT_SAFETY_ --keys=key
+oc set env deployment/wizard-v2-s4-api -n <project> -c wizard-v2-s4-api \
+  --from=secret/wizard-v2-content-safety --prefix=WIZARD_CONTENT_SAFETY_
+oc set env deployment/wizard-v2-s4-api -n <project> -c wizard-v2-s4-api \
+  WIZARD_CONTENT_SAFETY_ENDPOINT=https://<name>.cognitiveservices.azure.com
 ```
 
 The second command sets `WIZARD_CONTENT_SAFETY_KEY` from the Secret. Set the
