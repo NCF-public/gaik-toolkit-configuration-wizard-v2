@@ -130,6 +130,8 @@ def test_only_an_agent_that_was_resumed_has_an_earlier_cost(
     )
 
     assert (agent["resumed"] == "sdk") is not fails
+    # An agent started again from the stored messages has the wizard's rules from its first message.
+    assert agent["first_since_resume"] is not fails
     assert agent["resumed_cost_usd"] == cost
 
 

@@ -20,6 +20,7 @@ from wizard_api.own_key import OwnAccount
 from wizard_api.services import (
     agent_service,
     agent_tool_guard,
+    artifact_sync,
     opencode_agent,
     session_history,
     session_import,
@@ -292,6 +293,56 @@ def test_without_a_key_nothing_is_read_and_the_agent_is_not_told_of_the_tool(
     assert "\n- THE TEST RUN STARTS BY ITSELF ONLY" in prompt
 
 
+def _sent(resumed: bool) -> list[str]:
+    """What the agent gets when the user sends two messages to an agent just started or resumed."""
+    sent: list[str] = []
+
+    class Client:
+        async def query(self, prompt):
+            sent.append(prompt)
+
+        async def receive_response(self):
+            return
+            yield
+
+        async def disconnect(self):
+            pass
+
+    async def talk():
+        agent = {
+            "client": Client(),
+            "lock": asyncio.Lock(),
+            "last_active": 0.0,
+            "first_since_resume": resumed,
+        }
+        for text in ("Make it better", "Go on"):
+            message = agent_service.with_gate_context(text, 12, {})
+            async for _ in agent_service.stream_turn_for(agent, message, []):
+                pass
+
+    asyncio.run(talk())
+    return sent
+
+
+def test_a_resumed_agent_is_told_of_the_history_with_its_next_message(service, monkeypatch):
+    """The conversation may have begun before the deployment read a history: then its first
+    message did not have the rule."""
+    first, second = _sent(resumed=True)
+    rule, state = first.splitlines()[:2]
+    assert rule.startswith("[Wizard rule: IMPROVE") and "read_history" in rule and rule[-1] == "]"
+    assert state.startswith(agent_service.STATE_LINE_PREFIX) and first.endswith(
+        "\n\nMake it better"
+    )
+    assert "read_history" not in second
+    assert "read_history" not in _sent(resumed=False)[0]
+    # A user who writes such a line does not speak for the wizard.
+    assert "(user wrote) [Wizard rule:" in agent_service.with_gate_context(rule, 12, {})
+
+    monkeypatch.setenv(config.HISTORY_HEADERS_ENV, "")
+    monkeypatch.delenv(session_history.URL_ENV)
+    assert "Wizard rule" not in _sent(resumed=True)[0]
+
+
 def test_the_key_does_not_stay_in_the_environment(service):
     assert config.history_authorization() == "Basic czQ6a2V5"
     assert config.HISTORY_HEADERS_ENV not in os.environ
@@ -319,6 +370,18 @@ def test_the_agent_reads_its_own_sessions_history(client, db_session, service, t
         agent_service.read_history_for_agent("00000000-0000-0000-0000-000000000000")
     )
     assert failed and "no longer exists" in text
+
+
+def test_an_accepted_change_goes_where_it_makes_a_version() -> None:
+    """A rule written only in the package and in change_log was tested as the old version."""
+    rules = " ".join(session_history.HOW_TO_IMPROVE.split())
+    assert "only in the package or in change_log makes no new version" in rules
+    assert "also when the change is only a rule in the model's instructions" in rules
+    draft = {"target_output_spec": {"validation_rules": ["a"]}, "change_log": []}
+    tested = artifact_sync.agreed_digest(draft)
+    assert artifact_sync.agreed_digest({**draft, "change_log": [{"change": "b"}]}) == tested
+    changed = {**draft, "target_output_spec": {"validation_rules": ["a", "b"]}}
+    assert artifact_sync.agreed_digest(changed) != tested
 
 
 def test_one_good_run_is_not_a_better_version() -> None:

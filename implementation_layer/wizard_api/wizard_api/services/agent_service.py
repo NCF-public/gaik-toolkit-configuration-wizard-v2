@@ -543,13 +543,28 @@ def relanguage_prompt(previous: str | None, incoming: str | None) -> str | None:
     )
 
 
-#: In the first message only where the deployment reads a history (``session_history``). What to do
-#: with it comes with the tool's answer, so an agent resumed from an earlier time gets it too.
+#: Only where the deployment reads a history (``session_history``): in a conversation's
+#: first message, and again with the first message after a resume (``resumed_message``).
+#: What to do with the history comes with the tool's answer.
 HISTORY_RULE = """\
 - IMPROVE THE SOLUTION FROM ITS HISTORY. When the user asks how to make a solution
   that has been test-run better, or comes back to one in a later session, call the
   read_history tool before you propose anything, and follow what its answer says.
 """
+
+
+def resumed_message(message: str, web_search: bool = False) -> str:
+    """The first message to an agent resumed from its transcript, after the rules it may lack.
+
+    The conversation may have begun before the deployment read a history or its user could search
+    the web, or have been summarised since: the agent then has the tool but not the rule for it. A
+    system prompt would not do: the CLI goes on with the one it recorded when the conversation
+    began. The rules are among the server's lines (``_SERVER_LINE``), above the state line.
+    """
+    rules = [HISTORY_RULE.removeprefix("- ")] if session_history.url() else []
+    if web_search:
+        rules.append(WEB_SEARCH_RULES)
+    return "".join(f"[Wizard rule: {' '.join(rule.split())}]\n" for rule in rules) + message
 
 
 def _bootstrap_prompt(
@@ -825,7 +840,7 @@ STATE_LINE_PREFIX = "[Session state:"
 #: space too); a line break there would put the marker on an earlier, empty
 #: line and leave this one as it was.
 _SERVER_LINE = re.compile(
-    r"^([^\S\n]*\[(?:Session state:|PoC sandbox run|Package check|Preflight of"
+    r"^([^\S\n]*\[(?:Session state:|Wizard rule:|PoC sandbox run|Package check|Preflight of"
     r"|The diagram the user sees|The user changed the blueprint|This time the server could not"
     r"|The user changed the solution|Reopened gate|Attached files, in"
     r"|Gate 1 cannot be approved|Gate 3 (?:cannot be|was) approved"
@@ -1690,7 +1705,7 @@ def _build_options(
     disallowed = ["WebFetch"]
     if guard.web_search:
         tools.append(agent_tool_guard.WEB_SEARCH_TOOL)
-        # A system prompt, not the bootstrap message: a resumed agent gets it too.
+        # For a conversation that begins now; a resumed one is told in resumed_message.
         extra["system_prompt"] = WEB_SEARCH_RULES
     else:
         disallowed.append(agent_tool_guard.WEB_SEARCH_TOOL)
@@ -2413,6 +2428,8 @@ async def _start_session(
         # with the stored messages; the user is told once).
         "resumed": resumed,
         "notice_pending": resumed == "transcript",
+        # The next message is its first since it was resumed (resumed_message).
+        "first_since_resume": resumed == "sdk",
         "sdk_session_id": sdk_session_id,
         # Whose agent this is, for WIZARD_MAX_LIVE_AGENTS_PER_USER.
         "user_id": user_id,
@@ -2841,6 +2858,10 @@ async def stream_turn_for(
                     )
                 )
                 return
+            if session.pop("first_since_resume", False):
+                user_message = resumed_message(
+                    user_message, web_search=getattr(guard, "web_search", False)
+                )
             await session["client"].query(user_message)
             if session.get("stop_requested"):
                 # Stopped while the message was on its way: the agent has it in
