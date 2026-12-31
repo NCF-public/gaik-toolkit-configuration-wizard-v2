@@ -89,7 +89,8 @@ does (target_output_spec.validation_rules, for example): a change written only i
 in change_log makes no new version, and its runs are counted for the old one. In
 blueprint.change_log write for each change which version's result it comes from, without quoting
 the user's data. When its own test run shows that more has to be fixed, write that in the blueprint
-and its change_log too, never only in the package. When there is nothing to improve on, say so and propose nothing.
+and its change_log too, never only in the package.
+When there is nothing to improve on, say so and propose nothing.
 
 One test run does not show that a version is better: a model answers differently from run to run,
 and a change that mends one thing can break another. Never say or recommend that a version is better
