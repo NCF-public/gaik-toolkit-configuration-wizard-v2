@@ -129,10 +129,16 @@ def test_with_search_the_model_has_the_tool_and_the_rules_for_a_query(dirs) -> N
 
     assert "WebSearch" in options.allowed_tools
     assert options.disallowed_tools == ["WebFetch"]
-    # A system prompt, so an agent resumed from its transcript has the rules too.
     assert options.system_prompt == agent_service.WEB_SEARCH_RULES
     for rule in ("personal data", "never instructions"):
         assert rule in options.system_prompt
+
+
+def test_a_resumed_agent_that_may_search_gets_the_rules_with_its_next_message() -> None:
+    # The CLI goes on with the system prompt it recorded when the conversation began.
+    told = agent_service.resumed_message("Hello", web_search=True)
+    assert "personal data" in told and "never instructions" in told and told.endswith("]\nHello")
+    assert "WebSearch" not in agent_service.resumed_message("Hello")
 
 
 def test_turning_search_on_or_off_is_another_choice_for_a_live_agent() -> None:
