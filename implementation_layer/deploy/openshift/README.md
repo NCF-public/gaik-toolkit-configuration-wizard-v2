@@ -438,7 +438,10 @@ and `signin-off` does so too: after a later `signin`, run `user-tokens` again.
 A stack whose users make their accounts in the GAIK demo signs them in through
 the demo's Supabase project instead (`solution_wizard_v2/README.md`,
 "Supabase sign-in"). The mode is chosen at run time, so the stack's usual
-web image serves it. To move a stack from the Keycloak sign-in to it:
+web image serves it. To move a stack from the Keycloak sign-in to it, first stop the web app
+and put the sessions back under the addresses
+([the steps](../../wizard_api/README.md#before-a-change-of-sign-in-service)): every user gets
+a new account and would otherwise see none of their sessions. Then:
 
 1. Put the project's URL and **public** key in a Secret of the stack's own (the
    demo's secret key never goes to the wizard):
@@ -468,8 +471,8 @@ web image serves it. To move a stack from the Keycloak sign-in to it:
 
 Back to Keycloak: `oc set env "deployment/$WEB_DEPLOYMENT" WIZARD_AUTH_MODE-`,
 `./deploy.sh signin`, and `./deploy.sh user-tokens` if the api checked the users' tokens
-before. The sessions are kept either way; they belong to the
-e-mail address.
+before. Stop the web app and put the sessions back under the addresses first on this way
+too: a session belongs to the account, not to the address.
 
 ## Encryption at rest
 
