@@ -498,6 +498,12 @@ them nothing stored can be read. After every `new` and `rotate`, store a copy of
 `WIZARD_DATA_KEYS` outside the cluster, in the password store the team keeps its
 other deployment secrets in, and check that copy before `retire`.
 
+The key covers what is in the wizard's database, not the files. Uploads, generated
+packages, the results of test runs and Keycloak's database are protected by the
+encryption of the volumes they are on. The storage class decides that, not these
+manifests, so check with the platform's operator that its volumes are encrypted
+([Encrypt the storage](../ENCRYPTION.md#1-encrypt-the-storage)).
+
 ### When the Secret is gone
 
 Without the Secret the api refuses to start once encrypted rows are stored: it
