@@ -483,7 +483,8 @@ When the privacy notice is corrected (step 2), add these. They take its draft no
 ```bash
 k set env deployment/wizard-v2-web \
   "WIZARD_PRIVACY_CONTROLLER=<organisation>" "WIZARD_PRIVACY_CONTACT=<e-mail address>" \
-  "WIZARD_PRIVACY_LEGAL_BASIS=<legal basis>"
+  "WIZARD_PRIVACY_LEGAL_BASIS=<legal basis>" \
+  "WIZARD_PRIVACY_DPO=<data protection officer's e-mail address>"   # leave out if you have none
 ```
 
 **With Supabase**, the same `render` and `WIZARD_PSEUDONYM_KEY` lines, and then these in place
