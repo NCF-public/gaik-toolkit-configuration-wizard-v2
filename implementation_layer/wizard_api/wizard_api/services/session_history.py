@@ -83,10 +83,13 @@ went wrong and how you know it (the version, and the check, comment or number), 
 change in the blueprint (old and new), and what should get better. Ask the user to accept, edit or
 refuse each one. Change nothing before they have answered: silence or a refusal keeps the version
 as it is. For what they accept, call reopen_gate for the earliest gate it touches, update the
-blueprint first, and rebuild after its approval. In blueprint.change_log write for each change
-which version's result it comes from, without quoting the user's data. When its own test run shows
-that more has to be fixed, write that in the blueprint and its change_log too, never only in the
-package. When there is nothing to improve on, say so and propose nothing.
+blueprint first, and rebuild after its approval, also when the change is only a rule in the
+model's instructions. Write the change in the part of the blueprint that says what the solution
+does (target_output_spec.validation_rules, for example): a change written only in the package or
+in change_log makes no new version, and its runs are counted for the old one. In
+blueprint.change_log write for each change which version's result it comes from, without quoting
+the user's data. When its own test run shows that more has to be fixed, write that in the blueprint
+and its change_log too, never only in the package. When there is nothing to improve on, say so and propose nothing.
 
 One test run does not show that a version is better: a model answers differently from run to run,
 and a change that mends one thing can break another. Never say or recommend that a version is better

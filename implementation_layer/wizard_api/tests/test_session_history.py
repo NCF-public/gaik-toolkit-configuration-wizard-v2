@@ -20,6 +20,7 @@ from wizard_api.own_key import OwnAccount
 from wizard_api.services import (
     agent_service,
     agent_tool_guard,
+    artifact_sync,
     opencode_agent,
     session_history,
     session_import,
@@ -369,6 +370,18 @@ def test_the_agent_reads_its_own_sessions_history(client, db_session, service, t
         agent_service.read_history_for_agent("00000000-0000-0000-0000-000000000000")
     )
     assert failed and "no longer exists" in text
+
+
+def test_an_accepted_change_goes_where_it_makes_a_version() -> None:
+    """A rule written only in the package and in change_log was tested as the old version."""
+    rules = " ".join(session_history.HOW_TO_IMPROVE.split())
+    assert "only in the package or in change_log makes no new version" in rules
+    assert "also when the change is only a rule in the model's instructions" in rules
+    draft = {"target_output_spec": {"validation_rules": ["a"]}, "change_log": []}
+    tested = artifact_sync.agreed_digest(draft)
+    assert artifact_sync.agreed_digest({**draft, "change_log": [{"change": "b"}]}) == tested
+    changed = {**draft, "target_output_spec": {"validation_rules": ["a", "b"]}}
+    assert artifact_sync.agreed_digest(changed) != tested
 
 
 def test_one_good_run_is_not_a_better_version() -> None:
