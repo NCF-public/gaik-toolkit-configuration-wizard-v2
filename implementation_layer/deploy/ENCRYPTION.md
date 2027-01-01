@@ -94,11 +94,12 @@ a volume that is already in use usually means moving the data.
 | Cloud disk or managed database | The service's encryption at rest, with the organisation's own key if it requires one | The disk's or database's properties |
 | Kubernetes or OpenShift | A storage class whose volumes are encrypted | Ask the platform's operator, and keep the answer in writing |
 
-**The session files need nothing more than this.** Uploads, generated packages and
-the results of test runs are ordinary files that the agent and the test runs work on, so
-the wizard does not encrypt them itself. Encrypted storage is what protects them. Many
-cloud services encrypt their disks by default, but a server of your own does so only if
-it was set up that way. Check it with the table above. While the service is running, the
+**The session files need nothing more than this while they are in use.** Uploads, generated
+packages and the results of test runs are ordinary files that the agent and the test runs
+work on, so the wizard does not encrypt them itself. Encrypted storage is what protects them.
+Their backups are encrypted separately ([step 5](#5-encrypt-the-backups)). Many cloud
+services encrypt their disks by default, but a server of your own does so only if it was
+set up that way. Check it with the table above. While the service is running, the
 access rights protect the files: limit who can open the volume and the containers.
 
 On Kubernetes and OpenShift, ask the operator too whether Secrets are encrypted
