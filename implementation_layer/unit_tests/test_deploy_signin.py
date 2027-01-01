@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -405,10 +406,59 @@ def test_the_clean_up_deletes_only_pending_people_never_a_service_account() -> N
     assert "service-account-*) continue" in script
     assert "--secret" not in script and "--password" not in script
     # Logs ids and counts, not addresses.
-    assert "email" not in script
+    assert "email" not in script.replace("emailVerified", "")
     # The Keycloak image has no awk.
     code = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
     assert not any(re.search(r"\bawk\b", line) for line in code)
+
+
+DAY = 86400
+WAITING = {"old-unconfirmed": (40, "false"), "old-confirmed": (40, "true"), "old-unknown": (40, "")}
+WAITING |= {"new-unconfirmed": (5, "false"), "service-account-x": (40, "false")}
+
+
+@pytest.mark.parametrize(
+    ("setting", "gone"),
+    [
+        (None, {"old-unconfirmed", "old-confirmed", "old-unknown"}),
+        ("off", {"old-unconfirmed", "old-confirmed", "old-unknown"}),
+        ("on", {"old-unconfirmed"}),
+        ("yes", None),
+    ],
+)
+def test_the_clean_up_can_leave_accounts_with_a_confirmed_address(
+    tmp_path: Path, setting: str | None, gone: set[str] | None
+) -> None:
+    """An app with its own approval (the demo) leaves its users in ``pending``."""
+    now = time.time()
+    rows = [f"{n},{n},{int((now - d * DAY) * 1000)},{v}" for n, (d, v) in WAITING.items()]
+    (tmp_path / "members").write_text("\n".join(rows) + "\n")
+    kcadm = tmp_path / "kcadm.sh"
+    kcadm.write_text(
+        f"""#!/bin/bash
+case "$1 $2" in
+    "get groups") echo "id-pending,pending" ;;
+    "get groups/id-pending/members") cat {tmp_path}/members ;;
+    delete*) echo "${{2#users/}}" >> {tmp_path}/deleted ;;
+esac
+"""
+    )
+    kcadm.chmod(0o755)
+    script = (KEYCLOAK_DIR / "prune-pending.sh").read_text()
+    env = {**os.environ, "KC_CLIENT_ID": "gaik-maintenance"}
+    env.pop("KEEP_VERIFIED", None)
+    if setting:
+        env["KEEP_VERIFIED"] = setting
+    done = subprocess.run(
+        ["bash", "-c", script.replace("/opt/keycloak/bin/kcadm.sh", str(kcadm)), "prune", "30"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    deleted = tmp_path / "deleted"
+    assert (done.returncode == 0) == (gone is not None), done.stderr
+    assert (set(deleted.read_text().split()) if deleted.exists() else set()) == (gone or set())
 
 
 def test_approvers_get_user_management_in_this_realm_only() -> None:
@@ -624,6 +674,11 @@ if "printenv" in args:
     print("Admin")
 if args[:3] == ["get", "secret", "gaik-keycloak-mail"]:
     sys.exit(0 if os.environ.get("MAIL") else 1)
+if args[:3] == ["get", "configmap", "gaik-keycloak-scripts"]:
+    print(os.environ.get("KEPT_VERIFIED", ""), end="")
+if args[:3] == ["create", "configmap", "gaik-keycloak-scripts"]:
+    with open(os.environ["CALLS"], "a") as log:
+        log.write(json.dumps(["scripts", *args]) + "\\n")
 if "kcadm" not in args or script:
     sys.exit()
 call = args[args.index("kcadm") + 1 :]
@@ -668,7 +723,7 @@ elif call[1] == "clients" and "baseUrl" in call:
 elif call[1] == "client-scopes":
     two_parts("groups", "email")
 elif call[1] == "clients":
-    print("id-client")
+    print("" if os.environ.get("NO_CLIENT") else "id-client")
 elif call[1] == "users/profile":
     print('{{"attributes": [{{"name": "invited"}}]}}' if env_mail else "{{}}")
 elif call[1].endswith("/credentials"):
@@ -712,6 +767,52 @@ def keycloak_calls(tmp_path: Path, *command: str, status: int = 0, **env: str) -
 def test_setup_runs_again_without_creating_what_is_there(tmp_path: Path) -> None:
     calls = keycloak_calls(tmp_path, "setup")
     assert [call for call in calls if call[0] == "create"] == []
+
+
+@pytest.mark.parametrize(
+    ("env", "kept"),
+    [
+        ({}, "off"),
+        ({"KEEP_VERIFIED": "on"}, "on"),
+        # Set up again without the setting, the earlier choice stays.
+        ({"KEPT_VERIFIED": "on"}, "on"),
+        ({"KEPT_VERIFIED": "on", "KEEP_VERIFIED": "off"}, "off"),
+    ],
+)
+def test_setup_keeps_the_choice_about_confirmed_addresses(
+    tmp_path: Path, env: dict[str, str], kept: str
+) -> None:
+    calls = keycloak_calls(tmp_path, "setup", **env)
+    (scripts,) = [call for call in calls if call[0] == "scripts"]
+    assert f"--from-literal=keep-verified={kept}" in scripts
+    cron = yaml.safe_load((KEYCLOAK_DIR / "keycloak-maintenance.yaml").read_text())
+    container = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+    (setting,) = [e for e in container["env"] if e["name"] == "KEEP_VERIFIED"]
+    assert setting["valueFrom"]["configMapKeyRef"]["key"] == "keep-verified"
+
+
+@pytest.mark.parametrize(
+    ("callback", "redirect", "pkce"),
+    [
+        ([], "https://demo.example.org/oauth2/callback", True),
+        (["https://auth.example.org/callback"], "https://auth.example.org/callback", False),
+    ],
+)
+def test_an_app_can_sign_in_through_another_service(
+    tmp_path: Path, callback: list[str], redirect: str, pkce: bool
+) -> None:
+    command = ("add-client", "gaik-demo", "https://demo.example.org/", *callback)
+    (made,) = [c for c in keycloak_calls(tmp_path, *command, NO_CLIENT="1") if c[0] == "create"]
+    assert f'redirectUris=["{redirect}"]' in made
+    # Signing out returns to the app in both cases.
+    assert 'attributes."post.logout.redirect.uris"=https://demo.example.org/*' in made
+    assert any("pkce" in part for part in made) is pkce
+
+
+def test_a_callback_without_https_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "calls").touch()
+    command = ("add-client", "gaik-demo", "https://demo.example.org", "http://auth.example.org/cb")
+    assert keycloak_calls(tmp_path, *command, status=1) == []
 
 
 def test_setup_asks_existing_accounts_for_a_second_factor_but_not_the_first_admin(

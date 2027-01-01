@@ -6,7 +6,8 @@
 #   PROJECT=<project> ./deploy.sh setup                  after up: groups claim, approvers, nightly clean-up
 #   PROJECT=<project> ./deploy.sh theme                  update the sign-in pages' look, then restart Keycloak
 #   PROJECT=<project> ./deploy.sh add-client <id> <url> [callback]
-#                                                         register an app; Secret <id>-signin (in SECRET_NAMESPACE)
+#                                                         register an app; Secret <id>-signin (in SECRET_NAMESPACE).
+#                                                         The callback is a path, or a whole https address elsewhere
 #   PROJECT=<project> ./deploy.sh add-google             "Sign in with Google" (GOOGLE_CLIENT_ID/SECRET from env)
 #   PROJECT=<project> ./deploy.sh mail <from> <host> [port]
 #                                                         the mail server for invitations and reset links
@@ -261,10 +262,12 @@ print(json.dumps(profile))' | kcadm_script '
         unset secret
         echo "Secret gaik-keycloak-maintenance created."
     fi
-    oc create configmap gaik-keycloak-scripts -n "$PROJECT" \
+    local keep
+    keep="$(keep_verified)"
+    oc create configmap gaik-keycloak-scripts -n "$PROJECT" --from-literal=keep-verified="$keep" \
         --from-file=prune-pending.sh="$SCRIPT_DIR/prune-pending.sh" --dry-run=client -o yaml | oc apply -n "$PROJECT" -f -
     oc apply -n "$PROJECT" -f "$SCRIPT_DIR/keycloak-maintenance.yaml"
-    echo "Nightly clean-up of pending accounts older than 30 days is scheduled."
+    echo "Nightly clean-up of pending accounts older than 30 days is scheduled$([ "$keep" = off ] || echo '; those with a confirmed address stay')."
 }
 
 require_totp_for_existing() {  # <realm> [username to leave out]
@@ -376,9 +379,26 @@ flow_config() {  # <flow> <provider> <JSON>
     kcadm create "authentication/executions/$id/config" -r "$REALM" -b "$3" >/dev/null
 }
 
+# Whether the clean-up leaves accounts with a confirmed address: KEEP_VERIFIED, or
+# without it what an earlier setup chose, so that running setup again does not start
+# deleting them.
+keep_verified() {
+    local keep="${KEEP_VERIFIED:-}"
+    if [ -z "$keep" ]; then
+        keep="$(oc get configmap gaik-keycloak-scripts -n "$PROJECT" --ignore-not-found \
+            -o jsonpath='{.data.keep-verified}')" || return 1
+    fi
+    case "${keep:=off}" in
+        on|off) echo "$keep" ;;
+        *) echo -e "${RED}KEEP_VERIFIED is on or off.${NC}" >&2; return 1 ;;
+    esac
+}
+
 prune_pending() {  # [days] [--dry-run]: the nightly clean-up, run now
+    local keep
+    keep="$(keep_verified)"
     oc exec -i -n "$PROJECT" "$KC" -- sh -c 'cat > /tmp/prune-pending.sh' < "$SCRIPT_DIR/prune-pending.sh"
-    oc exec -n "$PROJECT" "$KC" -- bash /tmp/prune-pending.sh "${1:-30}" ${2:+"$2"}
+    oc exec -n "$PROJECT" "$KC" -- env KEEP_VERIFIED="$keep" bash /tmp/prune-pending.sh "${1:-30}" ${2:+"$2"}
 }
 
 backup_key() {  # <public key file>: the OpenPGP public key the dumps are encrypted for
@@ -429,13 +449,21 @@ backups() {  # the latest backup run: its log lists the dumps kept
     oc logs -n "$PROJECT" "$job"
 }
 
-add_client() {  # <client-id> <app-url> [callback path, default /oauth2/callback]
+add_client() {  # <client-id> <app-url> [callback, default /oauth2/callback]
+    # A whole https address as the callback is for an app whose sign-in another service
+    # takes care of (the demo's Supabase): the sign-in returns there and the sign-out to
+    # the app. Such a service may not use PKCE, so the client does not demand it.
     # The Secret <client-id>-signin goes to SECRET_NAMESPACE (default PROJECT):
     # an app in another Rahti project (the AIOps stack) reads it there.
     local client="${1:?client id}" url="${2:?app URL}" callback="${3:-/oauth2/callback}"
     local ns="${SECRET_NAMESPACE:-$PROJECT}"
     url="${url%/}"
-    local id secret
+    local id secret redirect="$url$callback" pkce=(-s 'attributes."pkce.code.challenge.method"=S256')
+    case "$callback" in
+        https://*) redirect="$callback"; pkce=() ;;
+        /*) ;;
+        *) echo -e "${RED}The callback is a path or a whole https address.${NC}"; exit 1 ;;
+    esac
     id=$(kcadm get clients -r "$REALM" -q clientId="$client" --fields id --format csv --noquotes)
     if [ -n "$id" ]; then
         echo "Client $client exists in realm $REALM."
@@ -447,10 +475,10 @@ add_client() {  # <client-id> <app-url> [callback path, default /oauth2/callback
         kcadm create clients -r "$REALM" -s clientId="$client" -s enabled=true -s protocol=openid-connect \
             -s publicClient=false -s standardFlowEnabled=true -s directAccessGrantsEnabled=false \
             -s serviceAccountsEnabled=false -s implicitFlowEnabled=false -s "baseUrl=$url" \
-            -s "redirectUris=[\"$url$callback\"]" -s "webOrigins=[\"$url\"]" \
+            -s "redirectUris=[\"$redirect\"]" -s "webOrigins=[\"$url\"]" \
             -s "attributes.\"post.logout.redirect.uris\"=$url/*" \
-            -s 'attributes."pkce.code.challenge.method"=S256' >/dev/null
-        echo "Client $client created (redirect $url$callback)."
+            ${pkce[@]+"${pkce[@]}"} >/dev/null
+        echo "Client $client created (redirect $redirect)."
     fi
     id=$(kcadm get clients -r "$REALM" -q clientId="$client" --fields id --format csv --noquotes)
     secret=$(kcadm get "clients/$id/client-secret" -r "$REALM" --fields value --format csv --noquotes)

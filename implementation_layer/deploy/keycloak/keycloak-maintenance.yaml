@@ -1,7 +1,8 @@
 # Nightly clean-up of accounts nobody approved: an account that has waited in
 # the group `pending` for more than 30 days is deleted (prune-pending.sh). Such
 # accounts come from signing in with Google; keeping them would keep the
-# addresses of people who never got in, for no use.
+# addresses of people who never got in, for no use. With keep-verified set to on
+# (KEEP_VERIFIED=on ./deploy.sh setup) only accounts with an unconfirmed address go.
 #
 # Runs as the realm's maintenance client (gaik-maintenance, a service account
 # that may only view and manage users of realm gaik), not as the admin. deploy.sh
@@ -43,6 +44,9 @@ spec:
                 - name: KC_CLI_CLIENT_SECRET
                   valueFrom:
                     secretKeyRef: { name: gaik-keycloak-maintenance, key: client-secret }
+                - name: KEEP_VERIFIED
+                  valueFrom:
+                    configMapKeyRef: { name: gaik-keycloak-scripts, key: keep-verified, optional: true }
                 - name: HOME
                   value: /tmp
               volumeMounts:

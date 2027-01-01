@@ -248,6 +248,16 @@ PROJECT=gaik ./deploy.sh prune-pending 30 --dry-run   # what would go
 PROJECT=gaik ./deploy.sh prune-pending 30
 ```
 
+An app that lets people in on its own approval, as the GAIK demo does, leaves its users in
+`pending` here. Where such an app uses this Keycloak, keep them: only accounts whose
+address was never confirmed are then deleted. The choice stays when `setup` is run again,
+and `off` undoes it. Everyone else who confirmed an address and was never approved stays
+too, so remove those by hand.
+
+```bash
+PROJECT=gaik KEEP_VERIFIED=on ./deploy.sh setup
+```
+
 ### Closing an account
 
 Console: Users → the user → Enabled off (keeps the record) or Delete. Sessions
@@ -303,7 +313,7 @@ an oauth2-proxy like the wizard's. Both are in project `gaik-aiops` and reach
 Keycloak over its public address. Their clients and how the groups map are in
 the maintainers' Rahti deployment guide for the AIOps stack (Signing in).
 
-## Adding another app (for example the demo app)
+## Adding another app
 
 1. `PROJECT=gaik ./deploy.sh add-client <app> https://<app address>` makes the
    client and the Secret `<app>-signin` (client-id, client-secret, cookie-secret).
@@ -317,6 +327,18 @@ the maintainers' Rahti deployment guide for the AIOps stack (Signing in).
    dependencies). Take the user from the signed token, not from
    `X-Forwarded-Email`. Tie a user's data to `sub`, the account's own id: an
    address can later belong to someone else.
+
+### An app that signs in through another service
+
+The GAIK demo signs in through Supabase, which returns from Keycloak to an address of its
+own. Give that address as the callback; signing out returns to the app:
+
+```bash
+PROJECT=gaik ./deploy.sh add-client gaik-demo https://<the demo> https://<project-ref>.supabase.co/auth/v1/callback
+```
+
+Supabase needs the client id and the secret from the Secret `gaik-demo-signin`. The demo
+approves its users itself, so turn on `KEEP_VERIFIED` ([above](#unapproved-accounts-are-deleted-after-30-days)).
 
 ## Next steps
 

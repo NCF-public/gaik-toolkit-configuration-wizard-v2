@@ -10,9 +10,16 @@
 # KC_CLI_CLIENT_SECRET, the CronJob) or as the bootstrap admin (inside the
 # Keycloak pod). Secrets come from the environment, never from arguments.
 # Logs counts and account ids only, no addresses.
+#
+# KEEP_VERIFIED=on keeps an account whose owner has confirmed its address. An
+# app that lets people in on its own approval (the demo) leaves its users in
+# `pending` here, and deleting them would take their sign-in away. Accounts never
+# confirmed are still deleted.
 set -euo pipefail
 days="${1:-30}"; dry=0; [ "${2:-}" = "--dry-run" ] && dry=1
 case "$days" in ''|*[!0-9]*) echo "days must be a whole number" >&2; exit 2 ;; esac
+keep_verified="${KEEP_VERIFIED:-off}"
+case "$keep_verified" in on|off) ;; *) echo "KEEP_VERIFIED is on or off" >&2; exit 2 ;; esac
 realm=gaik
 server="${KC_SERVER:-http://localhost:8080}"
 k=/opt/keycloak/bin/kcadm.sh
@@ -34,13 +41,17 @@ done < <("$k" get groups --config "$cfg" -r "$realm" -q search=pending --fields 
 [ -n "$gid" ] || { echo "group pending not found" >&2; exit 1; }
 
 cutoff_ms=$(( ($(date +%s) - days * 86400) * 1000 ))
-old=0; kept=0
-while IFS=, read -r id username created; do
+old=0; kept=0; confirmed=0
+while IFS=, read -r id username created verified; do
     [ -n "$id" ] || continue
     # A client's service account is a user too, and Keycloak gives it the
     # default group; it is never a person waiting for approval.
     case "$username" in service-account-*) continue ;; esac
-    if [ "${created:-0}" -lt "$cutoff_ms" ]; then
+    if [ "${created:-0}" -ge "$cutoff_ms" ]; then
+        kept=$((kept + 1))
+    elif [ "$keep_verified" = on ] && [ "$verified" != false ]; then
+        confirmed=$((confirmed + 1))
+    else
         old=$((old + 1))
         if [ "$dry" = 1 ]; then
             echo "would delete $id"
@@ -48,10 +59,8 @@ while IFS=, read -r id username created; do
             "$k" delete "users/$id" --config "$cfg" -r "$realm"
             echo "deleted $id"
         fi
-    else
-        kept=$((kept + 1))
     fi
 done < <("$k" get "groups/$gid/members" --config "$cfg" -r "$realm" -q max=10000 \
-    --fields id,username,createdTimestamp --format csv --noquotes)
+    --fields id,username,createdTimestamp,emailVerified --format csv --noquotes)
 
-echo "pending accounts older than $days days: $old $([ "$dry" = 1 ] && echo '(dry run, none deleted)' || echo deleted); younger kept: $kept"
+echo "pending accounts older than $days days: $old $([ "$dry" = 1 ] && echo '(dry run, none deleted)' || echo deleted); younger kept: $kept$([ "$keep_verified" = off ] || echo "; older kept, address confirmed: $confirmed")"
