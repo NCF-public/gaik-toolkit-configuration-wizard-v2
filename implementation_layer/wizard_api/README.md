@@ -1273,8 +1273,10 @@ only. It works without the web app's key.
    ```
 
 3. It leaves out an address that several accounts have used, and prints their owner ids.
-   Look at each one's sessions with `list <owner id>`, and release those that belong to
-   the person who has the address now with `release-account <owner id> --apply`.
+   `list <e-mail>` shows the address's accounts with the date each one began; it needs the
+   web app's key, [passed as above](#when-an-account-is-made-again). Look at each one's
+   sessions with `list <owner id>`, and release those that belong to the person who has the
+   address now with `release-account <owner id> --apply`.
 4. The command does not know who has left. If an address has passed to someone else, that
    person's first sign-in takes the sessions of the one before: export or delete them before
    anyone signs in.
@@ -1283,9 +1285,10 @@ only. It works without the web app's key.
 
 **If the command was forgotten**, users see an empty list after the change. Nothing is lost.
 Run `release-account --all --apply` for those who have not signed in yet. Those who have now
-have two accounts and are left out: release the earlier one by its owner id (step 3). Their
-sessions show at the latest ten minutes after the last request, or at once when the web app
-is restarted. What they made in between stays with them.
+have two accounts and are left out: `list <e-mail>` shows which one is earlier, and you
+release it by its owner id (step 3). Their sessions show at the latest ten minutes after the
+last request, or at once when the web app is restarted. What they made in between stays with
+them.
 
 ### Sessions past the retention period
 
