@@ -1273,10 +1273,20 @@ only. It works without the web app's key.
    ```
 
 3. It leaves out an address that several accounts have used, and prints their owner ids.
-   `list <e-mail>` shows the address's accounts with the date each one began; it needs the
-   web app's key, [passed as above](#when-an-account-is-made-again). Look at each one's
-   sessions with `list <owner id>`, and release those that belong to the person who has the
-   address now with `release-account <owner id> --apply`.
+   `list <e-mail>` shows the address's accounts with the date each one began. It needs the
+   web app's key, and with the web app stopped the key is read from its Secret:
+
+   ```bash
+   kubectl get secret -n <namespace> <name>-web \
+     -o go-template='{{.data.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY | base64decode}}{{"\n"}}' |
+     kubectl exec -i -n <namespace> deployment/<name>-api -c <name>-api -- sh -c \
+     'read -r KEY && WIZARD_PSEUDONYM_KEY="$KEY" python -m wizard_api.session_admin list <e-mail>'
+   ```
+
+   If the web app's Deployment takes `WIZARD_PSEUDONYM_KEY` from another Secret or entry,
+   use those names. Look at each account's sessions with `list <owner id>`, and release those
+   that belong to the person who has the address now with
+   `release-account <owner id> --apply`.
 4. The command does not know who has left. If an address has passed to someone else, that
    person's first sign-in takes the sessions of the one before: export or delete them before
    anyone signs in.
